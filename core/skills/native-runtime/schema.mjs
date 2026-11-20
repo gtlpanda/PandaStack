@@ -174,6 +174,53 @@ function rejectNonfinite(value) {
   }
 }
 
+// Codex strict structured output (spec/contracts/codex-parity-cp-02h.md). Every
+// KEYWORDS entry is classified exactly once; a keyword added to KEYWORDS without a
+// class fails this module's import, so the transform is revisited with it.
+const STRICT_STRUCTURE = ['type', 'properties', 'required', 'additionalProperties', 'items']
+const STRICT_KEPT = ['enum', 'description']
+// Dropped from the Codex schema only; decode still enforces them.
+const STRICT_DROPPED = ['minimum', 'maximum', 'minItems', 'maxItems', 'title', '$comment']
+{
+  const classified = [...STRICT_STRUCTURE, ...STRICT_KEPT, ...STRICT_DROPPED]
+  if (classified.length !== KEYWORDS.size || classified.some(key => !KEYWORDS.has(key))) {
+    throw new Error('schema.mjs: a KEYWORDS entry has no strict output class.')
+  }
+}
+const unsupported = () => reject('UNSUPPORTED_SCHEMA')
+const own = (target, key, value) => Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
+
+function strictNode(node) {
+  if (Array.isArray(node.type) && !(node.type.length === 2 && node.type[0] !== 'null' && node.type[1] === 'null')) unsupported()
+  const kind = Array.isArray(node.type) ? node.type[0] : node.type
+  const out = { type: Array.isArray(node.type) ? Object.freeze([...node.type]) : node.type }
+  if (has(node, 'description')) out.description = node.description
+  if (has(node, 'enum')) out.enum = Object.freeze([...node.enum])
+  if (kind === 'object') {
+    const keys = has(node, 'properties') ? Object.keys(node.properties) : []
+    const required = has(node, 'required') ? node.required : []
+    if (!keys.length || node.additionalProperties === true) unsupported()
+    if (required.length !== keys.length || required.some(key => !has(node.properties, key))) unsupported()
+    const properties = {}
+    for (const key of keys) own(properties, key, strictNode(node.properties[key]))
+    out.properties = Object.freeze(properties)
+    out.required = Object.freeze([...keys])
+    out.additionalProperties = false
+  }
+  if (kind === 'array') {
+    if (!has(node, 'items')) unsupported()
+    out.items = strictNode(node.items)
+  }
+  return Object.freeze(out)
+}
+
+/** The leaf schema in the strict subset Codex --output-schema takes. Frozen; input untouched. */
+export function strictOutputSchema(schema) {
+  const captured = captureSchema(schema)
+  if (captured.type !== 'object') unsupported()
+  return strictNode(captured)
+}
+
 export function encodeOutputContract(schema) {
   const captured = captureSchema(schema)
   const wireSchema = Object.freeze({ type: 'object',
