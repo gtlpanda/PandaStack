@@ -212,39 +212,51 @@ async function feedFifo(path, text, hostRun) {
   } finally { closeSync(fd) }
 }
 
+// SIGKILLs a process group the test learned from pids.txt; a group already gone is fine.
+function killGroup(pid) {
+  try { process.kill(-pid, 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
+}
+
 // Runs harness-repair through the host CLI and SIGKILLs the host while the `role`
 // leaf is held open: its row is prepared and its fake codex is blocked. Leaves before
 // it get their scripted replies. Then kills the fake's process group, waits for both
 // pids to be gone, and replaces the FIFO with a regular script, so a later spawn is
-// recorded in calls.jsonl and pids.txt instead of blocking.
+// recorded in calls.jsonl and pids.txt instead of blocking. A failure anywhere still
+// kills the host and every fake it spawned, so no case outlives its test.
 async function crash(c, role, whileHeld = async () => {}) {
   await root()
   const file = argsFile(c)
   const fifo = join(c.fake, 'script.json')
   makeFifo(fifo)
   const run = startHost(c, file)
-  const order = ['checker', 'reviewer', 'qa-auditor']
-  const before = order.slice(0, order.indexOf(role))
-  for (const [i, earlier] of before.entries()) {
-    await feedFifo(fifo, scriptText({ [earlier]: HAPPY[earlier] }), run)
-    await until(() => calls(c).length === i + 1, `the ${earlier} leaf`)
+  try {
+    const order = ['checker', 'reviewer', 'qa-auditor']
+    const before = order.slice(0, order.indexOf(role))
+    for (const [i, earlier] of before.entries()) {
+      await feedFifo(fifo, scriptText({ [earlier]: HAPPY[earlier] }), run)
+      await until(() => calls(c).length === i + 1, `the ${earlier} leaf`)
+    }
+    await until(() => pids(c).length === before.length + 1 && rowOf(c, role)?.state === 'prepared' && existsSync(lockPath(c)),
+      `the ${role} leaf spawned with its row prepared`)
+    const fakePid = pids(c).at(-1)
+    assert.equal(run.child.exitCode, null, 'the host is still running')
+    assert.ok(alive(fakePid), 'the held fake codex is running')
+    await whileHeld({ hostPid: run.child.pid, fakePid, file })
+    run.child.kill('SIGKILL')
+    const result = await run.done
+    assert.equal(result.signal, 'SIGKILL')
+    killGroup(fakePid)
+    await until(() => !alive(fakePid), 'the fake codex process group to die')
+    assert.equal(alive(run.child.pid), false)
+    unlinkSync(fifo)
+    writeFileSync(fifo, scriptText())
+    assert.equal(calls(c).length, before.length, 'the held leaf never answered')
+    return { hostPid: run.child.pid, fakePid, file }
+  } finally {
+    if (run.child.exitCode === null && run.child.signalCode === null) run.child.kill('SIGKILL')
+    await run.done
+    for (const pid of pids(c)) killGroup(pid)
   }
-  await until(() => pids(c).length === before.length + 1 && rowOf(c, role)?.state === 'prepared' && existsSync(lockPath(c)),
-    `the ${role} leaf spawned with its row prepared`)
-  const fakePid = pids(c).at(-1)
-  assert.equal(run.child.exitCode, null, 'the host is still running')
-  assert.ok(alive(fakePid), 'the held fake codex is running')
-  await whileHeld({ hostPid: run.child.pid, fakePid, file })
-  run.child.kill('SIGKILL')
-  const result = await run.done
-  assert.equal(result.signal, 'SIGKILL')
-  try { process.kill(-fakePid, 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
-  await until(() => !alive(fakePid), 'the fake codex process group to die')
-  assert.equal(alive(run.child.pid), false)
-  unlinkSync(fifo)
-  writeFileSync(fifo, scriptText())
-  assert.equal(calls(c).length, before.length, 'the held leaf never answered')
-  return { hostPid: run.child.pid, fakePid, file }
 }
 
 // ================================================ crash, list, unlock, fail, replay
@@ -315,10 +327,8 @@ describe('CP-05b reconcile a host run SIGKILLed mid-leaf (real host CLI, frozen 
     const before = snapshot(checkpointsOf(c))
     assertOk(await reconcile('unlock', '--run-dir', c.runDir, '--token', token), { unlocked: true })
     assert.equal(existsSync(lockPath(c)), false)
-    const after = snapshot(checkpointsOf(c))
     delete before['.lock']
-    assert.deepEqual(Object.fromEntries(Object.entries(after).filter(([k]) => k !== '.')),
-      Object.fromEntries(Object.entries(before).filter(([k]) => k !== '.')), 'only .lock changed')
+    assert.deepEqual(snapshot(checkpointsOf(c)), before, 'only .lock changed')
   })
 
   test('a host rerun then exits 3 CHECKPOINT_UNCERTAIN with zero new spawns', async () => {
@@ -361,7 +371,7 @@ describe('CP-05b reconcile a host run SIGKILLed mid-leaf (real host CLI, frozen 
         invocationId: `reconcile:${reviewer}` } }))
     assert.equal(statSync(join(dir, reviewer + '.json')).mode & 0o777, 0o600)
     assert.equal(existsSync(join(dir, '.lock')), false, 'no lock left behind')
-    assert.deepEqual(readdirSync(dir).sort(), Object.keys(before).filter(k => k !== '.').sort(), 'no file added or removed')
+    assert.deepEqual(readdirSync(dir).sort(), Object.keys(before).sort(), 'no file added or removed')
   })
 
   test('the host rerun with the same args file exits 0 escalate; the replayed leaf makes zero spawns; claude is never run', async () => {
@@ -495,13 +505,15 @@ describe('CP-05b refusals', () => {
     finally { await store.close() }
   })
 
-  test('fail exits 4 OWNER_BUSY while a store holds the lock; the lock and every row stay byte-identical', async () => {
+  test('fail exits 4 OWNER_BUSY for any call id while a store holds the lock, before any row check; the lock and every row stay byte-identical', async () => {
     const s = await seeded()
     const { createFileCheckpointStore } = await loadStore()
     const store = await createFileCheckpointStore({ dir: s.dir })
     try {
       const before = snapshot(s.runDir)
-      assertError(await reconcile('fail', '--run-dir', s.runDir, '--call-id', s.ids.prepared, '--confirm', s.ids.prepared), 4, 'OWNER_BUSY')
+      for (const id of [s.ids.prepared, s.ids.returned, s.ids.corrupt, s.ids.bare, seedId('absent')]) {
+        assertError(await reconcile('fail', '--run-dir', s.runDir, '--call-id', id, '--confirm', id), 4, 'OWNER_BUSY')
+      }
       assert.deepEqual(snapshot(s.runDir), before)
     } finally { await store.close() }
   })
@@ -540,6 +552,7 @@ describe('CP-05b refusals', () => {
       ['fail', '--run-dir', run, '--call-id', id, '--confirm'], ['fail', '--run-dir', run, '--call-id', 'nr-xyz', '--confirm', 'nr-xyz'],
       ['fail', '--run-dir', run, '--call-id', id.toUpperCase(), '--confirm', id.toUpperCase()],
       ['fail', '--run-dir', run, '--call-id', id, '--confirm', id, '--token', tok],
+      ['fail', '--run-dir', run, '--call-id', id, '--call-id', id], ['unlock', '--token', tok, '--token', tok],
       ['unlock', '--run-dir', run], ['unlock', '--run-dir', run, '--token', 'XYZ'],
       ['unlock', '--run-dir', run, '--token', tok.toUpperCase()], ['unlock', '--run-dir', run, '--token', tok + '0'],
       ['unlock', '--run-dir', run, '--token', tok, '--confirm', tok],
