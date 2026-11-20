@@ -294,7 +294,7 @@ describe('CP-02b factory (wiring proof, not runtime certification)', () => {
 })
 
 describe('CP-02b runLeaf success (wiring proof, not runtime certification)', () => {
-  test('one spawn: wireSchema file, output file, stdin prompt, receipt and private files', async () => {
+  test('one spawn: schema file, output file, stdin prompt, receipt and private files', async () => {
     const c = makeCase()
     const json = JSON.stringify({ verdict: 'PASS', note: 'é ✓' })
     const provider = await makeProvider(c, [{ output: JSON.stringify({ json }) }])
