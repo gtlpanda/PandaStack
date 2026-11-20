@@ -274,6 +274,7 @@ describe('CP-02h strictOutputSchema (schema.mjs)', () => {
     ['no required at all', { type: 'object', properties: { [S]: STR } }],
     ['an empty required', obj({ [S]: STR }, [])],
     ['a required key that is not a property', obj({ a: STR }, ['a', S])],
+    ['a required key that is not a property, same count', obj({ a: STR, b: STR }, ['a', S])],
     ['a nested optional property', obj({ a: obj({ x: STR, [S]: STR }, ['x']) })],
     ['an optional property inside array items', obj({ a: { type: 'array', items: obj({ x: STR, [S]: STR }, [S]) } })],
     ['an object with no properties', obj({ a: { type: 'object', description: S } })],
