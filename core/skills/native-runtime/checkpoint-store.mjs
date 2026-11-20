@@ -2,7 +2,7 @@
 // implements the reserve/settle/uncertain port exactly as runtime.mjs calls it:
 // one atomic 0600 JSON file per call in a 0700 directory, guarded by an exclusive
 // `.lock` that is held until close() and never broken automatically.
-import { chmod, open, readFile, readdir, rename, unlink, mkdir, lstat } from 'node:fs/promises'
+import { chmod, open, readFile, readdir, rename, unlink, mkdir, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -384,10 +384,10 @@ export async function inspectCheckpoints(options) {
 }
 
 async function existingDirectory(dir) {
-  let stat
-  try { stat = await lstat(dir) }
+  let info
+  try { info = await stat(dir) }
   catch (e) { fail(e?.code === 'ENOENT' || e?.code === 'ENOTDIR' ? 'NOT_FOUND' : 'IO_ERROR') }
-  if (!stat.isDirectory()) fail('NOT_FOUND')
+  if (!info.isDirectory()) fail('NOT_FOUND')
 }
 
 export async function failHeldCheckpoint(options) {
