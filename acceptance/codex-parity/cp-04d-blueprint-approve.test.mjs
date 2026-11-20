@@ -529,6 +529,10 @@ describe('approve: refusals change nothing', () => {
       symlinkSync(join(WORK, `outside ${n}.json`), join(repo, 'docs', 'backlog.json'))
       return { approval: hash }
     }],
+    ['docs as a regular file', 'TARGET_INVALID', ({ repo }, hash) => {
+      writeFileSync(join(repo, 'docs'), 'not a directory\n')
+      return { approval: hash }
+    }],
     ['a symlinked docs directory', 'TARGET_INVALID', ({ repo }, hash) => {
       const outside = join(WORK, `outside dir ${n}`)
       mkdirSync(outside)

@@ -143,8 +143,9 @@ function approve(repo, checked, approvalSha256) {
   if (exists.status === 0) fail('BRANCH_EXISTS')
   if (exists.status !== 1) fail('GIT_FAILED')
   const targets = [designDoc(app), BACKLOG, KNOWLEDGE_MAP]
-  for (const t of targets) if (!['absent', 'file'].includes(kind(join(repo, t)))) fail('TARGET_INVALID')
+  // Directories first: a docs that is a file would make the target lstat fail with ENOTDIR.
   for (const d of ['docs', 'docs/blueprint']) if (!['absent', 'dir'].includes(kind(join(repo, d)))) fail('TARGET_INVALID')
+  for (const t of targets) if (!['absent', 'file'].includes(kind(join(repo, t)))) fail('TARGET_INVALID')
 
   const head = git(repo, ['rev-parse', '-q', '--verify', 'HEAD'])
   if (head.status === 1) {
@@ -179,14 +180,15 @@ function approve(repo, checked, approvalSha256) {
     added = paths
     if (git(repo, ['add', '--', ...paths]).status !== 0) fail('COMMIT_FAILED', 3)
     if (git(repo, ['commit', '-m', `blueprint: design and backlog for ${app}`]).status !== 0) fail('COMMIT_FAILED', 3)
-    const commit = git(repo, ['rev-parse', 'HEAD'])
-    if (commit.status !== 0) fail('GIT_FAILED', 3)
-    return { branch, commit: chomp(commit.stdout), paths }
   } catch (error) {
     const code = error instanceof ApproveError ? error.code : 'IO_ERROR'
     const ok = rollback(repo, { snapshot, added, back, branch })
     throw ok ? new ApproveError(code, 3) : new ApproveError('ROLLBACK_FAILED', 4)
   }
+  // The commit exists: no rollback from here (contract step 11).
+  const commit = git(repo, ['rev-parse', 'HEAD'])
+  if (commit.status !== 0) fail('GIT_FAILED', 3)
+  return { branch, commit: chomp(commit.stdout), paths: added }
 }
 
 // Every step runs, even after one fails. Returns true only when all succeeded.

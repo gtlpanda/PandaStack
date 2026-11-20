@@ -101,7 +101,7 @@ node graphs/blueprint/skills/blueprint/blueprint-approve.mjs <show|approve> --ar
 | 0 | success |
 | 1 | bad input; nothing was read from the repo |
 | 2 | refused or failed before `switch -c` succeeded. The repo is as it was: HEAD, every ref, the index and the working tree. |
-| 3 | failed after `switch -c` succeeded, and the rollback below finished. The repo is as it was, except for a start commit this call made. |
+| 3 | failed after `switch -c` succeeded, and the rollback below finished. The repo is as it was, except for a start commit this call made. (The one exception is step 11 below.) |
 | 4 | failed after `switch -c` succeeded, and at least one rollback step failed |
 
 The CLI sets `process.exitCode` and never calls `process.exit`.
@@ -230,8 +230,8 @@ After the checks it runs these steps in order. The first refusal or failure wins
      commit is where it comes back to;
    - anything else is `GIT_FAILED`.
 7. **Switch.** `git -C <repo> switch -c integration/<app>`. A failure is
-   `GIT_FAILED`, exit 2. No branch was created, so nothing is deleted. From here on,
-   every failure runs the rollback.
+   `GIT_FAILED`, exit 2. No branch was created, so nothing is deleted. A failure in
+   steps 8 to 10 runs the rollback.
 8. **Snapshot.** For each target, record its bytes, or that it is absent. Record
    whether `docs` and `docs/blueprint` exist. These are working-tree bytes, not
    HEAD's: an unstaged edit is what gets restored. A read failure is `IO_ERROR`.
@@ -244,13 +244,16 @@ After the checks it runs these steps in order. The first refusal or failure wins
    Anything else is `WRITE_DOCS_FAILED`. The rest of `out` is never printed.
 10. **Commit.** `git -C <repo> add -- <the printed paths>`, then
     `git -C <repo> commit -m "blueprint: design and backlog for <app>"`. Either
-    failure is `COMMIT_FAILED`, exit 3. Then `git -C <repo> rev-parse HEAD` gives
-    `commit`. Nothing else is staged: step 2 found the index clean.
+    failure is `COMMIT_FAILED`, exit 3. Nothing else is staged: step 2 found the
+    index clean.
+11. **Commit id.** `git -C <repo> rev-parse HEAD` gives `commit`. Once the commit
+    has succeeded no rollback runs: a failure here is `GIT_FAILED`, exit 3, with the
+    commit in place on `integration/<app>`.
 
 ### Rollback
 
-It runs on any failure after step 7. It runs every step below in order, even when an
-earlier step fails:
+It runs on any failure in steps 8 to 10. It runs every step below in order, even
+when an earlier step fails:
 
 1. If step 10's `git add` was run: `git -C <repo> reset -q -- <the printed paths>`.
    This puts the index back to HEAD's entries for those paths, which is what it held
@@ -313,7 +316,8 @@ to. Other untracked and modified files are never touched by any step.
 
 ## Acceptance
 
-acceptance/codex-parity/cp-04d-blueprint-approve.test.mjs (node:test).
+acceptance/codex-parity/cp-04d-blueprint-approve.test.mjs (node:test, 26 cases, about
+12 seconds).
 
 **Setup.**
 - It imports the module from `PANDASTACK_CANDIDATE_ROOT` (default: the repo root),
@@ -335,8 +339,8 @@ acceptance/codex-parity/cp-04d-blueprint-approve.test.mjs (node:test).
   - The exact report and hash for a fixture.
   - Redaction, and a value that tries to forge a hash line.
   - Read-only git calls only.
-  - Each refusal: `MISSING`, `STALE` after state.json changes, `NOT_DESIGN_READY`,
-    `NOT_BACKLOG_READY`, `INVALID_APP`, `NOT_A_REPO`.
+  - Each refusal: `MISSING`, `MALFORMED`, `STALE` after state.json changes,
+    `NOT_DESIGN_READY`, `NOT_BACKLOG_READY`, `INVALID_APP`, `NOT_A_REPO`.
 - **approve, happy path.**
   - HEAD is on `integration/<app>`, one commit on the original HEAD.
   - The commit holds exactly the three paths, byte-equal to what write-docs writes for
@@ -346,8 +350,9 @@ acceptance/codex-parity/cp-04d-blueprint-approve.test.mjs (node:test).
   - The gh log is empty. Every git argv starts `-C <repo>`, with no push, fetch,
     pull, merge or remote call.
 - **approve, refusals.** Hash mismatch, hash missing, stale design, run2 not
-  design-ready, staged changes, an existing branch, and a symlinked target. Each
-  leaves HEAD, every ref, the index and the working tree unchanged.
+  design-ready, staged changes, an existing branch, a symlinked target, a symlinked
+  `docs` and a `docs` that is a regular file. Each leaves HEAD, every ref, the index
+  and the working tree unchanged.
 - **Empty repo.** It gets the empty start commit, then the design commit. A failing
   pre-commit hook in an empty repo is `COMMIT_FAILED`, exit 2, with no commit.
 - **Failure injection.**
