@@ -179,6 +179,11 @@ test('inspect lists every state sorted by callId, while a live store holds the l
     assert.ok(!printed.includes(secret), `the report never carries ${secret}`)
   }
   assert.equal(readFileSync(fileOf(dir, corruptId), 'utf8'), 'not json ' + PROMPT_MARK, 'corrupt bytes unchanged')
+  // Strays are names only, never opened: an unreadable stray changes nothing.
+  if (process.getuid?.() !== 0) {
+    chmodSync(join(dir, 'notes.txt'), 0o000)
+    try { assert.deepEqual(await inspectCheckpoints({ dir }), report) } finally { chmodSync(join(dir, 'notes.txt'), 0o600) }
+  }
   // The live store was not disturbed.
   assert.deepEqual(await store.reserve(bindingOf('after-inspect')), { state: 'dispatch' })
 })
