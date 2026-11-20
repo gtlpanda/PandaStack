@@ -255,7 +255,10 @@ async function crash(c, role, whileHeld = async () => {}) {
   } finally {
     if (run.child.exitCode === null && run.child.signalCode === null) run.child.kill('SIGKILL')
     await run.done
-    for (const pid of pids(c)) killGroup(pid)
+    // Only the latest fake can still be running: each earlier one wrote its calls.jsonl
+    // record and exited. A pid long gone is never signalled (it may be reused).
+    const held = pids(c).at(-1)
+    if (held !== undefined && alive(held)) killGroup(held)
   }
 }
 
