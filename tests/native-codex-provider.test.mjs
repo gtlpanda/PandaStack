@@ -16,7 +16,9 @@ const coded = error => error.code === 'INVALID_RUNTIME_INPUT' && error.message =
 const WORK = realpathSync(mkdtempSync(join(tmpdir(), 'native-codex-provider-')))
 const STUB = join(WORK, 'codex-stub')
 const ROOT_USER = typeof process.getuid === 'function' && process.getuid() === 0
-const wireText = value => JSON.stringify({ json: JSON.stringify(value) })
+// Codex writes the bare object its strict schema asks for (CP-02h).
+const wireText = value => JSON.stringify(value)
+const LEAF = { type: 'object', properties: { ok: { type: 'integer' } }, required: ['ok'] }
 
 // Each spawn appends one line to calls.jsonl and runs the step at that index:
 // `output` goes to --output-last-message, `events` to stdout, `exit` is the code.
@@ -56,7 +58,7 @@ async function request(patch = {}) {
     callId: 'nr-' + createHash('sha256').update('native-codex-provider').digest('hex'), workflowId: 'harness-repair',
     workflowPath: ['harness-repair'], agentType: 'checker', label: 'check', phase: 'Check', requestedModel: 'haiku',
     requestedEffort: 'high', invocationId: 'inv', prompt: 'PROMPT', selection: { provider: 'codex', model: 'gpt-test', effort: 'high' },
-    profile: 'build-workspace', schema: { type: 'object' }, wireSchema: structuredClone(encodeOutputContract({ type: 'object' }).wireSchema),
+    profile: 'build-workspace', schema: structuredClone(LEAF), wireSchema: structuredClone(encodeOutputContract({ type: 'object' }).wireSchema),
     deadlineMs: Date.now() + 30_000, signal: new AbortController().signal, ...patch,
   }
 }
@@ -87,7 +89,8 @@ try {
     writeFileSync(fileOf(c, req, 'schema.json'), 'stale', { mode: 0o644 })
     await (await provider(c, [{ output: wireText({ ok: 1 }) }])).runLeaf(req)
     assert.equal(statSync(fileOf(c, req, 'schema.json')).mode & 0o777, 0o600)
-    assert.equal(readFileSync(fileOf(c, req, 'schema.json'), 'utf8'), JSON.stringify(req.wireSchema))
+    const { strictOutputSchema } = await schemaApi()
+    assert.equal(readFileSync(fileOf(c, req, 'schema.json'), 'utf8'), JSON.stringify(strictOutputSchema(req.schema)))
   })
 
   await test('an already-aborted signal never classifies a stale log: EXIT_NONZERO, no usage, no spawn', async () => {
@@ -128,11 +131,22 @@ try {
     assert.deepEqual(envelope.usage, { output_tokens: 3 })
   })
 
-  await test('INVALID_WIRE: a UTF-8 BOM and a __proto__ key are not accepted as the wire', async () => {
-    for (const output of ['﻿' + wireText({ ok: 1 }), '{"__proto__":{"json":"x"}}', '{"json":"x","__proto__":1}']) {
-      const c = makeCase()
-      assertFailed(await (await provider(c, [{ output }])).runLeaf(await request()), 'INVALID_WIRE')
+  await test('INVALID_WIRE: a UTF-8 BOM is not accepted; a __proto__ key stays an own key of the wire string', async () => {
+    assertFailed(await (await provider(makeCase(), [{ output: '﻿' + wireText({ ok: 1 }) }])).runLeaf(await request()), 'INVALID_WIRE')
+    for (const output of ['{"__proto__":{"json":"x"}}', '{"ok":1,"__proto__":1}']) {
+      const envelope = await (await provider(makeCase(), [{ output }])).runLeaf(await request())
+      assert.equal(envelope.outcome, 'returned')
+      assert.equal(envelope.wire.json, output)
+      assert.equal(Object.prototype.json, undefined)
     }
+  })
+
+  await test('SCHEMA_UNSUPPORTED: an object schema with no properties settles failed, no file, no spawn', async () => {
+    const c = makeCase()
+    const envelope = await (await provider(c, [{ output: wireText({ ok: 1 }) }])).runLeaf(await request({ schema: { type: 'object' } }))
+    assertFailed(envelope, 'SCHEMA_UNSUPPORTED')
+    assert.equal(spawns(c), 0)
+    assert.equal(existsSync(c.runDir), false)
   })
 
   await test('usage keeps MAX_SAFE_INTEGER and zero; drops MAX_SAFE_INTEGER + 1 and non-record usage', async () => {
