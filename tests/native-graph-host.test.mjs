@@ -24,7 +24,8 @@ const WORK = realpathSync(mkdtempSync(join(tmpdir(), 'native-graph-host-')))
 const mode = path => statSync(path).mode & 0o777
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 
-// Only what the host reads: the catalog, workflow templates, role files and SKILL.md files.
+// Only what the host reads: the catalog, workflow templates, role files and the regular
+// files of each skill directory (SKILL.md and the files role tokens name, CP-03d).
 function copyFixture(target) {
   const copy = rel => {
     const from = join(REPO, rel)
@@ -38,7 +39,9 @@ function copyFixture(target) {
   for (const c of containers) {
     for (const e of entries(`${c}/agents`)) if (e.isFile() && e.name.endsWith('.md')) copy(`${c}/agents/${e.name}`)
     for (const e of entries(`${c}/workflows`)) if (e.isFile() && e.name.endsWith('.js')) copy(`${c}/workflows/${e.name}`)
-    for (const e of entries(`${c}/skills`)) if (e.isDirectory()) copy(`${c}/skills/${e.name}/SKILL.md`)
+    for (const e of entries(`${c}/skills`)) if (e.isDirectory()) {
+      for (const f of entries(`${c}/skills/${e.name}`)) if (f.isFile()) copy(`${c}/skills/${e.name}/${f.name}`)
+    }
   }
 }
 const PRISTINE = join(WORK, 'pristine')
