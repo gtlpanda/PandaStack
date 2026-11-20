@@ -138,15 +138,46 @@ function toolList(value) {
 
 // ---- skills ---------------------------------------------------------------------
 
-function resolveSkill(root, name) {
+// The one skills directory (core/skills, kit/skills or graphs/<g>/skills) holding a
+// real `<name>` directory with a regular SKILL.md.
+function locateSkill(root, name) {
   const hits = kindDirs(root, 'skills')
     .filter(({ dir }) => realDirs(root, dir).includes(name) && regularFiles(root, `${dir}/${name}`).includes('SKILL.md'))
-    .map(({ dir }) => `${dir}/${name}/SKILL.md`)
+    .map(({ dir }) => dir)
   if (hits.length === 0) fail('UNKNOWN_SKILL')
   if (hits.length > 1) fail('DUPLICATE_SKILL')
-  const text = readText(root, hits[0], 'INVALID_SKILL_FILE')
+  return hits[0]
+}
+
+function resolveSkill(root, name) {
+  const path = `${locateSkill(root, name)}/${name}/SKILL.md`
+  const text = readText(root, path, 'INVALID_SKILL_FILE')
   if (!STRIP.test(text)) fail('INVALID_SKILL_FILE')
-  return { name, path: hits[0], body: text.replace(STRIP, '').replace(/^\n+/, '') }
+  return { name, path, body: text.replace(STRIP, '').replace(/^\n+/, '') }
+}
+
+// ---- skill-path tokens (spec/contracts/codex-parity-cp-03d.md) -------------------
+
+// A role file names an installed skill file as this shell expression. Its default is
+// the Claude path, so the raw file still works under Claude Code. The loader rewrites
+// each exact match to the file in the installation tree; anything else is left alone.
+const SKILL_PATH_TOKEN = /\$\{PANDASTACK_SKILL_PATH:-\$\{CLAUDE_CONFIG_DIR:-\$HOME\/\.claude\}\/skills\/([a-z0-9][a-z0-9-]{0,63})\/([A-Za-z0-9._-]+)\}/g
+// The root lands inside `bash "..."`: the characters special inside double quotes,
+// plus a line break, could change the command.
+const UNSAFE_ROOT = /["$`\\\n]/
+
+// A regular file directly in the skill's directory. A missing name, a symlink, a
+// directory, `.` and `..` are all absent from the regular-file listing.
+function skillFile(root, id, file) {
+  const dir = `${locateSkill(root, id)}/${id}`
+  if (!regularFiles(root, dir).includes(file)) fail('UNKNOWN_SKILL')
+  return join(root, dir, file)
+}
+
+function rewriteSkillPaths(root, text) {
+  if (text.search(SKILL_PATH_TOKEN) < 0) return text
+  if (UNSAFE_ROOT.test(root)) fail('INVALID_ROLE_ROOT')
+  return text.replace(SKILL_PATH_TOKEN, (_, id, file) => skillFile(root, id, file))
 }
 
 // ---- exports --------------------------------------------------------------------
@@ -177,6 +208,6 @@ export function assembleRoleInstructions(options) {
   const role = loadRoleFile(options)
   const root = rootInput(options)
   const skills = role.frontmatter.skills.map(skill => resolveSkill(root, skill))
-  const instructions = skills.length === 0 ? role.body : [role.body, ...skills.map(s => s.body)].join('\n')
-  return { ...role, skills, instructions }
+  const text = skills.length === 0 ? role.body : [role.body, ...skills.map(s => s.body)].join('\n')
+  return { ...role, skills, instructions: rewriteSkillPaths(root, text) }
 }
