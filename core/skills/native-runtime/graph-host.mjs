@@ -16,7 +16,8 @@ import { loadOfferingCatalog, providerImplementation } from './catalog.mjs'
 import { assembleRoleInstructions } from './role-files.mjs'
 import { resolveLeaf, CODEX_REFUSED_WORKFLOWS } from './codex-selection.mjs'
 import { createCodexProvider } from './codex-provider.mjs'
-import { createFileCheckpointStore } from './checkpoint-store.mjs'
+import { createFileCheckpointStore, checkpointDirOf } from './checkpoint-store.mjs'
+import { failedCompletion } from './completion.mjs'
 import { createNativeRuntime } from './runtime.mjs'
 import { loadWorkflowRegistry, registryWorkflow } from './registry.mjs'
 import { fields, json, record, ownErrorCode } from './boundary.mjs'
@@ -32,6 +33,9 @@ const MAX_TIMEOUT_MS = 86400000
 const MAX_SUBAGENTS = 64
 const RESULT = 'result.json'
 const RESULT_VERSION = 1
+// The leaf prompt limit the runtime and the CP-02b provider both enforce (CP-02g).
+const MAX_PROMPT_BYTES = 1048576
+const PROMPT_TOO_LARGE = 'PROMPT_TOO_LARGE'
 // The library keys besides `provider` and `signal`; the CLI args file carries the same.
 const VALUE_KEYS = ['installationRoot', 'workflowId', 'offeringId', 'invocationId', 'args', 'runDir', 'timeoutMs', 'maxConcurrentSubagents']
 const LIBRARY_KEYS = [...VALUE_KEYS, 'provider']
@@ -167,7 +171,13 @@ function wrapProvider(input, instructions) {
     runLeaf(request) {
       const text = instructions.get(request.agentType)
       if (text === undefined) throw Object.assign(new Error('Graph host: INVALID_SELECTION.'), { code: 'INVALID_SELECTION' })
-      return input.runLeaf.call(input.provider, { ...request, prompt: text + '\n\n' + request.prompt })
+      const prompt = text + '\n\n' + request.prompt
+      // CP-02g: a prompt the provider must refuse is a failed leaf, settled like any
+      // other, never a provider call (which would be held as DISPATCH_UNCERTAIN).
+      if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT_BYTES) {
+        return failedCompletion({ selection: request.selection, code: PROMPT_TOO_LARGE, invocationId: 'host:' + request.callId })
+      }
+      return input.runLeaf.call(input.provider, { ...request, prompt })
     },
   })
 }
@@ -253,7 +263,7 @@ async function closeAll(runtime, store, outcome) {
 async function runAdmitted(input, admitted) {
   try { makeRunDir(input.runDir) } catch { return outcomeError(3, 'IO_ERROR') }
   let store
-  try { store = await createFileCheckpointStore({ dir: join(input.runDir, 'checkpoints') }) }
+  try { store = await createFileCheckpointStore({ dir: checkpointDirOf(input.runDir) }) }
   catch (e) {
     const code = codeOf(e, 'IO_ERROR')
     return outcomeError(code === 'OWNER_BUSY' ? 4 : 3, code)
