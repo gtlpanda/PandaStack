@@ -402,6 +402,7 @@ describe('show', () => {
     await load()
     const cases = [
       ['MISSING', repo => { writeState(repo); rmSync(join(repo, '.git', 'harness-blueprint', 'run3.json')) }],
+      ['MALFORMED', repo => { writeState(repo); writeFileSync(join(repo, '.git', 'harness-blueprint', 'run2.json'), '{"status": "design-ready",') }],
       ['STALE', repo => {
         const { dir } = writeState(repo)
         writeFileSync(join(dir, 'state.json'), `${JSON.stringify(STATE({ gateRounds: 1 }), null, 2)}\n`)
