@@ -133,7 +133,7 @@ Run `autobuild status` in the project.
   unsupported interactive providers require manual handoff, with no fallback.
 - **Start it.** `autobuild run`. Tell the user to keep the machine awake and the services up.
 - **Usage limits.** The loop pauses at a usage limit and resumes on its own (README, "Usage limits").
-- **Resuming.** It is safe to rerun after any exit: finished features are committed, and uncommitted work in non-frozen files is kept for the next session.
+- **Resuming.** Finished features are committed, and uncommitted work in non-frozen files is kept for the next session, so a rerun picks up where the loop stopped. Exits 4 and 15 stop for a person instead (Error recovery below).
 - **The bug hunt before done.** Once every feature passes, the loop runs `/bughunt --fix` over the whole branch and lands only verified fixes (README, "The bug hunt before done"). It needs a base branch to compare against: the repo's default branch, or `bughuntBase` in `autobuild.json`. That hunt is what lets PandaStack's review gate open a PR from the branch.
 
 ## 7. Check on a run
@@ -142,10 +142,12 @@ Run `autobuild status` in the project.
 
 ### Error recovery
 
-`autobuild run` exits with a code that names what stopped it. It is safe to run again after any exit.
+`autobuild run` exits with a code that names what stopped it; the tool README lists every code.
 
 | Exit | Fix |
 |---|---|
+| `4` (frozen files or git control files changed) | Stop for a person: show what changed (frozen paths, `.git/config`, `hooks/`, `info/`). Never rerun over it, which would take the change as the new baseline. |
+| `15` (the provider refused the work) | Not retried: report it and stop; a person decides what happens next. |
 | `2` (no progress) or `3` (blocked) | Read the BLOCKER lines and the last iteration logs. Fix the contracts or tests yourself (a human-level change), then run `autobuild run`. |
 | `8` (usage limit) | The reset is past the wait cap, so the loop has stopped: after the reset, run `autobuild run` (finished features are committed). |
 | `9` (billing) | Stop: billing needs the user. |
