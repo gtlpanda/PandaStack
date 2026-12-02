@@ -33,15 +33,7 @@
     "run-records": [
       "DESCRIPTION"
     ],
-    "scaffold-app": [
-      "BODY_LENGTH",
-      "ERROR_RECOVERY"
-    ],
     "security-audit": [
-      "ERROR_RECOVERY"
-    ],
-    "seo": [
-      "BODY_LENGTH",
       "ERROR_RECOVERY"
     ],
     "seo-check": [
