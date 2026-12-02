@@ -122,7 +122,7 @@ When errors occur during operations that acquire resources, those resources must
 
 Format findings by severity:
 
-```
+````
 ## Error Handling Audit Report
 
 ### Summary
@@ -161,7 +161,7 @@ Format findings by severity:
 
 ### Clean Areas
 {Areas that passed audit — this is valuable signal}
-```
+````
 
 **Severity guide:**
 - **CRITICAL** — Data loss, security bypass, crash in production, corrupted state
@@ -186,3 +186,13 @@ If the user wants fixes implemented (not just the report):
 - **Patterns > individual findings.** If the same class of error appears in 8 places, that's one architectural finding, not 8 individual findings.
 - **Don't over-handle.** Not every function needs try/catch. Only external calls, boundary code, and operations that can fail in ways the caller needs to know about. Internal pure functions that can only fail on programmer error should let the exception propagate naturally.
 - **Match the project's error style.** If the project uses Go-style explicit error returns, don't suggest try/catch patterns. If it uses exceptions, don't suggest result types.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| No subagent tool in this session (Codex) | Scan the classes one after another in this thread, in the order of Phase 2. |
+| A suspected gap cannot be pinned to a file and line | It is not a finding: drop it, or keep reading until you can cite the line. |
+| A finding has no concrete fix | Write the exact code change in the project's own error style before reporting it. |
+| The same class shows up in many places | Report it once under Patterns Found, with every location, not as separate findings. |
+| A fix test cannot trigger the error path | Inject the failure at the boundary (a stubbed client or a failing fake) so the test proves the handled outcome, such as a 500 instead of a silent 200. |

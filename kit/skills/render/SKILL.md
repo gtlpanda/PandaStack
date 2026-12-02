@@ -101,3 +101,17 @@ If you find yourself wanting a new operation:
 ## Why not MCP?
 
 A bash wrapper is sufficient for read-only visibility and avoids the MCP install/restart loop. If we later need a native tool surface (e.g., streaming log monitor with structured output), upgrade to a Python MCP server then.
+
+## Error recovery
+
+Every wrapper error starts with `render:` on stderr.
+
+| Failure | Fix |
+|---|---|
+| `render: API key file missing at <path>` or `API key file is empty` | Ask the user to create the key file as in Setup; never paste or print the key yourself. |
+| `render: <path> has mode <mode> — refuse to read` | Run the `chmod 600` the message names. |
+| `render: required command '<cmd>' not found in PATH` | Install `curl` or `jq` (whichever it names). |
+| `render: no service matching "<name>"` | List the services (the `services` command under Commands) and pass a listed name or its `srv-` id. |
+| `render: "<name>" is ambiguous; it matches <n> services` | Pass the full service name or the `srv-` id. |
+| `render: bad duration "<spec>"` or `unknown flag` | Use the durations and flags in Commands (`1s`/`1m`/`1h`/`1d`/`1w`). |
+| `render: <method> <path> failed: <message>` | The Render API refused or failed: report the message; a 401 means the key is wrong or revoked, so ask the user for a new one. |

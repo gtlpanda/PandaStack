@@ -193,3 +193,12 @@ Permissions-Policy: camera=(), microphone=(), geolocation=()
 - **`references/vuln-checklist.md`** — Full OWASP Top 10 + API Security Top 10 checklist, injection variants, auth patterns
 - **`references/secure-patterns.md`** — Secure code patterns by language/framework: Node.js, Python, SQL, JWT, file handling, secrets management
 - **`references/threat-modeling.md`** — STRIDE threat model templates, data flow diagram guidance, attack tree examples
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| A suspected flaw has no path from an entry point to the sink | Trace the data flow from Phase 1 first; if user-controlled data never reaches it, report it as Informational hardening, not a vulnerability. |
+| No proof of concept can be written | Say the finding is unverified and name what blocks the proof (missing route, auth you cannot get past) instead of rating it Critical. |
+| The user asks for a full audit of the whole repository | That is the `security-audit` skill's job: offer it, and keep this review to the change or files in front of you. |
+| A remediation is vague ("sanitize input") | Write the specific fix: the parameterized query, the encoder, the exact check, from `references/secure-patterns.md`. |

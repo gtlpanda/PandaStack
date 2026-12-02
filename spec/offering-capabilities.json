@@ -492,7 +492,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "ab665d09b8ab87dca55d10bdd502003b781eb662df65dd90c8b7ec8b66050ac7",
+      "entrySha256": "526b491b96fb14a6d45900c7f80e0b67a13796d139e063e5f5f83b36d222ef5f",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -528,7 +528,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "e279bea22c772774afe385ae1c42ea026e5c91a6b5a88b3bcef2ca486ad2203a",
+      "entrySha256": "b4dcf19fb14427b7cf91259c7d68576b71d2a2bca862f295c1e2d558b20697fa",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -564,7 +564,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "00381a31b9ac72a0337e18a1a4974275f776d0b7216095cd21a5a0afe9772b9e",
+      "entrySha256": "439cb31928330cd4d08b8a1ae0af17e230d4764f86054918c6ee79bc91a72391",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -600,7 +600,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "c0012f65f70bcf888090c198fa3c4a22b42626ce8cb893267a2b0a70ebc5b932",
+      "entrySha256": "698d9a76ea86b7f0b9d5fb2be53c5e9f63690b627bdcaf21e9f2de48e307cfb1",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -672,7 +672,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "ecdeec4742b4eb5900d632ef0e5e9c1ef00fae732e7a320bafe802ec9ee7fbed",
+      "entrySha256": "387b9829d1bc614a7a9a83f6953084044946f61a84b7508a9b6d55c5872023f0",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -708,7 +708,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "90b49d2a40e5d829b73b86295aa6325ebc975b485c7df54c4d445ea11b063b9c",
+      "entrySha256": "1ffcb5d34b8d57176d86e01858d145dec21a79e48b5b83902bd175cab70babd7",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -744,7 +744,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "5694179ca9957a5a48c1497988ee8e912cb4cd6ccef295a13566afe17f55300a",
+      "entrySha256": "1a559d7ff5eea23bfa173c1f6079b57387d50b4c5c52249afe7899d36922303c",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -780,7 +780,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "55b636a2b92507b69e20cb925510a7ba076615c52623debf90c91af540f3c2a0",
+      "entrySha256": "a1743bee9f327b4a79446957356a1721c46df2c3932a0cd6266390938d614459",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -816,7 +816,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "e4c6daab4218c1f999e39d9b73adac30a62104b777515d40f34774b2a09e2f5d",
+      "entrySha256": "b9ca2fc2318984692c8c998cff2d2b4a1bfc9399a83b1fb7661e18f707a651e4",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -852,7 +852,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "806a0276e7c0556e2fc46dab15ce16c8edef1d45dbd1a2f01701a3dfece96ccf",
+      "entrySha256": "735196b421022ccd31c9ffd7bdeed3c9ae39cddd45d3003b5e491f447661d379",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -924,7 +924,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "81a09b61e3fd27dc28c3119469d06e62c0a268e7a86afe3cce1390823dc35fb4",
+      "entrySha256": "5625a93a5004ea522cb8c25ee0d1c66eb87e3b8a33b46e22da5af9b079926724",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -960,7 +960,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "61209cca53e1d7fb5a6a351e3f7131e3cc852a66ab6a190290b391a1fc21613f",
+      "entrySha256": "0bdbf2e7df26bfb3176a7af2274b8a6c2baad2db1122312bcc2aadae688dc2c0",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -996,7 +996,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "a6502a1aff1291b07ffa4d4d43d677d9195564497f77e7b727c20dae0fe79971",
+      "entrySha256": "77a1f74647ed15805859f25fbc878139ddc195b742ed6e8f9595494a3c1e06ea",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1032,7 +1032,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "ef972218f53be875ff4e3abc7238986e7d35ab400b96839dd3eb81ca4dbbd478",
+      "entrySha256": "117ae4d66e21e355d60bd7de0d7eb369954a22f8ee53a410993392f66dd2de6e",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1068,7 +1068,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "16beb8adcc7e96202696d4f775990327402f0b01dbf2c19268e8f589726b3a4a",
+      "entrySha256": "8e0afa789e806e891158b5674ce4754956a5ea15c2613127c34b0e4789f10d41",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1104,7 +1104,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "1344acc807aa0c70b122baebbc2c2e22f0bbebd126a017ee56530fd5dc1e2950",
+      "entrySha256": "e8a2cb06d8bd6ce2f6bab9430968e463c5247735bcbb29efe8a12a158bd46c4b",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1140,7 +1140,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "6907ae69bd9726fa972121fcd2efa7d7c6a56f672e46d4c0d7f08d1d60c4f1fa",
+      "entrySha256": "891f1a8d58d335579a48c764246ade66436813197fd4b596991460c1b17c3ba6",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1176,7 +1176,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "7d9feeb80c3dfd2f728327dfa515a639a93bffe921c4c48cc994c328e25ea85b",
+      "entrySha256": "12fd55fd3896bb9edbc66f3149f9e229a9d1fa6b81496c943e723cbdf540ffad",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1212,7 +1212,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "f6506cfa468bff2e5e360aa28ee14f71b62585c2f4b110028fe947431abd957f",
+      "entrySha256": "c60ce987f0049ba55888cef8e155051293ff268ad6a0408a56ca92bb842e7a5b",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1248,7 +1248,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "99b2a7ba04c475723f232b07b9ed6f840a5c2f35624e05644bf3fb55eeda9bb1",
+      "entrySha256": "04351e4ea25117e6d151932cf80caf1a357c1179e43b5ff4bdfbf866df940dea",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1320,7 +1320,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "227ea9895141d0197d3d1abca6f7ca318f2e37825201cdaa5658e8bc650e26e4",
+      "entrySha256": "19e94a668d39535ee5af45cf4bf9101ed98f11f1080c81804092c86fb5a24508",
       "providers": {
         "claude": {
           "implementation": "partial",

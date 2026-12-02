@@ -174,3 +174,13 @@ BEHAVIOR       ✓ inputs/outputs identical — diff confirmed
 
 - **`references/patterns.md`** — Extraction patterns by duplication type: constants, functions, classes, types, config, test fixtures
 - **`references/checklist.md`** — Pre-refactor and post-refactor checklists, with a decision tree for "should I DRY this?"
+
+## Troubleshooting
+
+| Signal | Fix |
+|---|---|
+| The extracted helper needs a boolean or enum to pick "this case vs. that case" (premature abstraction) | The copies encode different rules: inline the helper back and keep the copies. |
+| The helper's parameter list keeps growing, or its name turns vague (abstraction gravity) | Split it so each caller group gets a helper that fits; move the misfit callers back out. |
+| The extracted code needs to know which caller invoked it (DRY at the wrong level) | The duplication is conceptual, not code: keep the operations separate. |
+| A grep for the old function name or literal still finds results (incomplete replacement) | Replace every remaining callsite, then delete the old copies. |
+| A test fails after the extraction | Behavior changed: diff the old and new outputs for that callsite and fix the extraction before moving on (Phase 5). |
