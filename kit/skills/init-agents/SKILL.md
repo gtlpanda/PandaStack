@@ -210,3 +210,13 @@ step 4 to "If the guide conflicts with AGENTS.md, AGENTS.md wins".
 - **Agents don't write code.** Agents provide guidance. The main session writes code based on that guidance.
 - **The instructions file is the source of truth.** If an agent or guide says one thing and CLAUDE.md (Claude Code) or AGENTS.md (Codex) says another, the instructions file wins. Document this in every agent or guide.
 - **Start lean.** Create 2-3 agents for the most critical domains. Add more as the project grows and new domains emerge.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| The target host is unclear | Ask once, in one message: "Claude Code, Codex, or both?" |
+| The routing file (`CLAUDE.md` or `AGENTS.md`) already exists | Add or update its routing section only; keep everything the user wrote. |
+| An agent definition or domain guide already exists for a domain | Audit it against Phase 3 and fill the gaps; do not replace it. |
+| A generated agent is never invoked | Its description examples do not match how the user asks: rewrite them with the user's own phrasings. |
+| `.claude/settings.local.json` shows up as a change to commit | Never commit it: add it to `.gitignore` and leave it untracked. |

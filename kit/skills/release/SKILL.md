@@ -146,3 +146,13 @@ If there's already a changelog for today, append the new feature as another `## 
 - **Today's date.** Always use today's actual date for changelog files and retro entries.
 - **Create missing files.** If `tasks/todo.md`, `tasks/lessons.md`, `retro.md`, or `changelogs/` don't exist, create them with the correct structure first (use the init-tasks patterns).
 - **Preserve existing format.** If the project's retro/lessons/changelog files use a slightly different format than the template, match the existing format for consistency.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| `tasks/todo.md`, `tasks/lessons.md`, `retro.md` or `changelogs/` is missing | Create it with the init-tasks structure first, then continue. |
+| A number cannot be counted (tests not run, no diff stat) | Run the command that produces it (`git diff --stat`, the test suite) and use its output; never estimate. |
+| Nothing new was learned | Skip `tasks/lessons.md` and say "no new lessons"; never invent one. |
+| The project's retro, lessons or changelog format differs from the template | Match the project's format. |
+| The user has not answered whether to commit | Leave everything uncommitted; never commit on your own. |

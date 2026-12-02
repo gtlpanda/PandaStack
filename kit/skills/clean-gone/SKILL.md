@@ -1,6 +1,6 @@
 ---
 name: clean-gone
-description: Cleans up all git branches marked as [gone] (branches that have been deleted on the remote but still exist locally), including removing associated worktrees.
+description: Cleans up all git branches marked as [gone] (branches that have been deleted on the remote but still exist locally), including removing associated worktrees. Use when the user asks to clean up gone, stale or merged-and-deleted local branches.
 ---
 
 ## Your Task
@@ -51,4 +51,12 @@ After executing these commands, you will:
 - Provide feedback on which worktrees and branches were removed
 
 If no branches are marked as [gone], report that no cleanup was needed.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| No branch shows `[gone]`, though its remote branch was deleted | The remote-tracking refs are stale: run `git fetch --prune`, then list the branches again. |
+| `fatal: cannot remove a locked working tree` | Someone locked it on purpose: report the path and its lock reason (`git worktree list --porcelain`) and leave it; unlock only when the user says so. |
+| `error: Cannot delete branch '<name>' checked out at '<path>'` | It is checked out in the main worktree, which the loop never removes: switch that worktree to another branch first, or leave the branch and report it. |
 
