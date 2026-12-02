@@ -288,5 +288,5 @@ contradiction questions than an interview can hold). Do not ask.
 End with: the number of decisions recorded, assumptions taken, preflight
 items still owed, the design's and the backlog's status, and the paths to
 `state.json`, `run2.json`, and `run3.json`. After an approval, add the branch,
-the commit, and the files written. Say plainly that the unattended build of
-the backlog (`/build-app`) is not built yet.
+the commit, and the files written. Point to the next step: `/build-app` builds
+the approved backlog unattended on that branch.
