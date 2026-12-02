@@ -171,3 +171,17 @@ question in step 4), send one PushNotification if the tool is available: the
 PR, the status, and the one action the user must take, if any (for example
 `#276 ready-to-merge at a79b606c: approve the merge`). A user who walked away
 must learn the release is waiting on them without checking the session.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| No PR for the current branch (`gh pr view --json number` prints nothing) | Stop and ask which PR. |
+| Stage `ready` still `waiting` on `ci` after `ciWaitMinutes` | Stop and report the checks still running. |
+| Stage `land` returns `stale` | The head moved since the approval: say what moved, delete `$D/approval.json`, and go back to stage `ready`. The old approval never carries over. |
+| Stage `land` returns `escalate` saying the merge may have happened | Run `gh pr view <pr> --json state,mergeCommit` and show the result first; never attempt the merge again. |
+| Stage `verify` still `waiting` after `deployWaitMinutes` | Stop and report each target as it stands. |
+| `rollback-recommended` | Show the advisor's diagnosis and ask; never roll back yourself (a rollback is a revert PR through the same graphs). |
+| Codex: `approve` exits 2 `NOT_READY` or `HEAD_MISMATCH` | Run stage `ready` again and approve only the head and base it reports as `ready-to-merge`. |
+| Codex: `land` exits 2 `NO_APPROVAL` | Ask for the approval (step 4) and run `approve` before `land`. |
+| Codex: any verb exits 1, 3 or 4 | Report the `{"error"}` line from stderr and stop. |

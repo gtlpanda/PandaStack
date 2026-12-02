@@ -258,7 +258,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "23fbc36676dc8bc8618307fd04e77bef7f4b2dba5e177ef7979e5b0eb9c33875",
+      "entrySha256": "77d2ce398d11dc653ccbf05bd15474813a909ef852cb6ab52e3e25b2d6aaaa20",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -374,7 +374,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "e010ebcbc30f16942ae567cd43afd09beac250da9960fa84d59e4aae57d40101",
+      "entrySha256": "023e63314310b689ed308f795ac3cce1d1c0dd3063e397bb6c9cdc80d7f8cbca",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -419,7 +419,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "00032a2afe268e359a5ab4cedfe1327b46854e4e58bef44d06bba2f702b41800",
+      "entrySha256": "cd39e9e4efe004c2f42301810a0e80d0c98b4961f080441e17f89aea10fdcc87",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -456,7 +456,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "dc5917403306848fa3efd0cae50fc2637f4ba4040a6756bf094377cdc9dc201c",
+      "entrySha256": "bbea4861198cf2d0c20a46775687c5b035a8c55abd9fa8d1f6a80a02e908ef96",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1430,7 +1430,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "f15a10a744c37dc529a8eaf9e6035f6f50e7a6e301a1c7e77f3bf4912eddac56",
+      "entrySha256": "c74973d74b5a65750f1b77364b48e97dfeb2696e5645fd6ca460fb4128c75b9c",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1473,7 +1473,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "84f2723c07b66a8f47842fdca596a68ba18bc5501674db3e25359798b999617a",
+      "entrySha256": "96dd7e4462a28132b141d246bdccc0cc499b0c91142bb50d9823f0cebc50a9a8",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1515,7 +1515,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "bc8200150f637ed31d27479c70e57c6f813a169e12b42488977d123533722463",
+      "entrySha256": "e3a1645a1189490461e130b3a021b5ec31e504457aebfb3299989951b73e904a",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1614,7 +1614,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "751a1ece86aa1121ce0159ec35fe743965b86592d85c89038ddea408e04182b0",
+      "entrySha256": "6dc131cd038111dc0fd9341484dd743321afd29f9e01e72e07717eca37866094",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1656,7 +1656,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "b2b459608892c9936fda77735ef22f49eb4dad42cd537ea08b3b8b994503004a",
+      "entrySha256": "b5932280a0b6289b829df8b8502a217363669d9861de503368934b163d9c3e41",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1700,7 +1700,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "170d6389982b5e7f76ab2501c558dac9d5516c08f87931499e2cfc8e79e7b98b",
+      "entrySha256": "6850b73c72806c39aa13f98ef4ec9200a70d80af6c704a5443c3bbbe96c9f455",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1737,7 +1737,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "a92f6a50aaece969e61235792aea9c3fb7a213617ad7d6084d347cb4f74f0bd1",
+      "entrySha256": "0ae546906b0fe6bb68e1c50a8447a73b1b552f1113dfb4ddcfa67c72aacfe0f1",
       "providers": {
         "claude": {
           "implementation": "partial",

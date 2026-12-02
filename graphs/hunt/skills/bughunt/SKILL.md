@@ -232,3 +232,18 @@ except the one `--draft-pr` push the human approves in step 8. The only commits
 are the repairs in `$D/fix`, made by `evidence.mjs`. The report, the
 reproduction tests (under `$D/repro/`), and the fix worktree stay local until
 the human decides what to do with them.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| `INTAKE: FAIL <reason>` | Report the reason and stop. Fix the target (PR number, branch, range or `--base` ref) before running intake again. |
+| `native-hunt.lock` in the git common dir, or `native.lock` in the target state | Another provider owns retained work there: stop before intake, and never remove an unknown lock. |
+| `findings.mjs input` fails because the ledger is unsound | Report it and stop; never overwrite the ledger. |
+| `run-script: FAIL <why>` (no `run-script: wrote` line) | Report the line and stop; nothing was written. |
+| The workflow reports an agent type that is not found | The hunt agents are not installed in this session: tell the human to run `./install.sh` in their PandaStack checkout and restart Claude Code, then stop. |
+| `findings.mjs save` prints no `FINDINGS: SAVED` line | Report its error; print no report from an unsaved ledger. |
+| `RECHECK: CORRECTED <n>` | List each `corrected` line for the human: the graph's runner transcribed a result the rerun did not reproduce, and the ledger now holds the rerun's result. |
+| `evidence.mjs recheck` is cut off by the Bash timeout | It writes the ledger after each finding: run the same recheck command again (timeout 600000 ms) before the report. |
+| `$D/fix` or the branch `bughunt/<key>` already exists | An earlier run left them: stop, show their commits (`log --oneline "$HEAD_SHA"..HEAD` in `$D/fix`), and give the human the removal commands from section 1b; never remove them yourself. |
+| Codex: `native-cli.mjs` exits nonzero (12: not a pass) | Not a passing review: read the printed ledger and `review-status.mjs status` before any publication. |

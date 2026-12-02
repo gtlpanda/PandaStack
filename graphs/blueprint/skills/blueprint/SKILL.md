@@ -269,10 +269,24 @@ Stop and report `reason`, any `issues` the last design round left open, any
 what the human must change (usually the documents: a missing path, or more
 contradiction questions than an interview can hold). Do not ask.
 
+### Error recovery
+
+| Failure | Fix |
+|---|---|
+| A `--doc` path does not exist | Stop and say which path (section 1.2). |
+| The `blueprint-design` workflow and its script are both missing | Tell the human to run `./install.sh` in their PandaStack checkout, then stop. |
+| The design or backlog args command fails | The saved state is missing or malformed (or `run2.json` is not `design-ready`): stop and report the error; start over from section 1. |
+| A gate returns `needs-human` when `gateRounds` is already 2 | Report the questions and stop; the gates ask at most twice per request. |
+| At approval, something is staged or `integration/<app>` already exists | Stop and report why; an existing branch is never reused. |
+| `write-docs.mjs` prints anything but `write-docs: wrote ` | Report it, switch back, delete `integration/<app>`, and stop (section 6.3). |
+| Codex: a stage exits 1 (bad input), 2 (refusal) or 3 (failure) | Report the `{"error"}` line from stderr and stop; never retry with another provider. |
+| Codex: exit 3 with `CHECKPOINT_UNCERTAIN` | Never resume that invocation; running the stage again starts a new one. |
+| Codex: `approve` exits 4 | A rollback step failed or the commit holds other paths than it printed: stop and hand the repository to a person. |
+
 ## 8. Report
 
 End with: the number of decisions recorded, assumptions taken, preflight
 items still owed, the design's and the backlog's status, and the paths to
 `state.json`, `run2.json`, and `run3.json`. After an approval, add the branch,
-the commit, and the files written. Say plainly that the unattended build of
-the backlog (`/build-app`) is not built yet.
+the commit, and the files written. Point to the next step: `/build-app` builds
+the approved backlog unattended on that branch.

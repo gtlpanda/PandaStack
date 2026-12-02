@@ -1,18 +1,6 @@
 {
   "version": 1,
   "violations": {
-    "autobuild": [
-      "ERROR_RECOVERY"
-    ],
-    "blueprint": [
-      "ERROR_RECOVERY"
-    ],
-    "bughunt": [
-      "ERROR_RECOVERY"
-    ],
-    "build-app": [
-      "ERROR_RECOVERY"
-    ],
     "copywriting": [
       "ERROR_RECOVERY"
     ],
@@ -24,33 +12,8 @@
       "STEP_COMMAND",
       "ERROR_RECOVERY"
     ],
-    "harness-review": [
-      "ERROR_RECOVERY"
-    ],
-    "release-pr": [
-      "ERROR_RECOVERY"
-    ],
-    "run-records": [
-      "DESCRIPTION"
-    ],
-    "security-audit": [
-      "ERROR_RECOVERY"
-    ],
-    "seo-check": [
-      "NUMBERED_STEPS",
-      "ERROR_RECOVERY"
-    ],
     "vendor-lens": [
       "STEP_COMMAND",
-      "ERROR_RECOVERY"
-    ],
-    "verify": [
-      "NUMBERED_STEPS",
-      "ERROR_RECOVERY"
-    ],
-    "workflow-state": [
-      "DESCRIPTION",
-      "NUMBERED_STEPS",
       "ERROR_RECOVERY"
     ]
   }

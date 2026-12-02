@@ -133,16 +133,24 @@ Run `autobuild status` in the project.
   unsupported interactive providers require manual handoff, with no fallback.
 - **Start it.** `autobuild run`. Tell the user to keep the machine awake and the services up.
 - **Usage limits.** The loop pauses at a usage limit and resumes on its own (README, "Usage limits").
-- **Resuming.** It is safe to rerun after any exit: finished features are committed, and uncommitted work in non-frozen files is kept for the next session.
+- **Resuming.** Finished features are committed, and uncommitted work in non-frozen files is kept for the next session, so a rerun picks up where the loop stopped. Exits 4 and 15 stop for a person instead (Error recovery below).
 - **The bug hunt before done.** Once every feature passes, the loop runs `/bughunt --fix` over the whole branch and lands only verified fixes (README, "The bug hunt before done"). It needs a base branch to compare against: the repo's default branch, or `bughuntBase` in `autobuild.json`. That hunt is what lets PandaStack's review gate open a PR from the branch.
 
 ## 7. Check on a run
 - **Status.** `autobuild status` shows passing count, next feature, blockers, actual review-ledger coverage and the last log lines. Feature completion alone is not PR readiness.
-- **Exits:**
-  - `2` (no progress) or `3` (blocked): read the BLOCKER lines and the last iteration logs. Fix contracts or tests yourself; that is a human-level change. Then rerun.
-  - `8`: wait for the reset.
-  - `9`: billing needs the user.
-  - `10`: a login kept failing for `maxLimitWaitHours` (the loop probes and resumes on its own before that), or failed during the final hunt. Log in again (`claude`, then `/login`) and rerun.
-  - `13`: the final review ended twice without its commit; rerun `autobuild run` to retry it.
-  - `12`: the bug hunt needs the user. Read the `BUGHUNT` line in PROGRESS.md and the hunt's report it names: open findings, a lens not covered, or a hunt that could not run or land (the loop log says which; its branch is kept as `attempt/bughunt-<stamp>`).
 - **Review findings.** Review sessions append `REVIEW` lines to PROGRESS.md for the user.
+
+### Error recovery
+
+`autobuild run` exits with a code that names what stopped it; the tool README lists every code.
+
+| Exit | Fix |
+|---|---|
+| `4` (frozen files or git control files changed) | Stop for a person: show what changed (frozen paths, `.git/config`, `hooks/`, `info/`). Never rerun over it, which would take the change as the new baseline. |
+| `15` (the provider refused the work) | Not retried: report it and stop; a person decides what happens next. |
+| `2` (no progress) or `3` (blocked) | Read the BLOCKER lines and the last iteration logs. Fix the contracts or tests yourself (a human-level change), then run `autobuild run`. |
+| `8` (usage limit) | The reset is past the wait cap, so the loop has stopped: after the reset, run `autobuild run` (finished features are committed). |
+| `9` (billing) | Stop: billing needs the user. |
+| `10` (login) | A login kept failing for `maxLimitWaitHours` (the loop probes and resumes on its own before that), or failed during the final hunt. Log in again (`claude`, then `/login`), then run `autobuild run`. |
+| `12` (the hunt needs the user) | Read the `BUGHUNT` line in PROGRESS.md and the hunt report it names: open findings, a lens not covered, or a hunt that could not run or land. The loop log says which; the hunt's branch is kept as `attempt/bughunt-<stamp>`. |
+| `13` (final review uncommitted) | The final review ended twice without its commit; run `autobuild run` to start that review again. |

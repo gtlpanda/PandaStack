@@ -4457,3 +4457,16 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   mutations of `papercut.mjs` (no `O_NOFOLLOW`, no header scrub, no prose guard, a drifted copy, a split write, no
   permission tightening, no path folding) each fail their test. `tests/codex-skill-install.test.mjs` runs papercut from
   the installed location the Codex way.
+
+## 87. Skill-lint debt, part 1: graph and core skills (2026-12-01)
+
+- **What.** Error-recovery tables for autobuild, blueprint, bughunt, build-app, harness-review, release-pr,
+  security-audit, seo-check, verify and workflow-state; numbered steps for seo-check, verify and workflow-state; a
+  when-to-use trigger for run-records and workflow-state. Every table row is a failure the skill's own helper prints
+  (an exit code, an `INTAKE: FAIL` / `run-script: FAIL` / `AUDIT: FAIL` line, a `verify.sh` message) or a case its
+  procedure already names, mapped to the fix the skill already prescribes. No helper changed.
+- **Structure pins kept.** `tests/blueprint-codex-runner.test.mjs` pins blueprint's `##` headings, so its table is a
+  `### Error recovery` under section 7. `tests/dev-codex-runner.test.mjs` pins dev's Claude path byte for byte, so dev
+  stays baselined for ERROR_RECOVERY rather than loosening that guard.
+- **Baseline.** 53 -> 38 violations (15 removed, 11 skills now clean); entrySha256 re-pinned for the 11 edited
+  SKILL.md files.
