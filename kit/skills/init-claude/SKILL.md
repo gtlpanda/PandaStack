@@ -43,7 +43,7 @@ Announce what you detected before generating.
 
 Use the template below, adapting sections to the detected project type. Every section must contain real, project-specific information — no placeholders or "TODO" markers.
 
-```markdown
+````markdown
 # CLAUDE.md — {Project Name}
 
 ## Project Overview
@@ -151,7 +151,7 @@ Use the template below, adapting sections to the detected project type. Every se
 ```bash
 {most common commands a developer would run daily}
 ```
-```
+````
 
 ### Phase 3: Adapt by Project Type
 
@@ -183,3 +183,12 @@ After generating:
 - **One source of truth.** Don't duplicate information from README.md. CLAUDE.md is for Claude sessions — it's a working reference, not documentation for humans.
 - **Update, don't overwrite.** If a CLAUDE.md already exists, preserve what's correct and fill gaps. Don't delete information the user added manually.
 - **Keep it under 400 lines.** Long enough to be comprehensive, short enough to be read in full. If a section needs more detail, create a separate doc and link to it.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| The target host is unclear | Ask once, in one message: "Claude Code, Codex, or both?" |
+| The file already exists | Audit it against the template (Phase 1, item 5), keep what is correct, and fill the gaps; never delete what the user added. |
+| A command written into the file fails when you run it | Fix or remove it: every path and command must be verified against the project. |
+| The file grows past 400 lines | Move the detail into a separate doc and link to it. |

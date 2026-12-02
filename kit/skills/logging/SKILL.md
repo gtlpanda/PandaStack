@@ -227,3 +227,13 @@ After bootstrap or upgrade:
 - **Scrub by default.** When in doubt about whether a field is sensitive, redact it. False positive redaction is a minor inconvenience. Leaked secrets are an incident.
 - **Match the project's conventions.** If the project already has a logger and it's reasonable, extend it — don't replace it. Consistency beats marginally-better tooling.
 - **Wire it everywhere.** Every package/module that does meaningful work should receive and use the logger. No dark corners with no observability.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| Production logs are not valid JSON (one record per line) | The dev text formatter is on in production: select it only in development (for example `pino-pretty` as a dev-only transport). |
+| A password, token or `Authorization` header shows up in log output | Add the field to the scrub list (Phase 1, sensitive data) and add a test that logs it and asserts it is redacted. |
+| Request-scoped logs lack the request id | Bind it once per request (Pino child logger or AsyncLocalStorage, `slog.With()` with the context, structlog contextvars) and log through that logger. |
+| `LOG_LEVEL` has no effect | The logger is built before the variable is read, or ignores it: read `LOG_LEVEL` (default `info`) where the logger is created. |
+| A hot loop floods the logs | Sample or aggregate it into one line with a count and `duration_ms`. |

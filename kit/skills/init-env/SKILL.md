@@ -156,3 +156,12 @@ Output a table summarizing all discovered variables:
 - **One .env.example per deployable unit.** In a monorepo, each app that runs independently gets its own .env.example. Shared env config lives at the root.
 - **Alert on leaked secrets.** If you find a .env file with real secrets committed to git, stop everything and tell the user. This is priority zero.
 - **Don't create .env files.** Only create .env.example. The actual .env is the user's responsibility.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| A `.env` file with real values is tracked in the repo | A security incident: alert the user immediately, stop tracking it (`rm --cached` in version control, then the `.gitignore` patterns above), and tell them to rotate every secret in it; history still holds the old values. |
+| The app reads a variable that `.env.example` does not list | Add it under its section with a comment saying whether it is required and where to get it. |
+| A build-time variable (`VITE_*`, `NEXT_PUBLIC_*`) is empty in production | It is inlined at build time: set it in the build environment (a Docker `ARG`, the host's build env), not only at runtime. |
+| A secret appears with `value:` in `render.yaml` | Replace it with `sync: false` and set it in the dashboard. |

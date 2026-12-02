@@ -179,3 +179,15 @@ __pycache__/
 - **No .env files in images.** Use ARG for build-time, ENV for defaults, runtime injection for secrets.
 - **Explicit EXPOSE.** Document the port even though it's not enforced by Docker.
 - **Match existing patterns.** If the project already has a Dockerfile, upgrade it rather than replacing from scratch.
+
+## Error recovery
+
+Check each failure with `docker build .` (or the project's compose build) before reporting.
+
+| Failure | Fix |
+|---|---|
+| A `COPY` step fails with `not found` | The path is outside the build context or excluded by `.dockerignore`: build from the directory that holds it, or narrow the `.dockerignore` entry. |
+| `npm ci` fails because there is no `package-lock.json` (or `pnpm install --frozen-lockfile` because the lockfile is stale) | Commit an up-to-date lockfile first; never switch to `npm install` in the image. |
+| A pnpm workspace package is not found during install | Copy `pnpm-workspace.yaml`, the root lockfile and every workspace `package.json` before the install step, as the monorepo template does. |
+| A `VITE_*` value is undefined in the built frontend | Vite inlines it at build time: pass it as a build `ARG` (`docker build --build-arg VITE_API_URL=...`), not as a runtime env var. |
+| The container fails to write files after adding `USER node` | `chown` the paths it writes to `node` in the runtime stage, or write to a volume. |

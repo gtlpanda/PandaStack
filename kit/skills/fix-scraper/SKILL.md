@@ -1,6 +1,6 @@
 ---
 name: fix-scraper
-description: Diagnose and fix broken or incomplete scraper adapters. Audit existing adapters for coverage gaps, test endpoints live, fix data extraction issues, and bring adapters to Gold+ standard.
+description: Diagnose and fix broken or incomplete scraper adapters. Audit existing adapters for coverage gaps, test endpoints live, fix data extraction issues, and bring adapters to Gold+ standard. Use when a scraper returns empty fields or missing zoning, its URLs break, a user reports missing county data, or for a scraper health audit.
 ---
 
 # Fix Scraper — Adapter Diagnosis and Repair Protocol
@@ -93,7 +93,9 @@ If no city field exists:
 - Are city zoning configs present? (brute-force fallback tries each city layer at centroid, max 5)
 - Does the address fallback work? (only on re-scrape when address is in DB)
 
-### Step 6: Identify the gap category
+### Step 6: Common failures
+
+Identify the gap category: match the symptom, then apply its fix (Phase 2 has each fix's steps).
 
 | Symptom | Likely Cause | Fix |
 |---|---|---|

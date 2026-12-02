@@ -480,3 +480,13 @@ If the target is a standard Shopify store, most of the work is already done:
 For Shopify stores, Phase 1 becomes: verify the existing Shopify integration works against this specific store. Test with a real product URL. If it works, no new code needed — just configure monitors in the app.
 
 If the store has customizations (password page, custom checkout, anti-bot), document what's different and build targeted overrides under `src/main/engine/sites/shopify/stores/{storeName}/`.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| Datacenter probes get 403 for both in-stock and out-of-stock items | Datacenter IPs are useless for this site: plan residential monitoring (Phase 1 matrix). |
+| A non-404 from a flagged datacenter IP | Ambiguous (in stock or a bot block): run Tier B on every non-404 before reporting stock. |
+| The monitor seems rate-limited | Leave backoff to the monitor pool; never sleep inside the parser. |
+| `wiring-check` finds a missing registration point | Add it, then rerun `wiring-check` until all registration points pass. |
+| A P0 or P1 finding from Phase 6 | Fix it before shipping; do not leave it as a minor follow-up. |
