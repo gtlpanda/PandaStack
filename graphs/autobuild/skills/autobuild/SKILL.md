@@ -147,7 +147,7 @@ Run `autobuild status` in the project.
 | Exit | Fix |
 |---|---|
 | `2` (no progress) or `3` (blocked) | Read the BLOCKER lines and the last iteration logs. Fix the contracts or tests yourself (a human-level change), then run `autobuild run`. |
-| `8` (usage limit) | Wait for the reset; the loop resumes from the last committed feature. |
+| `8` (usage limit) | The reset is past the wait cap, so the loop has stopped: after the reset, run `autobuild run` (finished features are committed). |
 | `9` (billing) | Stop: billing needs the user. |
 | `10` (login) | A login kept failing for `maxLimitWaitHours` (the loop probes and resumes on its own before that), or failed during the final hunt. Log in again (`claude`, then `/login`), then run `autobuild run`. |
 | `12` (the hunt needs the user) | Read the `BUGHUNT` line in PROGRESS.md and the hunt report it names: open findings, a lens not covered, or a hunt that could not run or land. The loop log says which; the hunt's branch is kept as `attempt/bughunt-<stamp>`. |

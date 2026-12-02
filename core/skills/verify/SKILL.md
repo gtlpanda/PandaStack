@@ -70,7 +70,7 @@ argument to verify a subproject, e.g. `packages/api`.
 |---|---|
 | `no stack detected in <dir>` | Run it from the repo root, or pass the subproject directory as the first argument. |
 | `no test step ran (lint/format only)` | Add a test script. Set `VERIFY_ALLOW_NO_TESTS=1` only when a lint-only pass is deliberate, and say so. |
-| A step listed as `<tool> (not installed)` with exit 127 | Install the toolchain the project uses (the package manager its lockfile names, `pytest`, `go`, `terraform`); a missing toolchain is a FAIL, never a skip. |
+| A step listed as `<tool> (not installed)` with exit 127 | Install the toolchain the project uses (the package manager its lockfile names, `pytest`, `go`, `terraform`); a missing toolchain is a FAIL. Optional linters (`ruff`, `tflint`) are skipped when absent and never fail the run. |
 | `tsconfig.json present but node_modules/.bin/tsc missing (run install)` | Install dependencies with the project's package manager, then run the script again. |
-| `subproject discovery failed` | A child package's manifest is malformed or its path is a symlink: fix that `package.json` or link, or verify the subproject by passing its directory. |
+| `subproject discovery failed`, after `unsafe package path: <dir>` or `invalid package manifest: <dir>` | That child's `package.json` is a symlink or not a JSON object: fix it, or verify a subproject directly by passing its directory. |
 | The command fails before any step (`SKILL_DIR` unset outside Claude Code) | Start the command with `SKILL_DIR='<dir>';`, the absolute folder holding this SKILL.md. |
