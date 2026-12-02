@@ -359,95 +359,7 @@ After setting up meta tags and technical SEO, audit the internal linking archite
 
 ### Phase 7: Framework Integration
 
-Wire the meta tags into the framework's head management system:
-
-**Vue 3 + @unhead/vue (or vue-meta):**
-```typescript
-// composables/useSeo.ts
-import { useHead } from '@unhead/vue'
-
-interface SeoOptions {
-  title: string
-  description: string
-  image?: string
-  url?: string
-  type?: 'website' | 'article'
-}
-
-export function useSeo(options: SeoOptions) {
-  const siteName = 'Your App'
-  const baseUrl = 'https://yourapp.com'
-  const defaultImage = `${baseUrl}/og-default.png`
-
-  useHead({
-    title: `${options.title} | ${siteName}`,
-    meta: [
-      { name: 'description', content: options.description },
-      { property: 'og:type', content: options.type ?? 'website' },
-      { property: 'og:site_name', content: siteName },
-      { property: 'og:title', content: options.title },
-      { property: 'og:description', content: options.description },
-      { property: 'og:url', content: options.url ?? baseUrl },
-      { property: 'og:image', content: options.image ?? defaultImage },
-      { property: 'og:image:width', content: '1200' },
-      { property: 'og:image:height', content: '630' },
-      { name: 'twitter:card', content: 'summary_large_image' },
-      { name: 'twitter:title', content: options.title },
-      { name: 'twitter:description', content: options.description },
-      { name: 'twitter:image', content: options.image ?? defaultImage },
-    ],
-    link: [
-      { rel: 'canonical', href: options.url ?? baseUrl },
-    ],
-  })
-}
-```
-
-**React + react-helmet / Next.js:**
-```typescript
-// components/Seo.tsx
-import { Helmet } from 'react-helmet-async'
-
-interface SeoProps {
-  title: string
-  description: string
-  image?: string
-  url?: string
-  type?: 'website' | 'article'
-}
-
-export function Seo({ title, description, image, url, type = 'website' }: SeoProps) {
-  const siteName = 'Your App'
-  const baseUrl = 'https://yourapp.com'
-  const ogImage = image ?? `${baseUrl}/og-default.png`
-  const fullTitle = `${title} | ${siteName}`
-
-  return (
-    <Helmet>
-      <title>{fullTitle}</title>
-      <meta name="description" content={description} />
-      <link rel="canonical" href={url ?? baseUrl} />
-      <meta property="og:type" content={type} />
-      <meta property="og:site_name" content={siteName} />
-      <meta property="og:title" content={title} />
-      <meta property="og:description" content={description} />
-      <meta property="og:url" content={url ?? baseUrl} />
-      <meta property="og:image" content={ogImage} />
-      <meta property="og:image:width" content="1200" />
-      <meta property="og:image:height" content="630" />
-      <meta name="twitter:card" content="summary_large_image" />
-      <meta name="twitter:title" content={title} />
-      <meta name="twitter:description" content={description} />
-      <meta name="twitter:image" content={ogImage} />
-    </Helmet>
-  )
-}
-```
-
-**For Next.js App Router**, use the `metadata` export or `generateMetadata()` instead of react-helmet.
-
-**Plain HTML / Static sites:**
-Add the tags directly to each HTML file's `<head>`. If using a templating system, create a partial/include.
+Wire the meta tags into the framework's head management system. Read `references/frameworks.md` (beside this file) for the project's framework: Vue 3 + @unhead/vue (or vue-meta); React + react-helmet / Next.js; Plain HTML / Static sites.
 
 ### Phase 8: Audit Mode (Upgrade)
 
@@ -527,3 +439,14 @@ After bootstrap or upgrade:
 - **Measure with Google Search Console.** It's the only source of true visibility data. Trust it over any third-party tool.
 - **Separate brand vs. non-brand traffic.** Brand traffic is not an SEO win — track non-brand organic growth as the real indicator.
 - **Your moat is complexity.** The harder your SEO product is to replicate (unique data, proprietary tools, genuine expertise), the more durable your position.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| A JSON-LD block is not valid JSON, or uses a type schema.org does not define | Fix the JSON (a trailing comma is the usual cause) and use the schema.org type the page actually is (Phase 4). |
+| A social preview shows no image | The `og:image` or `twitter:image` URL is relative or does not resolve: make it absolute and check it returns 200. |
+| A canonical URL is relative, or differs from the page's real URL | Make it absolute and identical to the URL the page is served at. |
+| `robots.txt` blocks a page that should be indexed | Narrow the `Disallow` rule to the non-public paths only. |
+| A sitemap URL does not return 200 | Remove it from `sitemap.xml`, or fix the page, so every listed URL resolves. |
+| Tags are present in the source but missing from the built HTML | Read the built output (the `seo-check` skill checks it), not the source; a tag set only by client-side JavaScript is invisible to most link previews. |
