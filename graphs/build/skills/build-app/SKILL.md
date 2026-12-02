@@ -198,7 +198,8 @@ message says why it stopped. `graphs/build/README.md` has the graph.
 
 | Exit | Fix |
 |---|---|
-| `3` a brake, or a final QA or bug hunt that did not pass | Show the status message, then `/build-app resume` (section 5); landed slices and the final QA are kept. |
+| `3` with a Codex provider refusal (`provider-refusal.json` in `STATE`) | `resume` cannot clear it: every run brakes again while the file exists. Report the message and stop; a person decides, and only they remove that file to try again. |
+| `3` any other brake (no `provider-refusal.json`), or a final QA or bug hunt that did not pass | Show the status message, then `/build-app resume` (section 5); landed slices and the final QA are kept. |
 | `6` preflight | Fix the first preflight failure the message names (section 2, step 1), then `start` again. |
 | `7` the API stayed overloaded | Wait for the outage to clear, then `/build-app resume`. |
 | `8` a usage limit past the wait cap | Wait for the limit to reset, then `/build-app resume`. |
