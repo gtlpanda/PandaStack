@@ -14,7 +14,7 @@ You are setting up the standard task tracking system used across this developer'
 
 Before creating anything:
 
-1. Check if `tasks/`, `retro.md`, or `changelogs/` already exist
+1. Check if `tasks/`, `retro.md`, or `changelogs/` already exist: `ls -d tasks retro.md changelogs`
 2. If they do, audit them for completeness against the templates below
 3. Fill gaps without overwriting existing content
 
@@ -193,3 +193,12 @@ Create `changelogs/.gitkeep` so the empty directory is tracked by git.
 - **Lessons are permanent.** Never delete or renumber lessons. If one becomes obsolete, mark it as such but keep the number.
 - **Retro is append-only.** Never edit past retro entries (except to fix factual errors).
 - **Changelogs are daily.** One file per day, not per feature. Multiple features on the same day go in the same file.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| A file already exists with real content | Merge the template's missing sections into it; never overwrite or renumber what is there. |
+| An existing `tasks/lessons.md` uses its own categories | Keep them and add the template's missing categories alongside; lessons are never moved or renumbered. |
+| `changelogs/` holds one file per feature | Leave the old files as they are and write new entries to one file per day from now on. |
+| `CLAUDE.md` or `AGENTS.md` does not mention the task system | Add a line to its workflow section pointing at `tasks/todo.md`, `tasks/lessons.md`, `retro.md` and `changelogs/`. |

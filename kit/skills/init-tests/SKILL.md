@@ -272,3 +272,13 @@ func TestFormatCurrency(t *testing.T) {
 - **Fast tests first.** Unit tests must run in <5 seconds. Integration tests can be slower but should be opt-in (separate command or build tag).
 - **Match existing patterns.** If the project already has tests, match their style. Don't introduce Vitest conventions into a Jest codebase.
 - **No test for the sake of testing.** The example tests should test something real in the project, not a dummy function. If there's no code yet, skip the examples.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| Vitest reports `No test files found` | The test file does not match the config's `include` globs: rename the file or widen the glob. |
+| Coverage fails with a missing `@vitest/coverage-v8` | Add it as a dev dependency at the same major version as `vitest`. |
+| pytest cannot import the project's package | Set `testpaths` and `pythonpath` in `pyproject.toml`'s `[tool.pytest.ini_options]`, or install the package in editable mode. |
+| `go test ./...` reports `no test files` for a package | Expected for packages without tests; integration tests behind a build tag run only with `-tags` set. |
+| The project already uses another framework | Match it; never introduce a second runner (Rules). |

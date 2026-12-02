@@ -5,7 +5,7 @@ description: Build a county scraper adapter targeting Gold+ on the SCRAPER-MASTE
 
 # Skill: Build Scraper Adapter
 
-Build county scraper adapters targeting **Gold+** on the SCRAPER-MASTER.md scorecard. See `protocol.md` in this skill's directory for the full protocol with all failure patterns, phases, and quality gates.
+Build county scraper adapters targeting **Gold+** on the SCRAPER-MASTER.md scorecard. See `protocol.md` in this skill's directory for the full protocol with all failure patterns, phases, and quality gates. Start by checking the county's current grade and seeded zone standards: `grep '<county-id>' docs/SCRAPER-MASTER.md`.
 
 ## Quick Reference
 
@@ -32,7 +32,9 @@ Build county scraper adapters targeting **Gold+** on the SCRAPER-MASTER.md score
 | `this.fetchWithTimeout(url, opts)` | Fetch JSON with timeout + UA |
 | `this.computeCentroid(geometry)` | Average vertex coords from polygon rings |
 
-### Critical Patterns (most common failures)
+### Common failures
+
+The critical patterns from `protocol.md`, each failure with its fix:
 
 - **Pattern I: County zoning only covers unincorporated.** ALWAYS research city-level zoning for ALL incorporated cities. This is the #1 gap.
 - **Pattern J: APN format varies within a county.** Test 3+ APNs with different segment counts. Use `parcelsApnPadEnd` not fixed suffixes.

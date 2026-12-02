@@ -294,3 +294,13 @@ jobs:
 - **Don't duplicate Render's job.** Render auto-deploys on push — don't add a deploy workflow that does the same thing.
 - **Minimal permissions.** Start with `contents: read` and only add what's needed. Never use `permissions: write-all`.
 - **Document secrets.** After generating, tell the user exactly which secrets to add in GitHub Settings.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| `actionlint` is not installed | Read each workflow's YAML by hand against Phase 3, and say the lint did not run. |
+| `actions/setup-node` with `cache: pnpm` fails with `Unable to locate executable file: pnpm` | Put the `pnpm/action-setup` step before `actions/setup-node`. |
+| The first run fails on a missing secret | Name the secret and where to set it (Settings → Secrets and variables → Actions); never write its value into the workflow. |
+| A workflow for the same job already exists | Extend that workflow instead of adding a duplicate. |
+| A job fails for lack of permission (for example pushing an image to `ghcr.io`) | Grant only the permission that job needs (`packages: write`) at the job level. |

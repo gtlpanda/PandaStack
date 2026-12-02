@@ -82,3 +82,13 @@ Format the synthesis clearly:
 - **Show your work.** The user should see the decomposition, know subagents are running, and see the synthesis. Transparency builds trust.
 - **Challenge subagent outputs.** If a subagent's answer seems shallow or wrong, re-investigate rather than accepting it.
 - **Keep the main thread clean.** Do research and heavy lifting in subagents. The main thread is for decomposition, orchestration, and synthesis.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| No subagent or background-task tool in this session (Codex) | Do each component yourself, one after another in this thread, with the same prompts and output format. |
+| A subagent's answer is shallow or wrong | Re-investigate that component with a narrower prompt that names what was missing; never accept it as is. |
+| Subagents disagree | Investigate the disagreement itself (read the code or source both cite); never average the answers. |
+| A component needs another's output | Run it after that dependency finishes, with the dependency's findings in its prompt. |
+| A gap no component covered shows up in synthesis | Launch one more component for it before the final answer, or name it as a gap with low confidence. |

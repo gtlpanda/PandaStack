@@ -230,3 +230,12 @@ For each requested app, create the appropriate package structure:
 - **TypeScript strict mode everywhere.** No `any` types, no loose config.
 - **Build before dev.** The shared package must be built before apps can import from it. This is the #1 gotcha in monorepos — make it obvious in scripts and docs.
 - **Match the user's stack.** If they use Vue, use Vue. If they use React, use React. Don't impose framework choices.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| `pnpm install` cannot find a `workspace:*` dependency | The package's directory is not matched by `pnpm-workspace.yaml`'s `packages:` globs, or its `name` differs from the dependency: fix the glob or the name. |
+| `pnpm build` fails because an app imports `@{scope}/shared` before it is built | Keep `"dependsOn": ["^build"]` on the Turbo `build` task; never order builds by hand. |
+| TypeScript cannot find `@{scope}/shared`'s types | Its `package.json` `main`, `types` and `exports` must point into `dist/`, and `pnpm build:shared` must have run. |
+| `pnpm dev` starts nothing for an app | That app's `package.json` has no `dev` script, or Turbo's `dev` task is not `persistent`: add it. |

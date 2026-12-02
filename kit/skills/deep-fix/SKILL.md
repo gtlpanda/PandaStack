@@ -163,3 +163,13 @@ After implementing:
 - **Show your work.** The user should see the investigation decomposition, the diagnosis, the fix rationale, and the verification report. Transparency prevents wrong fixes from shipping.
 - **Subagents investigate, you fix.** Phase 1 subagents are research-only. Phase 3 verification subagent is read-only. Only the main thread writes code.
 - **If confidence is below 80%, say so.** Flag uncertainty rather than shipping a guess. It's better to ask the user than to ship a wrong fix.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| No subagent or background-task tool in this session (Codex) | Do each investigation track and the Phase 3 verification yourself, one after another in this thread. |
+| You cannot explain the causal chain from root cause to symptom | You do not understand the bug yet: go back to Phase 1 with a track for the missing link. |
+| The suite fails after the fix | The fix broke something else: go back to Phase 2 and redesign it; never edit the failing test to pass. |
+| The verification verdict is REVISE or BLOCK | Fix the issues it names, then run Phase 3 verification again on the new change. |
+| Confidence is below 80% | Say so and ask the user before shipping. |
