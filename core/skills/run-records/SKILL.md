@@ -1,6 +1,6 @@
 ---
 name: run-records
-description: Validate and store local run metadata and inspect managed launch configuration with the read-only doctor.
+description: Validate and store local run metadata and inspect managed launch configuration with the read-only doctor. Use when code must create, validate or store PandaStack run records, or when checking a repo's managed launch setup with `pandastack.mjs doctor`.
 ---
 
 # Run records

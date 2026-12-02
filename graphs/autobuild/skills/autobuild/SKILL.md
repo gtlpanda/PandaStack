@@ -138,11 +138,17 @@ Run `autobuild status` in the project.
 
 ## 7. Check on a run
 - **Status.** `autobuild status` shows passing count, next feature, blockers, actual review-ledger coverage and the last log lines. Feature completion alone is not PR readiness.
-- **Exits:**
-  - `2` (no progress) or `3` (blocked): read the BLOCKER lines and the last iteration logs. Fix contracts or tests yourself; that is a human-level change. Then rerun.
-  - `8`: wait for the reset.
-  - `9`: billing needs the user.
-  - `10`: a login kept failing for `maxLimitWaitHours` (the loop probes and resumes on its own before that), or failed during the final hunt. Log in again (`claude`, then `/login`) and rerun.
-  - `13`: the final review ended twice without its commit; rerun `autobuild run` to retry it.
-  - `12`: the bug hunt needs the user. Read the `BUGHUNT` line in PROGRESS.md and the hunt's report it names: open findings, a lens not covered, or a hunt that could not run or land (the loop log says which; its branch is kept as `attempt/bughunt-<stamp>`).
 - **Review findings.** Review sessions append `REVIEW` lines to PROGRESS.md for the user.
+
+### Error recovery
+
+`autobuild run` exits with a code that names what stopped it. It is safe to run again after any exit.
+
+| Exit | Fix |
+|---|---|
+| `2` (no progress) or `3` (blocked) | Read the BLOCKER lines and the last iteration logs. Fix the contracts or tests yourself (a human-level change), then run `autobuild run`. |
+| `8` (usage limit) | Wait for the reset; the loop resumes from the last committed feature. |
+| `9` (billing) | Stop: billing needs the user. |
+| `10` (login) | A login kept failing for `maxLimitWaitHours` (the loop probes and resumes on its own before that), or failed during the final hunt. Log in again (`claude`, then `/login`), then run `autobuild run`. |
+| `12` (the hunt needs the user) | Read the `BUGHUNT` line in PROGRESS.md and the hunt report it names: open findings, a lens not covered, or a hunt that could not run or land. The loop log says which; the hunt's branch is kept as `attempt/bughunt-<stamp>`. |
+| `13` (final review uncommitted) | The final review ended twice without its commit; run `autobuild run` to start that review again. |

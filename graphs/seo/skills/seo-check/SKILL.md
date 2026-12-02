@@ -19,15 +19,16 @@ substitution), start each command with `SKILL_DIR='<dir>';`, where `<dir>` is
 the absolute path of the folder that holds this SKILL.md. A set `SKILL_DIR`
 wins. With neither set, the command fails.
 
-- `<built dir>` is the build output (`dist/`, `out/`, `build/`), never the
-  source: it checks the HTML exactly as a host serves it.
-- `--site` is where the site is served. Each file's URL comes from it:
-  `a/index.html` is `/a/`, `a.html` is `/a.html`. A path (`--site
-  https://example.com/docs`) puts every page under it.
-- It prints one line per finding, `seo-check: <file>[:line]: error|warn <check>:
-  <message>`, then a count, then `SEO-CHECK: PASS` or `SEO-CHECK: FAIL` (exit 0
-  or 1; 2 for bad usage). Errors fail; warnings never do. `--json` prints
-  `{site, pages, findings}` instead of the lines, still followed by the last line.
+1. Pick `<built dir>`: the build output (`dist/`, `out/`, `build/`), never the
+   source: it checks the HTML exactly as a host serves it.
+2. Pick `--site`: where the site is served. Each file's URL comes from it:
+   `a/index.html` is `/a/`, `a.html` is `/a.html`. A path (`--site
+   https://example.com/docs`) puts every page under it.
+3. Run the command above and read its last line. It prints one line per
+   finding, `seo-check: <file>[:line]: error|warn <check>: <message>`, then a
+   count, then `SEO-CHECK: PASS` or `SEO-CHECK: FAIL` (exit 0 or 1; 2 for bad
+   usage). Errors fail; warnings never do. `--json` prints
+   `{site, pages, findings}` instead of the lines, still followed by the last line.
 
 ## What it checks
 
@@ -90,3 +91,13 @@ or case; and decodes the common entities. It places tags as the HTML parser
 does: the head ends at `<body>`, at the first element that does not belong in a
 head (an `<img>`, an `<h1>`), or at text, and a `<meta>` or `<link>` between
 `</head>` and `<body>` still counts as in the head.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| Exit 2 with the `usage:` line | Pass exactly `check <built dir> --site <url>` (plus `--json`); an unknown flag or a second directory is bad usage. |
+| `--site "<value>" is not an absolute http(s) URL` | Give the full served origin, such as `https://example.com` or `https://example.com/docs`. |
+| `error files: no .html files under <dir>` | The directory is the source or an unbuilt folder: build the site and pass its output directory. |
+| `SEO-CHECK: FAIL` | Fix each `error` line at its file and line in the source that generates the page, rebuild, and run the check again; warnings never fail it. |
+| A tag set by JavaScript is reported missing | Expected: the check reads the HTML as served. Render the tag into the HTML at build time (see "What it cannot see"). |

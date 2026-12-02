@@ -87,3 +87,12 @@ REVIEW: no findings in <N> files changed
 ```
 
 Do not pad the report. A short honest list beats a long speculative one.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| The merge-base diff fails with `bad revision` or `no merge base` | The base is not in this clone: fetch it from origin and diff against `origin/<base>`; with no shared history, review `git diff HEAD` plus staged changes and say so in the report. |
+| `origin/HEAD` is not set, and `main` does not exist | Use the branch your prompt names, or review `git diff HEAD` plus staged changes. |
+| Both diffs are empty | Print `REVIEW: no findings in 0 files changed`; there is nothing to review. |
+| A hunk is not self-explanatory | Read the whole file before judging it; never report a finding you cannot point at by file:line. |

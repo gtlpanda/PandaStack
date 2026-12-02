@@ -191,10 +191,19 @@ Show the slice's `questions` from the ledger first. Redact the answer as
 (exit 11) while a driver runs. The slice then starts from a fresh plan with
 every answer it was ever given. Then offer `resume`.
 
-## Exit codes
+## Error recovery
 
-The driver's exit code is in `status.json` (`exitCode`): 0 done, 3 a brake or a
-final QA that did not pass, 6 preflight, 7 the API stayed overloaded, 8 a usage
-limit past the wait cap, 9 billing, 10 auth, 11 another driver or session
-running, 12 a git state it will not touch, 13 the push or the PR failed, 130
-stopped. `graphs/build/README.md` has the graph.
+The driver's exit code is in `status.json` (`exitCode`); 0 is done and its
+message says why it stopped. `graphs/build/README.md` has the graph.
+
+| Exit | Fix |
+|---|---|
+| `3` a brake, or a final QA or bug hunt that did not pass | Show the status message, then `/build-app resume` (section 5); landed slices and the final QA are kept. |
+| `6` preflight | Fix the first preflight failure the message names (section 2, step 1), then `start` again. |
+| `7` the API stayed overloaded | Wait for the outage to clear, then `/build-app resume`. |
+| `8` a usage limit past the wait cap | Wait for the limit to reset, then `/build-app resume`. |
+| `9` billing, `10` auth | Stop: the human fixes billing or logs in again; then `/build-app resume`. |
+| `11` another driver or session is running | Report the pid from the message; `/build-app stop` it, or wait for it. Never start a second driver. |
+| `12` a git state the driver will not touch (a branch or worktree it could not create, fixes that could not fast-forward) | Show the message and `git -C REPO status`; the human resolves the branch state, then `/build-app resume`. |
+| `13` the push or the PR failed | Check `gh auth status` and `git -C REPO remote get-url origin`, then `/build-app resume`; every slice stays landed. |
+| `130` stopped | Stopped by request; `/build-app resume` continues from the ledger. |
