@@ -1,0 +1,48 @@
+{
+  "features": [
+    {
+      "id": "EV-01",
+      "title": "Versioned trial records",
+      "description": "Implement only EV-01 in spec/contracts/eval-loop.md. Preserve existing calibration/replay and frozen acceptance. No provider calls or false live/heldout claims.",
+      "contract": "spec/contracts/eval-loop.md",
+      "dependencies": [],
+      "acceptance": [
+        "All EV-01 contract requirements and frozen acceptance pass; focused regression and progress evidence recorded."
+      ],
+      "test": "acceptance/eval-loop/ev-01-records.test.mjs",
+      "testKind": "node",
+      "passes": false
+    },
+    {
+      "id": "EV-02",
+      "title": "Paired comparisons and quality-first decisions",
+      "description": "Implement only EV-02 in spec/contracts/eval-loop.md. Preserve existing calibration/replay and frozen acceptance. No provider calls or false live/heldout claims.",
+      "contract": "spec/contracts/eval-loop.md",
+      "dependencies": [
+        "EV-01"
+      ],
+      "acceptance": [
+        "All EV-02 contract requirements and frozen acceptance pass; focused regression and progress evidence recorded."
+      ],
+      "test": "acceptance/eval-loop/ev-02-comparison.test.mjs",
+      "testKind": "node",
+      "passes": false
+    },
+    {
+      "id": "EV-03",
+      "title": "Repeated historical suites and durable CLI artifacts",
+      "description": "Implement only EV-03 in spec/contracts/eval-loop.md. Preserve existing calibration/replay and frozen acceptance. No provider calls or false live/heldout claims.",
+      "contract": "spec/contracts/eval-loop.md",
+      "dependencies": [
+        "EV-01",
+        "EV-02"
+      ],
+      "acceptance": [
+        "All EV-03 contract requirements and frozen acceptance pass; focused regression and progress evidence recorded."
+      ],
+      "test": "acceptance/eval-loop/ev-03-cli.test.mjs",
+      "testKind": "node",
+      "passes": false
+    }
+  ]
+}

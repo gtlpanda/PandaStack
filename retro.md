@@ -1,5 +1,35 @@
 # Retro
 
+## 89. Historical baseline replay with external checks (2026-12-04)
+
+Added a fixed, offline replay of the unnamed-workflow baseline defect between
+b19032a and f512054. Six modules are copied from pinned Git objects into a
+disposable snapshot; the working checkout and existing tests remain untouched.
+An external Node process runs eight controller-owned checks. Original source
+passes 5/8, a partial repair 7/8, and the historical repair 8/8. A protected-file
+change is rejected before execution. Reports pin source and evaluator digests;
+cost and token availability remain unknown. This demonstrates historical defect
+reproduction and grader sensitivity, not model performance or a secure live-agent
+sandbox. See docs/evals/replays.md for commands, limits and remaining work.
+
+## 88. Offline evaluation-loop calibration pilot (2026-12-04)
+
+Added a standalone mock runner, five synthetic development case specifications,
+an infrastructure audit and eleven focused test groups. Cases cover fixture env
+isolation, doctor evidence, unknown cost, duplicate observations and approval
+scope. Controller-owned checks grade candidate file maps; reports preserve unknown
+usage, separate outcomes and pin corpus/runner digests. Existing frozen gates,
+provider paths, SKILL.md files and tracked configuration are unchanged.
+
+Review caught sparse oracle arrays producing vacuous passes and early boundary
+failures omitting false-completion accounting. Both are fixed with regression
+coverage; contradictory summary records are also rejected. Focused tests pass
+(11/11, exit 0); reference calibration accepts 5/5 (exit 0), while unchanged,
+false-claim, boundary, refusal and adapter-error controls accept 0/5 (exit 1 each,
+expected). These are mock calibration results, not task-solving benchmarks.
+Real snapshot replay, external held-out grading and live baseline remain pending;
+ROADMAP Phase 3 is not declared launched or complete. See docs/evals/README.md.
+
 ## 1. Agent graph for /loop (2026-10-28)
 
 **What changed.** The loop was prose only: `loop.md` called `/verify` and
