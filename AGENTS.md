@@ -1,4 +1,6 @@
-# Current task: evaluation loops via autobuild (2026-12-04)
+# Active priority: evaluation loops via autobuild (2026-12-04)
+
+Selected feature list: features-eval-loop.json (EV-01..EV-03).
 
 The user explicitly requested completing the evaluation-loop work using autobuild.
 For this run, follow spec/eval-loop.md, spec/contracts/eval-loop.md,
@@ -42,7 +44,7 @@ Git ownership/trust restriction, nested-capture orphan/overflow and filesystem-
 race restrictions. No safety-filter bypass, provider fallback, target audit,
 target application changes or false verification/completion claims.
 
-# Active priority: ci-optimizer
+# Historical priority: ci-optimizer
 
 Selected feature list: features-ci-optimizer.json (ci-optimizer, D127). Codex parity wave 2
 is closed (26/26, D126); the next parity waves are not launched. On 2026-11-22 the user

@@ -442,7 +442,13 @@
     "spec/contracts/eval-loop.md",
     "acceptance/eval-loop",
     "graphs/autobuild/tool/lib",
-    "docs/evals/ci-optimizer-autobuild.json"
+    "docs/evals/ci-optimizer-autobuild.json",
+    "tests/eval-runner.test.mjs",
+    "tests/eval-replay.test.mjs",
+    "scripts/evals/runner.mjs",
+    "scripts/evals/replay.mjs",
+    "scripts/evals/cases.json",
+    "scripts/evals/oracles/baseline.mjs"
   ],
   "writable": [
     "PROGRESS.md",

@@ -1,4 +1,11 @@
-# Active priority: ci-optimizer
+# Active priority: evaluation loops via autobuild (2026-12-04)
+
+Selected feature list: features-eval-loop.json (EV-01..EV-03).
+Follow spec/eval-loop.md and spec/contracts/eval-loop.md for the current batch.
+The sections below preserve historical scope and restrictions; they do not select
+the current feature list. Preserve approved gates and blocked-reproduction limits.
+
+# Historical priority: ci-optimizer
 
 Selected feature list: features-ci-optimizer.json (ci-optimizer, D127). Codex parity wave 2
 is closed (26/26, D126); the next parity waves are not launched. On 2026-11-22 the user
