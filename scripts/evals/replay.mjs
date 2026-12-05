@@ -1,7 +1,7 @@
 // Fixed historical replay only. No live adapters or arbitrary patches are accepted.
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -67,6 +67,9 @@ export function replay({ scenario, repo = ROOT } = {}) {
   let workspace
   try {
     workspace = mkdtempSync(join(tmpdir(), 'pandastack-eval-replay-'))
+    // --allow-fs-read matches resolved paths; macOS tmpdir() is a symlink (/var -> /private/var).
+    // Assigned in two steps so the catch below still removes the directory if realpath fails.
+    workspace = realpathSync(workspace)
     for (const [file, contents] of Object.entries(after)) {
       const target = join(workspace, file)
       mkdirSync(dirname(target), { recursive: true })

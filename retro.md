@@ -4500,3 +4500,18 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   stays baselined for ERROR_RECOVERY rather than loosening that guard.
 - **Baseline.** 53 -> 38 violations (15 removed, 11 skills now clean); entrySha256 re-pinned for the 11 edited
   SKILL.md files.
+
+## 88. Eval replay: macOS symlinked temp directory (2026-12-05)
+
+- **Bug.** `scripts/evals/replay.mjs` passed the unresolved `mkdtempSync(tmpdir())` path to the oracle's
+  `--allow-fs-read`. On macOS `tmpdir()` is `/var/folders/...`, a symlink to `/private/var/...`; Node's
+  permission model matches resolved paths, so the oracle could not load the candidate, printed
+  `candidate_load_error`, and the replay reported `agent_failure`. Two of 17 eval tests failed locally; Linux CI
+  (no symlinked tmpdir) never saw it.
+- **Fix.** Resolve the workspace with `realpathSync` right after creating it, in two assignments so the existing
+  cleanup still removes the directory if resolution fails. `replay.mjs` is a frozen eval-loop input; the owner
+  asked for the fix directly.
+- **Tests.** New `tests/eval-replay-tmpdir.test.mjs` (2) points `TMPDIR` at a symlink, so the bug reproduces on
+  any OS: both failed before the fix (`agent_failure`, 0 checks graded) and pass after. Eval tests 19/19.
+  Full `scripts/test.sh` exits 1 on 4 tests (host-provider, native-checkpoint-operator, native-graph-reconcile,
+  ci-history) that fail identically with this change stashed; their causes are untested.
