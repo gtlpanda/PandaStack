@@ -1,5 +1,19 @@
 # Phase 1 decisions
 
+- EV-03 (2026-12-05): Wrap the unchanged fixed historical replay once per trial;
+  allow only before/partial/reference, with deterministic scenario-case-index IDs.
+  Unexpected replay exceptions retain the scheduled trial as environment_error
+  with unknown measurements. Import validates digest, exact suite shape, complete
+  schedule, canonical identities and pinned nonnull revisions, without replaying
+  source or treating hashes as authentication. CLI repetition strings use canonical
+  decimal 1..10. Read bounded UTF-8 JSON through a non-symlink regular-file
+  descriptor; create outputs exclusively and never create parents. Preserve
+  partial output on write failure for evidence; retry needs a fresh filename.
+  Add only EV-03 implementation/tests, usage docs and progress/decision notes.
+  No model subagent: batch restrictions supersede the generic Explore instruction.
+  No plan mode, questions, worktree or unrelated documentation churn. The host
+  alone owns pass flags, staging, commits, full gates and independent review.
+
 - EV-02 (2026-12-05): Implement only pure paired comparison over EV-01 records.
   Validate both arms and policy before pairing; sort tuple keys before aggregation
   so input ordering cannot change floating-point sums or reasons. Preserve null

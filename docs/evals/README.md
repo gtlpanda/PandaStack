@@ -1,5 +1,9 @@
 # Evaluation loop pilot
 
+For repeated fixed historical trials, durable JSON artifacts and paired review
+decisions, see the [offline suite CLI](suites.md). The original calibration below
+remains a separate synthetic development workflow.
+
 This is the first, offline milestone of the evaluation-loop plan approved in chat
 on 2026-12-04. It is a standalone calibration prototype, not a launch or completion
 of ROADMAP Phase 3. No live providers, model sessions, automatic policy changes,

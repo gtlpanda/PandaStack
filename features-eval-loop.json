@@ -42,7 +42,7 @@
       ],
       "test": "acceptance/eval-loop/ev-03-cli.test.mjs",
       "testKind": "node",
-      "passes": false
+      "passes": true
     }
   ]
 }

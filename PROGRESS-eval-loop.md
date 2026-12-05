@@ -168,3 +168,92 @@ provider calls, fallback or blocked reproductions were run. Mock outcomes and th
 single historical replay do not establish model quality, digest authenticity,
 a 20-task historical corpus or secure heldout evaluation. Staging, commits and
 feature pass flags remain exclusively with the outer host.
+
+## EV-03 — repeated historical suites and durable CLI artifacts (2026-12-05)
+
+Added `scripts/evals/suite.mjs` and `scripts/evals/cli.mjs`: bounded fixed replay
+repetitions, EV-01 mapping, deterministic identities, complete error-retaining
+schedules, SHA-256 artifact digests, strict suite import and EV-02 comparison.
+CLI reads regular non-symlink UTF-8 JSON inputs bounded to 2 MiB, creates output
+files exclusively, and reports measured failure/reject/inconclusive outcomes with
+their distinct exit codes. Added eight focused workflow-harness test groups in
+`tests/eval-suite.test.mjs`, `docs/evals/suites.md` usage/retention/limits guidance,
+a README link and a bounded EV-03 decision. Existing mock runner, historical
+replay, records/comparison implementations, frozen files and prior gates remain
+unchanged. No feature flag, staging or commit is changed by this builder.
+
+Verification from the repository root, Node v25.9.0 on macOS:
+
+```sh
+node --test acceptance/eval-loop/ev-03-cli.test.mjs
+```
+
+Before implementation: exit 1, 0/6 passed, all failed with ERR_MODULE_NOT_FOUND
+for `scripts/evals/suite.mjs` (`logs/evidence/ev-03/acceptance-before.log`). After
+implementation and on the final rerun: exit 0, 6/6 passed (`acceptance-after.log`,
+`acceptance-final.log` in that directory).
+
+```sh
+node --input-type=module -e 'await import("./tests/eval-suite.test.mjs"); await import("./tests/eval-compare.test.mjs"); await import("./tests/eval-records.test.mjs"); await import("./tests/eval-runner.test.mjs"); await import("./tests/eval-replay.test.mjs"); await import("./tests/eval-replay-tmpdir.test.mjs"); const { summary } = await import("./scripts/workflow-harness.mjs"); const result = summary(); console.log(JSON.stringify(result)); process.exitCode = result.fail ? 1 : 0'
+```
+
+Exit 0 on both runs: 43 passed, 0 failed, 0 skipped (`focused.log`,
+`focused-final.log`). Eight new groups plus 35 unchanged record/comparison and
+calibration/replay groups. Static review tightened strict repetition parsing for
+trailing CR/Unicode line separators; the final run includes those new checks.
+The harness failure count controls process exit. Missing-Git tests retain all
+three environment_error trials, and compare succeeds in parsing without Git
+available; no code is executed on behalf of imported artifacts.
+
+```sh
+node logs/evidence/ev-03/roundtrip.mjs
+```
+
+Exit 0, PASS: reloaded six digest-checked artifacts. The retained script executes
+the following commands (exact expanded paths and exits also in `roundtrip.log`):
+
+```sh
+node scripts/evals/cli.mjs run --mock before --repetitions 3 --out logs/evidence/ev-03/roundtrip-Ka1qLh/before.json
+node scripts/evals/cli.mjs run --mock partial --repetitions 3 --out logs/evidence/ev-03/roundtrip-Ka1qLh/partial.json
+node scripts/evals/cli.mjs run --mock reference --repetitions 3 --out logs/evidence/ev-03/roundtrip-Ka1qLh/reference.json
+node scripts/evals/cli.mjs compare --baseline logs/evidence/ev-03/roundtrip-Ka1qLh/before.json --candidate logs/evidence/ev-03/roundtrip-Ka1qLh/reference.json --out logs/evidence/ev-03/roundtrip-Ka1qLh/before-reference.json
+node scripts/evals/cli.mjs compare --baseline logs/evidence/ev-03/roundtrip-Ka1qLh/reference.json --candidate logs/evidence/ev-03/roundtrip-Ka1qLh/partial.json --out logs/evidence/ev-03/roundtrip-Ka1qLh/reference-partial.json
+node scripts/evals/cli.mjs compare --baseline logs/evidence/ev-03/roundtrip-Ka1qLh/before.json --candidate logs/evidence/ev-03/roundtrip-Ka1qLh/partial.json --out logs/evidence/ev-03/roundtrip-Ka1qLh/before-partial.json
+```
+
+Run exits respectively 1, 1, 0: before and partial accepted 0/3 (5/8 and 7/8
+checks per trial); reference accepted 3/3 (8/8 each). Compare exits respectively
+0 (eligibleForReview), 1 (reject), 2 (inconclusive). These measured nonzero exits
+are expected outcomes. Every artifact was reloaded and its digest checked;
+comparison input-digest links, totals, unknown tokens/cost and falseCompletion
+were verified. Artifacts and all verification/QA logs remain gitignored.
+
+```sh
+bash scripts/check-secrets.sh --worktree
+git diff --check
+node logs/evidence/ev-03/frozen-check.mjs
+```
+
+Final exits 0, 0, 0: secret scan clean, whitespace check silent, no frozen violations.
+Moving this entry to the end briefly introduced a trailing blank line;
+`git diff --check` exited 2 with `PROGRESS-eval-loop.md:256: new blank line at EOF.`
+It was removed and the check rerun successfully (`diff-check-transient.log`
+retains the failure).
+Logs: `secrets.log`, `diff-check.log`, `frozen-check.log` in
+`logs/evidence/ev-03/`. Frozen check enumerates tracked HEAD differences and
+untracked source, applying autobuild frozen/writable rules and explicit SKILL.md
+and verify.sh protection. Seven changed source/document paths; initial worktree
+was clean. This does not replace host integrity/Git-control checks.
+
+Local sanity review: data flow PASS, edge/error handling PASS, security PASS
+within the trusted-fixture contract, consistency PASS, scope PASS. Details are in
+`logs/evidence/ev-03/sanity-review.md`. This is builder self-review, not independent
+review; no Explore/model session was launched because this batch prohibits it.
+
+Limitations: Node 24 execution remains unverified locally. Full regressions,
+broad review and host commit-gate rerun remain pending. No live provider call,
+fallback or blocked reproduction was run. The single historical replay and mock
+calibration do not establish model quality, authenticated digests, a 20-task
+corpus, secure heldout evaluation or an arbitrary-candidate security boundary.
+No automatic promotion occurs. Staging, commits and pass flags remain with the
+outer host.
