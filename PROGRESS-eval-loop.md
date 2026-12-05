@@ -25,3 +25,17 @@ Full logs and corpus research are preserved outside tracked source under
 in a fresh checkout. Doctor exits 2 (degraded): configuration checks pass but
 provider execution/control support remain unknown. Resume requires resolving the
 prebuild gate within the existing execution restrictions.
+
+## Prebuild blocker resolved (2026-12-05)
+
+The user explicitly authorized full-gate retries and the frozen namespace helper
+portability amendment before application. The helper falls back to proc stat PPIDs
+when task/<pid>/children is absent, retains process-birth checks, and leaves all
+cleanup assertions unchanged. Namespace acceptance: 6/6 pass, exit 0.
+Pinned host check --skip-browser through the external gate-test.sh environment:
+all 14 test groups plus CI parity configuration pass, exit 0 (prebuild-final.log).
+The wrapper supplies same-filesystem /tmp with valid inode ancestry, umask 022,
+fixture-only Codex environment isolation, and tini child reaping. All helpers
+remain outside source. Existing CI parity warnings remain informational.
+This supersedes the prebuild blocker above; it does not mark EV features complete,
+validate live model controls, or establish final branch review/PR readiness.
