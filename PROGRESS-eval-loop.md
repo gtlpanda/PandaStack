@@ -101,3 +101,70 @@ were run. Mock calibration and the single existing historical replay do not prov
 model quality, digest authenticity, a 20-task historical corpus or secure heldout
 evaluation. EV-02/EV-03 are unimplemented in this session. Staging, commits and
 feature pass flags remain exclusively with the outer host.
+
+## EV-02 — paired comparisons and quality-first decisions (2026-12-05)
+
+Added `scripts/evals/compare.mjs` with EV-01 validation, unique identities and
+single-strategy arms, equal tuple pairing, pairing provenance checks, deterministic
+aggregation, seven outcome counts, null-preserving metrics, strict normalized
+policy and ordered reject/inconclusive/eligibleForReview decisions. All scheduled
+records remain in denominators; wins cannot cancel paired losses. No automatic
+promotion or retry is performed. Added ten workflow-harness implementation test
+groups in `tests/eval-compare.test.mjs` and a bounded EV-02 decision in DECISIONS.md.
+Existing mock runner, historical replay, records implementation and prior gates
+are unchanged. EV-03 is outside this session.
+
+Verification commands from the repository root (Node v25.9.0 on macOS):
+
+```sh
+node --test acceptance/eval-loop/ev-02-comparison.test.mjs
+```
+
+Before implementation: exit 1, 0/5 passed; all five failed with
+`ERR_MODULE_NOT_FOUND` for `scripts/evals/compare.mjs`.
+After implementation: exit 0, 5/5 passed. Logs:
+`logs/evidence/ev-02/acceptance-before.log` and `acceptance-after.log`.
+
+```sh
+node --input-type=module -e 'await import("./tests/eval-compare.test.mjs"); await import("./tests/eval-records.test.mjs"); await import("./tests/eval-runner.test.mjs"); await import("./tests/eval-replay.test.mjs"); await import("./tests/eval-replay-tmpdir.test.mjs"); const { summary } = await import("./scripts/workflow-harness.mjs"); const result = summary(); console.log(JSON.stringify(result)); process.exitCode = result.fail ? 1 : 0'
+```
+
+Exit 0: 35 passed, 0 failed, 0 skipped (`logs/evidence/ev-02/focused.log`).
+Includes ten new comparison groups, six unchanged record groups and 19 unchanged
+mock calibration/replay groups. The harness failure count controls process exit.
+
+```sh
+bash scripts/check-secrets.sh --worktree
+git diff --check
+```
+
+Both exit 0: `check-secrets: clean`; whitespace check silent. Logs retained in
+`logs/evidence/ev-02/secrets.log` and `diff-check.log`.
+
+```sh
+node --input-type=module -e 'import { readFileSync } from "node:fs"; import { execFileSync } from "node:child_process"; const config = JSON.parse(readFileSync("autobuild.json", "utf8")); const changed = [...new Set([...execFileSync("git", ["diff", "--name-only", "HEAD", "-z"], { encoding: "utf8" }).split("\0"), ...execFileSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], { encoding: "utf8" }).split("\0")])].filter(Boolean); const violations = changed.filter(file => !config.writable.includes(file) && (config.frozen.some(path => file === path || file.startsWith(path + "/")) || file.endsWith("/SKILL.md") || file.endsWith("/verify.sh"))); console.log(JSON.stringify({ changed, frozenViolations: violations })); process.exitCode = violations.length ? 1 : 0'
+```
+
+Exit 0: four changed paths (compare implementation, focused tests, DECISIONS.md,
+this progress file), no frozen violations (`logs/evidence/ev-02/frozen-check.log`).
+Initial worktree was clean. The host still owns its independent frozen-input and
+Git-control checks. Verification and local QA output is under gitignored
+`logs/evidence/ev-02/`; no generated evaluation artifacts are tracked.
+
+Local static sanity review: data flow PASS (EV-01 validation before pairing and
+aggregation); edge/error handling PASS (sparse/duplicate/malformed evidence,
+policy bounds, missing provenance, zero denominators and numeric overflow);
+security PASS within pure JSON comparison scope (no I/O, commands, provider calls
+or input-value logging); consistency PASS (seven outcomes, deterministic sums,
+null propagation and precedence); scope PASS (EV-02 only). Evidence in
+`logs/evidence/ev-02/sanity-review.md`. This is builder self-review, not independent
+review. No Explore/model session was launched because the batch prohibits it.
+
+Limitations: Node 24 execution is unverified here. Numeric totals or ratios that
+cannot be represented finitely (or safely for token counts) fail closed with
+`INVALID_COMPARISON`; the decision log records this bounded arithmetic choice.
+Full regressions, broad review and host commit-gate rerun remain pending. No live
+provider calls, fallback or blocked reproductions were run. Mock outcomes and the
+single historical replay do not establish model quality, digest authenticity,
+a 20-task historical corpus or secure heldout evaluation. Staging, commits and
+feature pass flags remain exclusively with the outer host.

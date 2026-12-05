@@ -26,7 +26,7 @@
       ],
       "test": "acceptance/eval-loop/ev-02-comparison.test.mjs",
       "testKind": "node",
-      "passes": false
+      "passes": true
     },
     {
       "id": "EV-03",

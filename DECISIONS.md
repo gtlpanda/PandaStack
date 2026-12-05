@@ -1,5 +1,19 @@
 # Phase 1 decisions
 
+- EV-02 (2026-12-05): Implement only pure paired comparison over EV-01 records.
+  Validate both arms and policy before pairing; sort tuple keys before aggregation
+  so input ordering cannot change floating-point sums or reasons. Preserve null
+  measurements and evaluate quality, evidence sufficiency, then efficiency in
+  that order. Reject unrepresentable numeric aggregates/ratios with
+  INVALID_COMPARISON rather than serialize Infinity or rounded token counts.
+  Add focused workflow-harness tests and run unchanged calibration/replay tests.
+  Keep the existing runner/replay and frozen inputs untouched. Local static
+  sanity review replaces the generic Explore instruction because this batch
+  forbids builder-launched model sessions; independent review remains pending.
+  No questions, plan mode, worktrees, extra model sessions or unrelated doc
+  churn. Record commands and limitations in PROGRESS-eval-loop.md; the outer
+  host alone owns pass flags, staging, commits and full gates.
+
 - EV-01 (2026-12-05): Add a pure versioned historical-mock record validator and
   detached schema copy only; keep existing calibration/replay implementations
   unchanged and leave suite mapping/comparison to EV-02/EV-03. Required nullable
