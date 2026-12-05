@@ -1,5 +1,14 @@
 # Phase 1 decisions
 
+- EV-01 (2026-12-05): Add a pure versioned historical-mock record validator and
+  detached schema copy only; keep existing calibration/replay implementations
+  unchanged and leave suite mapping/comparison to EV-02/EV-03. Required nullable
+  fields remain required; unknown measurements stay null. Reject malformed
+  evidence before copying. Use focused workflow-harness tests and frozen EV-01
+  acceptance. The builder performs local static sanity review, not a new model
+  session: the active batch prohibits builder-launched model sessions. Leave
+  staging, commits, pass flags, full gates and independent review to the host.
+
 - D106 (SR-01a): Correct only static source/context root identity separation in
   the existing reader. Retain lexical and static type/mode checks, request bigint
   lstat metadata, validate every ancestor identity, and compare each root only

@@ -11,7 +11,7 @@
       ],
       "test": "acceptance/eval-loop/ev-01-records.test.mjs",
       "testKind": "node",
-      "passes": false
+      "passes": true
     },
     {
       "id": "EV-02",
