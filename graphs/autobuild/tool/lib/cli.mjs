@@ -321,6 +321,18 @@ const isEntry = (() => {
     return false;
   }
 })();
+// Resolves once everything written to the stream so far has been handed to the OS, or the
+// stream failed (a reader that closed early: EPIPE). On macOS stdout and stderr to a pipe are
+// asynchronous, so process.exit() straight after a large write cut the output at the 64 KB pipe
+// buffer (a truncated `--json`). The error listener keeps an early-closed reader from turning
+// the exit code into an uncaught EPIPE.
+function drained(stream) {
+  return new Promise((resolve) => {
+    stream.once("error", () => resolve());
+    stream.write("", () => resolve());
+  });
+}
+
 if (isEntry) {
   main()
     .catch((error) => {
@@ -329,6 +341,9 @@ if (isEntry) {
     })
     .then(async (code) => {
       try { await flushDecisionOutput(); } catch { /* Output cannot replace the workflow result. */ }
+      // process.exit() stays: `run` can leave timers and children that would otherwise hold the
+      // process open. Drain first so the exit cannot drop output.
+      await Promise.all([drained(process.stdout), drained(process.stderr)]);
       process.exit(code ?? 0);
     });
 }
