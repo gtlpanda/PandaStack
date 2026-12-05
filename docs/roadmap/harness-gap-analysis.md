@@ -1,7 +1,7 @@
 # Harness gap analysis against Anthropic's engineering posts
 
 Status: draft for review, updated 2026-12-05 for branch `codex/eval-loop-prototype`, which
-starts G1. Nothing else here is built or approved. Decisions marked **OPEN** belong to the owner.
+starts G1. Nothing else here is built. The owner's three direction decisions are at the end.
 
 Purpose: rank where PandaStack falls short of what Anthropic has published about agent
 harnesses, then show how closing those gaps sets up the next two goals:
@@ -174,7 +174,7 @@ the item on and off, per model, before changing anything.
      bounded pilot.
   5. G2: a harness profile per model.
 
-  Routing then picks per role or task type from eval data. See OPEN-1.
+  Routing then picks per role or task type from eval data. See DECIDED-1.
 - **Goal 2 (inside PandaStack):** make the core extractable: the G8 import guard, then G4 and G5,
   which move most core-looking code into `core/`. Then registries in place of closed lists (run-record
   workflows, backends, providers), and a grader interface that isn't tied to tests (G3).
@@ -188,16 +188,18 @@ the item on and off, per model, before changing anything.
 
   `graphs/seo` and `core/skills/gtm-brief` are marketing pieces that may move out with the extraction.
 
-## Open decisions (owner)
+## Owner decisions (all three decided 2026-12-05)
 
-- **OPEN-1. Routing vs the "no provider fallback" rule** (SPEC.md, `ROADMAP.md:50-51`, DECISIONS D19).
-  Proposed: routing is chosen and recorded before the run, from config and eval data, and never
-  switches mid-run because something failed. This fits the eval branch, which keeps "model routing…
+- **DECIDED-1 (owner, 2026-12-05). Routing happens before the run and never switches mid-run.** It
+  sits under the "no provider fallback" rule (SPEC.md, `ROADMAP.md:50-51`, DECISIONS D19), which
+  stands. The model is chosen and recorded before the run, from config and eval data. A failure stops
+  and reports; it never retries on another model. This fits the eval branch, which keeps "model routing…
   automatic promotion, and paid benchmarks" unlaunched until a bounded live pilot exists
   (`docs/evals/README.md`) and treats `eligibleForReview` as "never… automatic promotion"
   (`spec/contracts/eval-loop.md`, EV-02).
 - **DECIDED-2 (owner, 2026-12-05).** PandaStack stays engineering-only, so `ROADMAP.md:7-8` stands.
   Marketing, support and similar work go into separate harnesses built from an extracted core.
-- **OPEN-3. Keep PandaStack loop-less.** Proposed: reach open-weight models and OpenRouter by
-  driving existing agent command-line tools (Codex `model_providers`) behind `runLeaf`, rather than
-  writing an inner loop.
+- **DECIDED-3 (owner, 2026-12-05). PandaStack stays loop-less.** It reaches open-weight models and
+  OpenRouter by driving existing agent command-line tools (Codex `model_providers`) behind `runLeaf`,
+  rather than writing an inner loop. Still untested: how well open-weight models call tools through
+  Codex. The first live pilot has to measure that before any routing depends on it.
