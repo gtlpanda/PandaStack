@@ -158,3 +158,15 @@ await test('unrepresentable arithmetic fails closed instead of exporting nonfini
   }
   rejects({ baseline: [trial(1, 'accepted', { costUsd: Number.MIN_VALUE })], candidate: [trial()] })
 })
+
+await test('an acceptance delta that exactly meets minAcceptanceDelta is not rejected by float rounding', () => {
+  // Rates 3/10 - 1/10 is 0.19999999999999998 in doubles; the exact delta is 0.2 (BUGHUNT F1).
+  const arm = accepted => Array.from({ length: 10 }, (_, i) => trial(i + 1, i < accepted ? 'accepted' : 'agent_failure'))
+  const met = compare(arm(1), arm(3), { minAcceptanceDelta: 0.2 })
+  assert.equal(met.decision, 'eligibleForReview', met.reasons.join(' '))
+  const below = compare(arm(1), arm(3), { minAcceptanceDelta: 0.21 })
+  assert.equal(below.decision, 'reject')
+  assert.deepEqual(below.reasons, ['Acceptance delta is below minAcceptanceDelta.'])
+  // A negative threshold admits an unchanged rate.
+  assert.equal(compare(arm(3), arm(3), { minAcceptanceDelta: -0.1 }).decision, 'eligibleForReview')
+})

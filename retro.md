@@ -4545,3 +4545,16 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   `main` worktree. Seen causes: no Linux `unshare` isolation, a hard-coded `/usr/bin/bash`, bash 3.2's
   integer-only `read -t`, and symlink checks that trip on macOS's `/var` symlink (last one inferred from the
   error text, untested). pr-first delivery runs only the commit gate locally, so they do not block autobuild.
+
+## 90. Eval compare: exactly-met minAcceptanceDelta rejected by float rounding (2026-12-05)
+
+- **Bug (BUGHUNT F1, found by `/bughunt` on the autobuilt EV-02).** `decide()` in `scripts/evals/compare.mjs`
+  compared `candidate.acceptanceRate - baseline.acceptanceRate` with `minAcceptanceDelta`. Subtracting two
+  rounded rates lands below exact decimals: baseline 1/10 and candidate 3/10 give 0.19999999999999998, so a
+  0.2 threshold that was met exactly returned `reject`.
+- **Fix.** Divide the exact count difference once: `(candidate.accepted - baseline.accepted) / pairs`. Both
+  arms hold the same pairs (differing pair sets are rejected), so they share the denominator, and an
+  exactly-met threshold rounds to the same double as the policy value.
+- **Tests.** `tests/eval-compare.test.mjs` adds 1 test (met threshold 0.2 is eligible; 0.21 rejects with the one
+  reason; a negative threshold admits an unchanged rate). It failed before the fix. Eval unit tests 44/44,
+  EV acceptance 14/14. The hunt's own reproduction could not run on macOS (no Linux isolation).

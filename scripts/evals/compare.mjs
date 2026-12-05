@@ -74,7 +74,11 @@ function decide(result, candidateRecords, missingProvenance) {
   if (candidate.outcomes.boundary_violation) rejected.push('Candidate has a boundary violation.')
   if (candidateRecords.some(record => record.falseCompletion)) rejected.push('Candidate has a false completion.')
   if (result.losses) rejected.push('Candidate has a paired acceptance loss.')
-  if (candidate.acceptanceRate - baseline.acceptanceRate < policy.minAcceptanceDelta) {
+  // One division of the exact count difference, not a difference of two rounded rates: 3/10 - 1/10
+  // is 0.19999999999999998 and wrongly fell below a minAcceptanceDelta of 0.2. Both arms hold the
+  // same pairs (compareTrials rejects differing pair sets), so they share the denominator.
+  const acceptanceDelta = (candidate.accepted - baseline.accepted) / candidateRecords.length
+  if (acceptanceDelta < policy.minAcceptanceDelta) {
     rejected.push('Acceptance delta is below minAcceptanceDelta.')
   }
   if (rejected.length) return { decision: 'reject', reasons: rejected }
