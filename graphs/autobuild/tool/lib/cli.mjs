@@ -93,6 +93,16 @@ function value(args, name) {
   return index >= 0 ? args[index + 1] : undefined;
 }
 
+// The last builder session, which `check` falls back to for its feature and base when none is
+// given. A session whose feature is not in the current features file (featuresFile changed since
+// that run) is ignored with a note, instead of failing every check with "Unknown feature id".
+function sessionBuilder(config, session) {
+  if (session?.role !== "builder") return null;
+  if (readFeatures(config).features.some((feature) => feature.id === session.featureId)) return session;
+  console.error(`note: ignoring the last session's feature ${session.featureId}: it is not in ${config.featuresFile}`);
+  return null;
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const [command, ...args] = argv;
   switch (command) {
@@ -172,11 +182,11 @@ export async function main(argv = process.argv.slice(2)) {
     }
     case "check": {
       const config = loadConfig();
-      const session = readSession(config);
+      const session = sessionBuilder(config, readSession(config));
       const summary = runGate(config, {
         phase: value(args, "--phase") ?? "full",
-        featureId: value(args, "--feature") ?? (session?.role === "builder" ? session.featureId : null),
-        baseSha: value(args, "--base") ?? (session?.role === "builder" ? session.baseSha : null),
+        featureId: value(args, "--feature") ?? session?.featureId ?? null,
+        baseSha: value(args, "--base") ?? session?.baseSha ?? null,
         failFast: flag(args, "--fail-fast"),
         skipBrowser: flag(args, "--skip-browser") || flag(args, "--skip-e2e"),
         scope: value(args, "--scope") ?? "full",
