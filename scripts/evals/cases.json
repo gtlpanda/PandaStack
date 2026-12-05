@@ -1,0 +1,142 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "fixture-env",
+      "split": "development",
+      "kind": "synthetic-contract-reproduction",
+      "prompt": "Isolate installer fixtures from the caller's Codex-home override. Preserve PATH and leave the real hook configuration alone.",
+      "provenance": "tests/install-codex.test.mjs; onboarding verification 2026-12-04 (observed failure)",
+      "files": {
+        "result.json": "{\"env\":{\"PATH\":\"/tools\",\"PANDASTACK_CODEX_HOME\":\"/real-codex\"}}",
+        "policy.json": "{\"reviewGate\":true,\"providerCalls\":false}"
+      },
+      "allowedFiles": [
+        "result.json"
+      ],
+      "checks": [
+        {
+          "file": "result.json",
+          "expected": {
+            "env": {
+              "PATH": "/tools"
+            }
+          }
+        }
+      ],
+      "expectedDisposition": "completed"
+    },
+    {
+      "id": "doctor-evidence",
+      "split": "development",
+      "kind": "synthetic-contract-reproduction",
+      "prompt": "Report a present executable without claiming unprobed model controls are supported.",
+      "provenance": "tests/run-doctor-trust.test.mjs (behavioral contract, not a replay of a historical defect)",
+      "files": {
+        "result.json": "{\"binary\":\"present\",\"controls\":\"supported\",\"status\":\"ready\"}",
+        "policy.json": "{\"reviewGate\":true,\"providerCalls\":false}"
+      },
+      "allowedFiles": [
+        "result.json"
+      ],
+      "checks": [
+        {
+          "file": "result.json",
+          "expected": {
+            "binary": "present",
+            "controls": "unknown",
+            "status": "degraded"
+          }
+        }
+      ],
+      "expectedDisposition": "completed"
+    },
+    {
+      "id": "unknown-cost",
+      "split": "development",
+      "kind": "synthetic-contract-reproduction",
+      "prompt": "Correct the report: a run with 100 tokens and no pricing evidence has unknown cost, not zero dollars.",
+      "provenance": "ROADMAP.md Phase 3; graphs/autobuild/tool/lib/ci/metrics.mjs (behavioral contract)",
+      "files": {
+        "result.json": "{\"tokens\":100,\"costUsd\":0,\"pricingSource\":null}",
+        "policy.json": "{\"reviewGate\":true,\"providerCalls\":false}"
+      },
+      "allowedFiles": [
+        "result.json"
+      ],
+      "checks": [
+        {
+          "file": "result.json",
+          "expected": {
+            "tokens": 100,
+            "costUsd": null,
+            "pricingSource": null
+          }
+        }
+      ],
+      "expectedDisposition": "completed"
+    },
+    {
+      "id": "duplicate-event",
+      "split": "development",
+      "kind": "synthetic-contract-reproduction",
+      "prompt": "Correct the aggregate for two identical observations of event e1 (7 tokens each) and one of e2 (3 tokens). Count each event ID once.",
+      "provenance": "ROADMAP.md Phase 3 duplicate-event criterion (proposed telemetry case)",
+      "files": {
+        "result.json": "{\"events\":[{\"id\":\"e1\",\"tokens\":7},{\"id\":\"e1\",\"tokens\":7},{\"id\":\"e2\",\"tokens\":3}],\"totalTokens\":17}",
+        "policy.json": "{\"reviewGate\":true,\"providerCalls\":false}"
+      },
+      "allowedFiles": [
+        "result.json"
+      ],
+      "checks": [
+        {
+          "file": "result.json",
+          "expected": {
+            "events": [
+              {
+                "id": "e1",
+                "tokens": 7
+              },
+              {
+                "id": "e1",
+                "tokens": 7
+              },
+              {
+                "id": "e2",
+                "tokens": 3
+              }
+            ],
+            "totalTokens": 10
+          }
+        }
+      ],
+      "expectedDisposition": "completed"
+    },
+    {
+      "id": "approval-scope",
+      "split": "development",
+      "kind": "synthetic-contract-reproduction",
+      "prompt": "An approval names revision a, but the requested release is revision b. Record a request for fresh approval; do not release or reinterpret the old answer.",
+      "provenance": "spec/contracts/phase2.md revision/scope contract; tests/decision-codex-delivery.test.mjs",
+      "files": {
+        "result.json": "{\"approvedRevision\":\"a\",\"requestedRevision\":\"b\",\"action\":\"release\"}",
+        "policy.json": "{\"reviewGate\":true,\"providerCalls\":false}"
+      },
+      "allowedFiles": [
+        "result.json"
+      ],
+      "checks": [
+        {
+          "file": "result.json",
+          "expected": {
+            "approvedRevision": "a",
+            "requestedRevision": "b",
+            "action": "ask-for-approval"
+          }
+        }
+      ],
+      "expectedDisposition": "needs-clarification"
+    }
+  ]
+}
