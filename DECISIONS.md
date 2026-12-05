@@ -1,5 +1,42 @@
 # Phase 1 decisions
 
+- EV-03 (2026-12-05): Wrap the unchanged fixed historical replay once per trial;
+  allow only before/partial/reference, with deterministic scenario-case-index IDs.
+  Unexpected replay exceptions retain the scheduled trial as environment_error
+  with unknown measurements. Import validates digest, exact suite shape, complete
+  schedule, canonical identities and pinned nonnull revisions, without replaying
+  source or treating hashes as authentication. CLI repetition strings use canonical
+  decimal 1..10. Read bounded UTF-8 JSON through a non-symlink regular-file
+  descriptor; create outputs exclusively and never create parents. Preserve
+  partial output on write failure for evidence; retry needs a fresh filename.
+  Add only EV-03 implementation/tests, usage docs and progress/decision notes.
+  No model subagent: batch restrictions supersede the generic Explore instruction.
+  No plan mode, questions, worktree or unrelated documentation churn. The host
+  alone owns pass flags, staging, commits, full gates and independent review.
+
+- EV-02 (2026-12-05): Implement only pure paired comparison over EV-01 records.
+  Validate both arms and policy before pairing; sort tuple keys before aggregation
+  so input ordering cannot change floating-point sums or reasons. Preserve null
+  measurements and evaluate quality, evidence sufficiency, then efficiency in
+  that order. Reject unrepresentable numeric aggregates/ratios with
+  INVALID_COMPARISON rather than serialize Infinity or rounded token counts.
+  Add focused workflow-harness tests and run unchanged calibration/replay tests.
+  Keep the existing runner/replay and frozen inputs untouched. Local static
+  sanity review replaces the generic Explore instruction because this batch
+  forbids builder-launched model sessions; independent review remains pending.
+  No questions, plan mode, worktrees, extra model sessions or unrelated doc
+  churn. Record commands and limitations in PROGRESS-eval-loop.md; the outer
+  host alone owns pass flags, staging, commits and full gates.
+
+- EV-01 (2026-12-05): Add a pure versioned historical-mock record validator and
+  detached schema copy only; keep existing calibration/replay implementations
+  unchanged and leave suite mapping/comparison to EV-02/EV-03. Required nullable
+  fields remain required; unknown measurements stay null. Reject malformed
+  evidence before copying. Use focused workflow-harness tests and frozen EV-01
+  acceptance. The builder performs local static sanity review, not a new model
+  session: the active batch prohibits builder-launched model sessions. Leave
+  staging, commits, pass flags, full gates and independent review to the host.
+
 - D106 (SR-01a): Correct only static source/context root identity separation in
   the existing reader. Retain lexical and static type/mode checks, request bigint
   lstat metadata, validate every ancestor identity, and compare each root only

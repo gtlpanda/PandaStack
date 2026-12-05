@@ -4514,4 +4514,47 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests.** New `tests/eval-replay-tmpdir.test.mjs` (2) points `TMPDIR` at a symlink, so the bug reproduces on
   any OS: both failed before the fix (`agent_failure`, 0 checks graded) and pass after. Eval tests 19/19.
   Full `scripts/test.sh` exits 1 on 4 tests (host-provider, native-checkpoint-operator, native-graph-reconcile,
-  ci-history) that fail identically with this change stashed; their causes are untested.
+  ci-history) that fail identically with this change stashed; their causes are untested. (Correction, #89:
+  ci-history's cause is now known and fixed: the CLI's exit truncated piped output at 64 KB on macOS.)
+
+## 89. autobuild CLI on macOS: truncated piped output, stale-session check (2026-12-05)
+
+- **Bug 1: output cut at 64 KB.** `graphs/autobuild/tool/lib/cli.mjs` called `process.exit()` straight
+  after `main()`. On macOS, stdout and stderr to a pipe are asynchronous, so any piped output over one pipe
+  buffer was cut at exactly 65,536 bytes. `ci history --json` with a full history became unparseable, and the
+  selftest failed 1 of 437 (`ci-history.test.mjs`: "Unterminated string in JSON at position 65536"). Linux
+  pipes are synchronous, so CI never saw it. Reproduced with a bare `node -e` write: 65,536 bytes with
+  `process.exit`, 200,000 without.
+- **Fix 1.** Before exiting, wait until stdout and stderr have flushed. `process.exit` stays because `run`
+  can leave timers and child processes that would otherwise hold the process open. The drain resolves on a
+  stream `error` too: the first version, without that listener, turned `autobuild ... | head` into an
+  uncaught EPIPE with exit 1, caught by testing an early-closed reader before shipping.
+- **Bug 2: `check` unusable after `featuresFile` changes.** `check` with no `--feature` falls back to the
+  last builder session's feature. `.harness/session.json` still named CP-02f from the codex-parity run,
+  but `featuresFile` now points at the eval-loop backlog, so every `autobuild check` exited 1 with
+  "Unknown feature id: CP-02f" and never ran the gate.
+- **Fix 2.** A session feature that is not in the current features file is ignored, with a note on
+  stderr. An explicit `--feature` naming an unknown id still fails loudly.
+- **Tests.** `ci-history.test.mjs` adds 1 test: piped `--json` over 64 KB arrives whole, and an
+  early-closed reader still exits 0. New `check-stale-session.test.mjs` (3): a known session feature is
+  still checked, an unknown one is ignored with the note, an unknown explicit `--feature` still errors. The
+  new behavior tests fail on the old `cli.mjs` and pass with the fix; the guard tests pass both ways.
+  Autobuild suite passes in the full gate (49s).
+- **Not fixed: macOS gate failures.** The full gate on macOS still fails workflow tests and 8 acceptance
+  suites. Linux CI passes the same gate at 8fe4db9, and two of those suites fail identically on a clean
+  `main` worktree. Seen causes: no Linux `unshare` isolation, a hard-coded `/usr/bin/bash`, bash 3.2's
+  integer-only `read -t`, and symlink checks that trip on macOS's `/var` symlink (last one inferred from the
+  error text, untested). pr-first delivery runs only the commit gate locally, so they do not block autobuild.
+
+## 90. Eval compare: exactly-met minAcceptanceDelta rejected by float rounding (2026-12-05)
+
+- **Bug (BUGHUNT F1, found by `/bughunt` on the autobuilt EV-02).** `decide()` in `scripts/evals/compare.mjs`
+  compared `candidate.acceptanceRate - baseline.acceptanceRate` with `minAcceptanceDelta`. Subtracting two
+  rounded rates lands below exact decimals: baseline 1/10 and candidate 3/10 give 0.19999999999999998, so a
+  0.2 threshold that was met exactly returned `reject`.
+- **Fix.** Divide the exact count difference once: `(candidate.accepted - baseline.accepted) / pairs`. Both
+  arms hold the same pairs (differing pair sets are rejected), so they share the denominator, and an
+  exactly-met threshold rounds to the same double as the policy value.
+- **Tests.** `tests/eval-compare.test.mjs` adds 1 test (met threshold 0.2 is eligible; 0.21 rejects with the one
+  reason; a negative threshold admits an unchanged rate). It failed before the fix. Eval unit tests 44/44,
+  EV acceptance 14/14. The hunt's own reproduction could not run on macOS (no Linux isolation).

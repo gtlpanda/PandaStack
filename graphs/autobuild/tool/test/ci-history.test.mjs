@@ -267,6 +267,22 @@ test("ci history: new counts only records stored now, so the cap's drops are not
   assert.equal(run.json().new, 0, "all five older records fell past the cap");
 });
 
+// A full history's --json is well over 64 KB. On macOS a pipe is asynchronous, so the CLI must
+// drain stdout before exiting, and a reader that closes early must not turn the exit into EPIPE.
+test("ci history: --json larger than a pipe buffer arrives whole, and an early-closed reader keeps exit 0", (t) => {
+  const repo = gitRepo(t);
+  const env = stateEnv(t);
+  const attempts = Array.from({ length: HISTORY_CAP }, (_, i) => record(1000 + i, minuteAt(i)));
+  assert.equal(cli(repo, ["--import", importFile(t, { attempts })], env).code, 0);
+  const whole = cli(repo, ["--json"], env);
+  assert.equal(whole.code, 0, whole.stderr);
+  assert.ok(whole.stdout.length > 65536, `the output must exceed one pipe buffer to test anything (got ${whole.stdout.length})`);
+  assert.equal(whole.json().total, HISTORY_CAP);
+  const head = spawnSync("bash", ["-c", `"${process.execPath}" "${CLI}" ci history --json | head -c 10 >/dev/null; echo "\${PIPESTATUS[0]}"`],
+    { cwd: repo, env: { ...process.env, ...GIT_ENV, ...env }, encoding: "utf8" });
+  assert.equal(head.stdout.trim(), "0", `exit code with an early-closed reader; stderr: ${head.stderr}`);
+});
+
 test("ci history: a stored history holding a malformed attempt reads as none and is replaced", (t) => {
   const repo = gitRepo(t);
   const env = stateEnv(t);
