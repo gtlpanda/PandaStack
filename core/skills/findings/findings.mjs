@@ -213,6 +213,22 @@ export function ledgerProblems(l) {
   if (!Array.isArray(l.findings)) return [...p, 'findings must be a list']
   if (!Array.isArray(l.runs)) p.push('runs must be a list')
   if (!Array.isArray(l.coverage)) p.push('coverage must be a list')
+  if (l.acceptance !== undefined && l.acceptance !== null) {
+    if (!Array.isArray(l.acceptance)) p.push('acceptance must be a list or null')
+    else {
+      const acceptanceIds = new Set()
+      for (const [i, entry] of l.acceptance.entries()) {
+        const label = `acceptance[${i}]`
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { p.push(`${label} must be an object`); continue }
+        if (typeof entry.id !== 'string' || !entry.id) p.push(`${label} id must be a non-empty string`)
+        if (typeof entry.test !== 'string' || !entry.test) p.push(`${label} test must be a non-empty string`)
+        if (![null, 'PASS', 'FAIL', 'ERROR'].includes(entry.verdict)) p.push(`${label} verdict must be null, PASS, FAIL or ERROR`)
+        if (entry.reason !== null && typeof entry.reason !== 'string') p.push(`${label} reason must be null or a string`)
+        if (acceptanceIds.has(entry.id)) p.push(`${label} duplicates id ${JSON.stringify(entry.id)}`)
+        acceptanceIds.add(entry.id)
+      }
+    }
+  }
   const ids = new Set()
   for (const f of l.findings) {
     const id = f && f.finding_id
@@ -260,6 +276,8 @@ export function saveRun(ledger, intake, result, at, started = null) {
     ? {
       ...ledger, target: intake.target, findings: result.findings,
       coverage: Array.isArray(result.coverage) ? result.coverage : [], routing: result.routing || null,
+      acceptance: Array.isArray(intake.acceptance?.flips) && intake.acceptance.flips.length
+        ? intake.acceptance.flips.map(({ id, test }) => ({ id, test, verdict: null, reason: null })) : null,
     }
     : { ...ledger, target: ledger.target || intake.target }
   next.status = result.status || null
@@ -354,20 +372,27 @@ export function missingEvidence(finding, readAt) {
 // closes a finding: the PR still has the bug until the fix is merged into it.
 const OPEN = f => !f.stale && f.verification_status !== 'refuted' && f.verification_status !== 'preexisting'
 
-// The PR's disposition, computed from the findings, never chosen by a model:
+// The PR's disposition, computed from findings and acceptance verdicts, never chosen by a model:
 // manual_review when the last run did not finish; changes_requested when a
-// confirmed or reproduced bug above LOW is still open; manual_review when a
-// HIGH or CRITICAL one is unsettled or a lens was not fully covered; pass
+// confirmed or reproduced bug above LOW is still open or acceptance failed; manual_review when a
+// HIGH or CRITICAL one is unsettled, a lens was not fully covered, or acceptance has not passed; pass
 // otherwise.
 export function disposition(ledger) {
   if (ledger.status && ledger.status !== 'done') return { disposition: 'manual_review', because: [`the last run stopped: ${ledger.reason || ledger.status}`] }
   const open = (ledger.findings || []).filter(OPEN)
   const actionable = open.filter(f => ['confirmed', 'reproduced'].includes(f.verification_status) && f.severity !== 'LOW')
-  if (actionable.length) return { disposition: 'changes_requested', because: actionable.map(f => f.finding_id) }
+  const acceptance = ledger.acceptance || []
+  const failed = acceptance.filter(a => a.verdict === 'FAIL')
+  if (actionable.length || failed.length) return { disposition: 'changes_requested', because: [...actionable.map(f => f.finding_id), ...failed.map(a => `${a.id} acceptance test fails at the head`)] }
   const unsettled = open.filter(f => BLOCKING.includes(f.severity) && ['candidate', 'contested', 'not_reproduced'].includes(f.verification_status))
   const uncovered = (ledger.coverage || []).filter(c => c.status === 'not_covered' || c.status === 'partial')
-  if (unsettled.length || uncovered.length) {
-    return { disposition: 'manual_review', because: [...unsettled.map(f => f.finding_id), ...uncovered.map(c => `${c.lens} ${c.status === 'partial' ? 'partly covered' : 'not covered'}`)] }
+  const pending = acceptance.filter(a => a.verdict !== 'PASS')
+  if (unsettled.length || uncovered.length || pending.length) {
+    return { disposition: 'manual_review', because: [
+      ...unsettled.map(f => f.finding_id),
+      ...uncovered.map(c => `${c.lens} ${c.status === 'partial' ? 'partly covered' : 'not covered'}`),
+      ...pending.map(a => `${a.id} acceptance not run: ${a.verdict === 'ERROR' ? a.reason || 'no reason was recorded' : 'no run was recorded'}`),
+    ] }
   }
   return { disposition: 'pass', because: [] }
 }

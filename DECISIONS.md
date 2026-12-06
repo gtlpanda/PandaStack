@@ -1,5 +1,24 @@
 # Phase 1 decisions
 
+- HF-03 (2026-12-05): Follow the host-selected harness-fixes contract in this
+  checkout, superseding historical feature selections. Settle only a returning,
+  correctly identified hunter's not_covered entries containing the literal
+  acceptance path with the contracted character boundaries. Search successive
+  occurrences without treating filename characters as regular expressions;
+  count each coverage entry once. Preserve the original coverage shape when
+  nothing settles. Coverage settlement alone is not a passing acceptance test:
+  completed saves reset each flip to null verdict/reason, stopped saves retain
+  earlier acceptance, and dispositions require PASS for every recorded flip.
+  FAIL joins actionable findings; ERROR and missing verdicts require review.
+  Keep validation outside the shared findings block and leave shared workflow
+  helpers byte-identical. Change exactly the workflow SHA-256 in the catalog.
+  Add a new boundary-test file without editing existing tests. Test-first proof
+  and QA receipts live under logs/evidence/hf-03. Local static sanity review
+  follows the existing builder-session restriction on launched model sessions;
+  no live provider, fallback, isolation change or blocked reproduction is needed.
+  The Codex backend override leaves pass flags, staging, commits and the commit
+  gate to the outer harness. Full regressions and broad review remain pending.
+
 - HF-01 (2026-12-05): The current host-selected harness-fixes request supersedes
   the historical eval-loop selection for this session. Keep the change to the
   hunt graph section and its single catalog SHA-256 pin. Escalate immediately

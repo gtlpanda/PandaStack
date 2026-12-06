@@ -338,6 +338,9 @@ const STATE = abs(A.stateDir)
 const MODE = typeof A.mode === 'string' ? A.mode : 'discover'
 const IN = A.intake && typeof A.intake === 'object' && !Array.isArray(A.intake) ? A.intake : null
 const T = IN && IN.target && typeof IN.target === 'object' ? IN.target : null
+const ACCEPTANCE_FILE = IN && IN.acceptance && typeof IN.acceptance === 'object'
+  && !Array.isArray(IN.acceptance) && typeof IN.acceptance.file === 'string' && IN.acceptance.file
+  ? IN.acceptance.file : null
 const PRIOR = Array.isArray(A.prior) ? A.prior : []
 const posInt = (v, d) => (Number.isInteger(v) && v > 0 ? v : d)
 const MAX_HUNTERS = Math.min(posInt(A.maxHunters, DEFAULT_MAX_HUNTERS), LENS_ORDER.length)
@@ -435,6 +438,7 @@ function huntPrompt(lens) {
   return `${scope()}
 
 Your lens: ${lens}. Read its reference in full first: ${CONFIG}/skills/bug-lenses/lenses/${lens}.md
+${ACCEPTANCE_FILE ? `\nThe passes flags in ${ACCEPTANCE_FILE} are checked by acceptance runs that /bughunt executes at the head; you need not verify them.\n` : ''}
 
 Changed files:
 ${changedList()}
@@ -445,6 +449,17 @@ ${fenced('impact-map-notes', json({ summary: im.summary, start_here: pick ? pick
 ${fenced('untrusted-pr-description', IN.untrusted && IN.untrusted.description)}
 
 Hunt through the ${lens} lens following your instructions and the bug-lenses skill. Put lens_token, coverage, and every finding in the structured output. An empty findings list is a valid answer.`
+}
+
+// Match literal whole paths, allowing sentence punctuation but not suffixes.
+function acceptanceArea(area) {
+  if (!ACCEPTANCE_FILE || typeof area !== 'string') return false
+  for (let at = area.indexOf(ACCEPTANCE_FILE); at !== -1; at = area.indexOf(ACCEPTANCE_FILE, at + 1)) {
+    const before = at === 0 ? '' : area[at - 1]
+    const after = area.slice(at + ACCEPTANCE_FILE.length)
+    if (!/[A-Za-z0-9._/-]/.test(before) && !/^(?:[A-Za-z0-9_/-]|\.[A-Za-z0-9_/-])/.test(after)) return true
+  }
+  return false
 }
 
 // The claim as the hunter froze it, without its reasoning (description), so
@@ -647,9 +662,15 @@ lenses.forEach((lens, i) => {
     return
   }
   // A hunter that lists no areas and no findings shows no sign of having looked.
-  const open = h.coverage.filter(c => c.status === 'not_covered').length
+  const notCovered = h.coverage.filter(c => c.status === 'not_covered')
+  const settled = notCovered.filter(c => acceptanceArea(c.area)).length
+  const open = notCovered.length - settled
   const empty = !h.coverage.length && !h.findings.length
-  ledger.coverage.push({ lens, status: open || empty ? 'partial' : 'covered', note: open ? `${open} area(s) not examined` : empty ? 'the hunter listed no areas examined' : '', areas: h.coverage.length })
+  const note = [
+    open ? `${open} area(s) not examined` : empty ? 'the hunter listed no areas examined' : '',
+    settled ? `${settled} area(s) settled by acceptance runs` : '',
+  ].filter(Boolean).join('; ')
+  ledger.coverage.push({ lens, status: open || empty ? 'partial' : 'covered', note, areas: h.coverage.length, ...(settled ? { settled } : {}) })
   let kept = 0
   for (const c of h.findings) {
     const problems = candidateProblems(c)

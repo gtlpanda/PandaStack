@@ -40,7 +40,7 @@
       ],
       "test": "acceptance/harness-fixes/hf-03-acceptance-disposition.test.mjs",
       "testKind": "node",
-      "passes": false
+      "passes": true
     },
     {
       "id": "HF-04",

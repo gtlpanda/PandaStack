@@ -164,3 +164,48 @@ Mocked regressions establish workflow behavior only. Full regressions and broad
 review remain pending for the PR, including earlier failures documented above.
 The outer harness owns the commit gate, pass flags, staging and commits; this
 builder stops with the four HF-02 files uncommitted.
+
+## HF-03 — Acceptance coverage and ledger disposition
+
+Implemented only HF-03 from clean HEAD `0eee152` on `harness-fixes`.
+Returning hunters with valid lens tokens now settle not_covered areas naming
+the literal acceptance file with the contracted path boundaries. Other areas
+and empty coverage remain partial. Prompts identify the acceptance file.
+Finished saves copy the flips with null verdict/reason, clearing stale verdicts;
+stopped saves preserve the earlier list. Ledger validation rejects malformed
+acceptance entries. Disposition requests changes for FAIL, requires manual
+review for ERROR or unrun tests, and permits pass when all verdicts are PASS.
+The workflow catalog edit is exactly its new SHA-256 value. Added six boundary
+tests in a new file; no existing test, shared helper or frozen input was edited.
+Engineering decisions are recorded under HF-03 in DECISIONS.md.
+
+Verification logs and receipts are in `logs/evidence/hf-03/` (gitignored).
+Commands ran from the repository root. Harness-style output was checked for
+FAIL lines independently of exit status.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `node --test acceptance/harness-fixes/hf-03-acceptance-disposition.test.mjs` (before implementation) | 1 | 6 passed, 15 failed; settled areas remained partial and acceptance verdicts were ignored |
+| `node --test graphs/hunt/tests/acceptance-disposition.test.mjs` (before implementation) | 1 | 2 passed, 4 failed; literal-path settlement, malformed fields, clearing flips and missing-verdict handling |
+| `node --test acceptance/harness-fixes/hf-03-acceptance-disposition.test.mjs graphs/hunt/tests/acceptance-disposition.test.mjs` (after implementation) | 0 | 27 passed: all 21 frozen acceptance cases and 6 new cases; 0 failed, 0 skipped |
+| `node graphs/hunt/tests/bughunt-flow.test.mjs` | 0 | 59 passed, 0 FAIL lines |
+| `node graphs/hunt/tests/evidence.test.mjs` | 0 | 12 passed, 0 FAIL lines; 14 built-in Linux-isolation platform skips |
+| `node graphs/hunt/tests/gate.test.mjs` | 0 | 23 passed, 0 FAIL lines |
+| `node --test tests/findings.test.mjs` | 0 | 39 harness cases passed, 0 FAIL lines |
+| `node --test acceptance/codex-parity/*.test.mjs` | 0 | 710 passed, 0 failed, 0 skipped |
+| `python3` (scope, shared-block, catalog and staging integrity checks) | 0 | Only allowed tracked files changed; catalog differs by exactly the workflow hash; frozen tracked files and staging unchanged |
+| `git diff --check` | 0 | No whitespace errors |
+
+Local static sanity review: data flow PASS, edge/error handling PASS,
+security/isolation PASS, consistency PASS, missing pieces PASS. Supporting
+details are in `sanity.json`; source-integrity evidence is in `integrity.json`.
+These are static and mocked workflow checks, not runtime isolation certification
+or live model-quality evidence. HF-04 still owns running acceptance tests and
+writing their verdicts; unrun flips correctly require manual review meanwhile.
+
+No test was edited or manually skipped. No live provider calls, provider
+fallback, blocked reproductions, new worktrees, staging, commits or pass-flag
+changes were performed. No isolation behavior or prior gate was changed.
+Full regressions and broad review remain pending for the PR, including earlier
+failures documented above. The outer harness owns the commit gate, pass flags,
+staging and commits; this builder stops with HF-03 uncommitted.
