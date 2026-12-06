@@ -122,3 +122,45 @@ only. Earlier additional regression failures remain documented above; this
 iteration does not claim they are resolved. Full regressions and broad review
 remain pending for the PR. The outer harness reruns the commit gate and owns
 pass flags, staging and commits.
+
+## HF-02 — Detect acceptance-only feature flips
+
+Implemented only the selected HF-02 contract in intake.mjs, starting from clean
+HEAD `921a56d` on `harness-fixes`. Intake now always emits `acceptance`: ordered
+`{file, flips: [{id, test}]}` for validated false-to-true flips, otherwise null.
+Configuration, features and test identity are read from committed merge-base/head
+objects through the existing hook-free Git wrapper. The comparison imports the
+frozen autobuild helper. Added new implementation tests; all existing tests,
+frozen files, workflow/catalog pins and isolation paths remain unchanged.
+Engineering decisions are recorded in DECISIONS.md.
+
+Verification output is under `logs/evidence/hf-02/` (gitignored). Commands ran
+from the repository root; harness output was checked for FAIL lines, including
+commands that return exit 0 on failure.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `node --test acceptance/harness-fixes/hf-02-intake-acceptance.test.mjs` (before implementation) | 1 | 0 passed, 24 failed: `acceptance` was undefined / `intake.json always carries the acceptance field` |
+| `node --test acceptance/harness-fixes/hf-02-intake-acceptance.test.mjs` (after implementation) | 0 | 24 passed, 0 failed, 0 skipped |
+| `node --test graphs/hunt/tests/intake-acceptance.test.mjs` | 0 | 5 passed, 0 failed, 0 skipped |
+| `node graphs/hunt/tests/bughunt-flow.test.mjs` | 0 | 59 passed, 0 FAIL lines |
+| `node graphs/hunt/tests/evidence.test.mjs` | 0 | 12 passed, 0 FAIL lines; 14 built-in Linux-isolation platform skips |
+| `node graphs/hunt/tests/gate.test.mjs` | 0 | 23 passed, 0 FAIL lines |
+| `node --test tests/findings.test.mjs` | 0 | 39 harness cases passed, 0 FAIL lines |
+| `node --test acceptance/codex-parity/*.test.mjs` | 0 | 710 passed, 0 failed, 0 skipped |
+| `python3` (scope, index and provenance checks) | 0 | Only permitted HF-02 files changed; other tracked files and staging unchanged |
+| `git diff --check` | 0 | No whitespace errors |
+
+Static sanity review: data flow PASS, edge/error handling PASS,
+security/isolation PASS, consistency PASS, missing pieces PASS. The independent
+read-only reviewer found no defects; this is static review, not runtime isolation
+certification. A supplemental `ps` process-inventory check was denied by the
+sandbox (exit 1, `operation not permitted: ps`); test completion and exit codes
+were collected through the original command sessions.
+
+No test was edited or manually skipped. No live providers, provider fallback,
+blocked reproductions or unisolated execution paths were introduced or run.
+Mocked regressions establish workflow behavior only. Full regressions and broad
+review remain pending for the PR, including earlier failures documented above.
+The outer harness owns the commit gate, pass flags, staging and commits; this
+builder stops with the four HF-02 files uncommitted.

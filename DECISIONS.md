@@ -985,3 +985,18 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   logs/evidence/hf-01-iteration-2. The outer harness still owns pass flags,
   staging, commits and the commit gate. Full regressions and broad review
   remain pending for the PR.
+
+- HF-02 (2026-12-05): The selected feature and its frozen contract supersede
+  historical feature priorities for this builder session. Implement detection
+  only in hunt intake: import the frozen `featuresWithoutPasses` helper and
+  compare committed merge-base/head content through the existing hook-free Git
+  wrapper. Require unchanged configuration and test blobs, normalized relative
+  paths, and only exact false-to-true transitions with unique flipped ids.
+  Always emit `acceptance`, using null for absent, invalid or unreadable inputs;
+  no new test execution, disposition policy or isolation path is introduced.
+  Validate Git object type as well as identity so a directory cannot masquerade
+  as an acceptance test. Add new implementation tests for dirty working files,
+  path grammar, malformed feature data, non-blob tests and Git read failures;
+  preserve all existing tests and gates. Store logs under logs/evidence/hf-02.
+  Follow the Codex backend override: the outer harness owns staging, commits
+  and pass flags. Full regressions and broad review remain pending for the PR.

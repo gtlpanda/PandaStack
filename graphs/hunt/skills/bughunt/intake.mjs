@@ -10,13 +10,14 @@
 // <git common dir>/bughunt/<key>/tree, prints the intake path, then
 // INTAKE: OK|FAIL. Exit 0 ok, 1 fail, 2 usage.
 import { existsSync, mkdirSync, writeFileSync, renameSync, rmSync, realpathSync, mkdtempSync, openSync, readSync, closeSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { git as rawGit, run } from '../../../build/skills/build-app/driver/proc.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs'
+import { featuresWithoutPasses } from '../../../autobuild/tool/lib/features.mjs'
 import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evidence-paths.mjs'
 
 export { globRegex }
@@ -141,6 +142,53 @@ export function skipReason(path, declared, operatorGlobs = []) {
 // Declared as of the merge-base, so a PR cannot declare its own files skippable.
 export function declaredAtBase(repo, mergeBase, paths) {
   return declaredAt((args, opts) => git(repo, args, opts), mergeBase, paths)
+}
+
+function plainRepoPath(path) {
+  return typeof path === 'string' && path.length > 0 && !path.startsWith('/') &&
+    !/[\\\0]/.test(path) && !path.split('/').some(part => part === '..' || part.startsWith('-')) &&
+    posix.normalize(path) === path
+}
+
+// Only committed, unchanged blobs can supply configuration or acceptance tests.
+function unchangedBlob(repo, mergeBase, head, path) {
+  const before = git(repo, ['rev-parse', '--verify', '--quiet', `${mergeBase}:${path}`])
+  const after = git(repo, ['rev-parse', '--verify', '--quiet', `${head}:${path}`])
+  if (!before.ok || !after.ok || before.stdout.trim() !== after.stdout.trim()) return false
+  const type = git(repo, ['cat-file', '-t', `${head}:${path}`])
+  return type.ok && type.stdout.trim() === 'blob'
+}
+
+// Detection is advisory: any missing/invalid input leaves acceptance unsettled.
+export function acceptanceAt(repo, mergeBase, head) {
+  try {
+    if (!unchangedBlob(repo, mergeBase, head, 'autobuild.json')) return null
+    const read = (rev, path) => must(git(repo, ['cat-file', 'blob', `${rev}:${path}`]), `reading ${path}`)
+    const config = JSON.parse(read(mergeBase, 'autobuild.json'))
+    const file = config?.featuresFile
+    if (!plainRepoPath(file)) return null
+    const beforeText = read(mergeBase, file)
+    const afterText = read(head, file)
+    const beforeWithoutPasses = featuresWithoutPasses(beforeText)
+    const afterWithoutPasses = featuresWithoutPasses(afterText)
+    if (beforeWithoutPasses === null || afterWithoutPasses === null || beforeWithoutPasses !== afterWithoutPasses) return null
+    const before = JSON.parse(beforeText).features
+    const after = JSON.parse(afterText).features
+    if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length) return null
+    const flips = []
+    const ids = new Set()
+    for (let i = 0; i < after.length; i += 1) {
+      if (before[i].passes === after[i].passes) continue
+      const { id, test, passes } = after[i]
+      if (before[i].passes !== false || passes !== true || typeof id !== 'string' || id.length === 0 ||
+          ids.has(id) || !plainRepoPath(test) || !unchangedBlob(repo, mergeBase, head, test)) return null
+      ids.add(id)
+      flips.push({ id, test })
+    }
+    return flips.length ? { file, flips } : null
+  } catch {
+    return null
+  }
 }
 
 // Calls fn on each line of a file, reading it in bounded chunks: a range's
@@ -290,6 +338,7 @@ export function intake(opts, at) {
   for (const f of skipped) reasons[f.reason] = (reasons[f.reason] || 0) + 1
   const doc = {
     version: 1, key: t.key, at, repo, tree, stateDir,
+    acceptance: acceptanceAt(repo, mergeBase, head),
     target: { kind: t.kind, label: t.label, pr: t.pr || null, title: t.title || null, url: t.url || null, base: t.base, baseSha, head, mergeBase, dirty, baseFetched: t.baseFetched === undefined ? null : t.baseFetched,
       skipped: { count: skipped.length, reasons, attributes, operatorGlobs: opts.skip || [], list: skippedList } },
     stats: {

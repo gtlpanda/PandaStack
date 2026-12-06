@@ -25,7 +25,7 @@
       ],
       "test": "acceptance/harness-fixes/hf-02-intake-acceptance.test.mjs",
       "testKind": "node",
-      "passes": false
+      "passes": true
     },
     {
       "id": "HF-03",
