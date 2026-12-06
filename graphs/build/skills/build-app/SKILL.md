@@ -86,8 +86,9 @@ What differs from Claude:
 - Cost. Codex reports tokens, not dollars: `status.json` has `tokens`
   (`input`, `output`) in place of `costUsd`, and no dollar budget is enforced.
 - Limits. A usage limit, billing or auth stop, and the availability probe work as
-  on Claude (the probe is a one-turn `codex exec`); the limit wording is matched
-  by the Claude patterns and is unverified on Codex.
+  on Claude (the probe is a one-turn `codex exec`). Codex's `You've hit your usage
+  limit`, the raw `usage_limit_reached` code and `401 Unauthorized` are matched by the
+  shared limits module and tested on recorded-shape logs, not on a live limit.
 - Provider refusal. A refused slice is not an escalated attempt: the run brakes
   at once, `provider-refusal.json` is written in `STATE`, and every later run
   refuses to start until a person removes that file. Refused work is never

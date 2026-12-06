@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { buildEnv, git } from '../../../autobuild/tool/lib/proc.mjs';
 import { gitControlDigest, gitControlChanges } from '../../../autobuild/tool/lib/gate.mjs';
 import { readCodexResult } from '../../../autobuild/tool/lib/codex.mjs';
+// Through autobuild's re-export, not core directly: an import under core/skills/ is a declared install
+// dependency (catalog drift check), and bughunt does not declare native-runtime.
 import { classifyOutcome } from '../../../autobuild/tool/lib/limits.mjs';
 import { assertNativeHuntAdmission, nativeCommonDirectory, publishNativeRefusal, publishNativePartialStatus,
   nativeRefusalOutcome, nativeArtifactReference, readRefusalAtCommon, prepareRefusalAdoption, assertNativeInventoryCapacity, nativeRelativePath, refusalMessage } from './native-status.mjs';

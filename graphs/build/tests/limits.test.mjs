@@ -1,89 +1,82 @@
-// limits.test.mjs — usage-limit classification and reset-time parsing for the /build-app driver.
-// Ported from the autobuild kit's test/limits.test.mjs with the same cases; only the imports and
-// the test runner differ.
+// limits.test.mjs: the /build-app driver classifies session outcomes with the one shared
+// limits module (core/skills/native-runtime/limits.mjs). The module's own cases live in
+// graphs/autobuild/tool/test/limits.test.mjs; these go through the driver's entry points
+// (sessionVerdict for Claude, codexVerdict for Codex) with log files shaped like real ones.
 import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "../../../scripts/workflow-harness.mjs";
-console.log("== build-app driver: usage limits")
-import { classifyOutcome, parseResetTime, planLimitWait } from "../skills/build-app/driver/limits.mjs";
+import { sessionVerdict } from "../skills/build-app/driver/session.mjs";
+import { codexVerdict } from "../skills/build-app/driver/codex-session.mjs";
+console.log("== build-app driver: usage limits");
 
-const LA = "America/Los_Angeles";
-// Sunday 2026-10-11 21:24 PDT (UTC-7) = 2026-10-12T04:24:00Z
-const NOW = new Date("2026-10-12T04:24:00.000Z");
-const iso = (date) => date?.toISOString() ?? null;
+const SELF = fileURLToPath(import.meta.url);
+const REPO = join(dirname(SELF), "..", "..", "..");
+const dir = mkdtempSync(join(tmpdir(), "build-limits-"));
+let n = 0;
+// A Claude stream-json log whose last line is the result record, plus its stderr file.
+function claudeLog(result, stderr = "") {
+  const file = join(dir, `claude-${n++}`);
+  writeFileSync(file, `${JSON.stringify({ type: "system", subtype: "init" })}\n${JSON.stringify({ type: "result", ...result })}\n`);
+  writeFileSync(`${file}.stderr`, stderr);
+  return file;
+}
+// A codex exec --json log, plus its stderr file.
+function codexLog(events, stderr = "") {
+  const file = join(dir, `codex-${n++}`);
+  writeFileSync(file, events.map((event) => JSON.stringify(event)).join("\n"));
+  writeFileSync(`${file}.stderr`, stderr);
+  return file;
+}
+const missing = join(dir, "no-stop-failure.json");
 
-await test("classifies a subscription limit from the StopFailure hook record", () => {
-  const out = classifyOutcome({ stopFailure: { error: "rate_limit", last_assistant_message: "You've hit your session limit · resets 11:00pm" } });
-  assert.equal(out.kind, "usage_limit");
-  assert.match(out.message, /resets 11:00pm/);
-});
-
-await test("classifies limits from result text when no hook record exists", () => {
-  for (const text of ["You've hit your session limit · resets 3:45pm", "You've hit your weekly limit · resets Mon 12:00am", "You've hit your Opus limit · resets 3pm", "Claude AI usage limit reached|1760000000"]) {
-    assert.equal(classifyOutcome({ result: { result: text } }).kind, "usage_limit", text);
+await test("Claude: the login failures autobuild recognises stop the build as auth, not as a slice failure", () => {
+  // The result line a real overnight run got when every session started failing to log in.
+  const cloudflare = claudeLog({ subtype: "success", is_error: true, api_error_status: 403, result: "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare" });
+  assert.equal(sessionVerdict(cloudflare, missing).kind, "auth");
+  for (const result of ["OAuth refresh token expired; please sign in again", "API Error: 401 Unauthorized"]) {
+    assert.equal(sessionVerdict(claudeLog({ subtype: "success", is_error: true, result }), missing).kind, "auth", result);
   }
 });
 
-await test("spend and credit errors stop the loop instead of waiting", () => {
-  for (const text of ["Credit balance is too low", "You've hit your monthly spend limit", "Usage credits required for 1M context", "You've hit your individual usage limit"]) {
-    assert.equal(classifyOutcome({ text }).kind, "billing", text);
-  }
-  assert.equal(classifyOutcome({ stopFailure: { error: "billing_error" } }).kind, "billing");
+await test("Codex: an unauthorized error on stderr is auth; the raw usage_limit_reached code is a usage limit", () => {
+  const unauthorized = codexVerdict(codexLog([{ type: "turn.started" }], "Reading prompt from stdin...\nERROR: unexpected status 401 Unauthorized"));
+  assert.equal(unauthorized.kind, "auth");
+  assert.match(unauthorized.message, /401 Unauthorized/, "the stop message quotes the failing line, not the first one");
+  assert.equal(codexVerdict(codexLog([{ type: "error", message: "usage_limit_reached" }])).kind, "usage_limit");
+  assert.equal(codexVerdict(codexLog([{ type: "error", message: "You've hit your usage limit. Try again later." }])).kind, "usage_limit");
 });
 
-await test("auth problems and transient overloads are told apart", () => {
-  assert.equal(classifyOutcome({ stopFailure: { error: "authentication_failed" } }).kind, "auth");
-  assert.equal(classifyOutcome({ text: "Not logged in · Please run /login" }).kind, "auth");
-  assert.equal(classifyOutcome({ stopFailure: { error: "overloaded" } }).kind, "transient");
-  assert.equal(classifyOutcome({ text: "API Error: Repeated 529 Overloaded errors" }).kind, "transient");
-  assert.equal(classifyOutcome({ result: { result: "Built P1B-01 and committed it." } }).kind, "normal");
-  assert.equal(classifyOutcome({}).kind, "normal");
+await test("lookalikes stay normal: a successful result that mentions a limit or a 401 is not an outcome", () => {
+  const ok = claudeLog({ subtype: "success", is_error: false, result: "Added a 401 Unauthorized handler and a usage limit banner." });
+  assert.equal(sessionVerdict(ok, missing).kind, "normal");
+  const prose = codexLog([
+    { type: "item.completed", item: { type: "agent_message", text: "401 Unauthorized and usage_limit_reached are now handled" } },
+    { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } },
+  ]);
+  assert.equal(codexVerdict(prose).kind, "normal");
 });
 
-await test("a clock time later today resets today", () => {
-  assert.equal(iso(parseResetTime("You've hit your session limit · resets 11:00pm", NOW, LA)), "2026-10-12T06:00:00.000Z");
-  assert.equal(iso(parseResetTime("resets 11pm", NOW, LA)), "2026-10-12T06:00:00.000Z");
-  assert.equal(iso(parseResetTime("resets 23:30", NOW, LA)), "2026-10-12T06:30:00.000Z");
+await test("one copy: only core/skills/native-runtime/limits.mjs defines the limit functions", () => {
+  // Any way of defining one of the three names: a function declaration (async or not, exported or not)
+  // or a binding. A re-export (`export { classifyOutcome } from ...`) and an import are not definitions.
+  const defines = /\bfunction\s*\*?\s*(?:classifyOutcome|parseResetTime|planLimitWait)\s*\(|\b(?:const|let|var)\s+(?:classifyOutcome|parseResetTime|planLimitWait)\s*=/;
+  const found = [];
+  const walk = (at) => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      if (["node_modules", ".git", ".claude", "logs"].includes(entry.name)) continue;
+      const path = join(at, entry.name);
+      if (path === SELF) continue; // this guard's own self-test strings
+      if (entry.isDirectory()) walk(path);
+      else if (/\.(mjs|js|cjs)$/.test(entry.name) && defines.test(readFileSync(path, "utf8"))) found.push(relative(REPO, path));
+    }
+  };
+  walk(REPO);
+  assert.deepEqual(found, [join("core", "skills", "native-runtime", "limits.mjs")]);
+  assert.ok(defines.test("export async function classifyOutcome() {}") && defines.test("const planLimitWait = () => {}"));
+  assert.ok(!defines.test('export { classifyOutcome } from "./limits.mjs"') && !defines.test("import { parseResetTime } from 'x'"));
 });
 
-await test("a clock time already past today means tomorrow (the 2 a.m. case)", () => {
-  assert.equal(iso(parseResetTime("· resets 3:45pm", NOW, LA)), "2026-10-12T22:45:00.000Z");
-  assert.equal(iso(parseResetTime("resets 9:24pm", NOW, LA)), "2026-10-13T04:24:00.000Z"); // exactly now → tomorrow
-  const twoAm = new Date("2026-10-12T09:05:00.000Z"); // Mon 02:05 PDT
-  assert.equal(iso(parseResetTime("resets 2:00am", twoAm, LA)), "2026-10-13T09:00:00.000Z");
-  assert.equal(iso(parseResetTime("resets 2:10am", twoAm, LA)), "2026-10-12T09:10:00.000Z");
-});
-
-await test("a weekday reset is the next such weekday", () => {
-  assert.equal(iso(parseResetTime("You've hit your weekly limit · resets Mon 12:00am", NOW, LA)), "2026-10-12T07:00:00.000Z"); // Mon 00:00 PDT, 2h36m away
-  assert.equal(iso(parseResetTime("resets Sun 9:00pm", NOW, LA)), "2026-10-19T04:00:00.000Z"); // today's already past → next week
-  assert.equal(iso(parseResetTime("resets Wednesday at 8am", NOW, LA)), "2026-10-14T15:00:00.000Z");
-});
-
-await test("dates, relative durations and explicit zones", () => {
-  assert.equal(iso(parseResetTime("resets Oct 14, 3:45pm", NOW, LA)), "2026-10-14T22:45:00.000Z");
-  assert.equal(iso(parseResetTime("resets Oct 1 at 9am", NOW, LA)), "2027-10-01T16:00:00.000Z"); // past → next year
-  assert.equal(iso(parseResetTime("resets in 2h 13m", NOW, LA)), "2026-10-12T06:37:00.000Z");
-  assert.equal(iso(parseResetTime("resets in 45 minutes", NOW, LA)), "2026-10-12T05:09:00.000Z");
-  assert.equal(iso(parseResetTime("resets 3:45pm (America/New_York)", NOW, LA)), "2026-10-12T19:45:00.000Z");
-  assert.equal(iso(parseResetTime("resets 3:45pm (UTC)", NOW, LA)), "2026-10-12T15:45:00.000Z");
-});
-
-await test("across the DST change the wall-clock time is honoured", () => {
-  const beforeFallBack = new Date("2026-10-31T20:00:00.000Z"); // Sat 13:00 PDT; DST ends Sun Nov 1
-  assert.equal(iso(parseResetTime("resets Sun 9:00am", beforeFallBack, LA)), "2026-11-01T17:00:00.000Z"); // 09:00 PST
-});
-
-await test("unparseable reset text gives null, never a guess", () => {
-  for (const text of ["You've hit your session limit", "resets soon", "resets 25:00", "resets 13pm", "resets Funday 3pm", "resets 7", "", undefined, 42]) {
-    assert.equal(parseResetTime(text, NOW, LA), null, String(text));
-  }
-});
-
-await test("planLimitWait waits with a margin, probes when unknown, gives up past the cap", () => {
-  const wait = planLimitWait({ resetAt: new Date(NOW.getTime() + 60 * 60_000), now: NOW });
-  assert.equal(wait.action, "wait");
-  assert.equal(wait.waitMs, 63 * 60_000);
-  assert.deepEqual(planLimitWait({ resetAt: null, now: NOW }), { action: "probe", waitMs: 30 * 60_000 });
-  assert.equal(planLimitWait({ resetAt: new Date(NOW.getTime() + 5 * 24 * 3_600_000), now: NOW }).action, "give_up");
-  assert.equal(planLimitWait({ resetAt: new Date(NOW.getTime() - 60_000), now: NOW }).waitMs, 3 * 60_000);
-});
+rmSync(dir, { recursive: true, force: true });

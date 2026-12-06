@@ -94,8 +94,7 @@ Read in full by a subagent, which checked every quote against the source text:
 
 - **Posts:** Managed Agents puts stable interfaces between session, harness and sandbox: "the harness also became cattle," and it resumes with `wake(sessionId)`.
 - **Usage limits:**
-  - Build's copy of `limits.mjs` says it was "Ported verbatim" (`build/.../driver/limits.mjs:2`) [V], yet 18 lines differ from autobuild's copy [V].
-  - Build's copy lacks provider-refusal handling, has a narrower auth pattern, and is missing `usage_limit_reached` [V]. On Codex the build driver may therefore not recognise a usage limit (untested).
+  - **Fixed (Phase 0, 2026-12-05):** build's copy of `limits.mjs` said "Ported verbatim" but had drifted from autobuild's: no provider-refusal kind, a narrower auth pattern, no raw `usage_limit_reached` [V]. There is now one copy, `core/skills/native-runtime/limits.mjs`; autobuild's path re-exports it, and a test fails if a second definition appears. Tested: build treated Claude's `Failed to authenticate. API Error: 403` and Codex's `401 Unauthorized` as ordinary slice failures, not auth. The earlier worry that build missed Codex usage limits was wrong: Codex prints `You've hit your usage limit`, which build's pattern already matched (an existing test proves it).
   - The Workflow graphs don't handle usage limits at all: `runNode` turns a failure into `null` and the graph escalates (`harness-repair.js:141-147`) [V].
 - **Launching:** Codex argv is built in four places [S]. Two `probeUntilAvailable` implementations exist [S].
 - **Planned work:** this is ROADMAP item CP-09 ("removes the five duplicated pieces") [S].
@@ -112,7 +111,7 @@ Read in full by a subagent, which checked every quote against the source text:
     - Provider lists in at least six files allow only `claude|codex` [S].
     - Claude aliases are written into agent frontmatter and workflow node literals, and Codex gets them through a hardcoded table (`autobuild/tool/lib/config.mjs:343-349`) [V].
     - Autobuild and the build driver bypass the runtime entirely [S].
-- **Live defect:** DECISIONS.md records `Unknown model gpt-6.1-sol` 13 times, last edited 2026-11-22 [V]. I don't know the cause and haven't rerun it.
+- **Correction (2026-12-05): not a live defect.** All 13 `Unknown model gpt-6.1-sol` entries in DECISIONS.md were written 2026-11-10 and 11 (git blame); "last edited 2026-11-22" was the file's date, not the error's. The cause was found and tested then (retro 47): a stale Codex 0.154.0 first on PATH rejects `gpt-6.1-sol` for `spawn_agent`. Rechecked on Codex 0.173.0: a builder launched with autobuild's own arguments spawns a `gpt-6.1-sol` subagent (default and explicit model) and gets its reply, and three real builders on 2026-12-05 did the same. Open from retro 47: a lone outdated Codex is only logged, not refused.
 - **Cheap path to open-weight models:** Codex CLI already supports custom `model_providers` (`base_url`, `wire_api="responses"`), OpenRouter (OpenRouter's Codex cookbook) and local Ollama or LM Studio servers (Codex config docs) [V, docs only]. PandaStack already points `codex exec` at a custom endpoint for its preflight (`codex-source-only.mjs:195-198`) [V]. So open-weight models can likely arrive as provider profiles, without writing an inner agent loop. Untested: how well open-weight models handle tool calls through Codex.
 - **Unblocks:** goal 1.
 - **Rough effort:** medium to large.
@@ -141,7 +140,7 @@ Read in full by a subagent, which checked every quote against the source text:
 - **Posts:** Managed Agents: "a system with general interfaces that allow many different harnesses"; "We're opinionated about the shape of these interfaces, not about what runs behind them." Agent Skills: capabilities are composable and added by domain.
 - **PandaStack:**
   - Three `core/` files import five things from `graphs/autobuild` [V]:
-    - `codex-exec.mjs:6-7` (`readCodexResult`, `classifyOutcome`)
+    - `codex-exec.mjs:6` (`readCodexResult`; `classifyOutcome` moved into core in Phase 0)
     - `codex-selection.mjs:6` (`codexModel`)
     - `run-records/doctor.mjs:6-7` (`resolveManagedModels`, `resolveManagedConfig`, `findInstalls`, `assessInstalls`)
   - The run-record schema only accepts `workflow: autobuild|build-app|session` and `backend: claude|codex` (`run-records/records.mjs:73-74`) [V].

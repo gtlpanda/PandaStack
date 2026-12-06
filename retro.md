@@ -4619,3 +4619,32 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests.** 96 acceptance cases: macOS 95 pass + 1 skip (the real sandbox case), Linux 96/96. Full gate in a
   CI-equivalent Linux container: every entry matches main except the intended additions. Product code +430/-11
   across bughunt-flow.js, intake.mjs, evidence.mjs, findings.mjs and install.sh.
+
+## 94. Phase 0: one usage-limit module; `Unknown model gpt-6.1-sol` was not recurring (2026-12-05)
+
+- **One limits module.** `/build-app`'s `limits.mjs` said "Ported verbatim" but had drifted from autobuild's:
+  no provider-refusal kind, a narrower auth pattern, no raw `usage_limit_reached`. The superset moved to
+  `core/skills/native-runtime/limits.mjs` (the declared shared-library directory). Autobuild's
+  `lib/limits.mjs` is now a one-line re-export, so frozen acceptance imports still resolve. Build's copy is
+  deleted; its driver and the native Codex runtime import core directly, which removes one core-to-graphs
+  import (G8). The native hunt keeps autobuild's path: an import under core/skills/ counts as an install
+  dependency, and bughunt does not declare native-runtime (the audit caught the catalog drift).
+- **Behaviour change (build's sessions, and autobuild's Claude bug hunt, which reads its outcome with build's
+  `sessionVerdict`).** Claude's `Failed to authenticate. API Error: 403` (the real overnight
+  failure), `refresh token expired` and `401 Unauthorized` (Claude result or Codex stderr) are now `auth`,
+  so the driver stops with exit 10 instead of counting a slice failure and retrying. A bare
+  `usage_limit_reached` is now a usage limit. What each caller does with a kind is unchanged: autobuild's loop
+  probes after auth, build stops. Risk, untested: build passes stderr to the classifier, so an unrelated
+  `401 Unauthorized` there (an MCP server, say) after a failed session now stops the run as auth; autobuild's
+  loop already had this behaviour. The auth stop message now quotes the 401/unauthorized line, not an
+  unrelated first line.
+- **Corrected claim.** The gap analysis said build "may not recognise a usage limit" on Codex. It was wrong:
+  Codex prints `You've hit your usage limit`, which the old pattern matched, and an existing test proved it.
+- **`Unknown model gpt-6.1-sol`.** The gap analysis called this a live defect with an untested cause. All
+  13 DECISIONS.md entries date from 2026-11-10 and 11 (git blame), the incident retro 47 diagnosed: a stale
+  Codex 0.154.0 first on PATH. Rechecked live on Codex 0.173.0: `codexArgs` with the real config spawns a
+  `gpt-6.1-sol` subagent (default and explicit model) and it replies. Three real builders on 2026-12-05 did
+  the same. Retro 47's follow-up is still open: a lone outdated Codex is only logged, not refused.
+- **Tests.** `graphs/build/tests/limits.test.mjs` was rewritten to go through `sessionVerdict` and
+  `codexVerdict` with real-shaped logs. It has 4 tests; 3 failed before the change, for the stated reasons.
+  One guard fails if any file under core/, graphs/ or scripts/ defines the limit functions again.

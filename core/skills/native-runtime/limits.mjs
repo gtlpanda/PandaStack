@@ -1,11 +1,13 @@
-// Usage-limit handling for unattended runs (pure; tested in graphs/build/tests/limits.test.mjs).
-// Ported verbatim from the user's autobuild kit (~/.autobuild/lib/limits.mjs); only these
-// header lines differ, so a fix there can be copied here as is.
+// Usage-limit handling for unattended runs: the one copy, shared by autobuild, the /build-app
+// driver, the native Codex runtime and the native bug hunt (pure; tested in
+// graphs/autobuild/tool/test/limits.test.mjs and, through the build driver, graphs/build/tests/limits.test.mjs).
 //
 // When a claude.ai subscription limit is hit, a headless session fails at once with
 // text like "You've hit your session limit · resets 3:45pm" (or "weekly limit · resets
-// Mon 12:00am"), and the StopFailure hook receives error "rate_limit". The driver waits
-// for the reset and retries the same slice instead of counting a failure.
+// Mon 12:00am"), and the StopFailure hook receives error "rate_limit". The loop waits
+// for the reset and retries the same feature (or slice) instead of counting a failure.
+// What each caller does with a kind is its own policy: autobuild probes after an auth
+// failure until someone logs in, the /build-app driver stops.
 
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -14,13 +16,20 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
  * Classifies how a session ended, from the StopFailure hook record (preferred),
  * the final result line and the raw stream text (fallback).
  * Kinds:
+ *   provider_refusal  the provider declined the work (structured Codex event) → never retried
  *   usage_limit  plan quota reached → wait for the reset, retry the same feature
  *   billing      spend limit, credits, billing error → stop the loop (never auto-spend)
- *   auth         not logged in, org not allowed, account on hold → stop the loop
+ *   auth         not logged in, failed to authenticate, org not allowed, account on hold
+ *                (autobuild probes until a session authenticates again; /build-app stops)
  *   transient    overloaded or server errors that outlived in-session retries → short wait, retry
  *   normal       anything else (success, max turns, budget cap): judged by the loop's own checks
  */
 export function classifyOutcome({ stopFailure = null, result = null, text = "" } = {}) {
+  const refusal = result?.providerRefusal;
+  if (refusal?.kind === 'provider_refusal' && refusal.retryable === false &&
+      ['error', 'turn.failed'].includes(refusal.event) && Number.isSafeInteger(refusal.line) && refusal.line > 0) {
+    return { kind: 'provider_refusal', retryable: false, message: 'Provider declined this work; automatic retry is blocked.' };
+  }
   const error = String(stopFailure?.error ?? "").toLowerCase();
   const message = [stopFailure?.last_assistant_message, stopFailure?.error_details, result?.result, typeof text === "string" ? text.slice(-20000) : ""]
     .filter(Boolean)
@@ -29,10 +38,10 @@ export function classifyOutcome({ stopFailure = null, result = null, text = "" }
   if (/credit balance is too low|spend limit|usage credits required|individual usage limit|team's shared budget/i.test(message) || error === "billing_error") {
     return { kind: "billing", message: firstLine(message, /credit|spend limit|usage credits|usage limit|budget/i) };
   }
-  if (["authentication_failed", "oauth_org_not_allowed", "account_on_hold"].includes(error) || /not logged in|please run \/login|authentication required/i.test(message)) {
-    return { kind: "auth", message: firstLine(message, /log ?in|authenticat|org|on hold/i) };
+  if (["authentication_failed", "oauth_org_not_allowed", "account_on_hold"].includes(error) || /not logged in|please run \/login|failed to authenticate|authentication required|refresh token.*(?:expired|invalid)|unauthorized|401 Unauthorized/i.test(message)) {
+    return { kind: "auth", message: firstLine(message, /log ?in|authenticat|unauthori[sz]ed|\b401\b|refresh token|org|on hold/i) };
   }
-  if (/hit your (?:session|weekly|opus|sonnet|fable|haiku|[a-z]+) limit|usage limit reached|claude ai usage limit/i.test(message)) {
+  if (/hit your (?:session|weekly|opus|sonnet|fable|haiku|[a-z]+) limit|usage limit reached|hit your usage limit|usage_limit_reached|claude ai usage limit/i.test(message)) {
     return { kind: "usage_limit", message: firstLine(message, /limit/i) };
   }
   if (error === "rate_limit") return { kind: "usage_limit", message: firstLine(message, /limit|429/i) };
