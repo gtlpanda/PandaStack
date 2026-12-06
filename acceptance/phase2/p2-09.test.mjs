@@ -6,6 +6,7 @@ import {join,resolve,relative,isAbsolute,dirname} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import { NO_PROC } from '../platform.mjs';
 const ROOT=resolve(process.env.PANDASTACK_CANDIDATE_ROOT||fileURLToPath(new URL('../../',import.meta.url)));
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const watchdog=setTimeout(()=>{console.error('Isolated symlink acceptance watchdog expired; cleanup unconfirmed');process.exit(1);},120000);watchdog.unref();
@@ -44,7 +45,7 @@ function fixture(t,exit){
  }
  return {root,source,link,task,evidence,run};
 }
-test('directory-symlink retention CLI dispatch matches direct refusal; imports remain inert',async t=>{
+test('directory-symlink retention CLI dispatch matches direct refusal; imports remain inert',{skip:NO_PROC},async t=>{
  const f=fixture(t,7);
  for(const dir of [f.source,f.link]){
   const url=pathToFileURL(join(dir,'retention.mjs')).href;
@@ -53,7 +54,7 @@ test('directory-symlink retention CLI dispatch matches direct refusal; imports r
   const r=await f.run(process.execPath,[join(dir,'retention.mjs'),'invalid-operation']);assert.equal(r.status,125);assert.match(r.stderr,/Verification evidence capture failed/);
  }
 });
-for(const exit of [7,0])test('installed directory-symlink verify executes actual task and preserves exit '+exit,async t=>{
+for(const exit of [7,0])test('installed directory-symlink verify executes actual task and preserves exit '+exit,{skip:NO_PROC},async t=>{
  const f=fixture(t,exit),r=await f.run('bash',[join(f.link,'verify.sh'),f.task]);
  assert.equal(fs.existsSync(join(f.task,'task-marker')),true,'the task must actually execute');
  assert.match(r.stdout,/ACTUAL_TASK_RAN/);assert.equal(r.status,exit===0?0:1);

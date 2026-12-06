@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import { NO_OWNED_CAPTURE } from '../platform.mjs';
 const ROOT=process.env.PANDASTACK_CANDIDATE_ROOT||fileURLToPath(new URL('../../',import.meta.url));
 function predicates(){
  const file=join(ROOT,'core/skills/verify/capture-owner.sh'),bytes=readFileSync(file),source=bytes.toString('utf8');
@@ -28,9 +29,9 @@ function observed(predicate,input){
  const r=spawnSync('/bin/bash',['--noprofile','--norc','-c',script],{input,encoding:'utf8',env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},timeout:2000,maxBuffer:1024});
  assert.equal(r.error,undefined);assert.equal(r.signal,null);assert.equal(r.status,0);assert.equal(r.stderr,'');return r.stdout;
 }
-test('finite inert stdin NUL and ordinary bytes are observed by each source-bound decision predicate',()=>{
+test('finite inert stdin NUL and ordinary bytes are observed by each source-bound decision predicate',{skip:NO_OWNED_CAPTURE},()=>{
  for(const p of predicates())for(const [label,bytes] of [['nul',Buffer.from([0])],['nul then literal',Buffer.from([0,120])],['newline',Buffer.from([10])],['one byte EOF',Buffer.from('x')],['bounded ordinary bytes',Buffer.from('abcdefghijklmnop')]])assert.equal(observed(p,bytes),'observed',`${label}, site ${p.site}, source ${p.sourceHash}`);
 });
-test('finite empty stdin EOF does not report input at any source-bound decision predicate',()=>{
+test('finite empty stdin EOF does not report input at any source-bound decision predicate',{skip:NO_OWNED_CAPTURE},()=>{
  for(const p of predicates())assert.equal(observed(p,Buffer.alloc(0)),'empty',`site ${p.site}, source ${p.sourceHash}`);
 });

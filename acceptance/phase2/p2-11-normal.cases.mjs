@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
+import { NO_OWNED_CAPTURE } from '../platform.mjs';
 const BASH='/bin/bash';
 const ROOT=process.env.PANDASTACK_CANDIDATE_ROOT||fileURLToPath(new URL('../../',import.meta.url));
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -27,7 +28,7 @@ function verifyRetained(evidence,stdout){
  walk(top,0);assert.equal(manifests,2,'root and actual nested verification manifests retained');assert.ok(texts.some(t=>t.includes('NORMAL_TASK_outer')));assert.ok(texts.some(t=>t.includes('NORMAL_TASK_inner')));
 }
 
-test('ordinary immediate nested verify tasks inherit the actual outer capture group and complete normally',async t=>{
+test('ordinary immediate nested verify tasks inherit the actual outer capture group and complete normally',{skip:NO_OWNED_CAPTURE},async t=>{
  const {parseScopeRecord,validateScopeJoin}=await import(pathToFileURL(join(ROOT,'core/skills/verify/scope-record.mjs')).href);
  const base=fs.mkdtempSync(join(tmpdir(),'verify-normal-group-'));fs.chmodSync(base,0o700);let uncertain=false;
  t.after(()=>{if(!uncertain)fs.rmSync(base,{recursive:true,force:true});});
