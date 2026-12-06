@@ -1,0 +1,74 @@
+{
+  "project": "PandaStack harness fixes",
+  "features": [
+    {
+      "id": "HF-01",
+      "title": "A hunt whose agents all failed escalates instead of finishing",
+      "description": "Implement only HF-01 in spec/contracts/harness-fixes-hf-01.md: bughunt-flow.js escalates when every routed hunter failed, or when the impact mapper failed and no lens was routed. New logic lives in the graph section, never in the finish/runNode/nodeFailure blocks shared byte-for-byte with harness-repair.js. Update only bughunt-flow.js's sha256 in spec/offering-capabilities.json. Preserve every frozen file; do not edit any test.",
+      "contract": "spec/contracts/harness-fixes-hf-01.md",
+      "dependencies": [],
+      "acceptance": [
+        "All HF-01 contract requirements pass in the frozen acceptance test; focused regressions stay green."
+      ],
+      "test": "acceptance/harness-fixes/hf-01-failed-hunt.test.mjs",
+      "testKind": "node",
+      "passes": true
+    },
+    {
+      "id": "HF-02",
+      "title": "Intake detects acceptance-only feature flag flips",
+      "description": "Implement only HF-02 in spec/contracts/harness-fixes-hf-02.md: intake.json gains acceptance = null or {file, flips:[{id,test}]}, read against autobuild.json at the merge-base. Import featuresWithoutPasses from the autobuild lib; never edit that lib. Preserve every frozen file; do not edit any test.",
+      "contract": "spec/contracts/harness-fixes-hf-02.md",
+      "dependencies": [],
+      "acceptance": [
+        "All HF-02 contract requirements pass in the frozen acceptance test; focused regressions stay green."
+      ],
+      "test": "acceptance/harness-fixes/hf-02-intake-acceptance.test.mjs",
+      "testKind": "node",
+      "passes": true
+    },
+    {
+      "id": "HF-03",
+      "title": "Acceptance flips are settled by acceptance runs in the ledger and disposition",
+      "description": "Implement only HF-03 in spec/contracts/harness-fixes-hf-03.md: workflow settles coverage areas naming the acceptance file, saveRun copies flips to ledger.acceptance, disposition maps FAIL/ERROR/null verdicts. Update only bughunt-flow.js's sha256 in spec/offering-capabilities.json. Preserve every frozen file; do not edit any test.",
+      "contract": "spec/contracts/harness-fixes-hf-03.md",
+      "dependencies": [
+        "HF-02"
+      ],
+      "acceptance": [
+        "All HF-03 contract requirements pass in the frozen acceptance test; focused regressions stay green."
+      ],
+      "test": "acceptance/harness-fixes/hf-03-acceptance-disposition.test.mjs",
+      "testKind": "node",
+      "passes": true
+    },
+    {
+      "id": "HF-04",
+      "title": "evidence.mjs recheck runs flipped features' acceptance tests in the sandbox",
+      "description": "Implement only HF-04 in spec/contracts/harness-fixes-hf-04.md: recheck runs each ledger.acceptance test at the head inside the existing isolation, never unisolated; without isolation the verdict is ERROR with the exact isolation reason. Preserve every frozen file; do not edit any test.",
+      "contract": "spec/contracts/harness-fixes-hf-04.md",
+      "dependencies": [
+        "HF-03"
+      ],
+      "acceptance": [
+        "All HF-04 contract requirements pass in the frozen acceptance test; focused regressions stay green."
+      ],
+      "test": "acceptance/harness-fixes/hf-04-acceptance-evidence.test.mjs",
+      "testKind": "node",
+      "passes": true
+    },
+    {
+      "id": "HF-05",
+      "title": "install.sh warns when the Claude review gate hook is not registered",
+      "description": "Implement only HF-05 in spec/contracts/harness-fixes-hf-05.md: a node-free warning on stderr when settings.json is skipped and the file in effect lacks the gate hook. Never modify the person's settings file. Preserve every frozen file; do not edit any test.",
+      "contract": "spec/contracts/harness-fixes-hf-05.md",
+      "dependencies": [],
+      "acceptance": [
+        "All HF-05 contract requirements pass in the frozen acceptance test; focused regressions stay green."
+      ],
+      "test": "acceptance/harness-fixes/hf-05-install-gate-warning.test.mjs",
+      "testKind": "node",
+      "passes": true
+    }
+  ]
+}

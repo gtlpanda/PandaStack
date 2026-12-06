@@ -1,5 +1,89 @@
 # Phase 1 decisions
 
+- HF-05 (2026-12-05): Follow the selected harness-fixes contract and keep the
+  product change confined to install.sh. Run frozen acceptance before editing:
+  the six warning cases fail and the ten remaining cases pass. Add the Claude
+  check after the link loop, guarded by backend, skipped bughunt and dry-run
+  state. Resolve relative and chained settings symlinks with shell utilities,
+  detecting cycles without Node; inspect the effective file with a literal
+  substring check. Missing or unreadable files warn. Print the pinned warning
+  and literal hook JSON on stderr without writing the person's settings or
+  changing merge/Codex behavior. Keep supplemental path probes and all logs in
+  logs/evidence/hf-05; preserve every existing test and frozen file. The mandated
+  read-only Explore sanity review used gpt-6.1-sol on this working copy and
+  found no concrete defects; it is static review, not a live hunt or benchmark.
+  The Codex override leaves pass flags, staging, commits and the commit gate to
+  the outer harness. Full regressions and broad review remain pending for PR.
+
+- HF-04 revalidation (2026-12-05): This session inherited the uncommitted
+  HF-04 implementation, boundary tests and earlier progress entry at HEAD
+  bbebe9d. Run frozen acceptance before any edits: 14 pass, 0 fail, with the
+  real-isolation case skipped by the product probe. Preserve the implementation
+  and existing tests rather than manufacture a new failing baseline. Re-run all
+  explicitly required regressions and the five existing boundary cases; retain
+  fresh logs under logs/evidence/hf-04-revalidation. The explicit delegation
+  instruction permits a read-only gpt-6.1-sol sanity audit in this working copy;
+  it is static review, not a live hunt or model-quality evaluation. This session
+  changes only the required decision/progress documentation. Preserve the known
+  macOS manual-review limit and leave feature flags, staging and commits to the
+  outer harness. Full regressions and broad review remain pending for the PR.
+
+- HF-04 (2026-12-05): Follow the host-selected harness-fixes contract rather
+  than historical feature selections. Match each acceptance entry to its intake
+  flip, then read its feature and runner only from merge-base Git blobs. Import
+  the frozen shellWords helper; reject shell syntax and unsafe test paths before
+  checking isolation. Export the head only after isolation succeeds, refuse
+  symlinked or missing tests, and preserve the original test bytes. Extract the
+  existing reproduction capture body into captureRun without changing its
+  behavior or result fields, and reuse it for acceptance. Verify that extraction
+  against HEAD with a text comparison allowing only the local name substitution
+  and moving arm/sha to the caller. Acceptance also rejects incomplete capture
+  without an established timeout; output text cannot establish a verdict.
+  Save each acceptance verdict immediately, preserving entry keys and the
+  existing correction count and final RECHECK line. Do not write finding JSON
+  for acceptance. Keep all production changes in evidence.mjs and add only a
+  new boundary-test file. Use local static sanity review under the restriction
+  on builder-launched model sessions; no additional provider session, blocked
+  reproduction or isolation fallback is needed. Evidence lives in
+  logs/evidence/hf-04. The outer harness owns pass flags, staging, commits and
+  the commit gate; full regressions and broad review remain pending for the PR.
+
+- HF-03 (2026-12-05): Follow the host-selected harness-fixes contract in this
+  checkout, superseding historical feature selections. Settle only a returning,
+  correctly identified hunter's not_covered entries containing the literal
+  acceptance path with the contracted character boundaries. Search successive
+  occurrences without treating filename characters as regular expressions;
+  count each coverage entry once. Preserve the original coverage shape when
+  nothing settles. Coverage settlement alone is not a passing acceptance test:
+  completed saves reset each flip to null verdict/reason, stopped saves retain
+  earlier acceptance, and dispositions require PASS for every recorded flip.
+  FAIL joins actionable findings; ERROR and missing verdicts require review.
+  Keep validation outside the shared findings block and leave shared workflow
+  helpers byte-identical. Change exactly the workflow SHA-256 in the catalog.
+  Add a new boundary-test file without editing existing tests. Test-first proof
+  and QA receipts live under logs/evidence/hf-03. Local static sanity review
+  follows the existing builder-session restriction on launched model sessions;
+  no live provider, fallback, isolation change or blocked reproduction is needed.
+  The Codex backend override leaves pass flags, staging, commits and the commit
+  gate to the outer harness. Full regressions and broad review remain pending.
+
+- HF-01 (2026-12-05): The current host-selected harness-fixes request supersedes
+  the historical eval-loop selection for this session. Keep the change to the
+  hunt graph section and its single catalog SHA-256 pin. Escalate immediately
+  when all dispatched hunter results are falsy, or when impact is falsy and no
+  lens is dispatched, before any merge or downstream verification. Read the
+  first matching string error from ledger.history; an empty string still counts
+  as a recorded error. Error text affects only the install hint, never the
+  escalation decision. Early returns preserve the initialized prior findings
+  and result arrays. Keep shared helpers byte-identical and preserve partial
+  hunter success, wrong-token handling, isolation and review-gate behavior.
+  Use the frozen acceptance test as the red/green proof; no tests are edited.
+  Run the requested checks and contract-focused regressions with captured logs
+  under logs/evidence/hf-01. Local static sanity review replaces the generic
+  Explore instruction under the builder-launched model-session restriction.
+  No plan mode, questions, new worktrees or unrelated documentation changes.
+  The outer harness owns pass flags, staging, commits and remaining PR gates.
+
 - EV-03 (2026-12-05): Wrap the unchanged fixed historical replay once per trial;
   allow only before/partial/reference, with deterministic scenario-case-index IDs.
   Unexpected replay exceptions retain the scheduled trial as environment_error
@@ -956,3 +1040,30 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   spec/contracts/ci-optimizer-priority.md (CO-01..CO-11). The freeze also adds
   the codex-parity, security-audit and native-runtime acceptance suites as gate
   steps, so moving featuresFile drops no coverage.
+
+- HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
+  catalog hash because the frozen acceptance test passes all 20 cases before
+  any edit in this iteration. Reproduce the reported host progress failure
+  using its exact read-only heading predicate: `## HF-01` lacks the required
+  trailing space/title. Append `## HF-01 — Failed-hunt escalation revalidated`
+  with fresh command results, preserving the original iteration record. No
+  frozen harness or test changes are needed. Keep this correction limited to
+  the two required documentation files; store verification output under
+  logs/evidence/hf-01-iteration-2. The outer harness still owns pass flags,
+  staging, commits and the commit gate. Full regressions and broad review
+  remain pending for the PR.
+
+- HF-02 (2026-12-05): The selected feature and its frozen contract supersede
+  historical feature priorities for this builder session. Implement detection
+  only in hunt intake: import the frozen `featuresWithoutPasses` helper and
+  compare committed merge-base/head content through the existing hook-free Git
+  wrapper. Require unchanged configuration and test blobs, normalized relative
+  paths, and only exact false-to-true transitions with unique flipped ids.
+  Always emit `acceptance`, using null for absent, invalid or unreadable inputs;
+  no new test execution, disposition policy or isolation path is introduced.
+  Validate Git object type as well as identity so a directory cannot masquerade
+  as an acceptance test. Add new implementation tests for dirty working files,
+  path grammar, malformed feature data, non-blob tests and Git read failures;
+  preserve all existing tests and gates. Store logs under logs/evidence/hf-02.
+  Follow the Codex backend override: the outer harness owns staging, commits
+  and pass flags. Full regressions and broad review remain pending for the PR.

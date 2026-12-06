@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { assessInstalls, checkCodexLaunch, compareVersions, findInstalls, packageVersion } from "../lib/codex-installs.mjs";
-import { npmCodex } from "../test-fixtures/codex-installs.mjs";
+import { npmCodex, standaloneCodex } from "../test-fixtures/codex-installs.mjs";
 
 const scratch = () => mkdtempSync(path.join(tmpdir(), "codex-installs-"));
 const PATH = (...dirs) => dirs.join(path.delimiter);
@@ -131,4 +131,35 @@ test("control characters in an install path are escaped, never printed raw", () 
   assert.equal(result.ok, false, "the hostile-named install is still the one in use, so it is still compared");
   assert.doesNotMatch(result.message, /[\x00-\x1f\x7f]/);
   assert.match(result.message, /evil\\x1b\[2Jname\/bin\/codex \(0\.154\.0\)/);
+});
+
+test("a standalone (non-npm) install reads its version from codex-package.json", () => {
+  const dir = standaloneCodex(scratch(), "0.173.0");
+  const [install] = findInstalls("codex", dir);
+  assert.equal(install.version, "0.173.0");
+  assert.match(checkCodexLaunch("codex", dir).message, /^Codex in use: .*bin\/codex \(0\.173\.0\)\.$/);
+});
+
+test("a standalone install older than an npm install on PATH is refused", () => {
+  const root = scratch();
+  const old = standaloneCodex(path.join(root, "standalone"), "0.160.0"), fresh = npmCodex(path.join(root, "npm"), "0.173.0");
+  const result = checkCodexLaunch("codex", PATH(old, fresh));
+  assert.equal(result.ok, false);
+  assert.match(result.message, /\(0\.160\.0\)\..*older than .*npm\/bin\/codex/);
+});
+
+test("codex-package.json supplies a version only for the binary it names, with the known layout", () => {
+  for (const [why, manifest] of [
+    ["another variant", { variant: "not-codex" }],
+    ["an unknown layout", { layoutVersion: 2 }],
+    ["an entrypoint that is not this file", { entrypoint: "bin/codex-exec-server" }],
+    ["a version that is not X.Y.Z", { version: "0.173.0-beta" }],
+    ["a missing entrypoint", { entrypoint: undefined }],
+  ]) {
+    const dir = standaloneCodex(scratch(), "0.173.0", { manifest });
+    assert.equal(findInstalls("codex", dir)[0].version, null, why);
+  }
+  const broken = standaloneCodex(scratch(), "0.173.0");
+  writeFileSync(path.join(broken, "..", "home", "packages", "standalone", "current", "codex-package.json"), "{ not json");
+  assert.equal(findInstalls("codex", broken)[0].version, null, "unreadable JSON");
 });

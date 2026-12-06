@@ -1,4 +1,15 @@
-# Active priority: evaluation loops via autobuild (2026-12-04)
+# Active priority: harness fixes via autobuild (2026-12-05)
+
+Selected feature list: features-harness-fixes.json (HF-01..HF-05).
+
+The user asked for these harness fixes to be built with autobuild. Follow the
+contracts spec/contracts/harness-fixes-hf-0N.md, the frozen tests under
+acceptance/harness-fixes/, and PROGRESS-harness-fixes.md. Builders implement only the
+selected feature; the external host owns staging, feature flags and commits. Never
+weaken hunt isolation or add an unisolated fallback. No push, merge or deploy, no
+provider fallback, no previously blocked reproductions.
+
+# Historical priority: evaluation loops via autobuild (2026-12-04)
 
 Selected feature list: features-eval-loop.json (EV-01..EV-03).
 
