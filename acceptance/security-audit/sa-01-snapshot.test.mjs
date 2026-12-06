@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,lstatSync,chmodSync,rmSync,symlinkSync,existsSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {tmpdir} from '../platform.mjs';
 import {join,resolve} from 'node:path';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 const ROOT=process.env.PANDASTACK_CANDIDATE_ROOT?pathToFileURL(resolve(process.env.PANDASTACK_CANDIDATE_ROOT)+'/'):new URL('../../',import.meta.url);

@@ -27,7 +27,7 @@ test('successful closing sink still returns complete and replay emits once',asyn
  assert.deepEqual(trace.close(),closed);assert.equal(delivered.filter(e=>e.event==='trace_closed').length,1);
 });
 
-test('owning CLI preserves manual handoff after uncertain native dispatch',async()=>{
+test('owning CLI preserves manual handoff after uncertain native dispatch',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await mod('queue');const {deliverToCodex}=await mod('codex-delivery');
  const root=temp(),store=join(root,'queue');let q;
  try{
@@ -43,3 +43,4 @@ test('owning CLI preserves manual handoff after uncertain native dispatch',async
 });
 
 import './p2-07-transport.cases.mjs';
+import { NO_LINUX_STORES } from '../platform.mjs';

@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
+import { NO_OWNED_CAPTURE } from '../platform.mjs';
 const ROOT=process.env.PANDASTACK_CANDIDATE_ROOT||fileURLToPath(new URL('../../',import.meta.url));
 function birth(pid){try{const s=fs.readFileSync('/proc/'+pid+'/stat','utf8');const fields=s.slice(s.lastIndexOf(')')+2).split(' ');return {pid,start:fields[19],state:fields[0]};}catch{return null;}}
 function live(record){const now=record&&birth(record.pid);return now&&now.start===record.start&&now.state!=='Z';}
@@ -13,7 +14,7 @@ const owned=new Set();
 const watchdog=setTimeout(()=>{for(const record of owned)killOwned(record);process.stderr.write('CAPTURE_DESCENDANT_WATCHDOG cleanup uncertain\n');process.exit(97);},20000);watchdog.unref();
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function bound(promise,ms){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('owned capture deadline')),ms))]);}finally{clearTimeout(timer);}}
-test('bounded capture failure settles same-group child after its direct payload parent exits',{timeout:15000},async t=>{
+test('bounded capture failure settles same-group child after its direct payload parent exits',{skip:NO_OWNED_CAPTURE,timeout:15000},async t=>{
  const dir=fs.mkdtempSync(join(tmpdir(),'capture-descendant-'));fs.chmodSync(dir,0o700);
  const marker=join(dir,'child.json'),writer=join(dir,'writer.mjs'),launcher=join(dir,'launcher.mjs'),output=join(dir,'transcript.log');
  fs.writeFileSync(writer,[

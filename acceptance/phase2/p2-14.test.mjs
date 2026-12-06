@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {join,resolve} from 'node:path';
-import {tmpdir} from 'node:os';
+import {tmpdir} from '../platform.mjs';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 const ROOT=process.env.PANDASTACK_CANDIDATE_ROOT||fileURLToPath(new URL('../../',import.meta.url));
 async function load(){const api=await import(pathToFileURL(join(ROOT,'graphs/hunt/skills/bughunt/evidence.mjs')).href);assert.equal(typeof api.prepareCaptureDirectories,'function','prepareCaptureDirectories export must exist');return api.prepareCaptureDirectories;}

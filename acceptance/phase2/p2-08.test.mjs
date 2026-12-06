@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import {ROOT,fixture,sourceRun,gateSource} from './p2-08-support.mjs';
+import { NO_LINUX_STORES } from '../platform.mjs';
 function result(r){assert.equal(r.error,undefined);assert.equal(r.signal,null);assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);}
 test('pure decision configuration and gate helper imports do not require SQLite',t=>{
  const f=fixture(t);const source=[
@@ -26,7 +27,7 @@ test('assigned incomplete gate rejects unavailable storage instead of silently o
  assert.equal(typeof r.error.message,'string');assert.ok(r.error.message.length>0&&r.error.message.length<1024);
  assert.equal(r.storeExists,false);assert.deepEqual(r.observed,[]);assert.ok(f.imports().length>=1,'actual SQLite resolution was attempted only for enabled work');
 });
-test('available SQLite positive control still opens assigned queue and reports existing NOT_FOUND',t=>{
+test('available SQLite positive control still opens assigned queue and reports existing NOT_FOUND',{skip:NO_LINUX_STORES},t=>{
  const f=fixture(t,false),r=result(sourceRun(f,gateSource(f,'assigned')));
  assert.equal(r.error?.code,'NOT_FOUND');assert.equal(r.storeExists,true);assert.ok(f.imports().length>=1);assert.equal(r.reads,1);
 });

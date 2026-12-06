@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, mod, temp, cleanup, baseRun, event } from './support.mjs';
+import { NO_LINUX_STORES } from '../platform.mjs';
 const probe=async()=>({version:'fixture-1.0',controls:Object.fromEntries(['model','effort','concurrency'].map(k=>[k,{status:'supported',evidence:'Fixture validates this control'}]))});
 test('doctor blocks launch-invalid configuration through the shared managed validator',async()=>{
  const {inspectDoctor}=await mod('doctor');
@@ -32,7 +33,7 @@ test('doctor blocks launch-invalid configuration through the shared managed vali
   assert.equal((await inspectDoctor({repo,pandaRoot:ROOT,backend:'codex',env:{},capabilityProbe:probe})).status,'ready');
  } finally {cleanup(repo);}
 });
-test('ordinary store operations use verified directory anchors and sync every created parent',async()=>{
+test('ordinary store operations use verified directory anchors and sync every created parent',{skip:NO_LINUX_STORES},async()=>{
  const {createRunStore}=await mod('store');
  const parent=temp(),root=join(parent,'nested','store');
  const names=['openSync','closeSync','mkdirSync','fsyncSync','linkSync','unlinkSync'];

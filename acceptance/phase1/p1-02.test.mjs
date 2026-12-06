@@ -5,10 +5,11 @@ import { readFileSync, writeFileSync, readdirSync, lstatSync, unlinkSync, symlin
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { mod, modulePath, temp, cleanup, baseRun, event } from './support.mjs';
+import { NO_LINUX_STORES } from '../platform.mjs';
 const findJson = (root, predicate) => {
  for (const name of readdirSync(root)) { const p = join(root, name); if (lstatSync(p).isDirectory()) { const hit = findJson(p, predicate); if (hit) return hit; } else { try { if (predicate(JSON.parse(readFileSync(p)))) return p; } catch {} } }
 };
-test('store preserves immutable records, replay, conflict and filters', async () => {
+test('store preserves immutable records, replay, conflict and filters', { skip: NO_LINUX_STORES }, async () => {
  const { createRunStore } = await mod('store'); const dir=temp();
  try { const s=createRunStore(dir); const run=baseRun();
  assert.deepEqual(s.putRun(run), {created:true}); assert.deepEqual(s.putRun(structuredClone(run)), {created:false});
@@ -24,7 +25,7 @@ test('store preserves immutable records, replay, conflict and filters', async ()
  assert.deepEqual(s.readRun(run.id),run);
  } finally {cleanup(dir);}
 });
-test('independent processes cannot lose concurrent records or duplicate the same event', async () => {
+test('independent processes cannot lose concurrent records or duplicate the same event', { skip: NO_LINUX_STORES }, async () => {
  await mod('store'); const dir=temp();
  try { const code=`import {createRunStore} from ${JSON.stringify(pathToFileURL(modulePath('store')).href)}; const s=createRunStore(process.argv[1]); s.putRun(JSON.parse(process.argv[2])); s.appendEvent(JSON.parse(process.argv[3])); s.appendEvent(JSON.parse(process.argv[4]));`;
  await Promise.all(Array.from({length:8},(_,i)=>new Promise((resolve,reject)=>{
@@ -33,7 +34,7 @@ test('independent processes cannot lose concurrent records or duplicate the same
  const s=(await mod('store')).createRunStore(dir); assert.equal(s.listRuns().length,1); assert.equal(s.readEvents('run-1').length,9);
  } finally {cleanup(dir);}
 });
-test('corrupt and symlinked committed records are rejected, never followed or hidden', async () => {
+test('corrupt and symlinked committed records are rejected, never followed or hidden', { skip: NO_LINUX_STORES }, async () => {
  const {createRunStore}=await mod('store'); const dir=temp(), outside=temp();
  try {const s=createRunStore(dir);s.putRun(baseRun());const file=findJson(dir,x=>x.id==='run-1'&&x.workflow==='autobuild');assert.ok(file);
  writeFileSync(file,'{broken');assert.throws(()=>s.readRun('run-1'),e=>e.code==='CORRUPT');

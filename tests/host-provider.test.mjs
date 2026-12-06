@@ -3,7 +3,7 @@
 // claude); env-only fallbacks; no signals -> claude; garbage override -> usage error. Plus the real
 // process-tree walk through stub executables named codex and claude (no live model, no network).
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -121,7 +121,7 @@ await test('real process tree: a stub codex or claude parent is found; the neare
 const codexBin = spawnSync('bash', ['-c', 'command -v codex'], { encoding: 'utf8' }).stdout.trim()
 const sandboxUsable = codexBin !== '' && spawnSync(codexBin, ['sandbox', '--', 'true'], { encoding: 'utf8', timeout: 30000 }).status === 0
 const SANDBOX_PROBE = `import(${JSON.stringify(new URL('../core/skills/native-runtime/host-provider.mjs', import.meta.url).href)})` +
-  '.then(m => console.log(JSON.stringify({ real: m.detectHostProvider(), envOnly: m.detectHostProvider({ env: process.env, ancestry: [] }) })))'
+  '.then(m => console.log(JSON.stringify({ real: m.detectHostProvider(), envOnly: m.detectHostProvider({ env: process.env, ancestry: [] }), treeReadable: m.readProcessAncestry().length > 0 })))'
 
 // The sandbox (seccomp: no sockets) cannot let a node child print to the socketpair that spawnSync gives it, so the
 // command's output goes to a regular file through a shell redirect, and the test reads that file.
@@ -134,7 +134,11 @@ await test('real codex sandbox started from a Claude shell: the tree says codex,
       { encoding: 'utf8', cwd: REPO, env: cleanEnv(leaked), timeout: 60000 })
     assert.equal(r.status, 0, r.stderr)
     const seen = JSON.parse(readFileSync(out, 'utf8').trim().split('\n').pop())
-    assert.deepEqual(seen.real, { provider: 'codex', source: 'ancestor' }, 'the codex process is the sandboxed command\'s parent')
+    // The tree walk reads /proc where there is one, and that must work inside the sandbox. Elsewhere it runs
+    // `ps`, which the macOS sandbox blocks; the provider then comes from Codex's sandbox variable.
+    if (existsSync('/proc/self/stat')) assert.equal(seen.treeReadable, true, 'the sandboxed command can read its process tree')
+    const expected = seen.treeReadable ? { provider: 'codex', source: 'ancestor' } : { provider: 'codex', source: 'CODEX_SANDBOX_NETWORK_DISABLED' }
+    assert.deepEqual(seen.real, expected, 'the codex process is the sandboxed command\'s parent, or the sandbox variable says codex')
     assert.equal(seen.envOnly.provider, 'codex', 'CODEX_SANDBOX_NETWORK_DISABLED (set by Codex in its sandbox) beats the leaked CLAUDECODE')
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import {join,dirname,sep} from 'node:path';
 import {spawn} from 'node:child_process';
 import {api,ROOT,evidenceURL,fixture,git,put,init,commit,run,birth,descendants,runnable,delay,probeSource,markCleanupUncertain} from './export-namespace-support.mjs';
+import { NO_ISOLATION } from '../../graphs/hunt/tests/isolation.mjs';
 // Isolate this file under its own test-process watchdog: never import in a long aggregator.
 const watchdog=setTimeout(()=>{console.error('HARNESS_BOUNDARY_WATCHDOG');process.exit(97)},90000);watchdog.unref();
 
@@ -15,7 +16,7 @@ test('suite export preserves exact tree bytes/modes/attributes with fresh indepe
  assert.equal(git(f,f.repo,'status','--porcelain'),before);assert.equal(git(f,f.repo,'rev-parse','HEAD'),tree);await x.cleanup();assert.equal(fs.existsSync(x.directory),false);await x.cleanup();
 });
 
-test('actual isolated payload preserves ordinary permissions, nonroot identity, loopback and literal argv',async t=>{
+test('actual isolated payload preserves ordinary permissions, nonroot identity, loopback and literal argv',{skip:NO_ISOLATION},async t=>{
  const a=await api(),f=fixture(t);const probe=join(f.base,'probe.mjs');put(probe,probeSource);const arg='literal $(not-a-command); spaced';const r=await run(a.wrapIsolation([process.execPath,probe,f.base,arg],5000),{cwd:f.base,env:f.env});assert.equal(r.timeout,false);assert.equal(r.code,0,r.stderr);const p=JSON.parse(r.stdout);assert.equal(p.uid,process.getuid());assert.notEqual(p.uid,0);assert.equal(p.gid,process.getgid());assert.ok(Number.isInteger(p.pid)&&p.pid>0);assert.notEqual(p.pid,process.pid);assert.equal(p.permission,'EACCES');assert.equal(p.caps.length,5);for(const c of p.caps)assert.match(c,/:\s*0+$/);for(const n of ['pid','net','user'])assert.notEqual(p.namespaces[n],fs.readlinkSync('/proc/self/ns/'+n));assert.equal(p.links.length,1);assert.equal(p.links[0].ifname,'lo');assert.ok(p.links[0].flags.includes('UP'));assert.deepEqual(p.args,[arg]);
 });
 
@@ -25,7 +26,7 @@ test('unavailable namespace tooling refuses payload instead of falling back',asy
  const r=await run([process.execPath,'--input-type=module','-e',code],{cwd:f.base,env:{...f.env,PATH:empty}});assert.equal(r.code,0,r.stderr);assert.deepEqual(JSON.parse(r.stdout),{refused:true});assert.equal(fs.existsSync(sentinel),false);
 });
 
-test('failed capability-drop setup refuses payload despite other available namespace tools',async t=>{
+test('failed capability-drop setup refuses payload despite other available namespace tools',{skip:NO_ISOLATION},async t=>{
  const a=await api(),f=fixture(t),bin=join(f.base,'tools'),sentinel=join(f.base,'payload-ran');fs.mkdirSync(bin);
  for(const tool of ['unshare','timeout','ip','sh']){const path=['/usr/bin/','/usr/sbin/','/bin/','/sbin/'].map(d=>d+tool).find(p=>fs.existsSync(p));assert.ok(path,'required local fixture tool '+tool);fs.symlinkSync(path,join(bin,tool));}
  put(join(bin,'setpriv'),'#!/bin/sh\nexit 77\n',0o755);
@@ -33,12 +34,12 @@ test('failed capability-drop setup refuses payload despite other available names
  const r=await run([process.execPath,'--input-type=module','-e',code],{cwd:f.base,env:{...f.env,PATH:bin}});assert.equal(r.code,0,r.stderr);assert.deepEqual(JSON.parse(r.stdout),{refused:true});assert.equal(fs.existsSync(sentinel),false);
 });
 
-test('owned leader termination kills namespace init and its sleeping child',async t=>{
+test('owned leader termination kills namespace init and its sleeping child',{skip:NO_ISOLATION},async t=>{
  const a=await api(),f=fixture(t),ready=join(f.base,'ready');const payload=join(f.base,'sleep.mjs');put(payload,`import {spawn} from 'node:child_process';import fs from 'node:fs';spawn(process.execPath,['-e','setInterval(()=>{},1000)']);fs.writeFileSync(${JSON.stringify(ready)},'ready');setInterval(()=>{},1000);`);const argv=a.wrapIsolation([process.execPath,payload],10000);const p=spawn(argv[0],argv.slice(1),{cwd:f.base,env:f.env,detached:true,stdio:'ignore'});const done=new Promise(r=>p.once('close',(code,signal)=>r({code,signal})));p.on('error',()=>{});const leaderBirth=birth(p.pid);let owned=[];
  try{const until=Date.now()+5000;while(!fs.existsSync(ready)&&Date.now()<until)await delay(20);assert.ok(fs.existsSync(ready));owned=descendants(p.pid);assert.ok(owned.length>=3);assert.ok(leaderBirth&&runnable(leaderBirth),'owned leader birth must still be live before signal');process.kill(p.pid,'SIGKILL');await Promise.race([done,delay(3000).then(()=>{throw Error('leader did not join')})]);const end=Date.now()+3000;while(owned.some(runnable)&&Date.now()<end)await delay(20);assert.deepEqual(owned.filter(runnable),[]);}finally{for(const b of owned)if(runnable(b))try{process.kill(b.pid,'SIGKILL')}catch{}if(leaderBirth&&runnable(leaderBirth))try{process.kill(-p.pid,'SIGKILL')}catch{}try{await Promise.race([done,delay(3000).then(()=>{throw Error('Owned leader cleanup join uncertain')})]);if(owned.some(runnable))throw Error('Owned descendant cleanup uncertain');}catch(e){markCleanupUncertain();throw e;}}
 });
 
-test('actual fix suite uses corrected export and namespace while preserving source checkout',async t=>{
+test('actual fix suite uses corrected export and namespace while preserving source checkout',{skip:NO_ISOLATION},async t=>{
  const a=await api(),f=fixture(t);init(f);const marker=join(f.base,'suite-observation.json');put(join(f.repo,'.gitattributes'),'vendor/** -text\n');put(join(f.repo,'vendor/raw.txt'),'raw\r\n');put(join(f.repo,'value.mjs'),'export default 1\n');put(join(f.repo,'scripts/test.sh'),'#!/bin/sh\nexec node scripts/context.mjs\n',0o755);
  put(join(f.repo,'scripts/context.mjs'),`import fs from 'node:fs';import assert from 'node:assert/strict';import {spawnSync} from 'node:child_process';import {join} from 'node:path';const g=(...args)=>{const r=spawnSync('git',args,{encoding:'utf8'});assert.equal(r.status,0,r.stderr);return r.stdout.trim()};assert.equal(g('rev-parse','--show-toplevel'),process.cwd());assert.ok(!process.cwd().split('/').includes('.git'));assert.match(g('check-attr','text','--','vendor/raw.txt'),/text: unset$/);assert.equal(g('remote'),'');assert.notEqual(process.getuid(),0);const p=join(process.cwd(),'permission');fs.mkdirSync(p,0o500);try{assert.throws(()=>fs.writeFileSync(join(p,'x'),'x'),{code:'EACCES'})}finally{fs.chmodSync(p,0o700);fs.rmSync(p,{recursive:true})}fs.writeFileSync(${JSON.stringify(marker)},JSON.stringify({cwd:process.cwd(),uid:process.getuid(),value:fs.readFileSync('value.mjs','utf8')}));`);
  commit(f);git(f,f.repo,'checkout','-qb','feature');put(join(f.repo,'note.txt'),'fixture\n');const head=commit(f);const intake=await run([process.execPath,join(ROOT,'graphs/hunt/skills/bughunt/intake.mjs'),f.repo],{env:f.env});assert.equal(intake.code,0,intake.stderr);const state=dirname(intake.stdout.split('\n')[0]);const key=JSON.parse(fs.readFileSync(join(state,'intake.json'),'utf8')).key;const fix=join(state,'fix');git(f,f.repo,'worktree','add','-q','-b','bughunt/'+key,fix,head);put(join(fix,'value.mjs'),'export default 2\n');

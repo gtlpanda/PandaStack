@@ -5,11 +5,12 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 import {mod,modulePath,temp,cleanup,decision,approval,answer,recipient,NOW,code} from './support.mjs';
+import { NO_LINUX_STORES } from '../platform.mjs';
 const target={threadId:'owned-thread-1',turnId:'owned-turn-1'};
 async function modules(){return {...await mod('codex-delivery'),...await mod('queue')}};
 function populate(q,value=decision(),response=answer()){q.request(value);q.answer(value.id,response)}
 
-test('active-turn dispatch targets the explicit session and acknowledges only its validated receipt',async()=>{
+test('active-turn dispatch targets the explicit session and acknowledges only its validated receipt',{skip:NO_LINUX_STORES},async()=>{
  const {deliverToCodex,createDecisionQueue}=await modules();const root=temp();let q;
  try{
   q=createDecisionQueue(root,{now:()=>NOW});populate(q);const calls=[];
@@ -28,7 +29,7 @@ test('active-turn dispatch targets the explicit session and acknowledges only it
  }finally{q?.close();cleanup(root)}
 });
 
-test('recipient, revision, target and approval boundaries reject before any RPC',async()=>{
+test('recipient, revision, target and approval boundaries reject before any RPC',{skip:NO_LINUX_STORES},async()=>{
  const {deliverToCodex,createDecisionQueue}=await modules();const root=temp();const q=createDecisionQueue(root,{now:()=>NOW});let calls=0;
  const transport=async()=>{calls++;return {turnId:target.turnId}};
  try{
@@ -45,7 +46,7 @@ test('recipient, revision, target and approval boundaries reject before any RPC'
  }finally{q.close();cleanup(root)}
 });
 
-test('uncertain remote failure persists across reopen and never sends automatically again',async()=>{
+test('uncertain remote failure persists across reopen and never sends automatically again',{skip:NO_LINUX_STORES},async()=>{
  const {deliverToCodex,createDecisionQueue}=await modules();const root=temp();let q;let calls=0;
  try{
   q=createDecisionQueue(root,{now:()=>NOW});populate(q);
@@ -60,7 +61,7 @@ test('uncertain remote failure persists across reopen and never sends automatica
  }finally{q?.close();cleanup(root)}
 });
 
-test('mismatched receipt never acknowledges and a later valid transport cannot retry it',async()=>{
+test('mismatched receipt never acknowledges and a later valid transport cannot retry it',{skip:NO_LINUX_STORES},async()=>{
  const {deliverToCodex,createDecisionQueue}=await modules();const root=temp();const q=createDecisionQueue(root,{now:()=>NOW});let calls=0;
  try{
   populate(q);
@@ -71,7 +72,7 @@ test('mismatched receipt never acknowledges and a later valid transport cannot r
  }finally{q.close();cleanup(root)}
 });
 
-test('expiry or cancellation during RPC cannot turn a stale receipt into acknowledgment',async()=>{
+test('expiry or cancellation during RPC cannot turn a stale receipt into acknowledgment',{skip:NO_LINUX_STORES},async()=>{
  const {deliverToCodex,createDecisionQueue}=await modules();const root=temp();let now=NOW;const q=createDecisionQueue(root,{now:()=>now});
  try{
   populate(q,decision({id:'expires',expiresAt:'2026-11-10T12:00:01.000Z'}));
@@ -92,7 +93,7 @@ function processCall(source,args){
   child.once('close',status=>{clearTimeout(timer);if(timedOut||status!==0)reject(Error(`dispatch worker failed ${status}: ${err}`));else{try{resolve(JSON.parse(out))}catch(e){reject(e)}}});
  });
 }
-test('two independent dispatchers durably reserve only one remote attempt',async()=>{
+test('two independent dispatchers durably reserve only one remote attempt',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await modules();const root=temp();let q;
  try{
   q=createDecisionQueue(root,{now:()=>NOW});populate(q);q.close();q=null;const log=join(root,'rpc-attempts.log');
@@ -107,7 +108,7 @@ test('two independent dispatchers durably reserve only one remote attempt',async
  }finally{q?.close();cleanup(root)}
 });
 
-test('process interruption after reservation cannot cause resend after restart',async()=>{
+test('process interruption after reservation cannot cause resend after restart',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue,deliverToCodex}=await modules();const root=temp();let q;
  try{
   q=createDecisionQueue(root,{now:()=>NOW});populate(q);q.close();q=null;const log=join(root,'interrupted-rpc.log');
