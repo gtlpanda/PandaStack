@@ -159,6 +159,10 @@ test('an unsafe featuresFile at the merge-base (parent escape, absolute, not a s
     assertNone(intakeOf(t, { base: { ...BASE(), 'autobuild.json': AUTOBUILD({ featuresFile }) }, head: { 'features-x.json': flipped(['HF-A']) } }), JSON.stringify(featuresFile))
   }
 })
+test('two flipped features sharing one id -> null (the ledger cannot hold duplicate ids)', t => {
+  const list = FEATURES_X().map(f => (f.id === 'HF-B' ? { ...f, id: 'HF-A' } : f))
+  assertNone(intakeOf(t, { base: { ...BASE(), 'features-x.json': doc(list) }, head: { 'features-x.json': doc(list.map(f => (f.passes ? f : { ...f, passes: true }))) } }))
+})
 test('a flipped feature whose test is missing at the head, unsafe, or not a string -> null', t => {
   for (const testPath of ['acceptance/missing.test.mjs', '../hf-a.test.mjs', '/etc/hosts', '-rf.test.mjs', '', 5]) {
     const list = FEATURES_X().map(f => (f.id === 'HF-A' ? { ...f, test: testPath } : f))

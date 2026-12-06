@@ -58,7 +58,9 @@ intake.json always has a top-level `acceptance` field: `null`, or
    feature goes from exactly `false` to exactly `true`. A missing `passes`, a
    string `"true"`, or any `true -> false` change makes the whole field `null`.
 7. Every flipped feature has a non-empty string `id` and a `test` that is a plain
-   repo-relative path (rule 3).
+   repo-relative path (rule 3), and no two flipped features share an `id`. The
+   ledger rejects duplicate ids (HF-03), so a duplicate would otherwise make
+   `findings.mjs save` fail.
 8. Every flipped feature's `test` exists at the head and has the same blob at the
    merge-base. A test that is added, edited or deleted in the diff makes the field
    `null`. A changed test of a feature that is NOT flipped does not matter.
@@ -75,9 +77,11 @@ and reads committed content only (`<rev>:<path>`), never the working tree, as
 - The merge-base decides the configuration. A PR cannot point `featuresFile` at a
   file it flips, because rule 2 forbids changing autobuild.json at all.
 - graphs/autobuild/tool/lib is frozen for the builder. Import from it; never edit it.
-  features.mjs imports only node builtins, and intake.mjs already imports sibling
-  graphs (graphs/build) the same way, so the import adds no install or catalog
-  edge. The catalog's derived edges cover only core/skills/<name>.
+  features.mjs imports only node builtins. intake.mjs already imports a sibling
+  graph (graphs/build) by relative path the same way. The catalog drift guard
+  derives import edges only into core/skills/<name>, so this adds none: verified,
+  the codex-parity and native-runtime suites fail the same set of tests with the
+  prototype as on HEAD.
 - No new dependency, flag, CLI output line or exit code.
 
 ## Non-goals
@@ -89,7 +93,7 @@ and reads committed content only (`<rev>:<path>`), never the working tree, as
 
 ## Frozen acceptance
 
-acceptance/harness-fixes/hf-02-intake-acceptance.test.mjs (node:test, 23 cases,
+acceptance/harness-fixes/hf-02-intake-acceptance.test.mjs (node:test, 24 cases,
 none skipped on any platform). Each case builds a throwaway repo (main = merge-base,
 feature = head) and runs the real intake CLI with `--branch feature --base main`.
 Detected: a single flip; several flips in file order; a flip plus a whitespace-only
@@ -101,6 +105,7 @@ autobuild.json edit; the flipped test edited; the flipped test deleted;
 `true -> false` (alone and mixed); `passes` missing -> true; `"true"`; no
 autobuild.json; autobuild.json added by the PR; unparseable autobuild.json; zero
 flips; a features file unparseable at both commits; the features file deleted, or
-missing at the merge-base; an unsafe `featuresFile`; a flipped test that is
+missing at the merge-base; an unsafe `featuresFile`; two flipped features sharing
+one id; a flipped test that is
 missing, unsafe or not a string. Every case also asserts the intake still exits 0
 with `INTAKE: OK`.

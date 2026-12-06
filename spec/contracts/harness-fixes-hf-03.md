@@ -148,8 +148,8 @@ A FAIL can never yield `pass`. ERROR and null can never yield `pass`.
 
 acceptance/harness-fixes/hf-03-acceptance-disposition.test.mjs (node:test, 21 cases,
 none skipped). Every workflow case keeps at least one hunter returning. It
-asserts only the regression lens entry, never whole coverage arrays or the run
-status. The test copies its small fixtures from graphs/hunt/tests/bughunt-flow.test.mjs
+asserts the run ends `done` and inspects only the regression lens entry, never
+whole coverage arrays. The test copies its small fixtures from graphs/hunt/tests/bughunt-flow.test.mjs
 rather than importing them.
 
 New behavior (15 cases, all failing before HF-03):

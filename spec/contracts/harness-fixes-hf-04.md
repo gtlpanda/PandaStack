@@ -151,10 +151,11 @@ a features file). It hand-writes intake.json and a done ledger, and calls `reche
   faked to fail. ERROR with the exact reason, nothing spawned, disposition
   `manual_review` with exact reasons, and the last line `RECHECK: PASS`.
 - **Runner errors before isolation:** a chained command, and an unknown testKind.
-- **Faked isolation.** A successful probe and the one sandboxed spawn are faked
-  with `syncBuiltinESMExports`, so the verdict logic runs on macOS too. These cases
-  skip only when running as root, where `isolation()` refuses uid 0 by design and
-  faking another uid breaks the evidence ownership checks. They cover:
+- **Faked isolation, never skipped.** A successful probe and the one sandboxed
+  spawn are faked with `syncBuiltinESMExports`, so the verdict logic runs on macOS
+  too. The memoized probe is primed under a non-root `process.getuid`, which is
+  restored before the run, because evidence ownership checks compare file owners
+  with the real uid. They cover:
   - a flip the intake does not list;
   - exit 1 with "pass"-looking output is FAIL, giving `changes_requested`;
   - exit 0 is PASS, with the argv ending `node --test <test>`, cwd an export of the

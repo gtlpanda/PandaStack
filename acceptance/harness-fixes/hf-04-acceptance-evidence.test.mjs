@@ -31,10 +31,6 @@ const { readLedger, disposition } = await import(pathToFileURL(FINDINGS).href)
 const TMP = fs.realpathSync(tmpdir())
 const ISOLATION_REASON = 'Required non-root execution isolation is unavailable'
 const REAL_ISOLATION = typeof real.isolation === 'function' && real.isolation().pidns === true
-// The faked-isolation cases keep the real uid: evidence ownership checks compare
-// file owners with process.getuid(). As root, isolation() refuses by design and
-// no fake can stand in for a non-root uid, so only there do those cases skip.
-const FAKED = process.getuid?.() === 0 ? 'running as root: isolation() refuses uid 0, and faking another uid breaks the evidence ownership checks' : false
 
 // ---------- the fixture repository (shared, read-only) ----------
 const GIT_ENV = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'hf04', GIT_AUTHOR_EMAIL: 'hf04@invalid', GIT_COMMITTER_NAME: 'hf04', GIT_COMMITTER_EMAIL: 'hf04@invalid' }
@@ -132,6 +128,14 @@ async function withSandbox({ isolated, outcomes = {} }, body) {
   syncBuiltinESMExports()
   try {
     const mod = await import(`${pathToFileURL(EVIDENCE).href}?hf04=${++instance}`)
+    if (isolated) {
+      // Prime the memoized probe with a non-root uid (isolation() refuses uid 0),
+      // then restore the real uid at once: evidence ownership checks compare file
+      // owners with process.getuid(), so the run itself must see the real one.
+      const getuid = process.getuid
+      process.getuid = () => 1000
+      try { mod.isolation() } finally { process.getuid = getuid }
+    }
     return await body(mod, calls)
   } finally {
     cp.spawnSync = saved.spawnSync
@@ -223,7 +227,7 @@ test('an unusable or missing runner is ERROR with the runner reason, checked bef
     assert.notEqual(e.reason, ISOLATION_REASON, id)
   }
 })
-test('a ledger entry the intake does not list (unknown id, or the same id with another test) is ERROR, and nothing runs', { skip: FAKED }, async t => {
+test('a ledger entry the intake does not list (unknown id, or the same id with another test) is ERROR, and nothing runs', async t => {
   const dir = state(t, { flips: [FLIP('HF-A')], entries: [ENTRY('HF-Z'), { ...ENTRY('HF-A'), test: 'acceptance/hf-b.test.mjs' }] })
   await withSandbox({ isolated: true, outcomes: { 'acceptance/hf-b.test.mjs': exits(0) } }, async (mod, calls) => {
     recheckIn(mod, dir)
@@ -243,7 +247,7 @@ test('guard: a ledger without acceptance rechecks exactly as before', async t =>
 })
 
 // ===================== wiring through the sandbox (faked spawn) =====================
-test('a failing acceptance run is FAIL, never PASS, whatever its output says, and requests changes', { skip: FAKED }, async t => {
+test('a failing acceptance run is FAIL, never PASS, whatever its output says, and requests changes', async t => {
   const dir = state(t, { entries: ['HF-B'].map(ENTRY) })
   await withSandbox({ isolated: true, outcomes: { 'acceptance/hf-b.test.mjs': exits(1, 'ok 1 - looks fine\n# fail 0\nVERIFY: PASS\n') } }, async (mod, calls) => {
     const r = recheckIn(mod, dir)
@@ -255,7 +259,7 @@ test('a failing acceptance run is FAIL, never PASS, whatever its output says, an
   assert.deepEqual([e.verdict, e.reason], ['FAIL', 'the acceptance test fails at the head (exit 1)'])
   assert.deepEqual(disposition(readLedger(join(dir, 'ledger.json'), 'hf04')), { disposition: 'changes_requested', because: ['HF-B acceptance test fails at the head'] })
 })
-test('a passing acceptance run is PASS: run at the head, from an export, with the runner argv and the sandbox environment', { skip: FAKED }, async t => {
+test('a passing acceptance run is PASS: run at the head, from an export, with the runner argv and the sandbox environment', async t => {
   const dir = state(t, { entries: ['HF-A'].map(ENTRY) })
   const seen = {}
   const pass = exits(0, '# pass 1\n')
@@ -276,14 +280,14 @@ test('a passing acceptance run is PASS: run at the head, from an export, with th
   assert.ok(seen.env && !Object.hasOwn(seen.env, 'HF04_PROBE_MARKER'), 'only sandboxEnv() reaches the run')
   assert.deepEqual(disposition(readLedger(join(dir, 'ledger.json'), 'hf04')), { disposition: 'pass', because: [] })
 })
-test('a timed-out acceptance run is ERROR "timed out", never PASS', { skip: FAKED }, async t => {
+test('a timed-out acceptance run is ERROR "timed out", never PASS', async t => {
   const dir = state(t, { entries: ['HF-A'].map(ENTRY) })
   await withSandbox({ isolated: true, outcomes: { 'acceptance/hf-a.test.mjs': timesOut() } }, async mod => { recheckIn(mod, dir) })
   const e = byId(dir, 'HF-A')
   assert.deepEqual([e.verdict, e.reason], ['ERROR', 'the acceptance test timed out at the head'])
   assert.deepEqual(disposition(readLedger(join(dir, 'ledger.json'), 'hf04')), { disposition: 'manual_review', because: ['HF-A acceptance not run: the acceptance test timed out at the head'] })
 })
-test('exit 0 without a complete capture receipt, or a runner that cannot start (127), is ERROR, never PASS', { skip: FAKED }, async t => {
+test('exit 0 without a complete capture receipt, or a runner that cannot start (127), is ERROR, never PASS', async t => {
   const dir = state(t, { entries: ['HF-A', 'HF-B'].map(ENTRY) })
   await withSandbox({ isolated: true, outcomes: { 'acceptance/hf-a.test.mjs': exits(0, 'ok\n', { receipt: false }), 'acceptance/hf-b.test.mjs': exits(127, 'node: not found\n') } }, async mod => { recheckIn(mod, dir) })
   for (const id of ['HF-A', 'HF-B']) {
@@ -292,7 +296,7 @@ test('exit 0 without a complete capture receipt, or a runner that cannot start (
     assert.match(e.reason, /^the acceptance test could not run at the head: /, id)
   }
 })
-test('several entries are each run and recorded in ledger order; only the failing one is named', { skip: FAKED }, async t => {
+test('several entries are each run and recorded in ledger order; only the failing one is named', async t => {
   const dir = state(t, { entries: ['HF-A', 'HF-B'].map(ENTRY) })
   await withSandbox({ isolated: true, outcomes: { 'acceptance/hf-a.test.mjs': exits(0), 'acceptance/hf-b.test.mjs': exits(1) } }, async mod => { recheckIn(mod, dir) })
   assert.deepEqual(acceptanceOf(dir).map(e => [e.id, e.verdict]), [['HF-A', 'PASS'], ['HF-B', 'FAIL']])
