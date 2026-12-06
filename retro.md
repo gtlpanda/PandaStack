@@ -4574,3 +4574,28 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   failed before the fix. 16/16; `scripts/test-autobuild.sh` 444 passed, 0 failed. Live: preflight now prints
   `Codex in use: ~/.local/bin/codex (0.173.0)`. Done by hand, not by autobuild: the file sits in
   the frozen `graphs/autobuild/tool/lib`, the loop's own code.
+
+## 93. Harness fixes HF-01..HF-05 via autobuild: hunts that cannot pass falsely, acceptance flips as evidence (2026-12-05)
+
+- **HF-01 (bughunt-flow).** A hunt whose every routed hunter failed, or whose impact mapper failed with no lens
+  routed, now escalates instead of finishing `done`. Before, such a run counted as a finished hunt and let
+  `gh pr create` through the review gate; with no lens routed it even reached `pass`. Reasons quote the first
+  recorded hunter error and add an install hint for a missing agent type (the real case from this session).
+- **HF-02..HF-04 (acceptance flips).** Autobuild PRs always ended in `manual_review` because read-only hunters
+  cannot confirm `"passes": false -> true` flips. Intake now detects a passes-only flip in the features file named
+  by `autobuild.json` at the merge-base (HF-02); hunters' coverage gaps on that file are settled and the flips
+  go into `ledger.acceptance` (HF-03); `evidence.mjs recheck` runs each flipped feature's acceptance test inside
+  the existing isolation, and FAIL makes the disposition `changes_requested` (HF-04). Trusting the flip was
+  rejected: any commit could flip a flag without a passing test. Limit: without Linux isolation (macOS) the
+  verdict is ERROR and the hunt stays `manual_review`, by contract.
+- **HF-05 (install.sh).** A node-free warning when `settings.json` is skipped and the file in effect lacks the
+  review gate hook: the cause of the gate being off in Claude Code all session (papercut `9265b210e662cbcc`).
+- **Process.** Contracts and frozen tests were written by three agents, verified to fail on main by assertion
+  (macOS and Linux) and to pass against throwaway prototypes. Codex built all five in 7 sessions (HF-01 needed
+  a second: the host requires a `## HF-01 ` heading with a trailing space, papercut `878ad2719e1953fa`). One
+  exit 4 was the supervisor's own `git push -u` writing `.git/config` mid-run; verified from the config mtime
+  and the builder's session log, then rerun. `AGENTS.md`/`SPEC.md` active priority updated to this batch
+  after the Linux gate caught the mismatch.
+- **Tests.** 96 acceptance cases: macOS 95 pass + 1 skip (the real sandbox case), Linux 96/96. Full gate in a
+  CI-equivalent Linux container: every entry matches main except the intended additions. Product code +430/-11
+  across bughunt-flow.js, intake.mjs, evidence.mjs, findings.mjs and install.sh.

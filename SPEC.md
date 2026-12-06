@@ -1,4 +1,10 @@
-# Active priority: evaluation loops via autobuild (2026-12-04)
+# Active priority: harness fixes via autobuild (2026-12-05)
+
+Selected feature list: features-harness-fixes.json (HF-01..HF-05).
+Follow spec/contracts/harness-fixes-hf-0N.md for the current batch. The sections below
+preserve historical scope and restrictions; they do not select the current feature list.
+
+# Historical priority: evaluation loops via autobuild (2026-12-04)
 
 Selected feature list: features-eval-loop.json (EV-01..EV-03).
 Follow spec/eval-loop.md and spec/contracts/eval-loop.md for the current batch.
