@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { fix } from '../skills/bughunt/evidence.mjs'
+import { NO_ISOLATION } from '../tests/isolation.mjs'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const verify = join(root, 'core/skills/verify/verify.sh')
@@ -43,7 +44,7 @@ function fixture(t, baselineFailure = null) {
   return { repo, state, wt }
 }
 
-test('isolated repair executes both subproject suites with sibling library dependencies', t => {
+test('isolated repair executes both subproject suites with sibling library dependencies', { skip: NO_ISOLATION }, t => {
   const { state, repo } = fixture(t)
   const result = fix(state, 'F1')
   assert.equal(result.verdict, 'PASS', result.reason)
@@ -53,7 +54,7 @@ test('isolated repair executes both subproject suites with sibling library depen
   assert.match(rec.runs[0].tail, /npm run test/)
   for (const pkg of ['server', 'client']) assert.equal(readFileSync(join(repo,pkg,'node_modules/.vite-temp/sentinel'),'utf8'),'installed-unchanged')
 })
-for (const pkg of ['server', 'client']) test(`a regression in ${pkg} fails against passing baseline`, t => {
+for (const pkg of ['server', 'client']) test(`a regression in ${pkg} fails against passing baseline`, { skip: NO_ISOLATION }, t => {
   const { state, wt } = fixture(t)
   put(join(wt, pkg, 'value.mjs'), 'export default 0\n')
   const result = fix(state, 'F1')
@@ -93,7 +94,7 @@ test('installed skill symlink still discovers and executes subprojects', t => {
   assert.equal(r.status, 0, r.stdout+r.stderr); assert.match(r.stdout, /verify subproject app/)
 })
 
-test('a baseline client failure cannot hide a newly regressed server suite', t => {
+test('a baseline client failure cannot hide a newly regressed server suite', { skip: NO_ISOLATION }, t => {
   const { state, wt } = fixture(t, 'client')
   put(join(wt, 'client/value.mjs'), 'export default 4\n')
   put(join(wt, 'server/value.mjs'), 'export default 0\n')
