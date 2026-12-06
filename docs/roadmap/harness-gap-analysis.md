@@ -96,8 +96,8 @@ Read in full by a subagent, which checked every quote against the source text:
 - **Usage limits:**
   - **Fixed (Phase 0, 2026-12-05):** build's copy of `limits.mjs` said "Ported verbatim" but had drifted from autobuild's: no provider-refusal kind, a narrower auth pattern, no raw `usage_limit_reached` [V]. There is now one copy, `core/skills/native-runtime/limits.mjs`; autobuild's path re-exports it, and a test fails if a second definition appears. Tested: build treated Claude's `Failed to authenticate. API Error: 403` and Codex's `401 Unauthorized` as ordinary slice failures, not auth. The earlier worry that build missed Codex usage limits was wrong: Codex prints `You've hit your usage limit`, which build's pattern already matched (an existing test proves it).
   - The Workflow graphs don't handle usage limits at all: `runNode` turns a failure into `null` and the graph escalates (`harness-repair.js:141-147`) [V].
-- **Launching:** Codex argv is built in four places [S]. Two `probeUntilAvailable` implementations exist [S].
-- **Planned work:** this is ROADMAP item CP-09 ("removes the five duplicated pieces") [S].
+- **Launching:** Codex argv is built in three places (autobuild `codex.mjs`, the hunt's `native-runner.mjs`, core `codex-exec.mjs`) [V]. Two `probeUntilAvailable` implementations exist (`loop.mjs`, build's `session.mjs`) [V].
+- **Planned work:** CP-09 under D128 (spec/contracts/codex-parity-cp-09.md). "The five duplicated pieces" was never listed; the survey for D128 found three Codex argv builders and process supervisors, two wait loops, two Claude `-p` argv builders and spawners, and two Claude result readers [V].
 - **Unblocks:** goal 1. Every new provider would otherwise add another copy.
 - **Rough effort:** medium.
 
