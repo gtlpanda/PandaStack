@@ -19,6 +19,7 @@ import { readTimings, timingLine } from "./gate-timings.mjs";
 import { isOurs } from "../../../build/skills/build-app/driver/proc.mjs";
 import { evidenceManifest, verifyEvidence } from "./evidence.mjs";
 import { flushDecisionOutput } from '../../../../core/skills/decisions/output.mjs';
+import { CLAUDE_ONLY_CONTROLS } from '../../../../core/skills/native-runtime/claude-only-controls.mjs';
 
 const HOME = path.resolve(import.meta.dirname, "..");
 
@@ -284,6 +285,8 @@ function init(backend) {
       const config = JSON.parse(readFileSync(file, "utf8"));
       Object.assign(config, { backend, model: "gpt-6-astra", subagentModel: "gpt-6.1-sol", probeModel: "gpt-6-luna" });
       config.frozen.push("AGENTS.md", ".codex");
+      // Codex enforces none of these, so a fresh Codex project would print "Not enforced on Codex" on every run.
+      for (const key of CLAUDE_ONLY_CONTROLS) delete config.limits[key];
       writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
     }
     created.push(CONFIG_FILE);

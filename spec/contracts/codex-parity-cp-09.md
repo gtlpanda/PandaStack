@@ -67,7 +67,11 @@ record is counted in S but not in R, so its tokens stay unknown rather than zero
 says `no builder session reported tokens`. The per-iteration summary already printed tokens. The Claude total
 is unchanged. `maxTurns`, `maxBudgetUsd`, `bughuntBudgetUsd`, `reviewMaxTurns` and `reviewBudgetUsd` set in
 autobuild.json, or `maxTurns`/`maxBudgetUsd` set through their env names, are named once at launch as
-`Not enforced on Codex: key=value (source), ...` (decision 4); defaults are not named. `totalBudgetUsd` stays a
+`Not enforced on Codex: key=value (source), ...` (decision 4); built-in defaults are not named. `autobuild init
+--backend codex` writes none of these caps into a new project's autobuild.json (`autobuild init` for Claude still
+writes `maxTurns: 200` and `maxBudgetUsd: 50`), so a fresh Codex project prints no notice. `inspectOffering` (CP-01d)
+still fails `controls` with `UNSUPPORTED_CONTROL` for the same caps: it is a strict readiness report with no
+production caller, while `autobuild run` goes ahead and names them. `totalBudgetUsd` stays a
 refusal before any session, as today. An env value is named as written (`maxTurns=abc`). The cap list is the
 one `inspect-offering` uses, moved into core/skills/native-runtime/claude-only-controls.mjs (inspect-offering
 re-exports `CLAUDE_ONLY_CONTROLS`). Only a nonnegative integer counts as a reported token count. Only
