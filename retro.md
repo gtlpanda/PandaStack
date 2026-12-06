@@ -4694,3 +4694,33 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   gate's runner exits 1. The guard's first version also missed template-literal and URL imports and other
   definition forms; widened.
 - Also: a stale comment in `codex.mjs` said this repo's gate pins the Claude provider; `autobuild.json` pins codex.
+
+## 97. CP-09c: a Codex run no longer reports an estimated $0.00 (2026-12-06)
+
+- **The bug.** autobuild added `total_cost_usd ?? 0` for every session, and Codex never reports dollars, so a
+  Codex run that hit `maxIterations` printed `estimated total $0.00` (loop.mjs). The completion matrix recorded it
+  as the observability regression `codex-unknown-dollar-total`. Reproduced first: the new test saw exactly that
+  line before the change.
+- **Now.** The Codex total reads `Codex: dollars unknown; tokens from R of S builder sessions: input X, output Y`.
+  A session without a usage record stays unknown (counted in S, not in R), never zero. Claude's estimated total
+  is unchanged.
+- **Caps (D128 decision 4).** Claude-only caps a project or env sets explicitly (`maxTurns`, `maxBudgetUsd`,
+  `bughuntBudgetUsd`, `reviewMaxTurns`, `reviewBudgetUsd`) are named once at launch as not enforced on Codex, with
+  their source; defaults are not named. Existing configs keep running. This repo's own config will now show
+  `maxBudgetUsd=15` and `bughuntBudgetUsd=20` on its Codex runs. `totalBudgetUsd` is still refused.
+- **New Codex projects (added after the first hunt).** `autobuild init --backend codex` copied the template's
+  `maxTurns: 200` and `maxBudgetUsd: 50`, so every new Codex project would have printed the notice on every run.
+  Codex init now drops every Claude-only cap; Claude init is unchanged. A ninth test case was red before
+  (`['maxBudgetUsd', 'maxTurns']` in the written limits). inspect-offering still refuses those caps for a Codex
+  offering: it is a strict report with no production caller, so it stays as CP-01d defines it, and the contract
+  now says so.
+- **Caught by the sanity audit.** `Number(null)` is 0, so a usage record with null counts would have been
+  "reported" as zero tokens; only nonnegative integers count now. An env cap like `MAX_TURNS=abc` printed `NaN`;
+  it is named as written. The cap list copied `CLAUDE_ONLY_CONTROLS` from inspect-offering; both now import one
+  list from core/skills/native-runtime/claude-only-controls.mjs (an import-free file, so the two fixed copy
+  lists gain one entry instead of inspect-offering's whole import chain). The Claude-total test matched `$0.00`
+  too; it now expects the fake's summed `$0.02`. The tests read cap variables from the developer's shell; they
+  now blank them.
+- **Tests.** acceptance/codex-parity/cp-09c-codex-dollars.test.mjs, 8 cases: 3 failed before the change (the
+  $0.00 line, unknown tokens, the notice); the others pin what must not change (Claude total, no notice by
+  default or on Claude, the totalBudgetUsd refusal) and the edge cases above.

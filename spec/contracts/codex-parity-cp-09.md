@@ -60,10 +60,23 @@ the readers agree on all observed data and multi-turn behaviour is untested.
 
 ### CP-09c dollars on Codex are unknown
 
-A Codex run's iteration summary and final totals print tokens and `dollars unknown`, never an estimated
-`$0.00` (completion-matrix observability regression `codex-unknown-dollar-total`). Configured `maxBudgetUsd`,
-`bughuntBudgetUsd` or `maxTurns` set in the project file or env produce one launch notice that they are
-not enforced on Codex (decision 4). `totalBudgetUsd` stays a refusal, as today.
+Test: acceptance/codex-parity/cp-09c-codex-dollars.test.mjs. A Codex run that reaches `maxIterations` ends
+with `(Codex: dollars unknown; tokens from R of S builder sessions: input X, output Y)`, never an estimated
+`$0.00` (completion-matrix observability regression `codex-unknown-dollar-total`). A session with no usage
+record is counted in S but not in R, so its tokens stay unknown rather than zero; with none reported the line
+says `no builder session reported tokens`. The per-iteration summary already printed tokens. The Claude total
+is unchanged. `maxTurns`, `maxBudgetUsd`, `bughuntBudgetUsd`, `reviewMaxTurns` and `reviewBudgetUsd` set in
+autobuild.json, or `maxTurns`/`maxBudgetUsd` set through their env names, are named once at launch as
+`Not enforced on Codex: key=value (source), ...` (decision 4); built-in defaults are not named. `autobuild init
+--backend codex` writes none of these caps into a new project's autobuild.json (`autobuild init` for Claude still
+writes `maxTurns: 200` and `maxBudgetUsd: 50`), so a fresh Codex project prints no notice. `inspectOffering` (CP-01d)
+still fails `controls` with `UNSUPPORTED_CONTROL` for the same caps: it is a strict readiness report with no
+production caller, while `autobuild run` goes ahead and names them. `totalBudgetUsd` stays a
+refusal before any session, as today. An env value is named as written (`maxTurns=abc`). The cap list is the
+one `inspect-offering` uses, moved into core/skills/native-runtime/claude-only-controls.mjs (inspect-offering
+re-exports `CLAUDE_ONLY_CONTROLS`). Only a nonnegative integer counts as a reported token count. Only
+autobuild's terminal output carried a Codex dollar figure; no run record or JSON output has one. Amended pins:
+the p1-06 and run-followup copy lists also gain claude-only-controls.mjs.
 
 ### CP-09d one wait loop
 
