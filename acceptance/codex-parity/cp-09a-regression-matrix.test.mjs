@@ -64,7 +64,11 @@ const EXPECTED = {
 
 // One run that reaches every step the fixtures can reach on any machine: a usage limit (so a probe),
 // a build, the final review, and a hunt whose finding is confirmed but not reproduced (so a skeptic
-// and a reproducer). Shared by the next two tests.
+// and a reproducer). Shared by the next two tests. Order, from graphs/autobuild/tool/lib/loop.mjs: once
+// every feature passes, the final review (`reviewIfDue({ final: true })`) runs and must commit before
+// `runBughunt` starts, so the review launch always precedes the hunt that ends this run with exit 12.
+// CI: autobuild.json's "Codex parity acceptance" gate step runs acceptance/codex-parity/*.test.mjs, and
+// .github/workflows/test.yml runs that gate on every PR.
 let full
 const fullRun = () => full ??= matrixRun({ mode: 'unresolved', limits: { finalReview: true },
   script: [{ error: "You've hit your usage limit" }, { ok: true }, BUILD, { review: true }] })
