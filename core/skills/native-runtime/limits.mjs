@@ -189,3 +189,43 @@ export function planLimitWait({ resetAt, now = new Date(), marginMinutes = 3, pr
   if (waitMs > maxWaitHours * 3_600_000) return { action: "give_up", waitMs, resumeAt: new Date(now.getTime() + waitMs) };
   return { action: "wait", waitMs, resumeAt: new Date(now.getTime() + waitMs) };
 }
+
+/**
+ * The wait after a usage limit with no reset time, or a failed login: a one-turn probe every
+ * probeEveryMinutes until the provider answers, a probe reports a reset within the wait budget, the
+ * budget runs out, or stopped() is true. The caller supplies the probe (its own provider, model and
+ * flags) as `probe()` resolving to { code, result }, where result is the caller's parsed probe log.
+ * A provider refusal ends the wait at once: refused work is never retried. `reason` names the wait
+ * in the log ("usage limit" or "authentication"). Resolves to { ok, refused, ms }.
+ */
+export async function waitUntilAvailable({ probe, probeEveryMinutes, maxWaitHours, marginMinutes, sleepMs, log, reason = "usage limit", stopped = () => false }) {
+  const started = Date.now();
+  const deadline = started + maxWaitHours * 3_600_000;
+  const done = (ok, refused = false) => ({ ok, refused, ms: Date.now() - started });
+  while (Date.now() < deadline && !stopped()) {
+    log(reason === "usage limit" ? `usage limit: reset time unknown; probing again in ${probeEveryMinutes} min` : `${reason}: probing again in ${probeEveryMinutes} min`);
+    await sleepMs(probeEveryMinutes * 60_000);
+    if (stopped()) break;
+    const { code, result } = await probe();
+    const errored = result && (result.is_error || result.subtype !== "success") ? result : null;
+    const verdict = classifyOutcome({ result: errored });
+    if (verdict.kind === "provider_refusal") {
+      log("provider_refusal/nonretryable: Provider declined this work; automatic retry is blocked.");
+      return done(false, true);
+    }
+    if (code === 0 && result?.subtype === "success" && !result.is_error && verdict.kind === "normal") {
+      log(`${reason}: available again; resuming`);
+      return done(true);
+    }
+    if (verdict.kind === "usage_limit") {
+      const resetAt = parseResetTime(verdict.message);
+      const plan = resetAt && planLimitWait({ resetAt, maxWaitHours: (deadline - Date.now()) / 3_600_000, marginMinutes });
+      if (plan && plan.action === "wait") {
+        log(`usage limit: the probe reports a reset at ${resetAt.toISOString()}; waiting until ${plan.resumeAt.toISOString()}`);
+        await sleepMs(plan.waitMs);
+        return done(true);
+      }
+    }
+  }
+  return done(false);
+}

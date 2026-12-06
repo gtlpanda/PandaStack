@@ -519,6 +519,11 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
               ...(codex ? { probe: () => runProbeSession({ config: codexCfg, logFile: files.probe }), readProbe: readCodexResult } : {}),
             })
             limitWaitedMs += waited.ms
+            if (waited.refused) {
+              // A refusal is never retried, whether a slice session or the probe met it.
+              writeJson(files.refusal, { slice: slice.id, during: 'usage-limit probe', at: new Date().toISOString(), log: files.probe })
+              return end(EXIT.brake, 'braked', `${slice.id}: the provider declined the usage-limit probe while the driver waited to retry this slice; it is never retried, rerouted or sent to another provider. Its work is kept on attempt/${attempt}. A person decides what happens next (${files.refusal})`)
+            }
             if (!waited.ok && !stopping) return end(EXIT.limitTooFar, 'paused', `usage still unavailable after ${cfg.maxLimitWaitHours} h of probing; run /build-app resume later`)
           }
           continue

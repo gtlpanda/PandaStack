@@ -76,8 +76,16 @@ the p1-06 and run-followup copy lists also gain claude-only-controls.mjs.
 
 ### CP-09d one wait loop
 
-One `probeUntilAvailable` in core, with the probe injected by the caller (each keeps its own probe argv)
-and a stop callback. A provider refusal stops the wait in both callers; today only autobuild's loop does.
+Test: acceptance/codex-parity/cp-09d-one-wait.test.mjs, plus one case in graphs/build/tests/driver-codex.test.mjs.
+One wait loop, `waitUntilAvailable` in core/skills/native-runtime/limits.mjs (re-exported by autobuild's
+limits path): it probes every `probeEveryMinutes` until the probe works, a probe reports a reset within the
+budget, the budget runs out or `stopped()` is true, and resolves to `{ ok, refused, ms }`. Each caller supplies
+its own probe as `probe()` resolving to `{ code, result }` and keeps its own probe command: autobuild's loop
+(Claude with `probeModel`, or Codex `role: probe`) and /build-app's `probeUntilAvailable` adapter (Claude Haiku,
+or the Codex probe session), whose signature and log lines are unchanged. A provider refusal ends the wait at
+once in both: autobuild exits 15 as before; /build-app now records `provider-refusal.json` and brakes (exit 3),
+where it used to keep probing until the wait cap. The guard fails if any non-test source outside core probes in
+a loop of its own (it looks for the loop's `probing again in` line) or defines `waitUntilAvailable`.
 
 ## Part 2 (contracted in detail when Part 1 is merged)
 
