@@ -576,6 +576,10 @@ async function runEvidence(f, kind) {
 }
 
 // ---------- graph ----------
+const INSTALL_HINT = ' (run install.sh; the agent types load in a new session)'
+const installHintFor = error => error.includes('not found') ? INSTALL_HINT : ''
+const firstRecordedError = node => ledger.history.find(h => h.node === node && typeof h.error === 'string')
+
 if (!REPO || !TREE || !CONFIG || !STATE) return finish('escalate', 'args.repo, args.tree, args.configDir, and args.stateDir are required absolute paths')
 if (!T || typeof T.head !== 'string' || typeof T.mergeBase !== 'string' || !Array.isArray(IN.files)) {
   return finish('escalate', 'args.intake must be the intake.json that intake.mjs wrote')
@@ -609,6 +613,13 @@ ledger.routing = { lenses, skipped, reasons: Object.fromEntries(lenses.map(l => 
 for (const s of skipped.filter(x => x.why.startsWith('over'))) log(`skipped the ${s.lens} lens: ${s.why}`)
 for (const s of skipped.filter(x => x.why.startsWith('over'))) ledger.coverage.push({ lens: s.lens, status: 'not_covered', note: s.why, areas: 0 })
 if (!lenses.length) {
+  if (!impact) {
+    const error = firstRecordedError('impact')
+    const reason = error
+      ? `impact-mapper failed: ${error.error}${installHintFor(error.error)}`
+      : 'impact-mapper returned no result'
+    return finish('escalate', `${reason}; intake routed no lens, so nothing was hunted`)
+  }
   ledger.findings = mergeFindings(PRIOR, [], T.head).findings
   return finish('done', 'the change has no code or tests for any lens to hunt in')
 }
@@ -616,6 +627,12 @@ if (!lenses.length) {
 // ----- hunt -----
 phase('Hunt')
 const hunts = await parallel(lenses.map(lens => () => runNode('hunt', `hunt: ${lens}`, huntPrompt(lens), HUNT_SCHEMA)))
+if (hunts.every(h => !h)) {
+  const error = firstRecordedError('hunt')
+  return finish('escalate', error
+    ? `hunter failed for every lens (${lenses.join(', ')}): ${error.error}${installHintFor(error.error)}`
+    : `hunter returned no result for every lens (${lenses.join(', ')})`)
+}
 const candidates = []
 lenses.forEach((lens, i) => {
   const h = hunts[i]
