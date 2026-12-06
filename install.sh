@@ -484,6 +484,40 @@ codex_review_gate_remove() {
     || warn "could not remove the review gate from $home/hooks.json; remove its PreToolUse entry for bughunt/gate.mjs by hand"
 }
 
+# Resolve settings links without Node, including relative targets. A broken or
+# cyclic chain still gives the warning an absolute path without changing files.
+claude_settings_path() {
+  local path="$CLAUDE_DIR/settings.json" parent target prior seen=()
+  case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
+  while :; do
+    parent="$(physical "$(dirname "$path")" 2>/dev/null)"
+    [ -z "$parent" ] || path="$parent/$(basename "$path")"
+    [ -L "$path" ] || break
+    for prior in ${seen[@]+"${seen[@]}"}; do
+      if [ "$path" = "$prior" ]; then printf '%s\n' "$path"; return 0; fi
+    done
+    seen+=("$path")
+    target="$(readlink "$path" 2>/dev/null)" || break
+    case "$target" in
+      /*) path="$target" ;;
+      *) path="$(dirname "$path")/$target" ;;
+    esac
+  done
+  printf '%s\n' "$path"
+}
+
+claude_review_gate_warning() {
+  [ "$CODEX_MODE" -eq 0 ] || return 0
+  is_skipped skills/bughunt && return 0
+  if [ "$DRY_RUN" -eq 1 ] && ! is_skipped settings.json; then return 0; fi
+  local settings
+  settings="$(claude_settings_path)"
+  if [ -f "$settings" ] && [ -r "$settings" ] && grep -Fq 'bughunt/gate.mjs' "$settings" 2>/dev/null; then return 0; fi
+  warn 'settings.json does not register the PandaStack review gate hook, so the review gate is off in Claude Code'
+  printf 'Add this entry to hooks.PreToolUse in %s:\n' "$settings" >&2
+  printf '%s\n' '{"matcher":"Bash","hooks":[{"type":"command","command":"node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/bughunt/gate.mjs\"","timeout":30}]}' >&2
+}
+
 do_install() {
   local rel src dest stale on_path=0 linked=0 skipped=0 rc
   log "repo:   $REPO_DIR"
@@ -528,6 +562,7 @@ do_install() {
     log "linked: $rel -> $src"
     linked=$((linked + 1))
   done < <(list_targets)
+  claude_review_gate_warning
   if is_skipped bin/statusline.sh && points_into_repo "$CLAUDE_DIR/settings.json"; then
     warn "settings.json is linked to ours, whose statusLine runs bin/statusline.sh, which --skip left out: the status line stays blank"
   fi

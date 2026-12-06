@@ -68,7 +68,7 @@
       ],
       "test": "acceptance/harness-fixes/hf-05-install-gate-warning.test.mjs",
       "testKind": "node",
-      "passes": false
+      "passes": true
     }
   ]
 }

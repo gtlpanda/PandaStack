@@ -1,5 +1,20 @@
 # Phase 1 decisions
 
+- HF-05 (2026-12-05): Follow the selected harness-fixes contract and keep the
+  product change confined to install.sh. Run frozen acceptance before editing:
+  the six warning cases fail and the ten remaining cases pass. Add the Claude
+  check after the link loop, guarded by backend, skipped bughunt and dry-run
+  state. Resolve relative and chained settings symlinks with shell utilities,
+  detecting cycles without Node; inspect the effective file with a literal
+  substring check. Missing or unreadable files warn. Print the pinned warning
+  and literal hook JSON on stderr without writing the person's settings or
+  changing merge/Codex behavior. Keep supplemental path probes and all logs in
+  logs/evidence/hf-05; preserve every existing test and frozen file. The mandated
+  read-only Explore sanity review used gpt-6.1-sol on this working copy and
+  found no concrete defects; it is static review, not a live hunt or benchmark.
+  The Codex override leaves pass flags, staging, commits and the commit gate to
+  the outer harness. Full regressions and broad review remain pending for PR.
+
 - HF-04 revalidation (2026-12-05): This session inherited the uncommitted
   HF-04 implementation, boundary tests and earlier progress entry at HEAD
   bbebe9d. Run frozen acceptance before any edits: 14 pass, 0 fail, with the

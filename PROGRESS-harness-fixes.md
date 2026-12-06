@@ -292,3 +292,47 @@ staging, commit or pass-flag change was performed. Full regressions and broad
 review remain pending for the PR, including previously documented additional
 failures. The outer harness owns pass flags, staging, commits and the commit
 gate. HF-04 is ready for that handoff with its implementation uncommitted.
+
+## HF-05 — Warn when Claude settings omit the review gate
+
+Implemented only HF-05 from clean HEAD `5f4e93d` on `harness-fixes`, after
+reading AGENTS.md, CLAUDE.md, the selected feature list, this progress file and
+spec/contracts/harness-fixes-hf-05.md. The product diff is confined to install.sh.
+The post-link check warns on stderr when the effective Claude settings file
+lacks the literal gate substring, subject to the contracted skip/dry-run rules.
+It resolves settings symlinks without Node and prints the absolute effective
+path plus the exact unexpanded hook JSON. Skipped settings are never written.
+Existing merge messages, Codex gate behavior and hunt isolation are preserved.
+Engineering decisions are recorded under HF-05 in DECISIONS.md.
+
+Verification output and supplemental probes are under `logs/evidence/hf-05/`
+(gitignored). Commands ran from the repository root; harness-style output was
+checked for FAIL lines independently of exit status.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `node --test acceptance/harness-fixes/hf-05-install-gate-warning.test.mjs` (before implementation) | 1 | 10 passed, 6 failed, 0 skipped; all W1-W6 expected the pinned warning exactly once, actual 0 |
+| `node --test acceptance/harness-fixes/hf-05-install-gate-warning.test.mjs` (after implementation) | 0 | 16 passed, 0 failed, 0 skipped |
+| `node graphs/hunt/tests/bughunt-flow.test.mjs` | 0 | 59 passed, 0 FAIL lines |
+| `node graphs/hunt/tests/evidence.test.mjs` | 0 | 12 passed, 0 FAIL lines; 14 built-in Linux-isolation platform skips |
+| `node graphs/hunt/tests/gate.test.mjs` | 0 | 23 passed, 0 FAIL lines |
+| `node --test tests/findings.test.mjs` | 0 | 39 harness cases passed, 0 FAIL lines |
+| `node --test acceptance/codex-parity/*.test.mjs` | 0 | 710 passed, 0 failed, 0 skipped |
+| `python3 logs/evidence/hf-05/settings-path-checks.py` | 0 | Six isolated dry-run cases passed: relative link chain, dangling target, cycle, unreadable file, literal substring and relative config directory |
+| `bash -n install.sh` | 0 | Shell syntax valid |
+| `bash scripts/check-secrets.sh --worktree` | 0 | check-secrets: clean |
+| `python3` (log, tracked-file and staging checks) | 0 | No harness FAIL lines; only install.sh and the two required docs changed; frozen tracked files and staging unchanged |
+| `git diff --check` | 0 | No whitespace errors |
+
+Read-only static sanity audit: data flow PASS, edge/error handling PASS,
+security/isolation PASS, consistency PASS, missing pieces PASS. No concrete
+defects found; details are in sanity.json. Integrity results are in
+integrity.json. These tests and static checks do not establish live model
+quality or actual Linux isolation on this macOS host.
+
+No existing test or frozen file was edited or manually skipped. No live
+provider commands, provider fallback, blocked reproduction, new worktree,
+Git-control edit, staging, commit or pass-flag change was performed. Full
+regressions and broad review remain pending for the PR, including earlier
+additional failures recorded above. The outer harness owns the commit gate,
+feature flags, staging and commits; HF-05 is ready for that handoff.
