@@ -265,7 +265,9 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   symlinkSync(join(ROOT, 'core/skills/bug-lenses'), join(configDir, 'skills/bug-lenses'));
   symlinkSync(HERE, join(configDir, 'skills/bughunt'));
   const cfg = { ...config, root: repo };
-  const env = buildEnv(cfg, { AUTOBUILD_BACKEND: 'codex', AUTOBUILD_ACTIVE: '1', AUTOBUILD_ROLE: 'hunt' });
+  // Every leaf runs on Codex: a parent or project PANDASTACK_PROVIDER pin must not tell the tools it runs
+  // otherwise (autobuild's codex.mjs does the same for builder sessions).
+  const env = buildEnv(cfg, { AUTOBUILD_BACKEND: 'codex', PANDASTACK_PROVIDER: 'codex', AUTOBUILD_ACTIVE: '1', AUTOBUILD_ROLE: 'hunt' });
   delete env.CODEX_THREAD_ID;
   const control = gitControlDigest(cfg);
   const beforeHead = git(cfg, ['rev-parse', 'HEAD']).output.trim();

@@ -1041,6 +1041,17 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   the codex-parity, security-audit and native-runtime acceptance suites as gate
   steps, so moving featuresFile drops no coverage.
 
+- D128 (CP-09, 2026-12-06): The user approved (all defaults) CP-09 as both readings
+  of the batch: first a Codex regression matrix for autobuild and bughunt plus three
+  small fixes (core owns the Codex result reader and model map; Codex dollars shown
+  as unknown; one wait loop), then moving autobuild and the hunt onto the shared
+  launcher. Built by hand, test before code, because the installed autobuild runs
+  from this checkout. Each caller keeps its current Codex flags: no autobuild or
+  hunt step gains --ignore-user-config, which stops user hooks and so the Codex
+  review gate. Claude-only dollar and turn caps on a Codex run get a launch notice,
+  not a refusal. D126's merge authority applies (hunt pass and green CI).
+  Contract: spec/contracts/codex-parity-cp-09.md.
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

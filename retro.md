@@ -4648,3 +4648,30 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests.** `graphs/build/tests/limits.test.mjs` was rewritten to go through `sessionVerdict` and
   `codexVerdict` with real-shaped logs. It has 4 tests; 3 failed before the change, for the stated reasons.
   One guard fails if any file under core/, graphs/ or scripts/ defines the limit functions again.
+
+## 95. CP-09a: a Codex regression matrix for autobuild and bughunt, before the launcher move (2026-12-06)
+
+- **Why first.** D128 moves autobuild and the hunt onto the shared Codex launcher (Part 2). This test pins,
+  before any move, the exact command line each Codex step gets (builder, review, probe; impact-mapper,
+  hunter, skeptic, reproducer), the env that says which provider it runs on, and how each stage failure
+  ends. The migration then has to amend the pin on purpose instead of drifting.
+- **What it covers.** Configured main, subagent and probe models reach the step that owns them; no step
+  passes `--ignore-user-config` (it would switch off the Codex review gate, a user hook); a failed
+  impact-mapper, hunter, skeptic or reproducer exits 12 with no finished review; a failed repairer or
+  fix-verifier lands nothing (Linux only); a failing builder stops at the no-progress limit; a Claude
+  tripwire stays untouched in every case. It wraps autobuild's fake codex rather than editing it.
+- **Bug it found.** Hunt leaves inherited the parent's `PANDASTACK_PROVIDER`, so a parent or project pin of
+  `claude` told a Codex leaf it was on Claude; builder sessions already overrode it. One line in
+  native-runner.mjs. This repo was not affected (its `env.vars` pins `codex`).
+- **Corrected claim.** I reported CP-06..09 as having "no contracts or tests yet", repeating a stale todo
+  line. CP-06, CP-07 and CP-08 were merged on 2026-11-22/23. Only CP-09 was left.
+- **Caught by the sanity audit, fixed before commit.** The repair cases claimed "lands no fix" but only
+  asserted `disposition != pass`, which an unfinished hunt (disposition undefined) always meets; they now
+  check no finished review, the unrepaired file and no `bughunt: fix F1` commit. The argv test looped over
+  the expected roles, so a new kind of launch would go unpinned; it now requires the recorded role set to
+  equal the pinned one. The env test never saw the probe, skeptic or reproducer; it now shares the run that
+  reaches all seven. The builder/review role checks were true by construction; they now check autobuild's
+  launch order. The no-progress case passed with zero launches; it now requires at least two.
+- **Tests.** 9 cases: 7 pass on macOS, 2 skip there (repair stages need Linux namespaces); 9/9 in a Linux
+  container. Before the one-line fix, only the provider-env case failed. Two deliberate mutations
+  (`--ignore-user-config` added to the builder argv; the fix reverted) each fail exactly their test.
