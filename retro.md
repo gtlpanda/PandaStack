@@ -4558,3 +4558,19 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests.** `tests/eval-compare.test.mjs` adds 1 test (met threshold 0.2 is eligible; 0.21 rejects with the one
   reason; a negative threshold admits an unchanged rate). It failed before the fix. Eval unit tests 44/44,
   EV acceptance 14/14. The hunt's own reproduction could not run on macOS (no Linux isolation).
+
+## 91. Autobuild preflight reads a standalone Codex install's version (2026-12-05)
+
+- **Bug (papercut `8d1745643259c089`).** Preflight printed `Codex in use: ~/.local/bin/codex (version unknown)`
+  although `codex --version` printed 0.173.0. `packageVersion` in `graphs/autobuild/tool/lib/codex-installs.mjs`
+  only read an npm `@openai/codex` package.json; the standalone installer lays a release out as
+  `releases/<version>-<target>/{bin/codex, codex-package.json}` with no package.json. With an unknown version the
+  "older Codex first on PATH" refusal could never fire for standalone installs.
+- **Fix.** Still read-only, never executes Codex: a `codex-package.json` supplies the version only when it has
+  `layoutVersion: 1`, `variant: "codex"`, an X.Y.Z `version`, and an `entrypoint` whose real path is the binary
+  being launched, so a stray manifest cannot vouch for another file.
+- **Tests.** `codex-installs.test.mjs` +3 (standalone version read; standalone older than npm is refused; five
+  manifest mismatches plus unreadable JSON stay unknown) and a `standaloneCodex` fixture. The two positive tests
+  failed before the fix. 16/16; `scripts/test-autobuild.sh` 444 passed, 0 failed. Live: preflight now prints
+  `Codex in use: ~/.local/bin/codex (0.173.0)`. Done by hand, not by autobuild: the file sits in
+  the frozen `graphs/autobuild/tool/lib`, the loop's own code.

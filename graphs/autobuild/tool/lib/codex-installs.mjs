@@ -1,6 +1,8 @@
 // Which Codex CLI a launch will use, and whether another install on PATH is newer.
 // Read-only and never executes anything: a version comes from the npm package.json
-// beside the install, so non-npm installs report an unknown version.
+// beside the install, or from the standalone installer's codex-package.json when that
+// manifest names this very binary as its entrypoint. Any other install reports an
+// unknown version.
 import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 
@@ -36,7 +38,10 @@ export function findInstalls(bin, pathString, base) {
   return installs;
 }
 
-/** The version of the @openai/codex package that owns `realFile`, or null. */
+/**
+ * The version of the Codex install that owns `realFile` (a real path), or null: from
+ * the @openai/codex npm package.json, or from a standalone release's codex-package.json.
+ */
 export function packageVersion(realFile) {
   let dir = dirname(realFile);
   for (let depth = 0; depth < 4; depth++) {
@@ -46,11 +51,32 @@ export function packageVersion(realFile) {
     } catch {
       // No readable package.json at this level; keep walking up.
     }
+    const standalone = standaloneVersion(dir, realFile);
+    if (standalone) return standalone;
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
   return null;
+}
+
+// The standalone installer lays a release out as <release>/codex-package.json beside
+// <release>/bin/codex. Trust the manifest only for the binary it names as entrypoint, in
+// the one layout we know, so a stray manifest elsewhere cannot vouch for another file.
+function standaloneVersion(dir, realFile) {
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(join(dir, "codex-package.json"), "utf8"));
+  } catch {
+    return null; // None here, or unreadable.
+  }
+  if (manifest?.layoutVersion !== 1 || manifest.variant !== "codex") return null;
+  if (typeof manifest.entrypoint !== "string" || typeof manifest.version !== "string" || !VERSION.test(manifest.version)) return null;
+  try {
+    return realpathSync.native(join(dir, manifest.entrypoint)) === realFile ? manifest.version : null;
+  } catch {
+    return null; // The named entrypoint does not exist.
+  }
 }
 
 /** Negative when a < b, positive when a > b, 0 when equal. Both must match X.Y.Z. */
