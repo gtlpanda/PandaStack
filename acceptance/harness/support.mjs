@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import cp from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
 import {join,dirname,isAbsolute,resolve} from 'node:path';
-import {tmpdir} from 'node:os';
+import {tmpdir} from '../platform.mjs';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 export const ROOT=process.env.PANDASTACK_CANDIDATE_ROOT||fileURLToPath(new URL('../../',import.meta.url));
