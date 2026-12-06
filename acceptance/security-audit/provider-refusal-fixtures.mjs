@@ -1,7 +1,7 @@
 // UNFROZEN, NOT EXECUTED. Intended: acceptance/security-audit/provider-refusal-fixtures.mjs
 // Existing-owner fixtures only; generic protocol literals, no target/reproduction code.
 import assert from 'node:assert/strict';
-import {mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {mkdirSync,writeFileSync,readFileSync,rmSync,realpathSync} from 'node:fs';
 import {join,resolve,dirname} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
@@ -13,7 +13,8 @@ export async function makeFixture(root,t){
  const [{project,run,KIT},{loadConfig},{prepareHunt},{fakeHuntResponse}]=await Promise.all([
   imp('graphs/autobuild/tool/test-fixtures/project.mjs'),imp('graphs/autobuild/tool/lib/config.mjs'),
   imp('graphs/hunt/skills/bughunt/land.mjs'),imp('graphs/autobuild/tool/test-fixtures/fake-hunt-response.mjs')]);
- const repo=project(['F-1'],{finalReview:false,reviewEvery:99});
+ // project() makes the repo under os.tmpdir(), a symlinked path on macOS; adoption requires the canonical repo path.
+ const repo=realpathSync(project(['F-1'],{finalReview:false,reviewEvery:99}));
  t.after(()=>rmSync(repo,{recursive:true,force:true}));
  const git=(...a)=>execFileSync('git',['-C',repo,'-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false',...a],{encoding:'utf8'}).trim();
  git('branch','main');mkdirSync(join(repo,'src'));

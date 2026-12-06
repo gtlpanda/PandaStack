@@ -5,16 +5,17 @@ import {pathToFileURL} from 'node:url';
 import {modulePath} from './support.mjs';
 import {count,runCliTransport} from './p2-07-transport-support.mjs';
 import {bounded} from './p2-trace-integration-support.mjs';
+import { NO_LINUX_STORES } from '../platform.mjs';
 function complete(result){
  assert.equal(result.code,0);assert.equal(result.signal,null);assert.equal(result.featurePassed,true);assert.equal(result.calls,1);
  assert.deepEqual(result.malformed,[]);assert.equal(result.events.length,count*3+1,'ordinary CLI exit must retain all structured observations');
  const closed=result.events.filter(e=>e.event==='trace_closed');assert.equal(closed.length,1);assert.equal(closed[0].complete,true);assert.equal(closed[0].eventIds.length,count*3);
  for(const kind of ['waiting','received','context_supplied'])assert.equal(result.events.filter(e=>e.event===kind).length,count);
 }
-test('actual CLI continuous-reader control emits complete decision trace', {timeout:120000},async t=>{
+test('actual CLI continuous-reader control emits complete decision trace', {skip:NO_LINUX_STORES,timeout:120000},async t=>{
  const result=await runCliTransport(t,false);t.diagnostic(JSON.stringify({bytes:result.bytes,events:result.events.length,marker:result.marker}));complete(result);
 });
-test('actual CLI preserves closure through finite stdout backpressure released after100ms', {timeout:120000},async t=>{
+test('actual CLI preserves closure through finite stdout backpressure released after100ms', {skip:NO_LINUX_STORES,timeout:120000},async t=>{
  const result=await runCliTransport(t,true);t.diagnostic(JSON.stringify({bytes:result.bytes,events:result.events.length,marker:result.marker}));
  assert.ok(result.marker,'observed actual closure write');assert.equal(result.marker.returned,false);assert.ok(result.marker.pendingBytes>0,'real stdout was backpressured, not mocked');complete(result);
 });

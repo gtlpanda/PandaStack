@@ -4558,3 +4558,23 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests.** `tests/eval-compare.test.mjs` adds 1 test (met threshold 0.2 is eligible; 0.21 rejects with the one
   reason; a negative threshold admits an unchanged rate). It failed before the fix. Eval unit tests 44/44,
   EV acceptance 14/14. The hunt's own reproduction could not run on macOS (no Linux isolation).
+
+## 92. The full gate passes on macOS without changing what runs on Linux (2026-12-05)
+
+- **Problem.** On macOS the full gate failed workflow tests and 8 acceptance suites (195 cases); Linux CI passed.
+  No product bug: every failure was a test assuming Linux. Causes, each reproduced: (A) run store, decision
+  queue and audit journal are Linux-only by D22 and fail closed (137); (B) fixtures under the symlinked macOS
+  temp dir (32); (C) hunt reproductions need Linux namespace isolation, no fallback by contract (15); (D) owned
+  capture and `/proc` process ownership, Linux-only by decision (9); (E) three workflow tests hard-coding a
+  case-sensitive filesystem, Linux PATH_MAX and a readable `ps` (3).
+- **Fix (tests only, no product code).** `acceptance/platform.mjs` exports the canonical temp dir and skip
+  conditions taken from the product's own checks: `NO_LINUX_STORES` (the workflow suite's existing
+  condition), `OWNED_CAPTURE` from `retention.mjs`, `isolation().pidns` from `evidence.mjs`, and `/proc`
+  presence. Every skip is per test and names its reason; none is keyed on `process.platform` alone.
+- **Evidence.** macOS: all 14 gate entries exit 0 (163 new skips, one of which, harness-repair's forged-manifest
+  test, previously passed only by accident). Linux: a CI-equivalent container (Ubuntu 22.04, Node 24, git
+  2.56.1, real `unshare` isolation) ran every entry at main and at this branch: pass/fail/skip counts and
+  failing/skipped test names identical for all 14. The container has 7 workflow + 3 Phase 1 failures at both
+  commits, caused by its in-memory `/tmp` mount (git stops at the filesystem boundary), not by the code.
+- **Limit.** This makes the Mac gate green by skipping; stores, owned capture and hunt reproductions still do not
+  run on macOS. 40 files, +219/-148.

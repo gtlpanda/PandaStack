@@ -8,6 +8,7 @@ import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
+import { NO_PROC } from '../platform.mjs';
 const BASH='/bin/bash';
 const ROOT=process.env.PANDASTACK_CANDIDATE_ROOT||fileURLToPath(new URL('../../',import.meta.url));
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -29,7 +30,7 @@ function verifyRetained(evidence,stdout){
  walk(top,0);assert.equal(manifests,2,'root and actual nested verification manifests retained');assert.ok(texts.some(t=>t.includes('NORMAL_TASK_outer')));assert.ok(texts.some(t=>t.includes('NORMAL_TASK_inner')));assert.ok(texts.some(t=>t.includes('NO_OPTIONAL_RUNTIME_outer')));assert.ok(texts.some(t=>t.includes('NO_OPTIONAL_RUNTIME_inner')));
 }
 
-for (const [label,evidenceName] of [['ordinary','evidence'],['literal-backslash','verify'+String.fromCharCode(92)+'logs']]) test('no-Node immediate normal completion retains valid evidence under '+label+' parent',async t=>{
+for (const [label,evidenceName] of [['ordinary','evidence'],['literal-backslash','verify'+String.fromCharCode(92)+'logs']]) test('no-Node immediate normal completion retains valid evidence under '+label+' parent',{skip:NO_PROC},async t=>{
  const {parseScopeRecord,validateScopeJoin}=await import(pathToFileURL(join(ROOT,'core/skills/verify/scope-record.mjs')).href);
  const base=fs.mkdtempSync(join(tmpdir(),'verify-no-node-normal-group-'));fs.chmodSync(base,0o700);let uncertain=false;
  t.after(()=>{if(!uncertain)fs.rmSync(base,{recursive:true,force:true});});

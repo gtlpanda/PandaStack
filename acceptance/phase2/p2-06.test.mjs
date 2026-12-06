@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {load,setup,bounded} from './p2-trace-integration-support.mjs';
 import {observations,validate,completeTrace} from './p2-observation-support.mjs';
+import { NO_LINUX_STORES } from '../platform.mjs';
 const REV='a'.repeat(40);
 const scope={queueNamespace:'queue-1',decisionRunId:'logical-1',featureId:'F-1',decisionId:'decision-1',revision:REV,deliveryId:'delivery-1'};
 const error=e=>e?.code==='INVALID_OBSERVATION';
@@ -48,7 +49,7 @@ test('sink exceptions preserve detached intended references, known terminal work
 });
 
 for(const backend of ['claude','codex']){
- test(backend+': actual owned spawn context receipt matches child tracking and delivered answer',async t=>{
+ test(backend+': actual owned spawn context receipt matches child tracking and delivered answer',{skip:NO_LINUX_STORES},async t=>{
   const api=await load(),f=setup(api,t,backend),p=f.launch(),result=await bounded(p.done);
   assert.equal(result.code,0,result.out);assert.equal(f.passed(),true);assert.equal(f.calls().length,1);
   const events=observations(result.out),closed=completeTrace(events),receipt=events.filter(e=>e.event==='context_supplied');
@@ -58,33 +59,33 @@ for(const backend of ['claude','codex']){
   const transport=backend==='codex'?f.calls()[0].input:f.argv()[0].args.join('\n');assert.match(transport,/blue/);assert.match(transport,/untrusted/i);
   assert.ok(!JSON.stringify(events).includes('Pick fixture color'));assert.ok(!JSON.stringify(events).includes('"value":"blue"'));
  });
- test(backend+': known actual spawn failure emits no supplied-context receipt',async t=>{
+ test(backend+': known actual spawn failure emits no supplied-context receipt',{skip:NO_LINUX_STORES},async t=>{
   const api=await load(),f=setup(api,t,backend,{failedSpawn:true}),result=await bounded(f.launch().done);
   assert.notEqual(result.code,0,result.out);assert.equal(f.passed(),false);assert.equal(f.calls().length,0);assert.equal(f.argv().length,0);
   const events=observations(result.out);assert.ok(events.some(e=>e.event==='received'),'fixture must reach acknowledged gate before spawn failure');
   assert.equal(f.queue.read('choice').state,'acknowledged');assert.equal(events.filter(e=>e.event==='context_supplied').length,0);completeTrace(events);
   const runs=api.createRunStore(f.storeDir).listRuns();assert.ok(runs.some(r=>r.workflow==='session'),'actual tracked session attempt required');
  });
- test(backend+': unavailable tracking preserves transport fact with null IDs and incomplete root',async t=>{
+ test(backend+': unavailable tracking preserves transport fact with null IDs and incomplete root',{skip:NO_LINUX_STORES},async t=>{
   const api=await load(),f=setup(api,t,backend,{brokenTracking:true}),result=await bounded(f.launch().done);
   assert.equal(result.code,0,result.out);assert.equal(f.passed(),true);const events=observations(result.out),receipt=events.filter(e=>e.event==='context_supplied');
   assert.equal(receipt.length,1);assert.equal(receipt[0].invocationRunId,null);assert.equal(receipt[0].providerRunId,null);assert.equal(receipt[0].decisionRunId,'logical-trace');
   const close=events.at(-1);assert.equal(close.event,'trace_closed');assert.equal(close.complete,false);assert.deepEqual(close.contextEventIds,[receipt[0].eventId]);assert.equal(f.calls().length,1);
  });
- test(backend+': opt-out and completed-feature restart emit complete zero without duplicate context',async t=>{
+ test(backend+': opt-out and completed-feature restart emit complete zero without duplicate context',{skip:NO_LINUX_STORES},async t=>{
   const api=await load(),f=setup(api,t,backend,{question:false}),first=await bounded(f.launch().done);
   assert.equal(first.code,0,first.out);assert.equal(f.passed(),true);const initial=completeTrace(observations(first.out));assert.deepEqual(initial.spanIds,[]);assert.deepEqual(initial.contextEventIds,[]);
   const count=f.calls().length;assert.equal(count,1);
   const second=await bounded(f.launch().done);assert.equal(second.code,0,second.out);const resumed=completeTrace(observations(second.out));assert.deepEqual(resumed.spanIds,[]);assert.deepEqual(resumed.contextEventIds,[]);assert.equal(f.calls().length,count);assert.notEqual(initial.invocationRunId,resumed.invocationRunId);
  });
- test(backend+': observation sink failure cannot change actual provider work or feature completion',async t=>{
+ test(backend+': observation sink failure cannot change actual provider work or feature completion',{skip:NO_LINUX_STORES},async t=>{
   const api=await load(),f=setup(api,t,backend,{emissionFailure:true}),result=await bounded(f.launch().done);
   assert.equal(result.code,0,result.out);assert.equal(f.passed(),true);assert.equal(f.calls().length,1);assert.equal(f.queue.read('choice').state,'acknowledged');
   const attempts=f.attempts().map(validate);assert.ok(attempts.some(e=>e.event==='context_supplied'));const closed=attempts.filter(e=>e.event==='trace_closed');assert.equal(closed.length,1);assert.equal(closed[0].complete,false);assert.deepEqual(closed[0].eventIds,attempts.filter(e=>e.event!=='trace_closed').map(e=>e.eventId));
  });
 }
 
-test('Codex actual closed stdin reports EPIPE and never upgrades acknowledgement to supplied context',async t=>{
+test('Codex actual closed stdin reports EPIPE and never upgrades acknowledgement to supplied context',{skip:NO_LINUX_STORES},async t=>{
  const api=await load();
  const control=setup(api,t,'codex',{question:false,pipeFailure:true});
  const baseline=await bounded(control.launch().done);
@@ -102,7 +103,7 @@ test('Codex actual closed stdin reports EPIPE and never upgrades acknowledgement
 });
 
 for(const backend of ['claude','codex']){
- test(backend+': previously answered completed feature restart closes zero without stale gate or duplicate receipt',async t=>{
+ test(backend+': previously answered completed feature restart closes zero without stale gate or duplicate receipt',{skip:NO_LINUX_STORES},async t=>{
   const api=await load(),f=setup(api,t,backend),first=await bounded(f.launch().done);
   assert.equal(first.code,0,first.out);const original=completeTrace(observations(first.out));assert.equal(original.contextEventIds.length,1);
   const queueBefore=structuredClone(f.queue.read('choice')),callCount=f.calls().length;
@@ -111,7 +112,7 @@ for(const backend of ['claude','codex']){
   assert.deepEqual(after.spanIds,[]);assert.deepEqual(after.eventIds,[]);assert.deepEqual(after.contextEventIds,[]);
   assert.equal(f.calls().length,callCount);assert.deepEqual(f.queue.read('choice'),queueBefore);assert.equal(f.passed(),true);
  });
- test(backend+': usage probe, later feature, and review never receive the earlier decision context',async t=>{
+ test(backend+': usage probe, later feature, and review never receive the earlier decision context',{skip:NO_LINUX_STORES},async t=>{
   const api=await load();
   const limit=backend==='codex'?{error:"You've hit your usage limit"}:{limit:"You've hit your usage limit"};
   const f=setup(api,t,backend,{featureIds:['F-1','F-2'],steps:[limit,{ok:true},{build:'F-1'},{build:'F-2'},{review:true}],limits:{maxIterations:8,noProgressLimit:2,finalReview:true}});

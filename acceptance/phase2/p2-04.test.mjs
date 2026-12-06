@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawn } from 'node:child_process';
+import { NO_LINUX_STORES } from '../platform.mjs';
 const ROOT=process.env.PANDASTACK_CANDIDATE_ROOT || fileURLToPath(new URL('../../',import.meta.url));
 const temp=()=>mkdtempSync(join(tmpdir(),'p2-managed-'));
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -33,7 +34,7 @@ async function bounded(p,ms=12000){let timer;try{return await Promise.race([p,ne
 async function finish(proc){if(!proc)return;proc.stop();await bounded(proc.done,2000).catch(()=>{});}
 async function waitUntil(predicate,ms=1500){const end=Date.now()+ms;while(Date.now()<end){if(predicate())return;await delay(15);}assert.fail('expected observable state before deadline');}
 
-test('actual opt-in autobuild waits without provider, isolates projects, and acknowledges before delivering untrusted answer',async()=>{
+test('actual opt-in autobuild waits without provider, isolates projects, and acknowledges before delivering untrusted answer',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue,fixture}=await load();const root=temp(),repo=fixture.project(['F-1']),other=fixture.project(['F-1']);let q,waiting,independent;
  try{
   const store=join(root,'queue'),revision=configure(repo,store);q=createDecisionQueue(store);q.request(decision(repo,revision));
@@ -48,7 +49,7 @@ test('actual opt-in autobuild waits without provider, isolates projects, and ack
  }finally{await finish(waiting);await finish(independent);q?.close();for(const p of [root,repo,other])rmSync(p,{recursive:true,force:true});}
 });
 
-test('restart reuses delivery identity and committed feature checkpoint prevents a second provider launch',async()=>{
+test('restart reuses delivery identity and committed feature checkpoint prevents a second provider launch',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue,fixture}=await load();const root=temp(),repo=fixture.project(['F-1']);let q,first,second;
  try{
   const store=join(root,'queue'),revision=configure(repo,store);q=createDecisionQueue(store);q.request(decision(repo,revision));q.answer('choice',{answerId:'answer-a',value:'green',actor:'fixture-user',at:new Date().toISOString(),revision});
@@ -57,7 +58,7 @@ test('restart reuses delivery identity and committed feature checkpoint prevents
  }finally{await finish(first);await finish(second);q?.close();for(const p of [root,repo])rmSync(p,{recursive:true,force:true});}
 });
 
-test('stale, cancelled, expired, wrong-run and approval requests stop before a provider starts',async()=>{
+test('stale, cancelled, expired, wrong-run and approval requests stop before a provider starts',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue,fixture}=await load();
  for(const mode of ['stale','cancelled','expired','wrong-run','wrong-project','approval']){
   const root=temp(),repo=fixture.project(['F-1']),other=temp();let q,proc;
@@ -73,7 +74,7 @@ test('stale, cancelled, expired, wrong-run and approval requests stop before a p
  }
 });
 
-test('pending decision timeout stops before a provider and can be resumed after an answer',async()=>{
+test('pending decision timeout stops before a provider and can be resumed after an answer',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue,fixture}=await load();const root=temp(),repo=fixture.project(['F-1']);let q,first,second;
  try{
   const store=join(root,'queue'),runs=join(root,'runs'),revision=configure(repo,store,{timeoutMs:100});q=createDecisionQueue(store);q.request(decision(repo,revision));
@@ -93,7 +94,7 @@ test('pending decision timeout stops before a provider and can be resumed after 
 });
 
 
-test('a decision is scoped to one feature and its old revision/context do not leak into later builders',async()=>{
+test('a decision is scoped to one feature and its old revision/context do not leak into later builders',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue,fixture}=await load();const root=temp(),repo=fixture.project(['F-1','F-2']);let q,proc;
  try{
   const store=join(root,'queue'),revision=configure(repo,store);q=createDecisionQueue(store);
@@ -107,7 +108,7 @@ test('a decision is scoped to one feature and its old revision/context do not le
  }finally{await finish(proc);q?.close();for(const p of [root,repo])rmSync(p,{recursive:true,force:true});}
 });
 
-test('a controlled HEAD change during waiting rejects the old answer before acknowledgment or provider launch',async()=>{
+test('a controlled HEAD change during waiting rejects the old answer before acknowledgment or provider launch',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue,fixture}=await load();const root=temp(),repo=fixture.project(['F-1']);let q,proc;
  try{
   const store=join(root,'queue'),revision=configure(repo,store);q=createDecisionQueue(store);q.request(decision(repo,revision));
@@ -119,7 +120,7 @@ test('a controlled HEAD change during waiting rejects the old answer before ackn
  }finally{await finish(proc);q?.close();for(const p of [root,repo])rmSync(p,{recursive:true,force:true});}
 });
 
-test('a missing or unknown configured decision feature is rejected before waiting or provider launch',async()=>{
+test('a missing or unknown configured decision feature is rejected before waiting or provider launch',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue,fixture}=await load();
  for(const featureId of [undefined,'NONEXISTENT_FEATURE']){
  const root=temp(),repo=fixture.project(['F-1']);let q,proc;
@@ -130,7 +131,7 @@ test('a missing or unknown configured decision feature is rejected before waitin
  }
 });
 
-test('unavailable observational tracking emits null invocation identity while decision routing still succeeds',async()=>{
+test('unavailable observational tracking emits null invocation identity while decision routing still succeeds',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue,fixture}=await load();const root=temp(),repo=fixture.project(['F-1']);let q,proc;
  try{
   const store=join(root,'queue'),unavailable=join(root,'not-a-directory'),revision=configure(repo,store);writeFileSync(unavailable,'owned fixture blocks tracking directory creation');q=createDecisionQueue(store);q.request(decision(repo,revision));

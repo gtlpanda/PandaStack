@@ -5,6 +5,7 @@ import {join,resolve,relative} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {execFileSync,spawnSync} from 'node:child_process';
+import { NO_LINUX_STORES } from '../platform.mjs';
 const ROOT=resolve(process.env.PANDASTACK_CANDIDATE_ROOT||fileURLToPath(new URL('../../',import.meta.url)));
 const mod=name=>import(pathToFileURL(join(ROOT,'core/skills/run-records',name+'.mjs')).href);
 const git=(root,...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:10000}).trim();
@@ -41,7 +42,7 @@ test('explicit storeDir has same pre-mutation rule and preserves exact thrown er
  assert.deepEqual(tree(repo),before);assert.equal(fs.existsSync(join(base,'external')),false,'must not silently switch to another tracking store');assert.equal(calls,1);assert.equal(inside,null);assert.equal(out.warnings,warning);
 });
 
-test('default Git metadata, linked metadata and external sibling-prefix shared store remain supported',async t=>{
+test('default Git metadata, linked metadata and external sibling-prefix shared store remain supported',{skip:NO_LINUX_STORES},async t=>{
  const {withTrackedRun,currentRunId}=await mod('tracking');const {createRunStore}=await mod('store');const base=fixture(t),repo=join(base,'project'),runner=join(base,'runner');init(repo);init(runner);const linked=join(base,'linked');git(repo,'worktree','add','-q','-b','linked',linked);
  for(const [id,target,storeDir] of [['default',repo,undefined],['linked-default',linked,undefined],['external-one',repo,join(base,'project-records')],['external-two',linked,join(base,'project-records')]]){
   let calls=0;const out=await observed(()=>envStore(storeDir,()=>withTrackedRun(opts(target,target===linked?repo:runner,{runId:id}),async()=>{calls++;assert.equal(currentRunId(),id);return 0;})));
@@ -51,7 +52,7 @@ test('default Git metadata, linked metadata and external sibling-prefix shared s
  assert.equal(createRunStore(join(base,'project-records')).listRuns().length,2);
 });
 
-test('direct createRunStore stays a general storage API',async t=>{
+test('direct createRunStore stays a general storage API',{skip:NO_LINUX_STORES},async t=>{
  const {createRunStore}=await mod('store');const base=fixture(t),repo=join(base,'project');init(repo);const s=createRunStore(join(repo,'direct-records'));
  assert.deepEqual(s.putRun({schemaVersion:1,id:'direct',repo,revision:git(repo,'rev-parse','HEAD'),runnerRoot:ROOT,runnerRevision:git(ROOT,'rev-parse','HEAD'),workflow:'session',backend:'codex',parentRunId:null,startedAt:'2026-11-10T00:00:00.000Z',settings:{}}),{created:true});assert.equal(s.readRun('direct').id,'direct');
 });
@@ -76,7 +77,7 @@ for(const backend of ['claude','codex'])test(`actual autobuild ${backend} fake n
 });
 
 
-test('only exact trusted Git tracking namespace and descendants receive metadata exception',async t=>{
+test('only exact trusted Git tracking namespace and descendants receive metadata exception',{skip:NO_LINUX_STORES},async t=>{
  const {withTrackedRun,currentRunId}=await mod('tracking');const {createRunStore}=await mod('store');const base=fixture(t),repo=join(base,'project');init(repo);
  const namespace=git(repo,'rev-parse','--path-format=absolute','--git-path','pandastack-runs');
  const child=join(namespace,'shared');const good=await observed(()=>envStore(undefined,()=>withTrackedRun(opts(repo,repo,{storeDir:child,runId:'metadata-child'}),async()=>{assert.equal(currentRunId(),'metadata-child');return 0;})));
@@ -93,7 +94,7 @@ test('static metadata namespace alias into source is refused without allowing it
  assert.deepEqual(tree(repo),before);assert.equal(fs.readlinkSync(namespace),source);assert.equal(calls,1);assert.equal(inside,null);assert.equal(out.value,0);assert.equal(out.warnings,warning);
 });
 
-test('explicit external store remains supported for supplied non-Git directories',async t=>{
+test('explicit external store remains supported for supplied non-Git directories',{skip:NO_LINUX_STORES},async t=>{
  const {withTrackedRun,currentRunId}=await mod('tracking');const {createRunStore}=await mod('store');const base=fixture(t),repo=join(base,'project'),runner=join(base,'runner'),storeDir=join(base,'external');fs.mkdirSync(repo);fs.mkdirSync(runner);
  const out=await observed(()=>envStore(undefined,()=>withTrackedRun(opts(repo,runner,{storeDir,runId:'nongit-external'}),async()=>{assert.equal(currentRunId(),'nongit-external');return 0;})));
  assert.equal(out.value,0);assert.equal(out.warnings,'');assert.deepEqual(tree(repo),[]);assert.deepEqual(tree(runner),[]);const record=createRunStore(storeDir).readRun('nongit-external');assert.equal(record.revision,null);assert.equal(record.runnerRevision,null);

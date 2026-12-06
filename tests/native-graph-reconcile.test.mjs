@@ -18,6 +18,8 @@ const store = () => import('../core/skills/native-runtime/checkpoint-store.mjs')
 const completionApi = () => import('../core/skills/native-runtime/completion.mjs')
 const WORK = realpathSync(mkdtempSync(join(tmpdir(), 'native-graph-reconcile-')))
 const ROOT_USER = process.getuid?.() === 0
+// The kernel's path limit, which the run-dir boundary assertions straddle (the paths start at /).
+const PATH_MAX = Number(spawnSync('getconf', ['PATH_MAX', '/'], { encoding: 'utf8' }).stdout?.trim())
 const sha = text => createHash('sha256').update(text).digest('hex')
 const idOf = n => 'nr-' + sha('reconcile-impl-' + n)
 const tokenOf = bytes => sha(bytes).slice(0, 16)
@@ -86,10 +88,11 @@ try {
     const ok = at(4096)
     assert.equal(Buffer.byteLength(ok), 4096)
     // argv accepts it; <run-dir>/checkpoints (+12 bytes) is then over the kernel's
-    // PATH_MAX (4096 with its NUL): 4095 bytes is ENOENT, 4096 bytes is not.
+    // PATH_MAX (with its NUL; 4096 on Linux, 1024 on macOS): PATH_MAX - 1 bytes is ENOENT, PATH_MAX is not.
     assertError(reconcile(['list', '--run-dir', ok]), 3, 'IO_ERROR')
-    assertError(reconcile(['list', '--run-dir', at(4096 - 13)]), 2, 'NOT_FOUND')
-    assertError(reconcile(['list', '--run-dir', at(4096 - 12)]), 3, 'IO_ERROR')
+    assert.ok(Number.isSafeInteger(PATH_MAX) && PATH_MAX > 13, 'getconf PATH_MAX / must print the limit')
+    assertError(reconcile(['list', '--run-dir', at(PATH_MAX - 13)]), 2, 'NOT_FOUND')
+    assertError(reconcile(['list', '--run-dir', at(PATH_MAX - 12)]), 3, 'IO_ERROR')
     assert.equal(Buffer.byteLength(at(4097)), 4097)
     assertError(reconcile(['list', '--run-dir', at(4097)]), 1, 'INVALID_RECONCILE_INPUT')
     const wide = at(4098, 'é')

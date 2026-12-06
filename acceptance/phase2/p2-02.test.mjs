@@ -5,8 +5,9 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 import {mod,modulePath,temp,cleanup,decision,approval,answer,recipient,authority,REV,NOW,code} from './support.mjs';
+import { NO_LINUX_STORES } from '../platform.mjs';
 
-test('queue stores detached requests, deterministic filters and immutable replay across restart',async()=>{
+test('queue stores detached requests, deterministic filters and immutable replay across restart',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await mod('queue');const root=temp();let q;
  try{
   q=createDecisionQueue(root,{now:()=>NOW});const original=decision(),copy=structuredClone(original);
@@ -22,7 +23,7 @@ test('queue stores detached requests, deterministic filters and immutable replay
  }finally{q?.close();cleanup(root)}
 });
 
-test('answer delivery binds recipient and revision, acknowledges once, and ordinary answers never authorize',async()=>{
+test('answer delivery binds recipient and revision, acknowledges once, and ordinary answers never authorize',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await mod('queue');const root=temp();let q;
  try{
   q=createDecisionQueue(root,{now:()=>NOW});q.request(decision());
@@ -48,7 +49,7 @@ test('answer delivery binds recipient and revision, acknowledges once, and ordin
  }finally{q?.close();cleanup(root)}
 });
 
-test('approval bookkeeping matches acknowledged scope without representing authenticated human consent',async()=>{
+test('approval bookkeeping matches acknowledged scope without representing authenticated human consent',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await mod('queue');const root=temp();const q=createDecisionQueue(root,{now:()=>NOW});
  try{
   q.request(approval());assert.equal(q.authorize('decision-1',authority()),false);
@@ -61,7 +62,7 @@ test('approval bookkeeping matches acknowledged scope without representing authe
  }finally{q.close();cleanup(root)}
 });
 
-test('expiry and cancellation prevent stale answer delivery or acknowledgment',async()=>{
+test('expiry and cancellation prevent stale answer delivery or acknowledgment',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await mod('queue');const root=temp();let now=NOW;const q=createDecisionQueue(root,{now:()=>now});
  try{
   for(const stage of ['pending','answered','delivered','acknowledged']){
@@ -97,7 +98,7 @@ function worker(source,args){
   child.once('close',status=>{clearTimeout(timer);if(timedOut||status!==0)reject(Error(`worker failed ${status}: ${err}`));else{try{resolve(JSON.parse(out))}catch(e){reject(e)}}});
  });
 }
-test('independent processes preserve requests and one competing answer/delivery winner',async()=>{
+test('independent processes preserve requests and one competing answer/delivery winner',{skip:NO_LINUX_STORES},async()=>{
  await mod('queue');const root=temp();let q;
  const source=`const {createDecisionQueue}=await import(process.argv[1]);const q=createDecisionQueue(process.argv[2],{now:()=>${JSON.stringify(NOW)}});const op=JSON.parse(process.argv[3]);try{console.log(JSON.stringify({ok:true,value:q[op.method](...op.args)}))}catch(e){console.log(JSON.stringify({ok:false,code:e.code}))}finally{q.close()}`;
  const run=op=>worker(source,[pathToFileURL(modulePath('queue')).href,root,JSON.stringify(op)]);
@@ -113,7 +114,7 @@ test('independent processes preserve requests and one competing answer/delivery 
  }finally{q?.close();cleanup(root)}
 });
 
-test('corrupt persisted storage is refused instead of silently reset',async()=>{
+test('corrupt persisted storage is refused instead of silently reset',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await mod('queue');const root=temp();let q;
  try{
   q=createDecisionQueue(root,{now:()=>NOW});q.request(decision());q.close();q=null;
@@ -135,7 +136,7 @@ function refusesStorage(createDecisionQueue,root){
  let q;try{assert.throws(()=>{q=createDecisionQueue(root,{now:()=>NOW});q.request(decision())},storageRefusal)}finally{q?.close()}
 }
 
-test('queue creation keeps leaf, database and visible sidecars private and current-user owned',async()=>{
+test('queue creation keeps leaf, database and visible sidecars private and current-user owned',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await mod('queue');const parent=temp(),root=join(parent,'new-queue');let q;
  try{
   q=createDecisionQueue(root,{now:()=>NOW});q.request(decision());const leaf=fs.lstatSync(root);
@@ -154,7 +155,7 @@ test('unsafe existing leaves are rejected without chmod or writes through symlin
  }finally{cleanup(parent)}
 });
 
-test('unsafe database modes, symlinks and nonregular database paths fail closed unchanged',async()=>{
+test('unsafe database modes, symlinks and nonregular database paths fail closed unchanged',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await mod('queue');const parent=temp();
  try{
   for(const kind of ['mode','symlink','directory']){
@@ -170,7 +171,7 @@ test('unsafe database modes, symlinks and nonregular database paths fail closed 
  }finally{cleanup(parent)}
 });
 
-test('preexisting unsafe SQLite sidecars are rejected without following or repairing them',async()=>{
+test('preexisting unsafe SQLite sidecars are rejected without following or repairing them',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await mod('queue');const parent=temp();
  try{
   // SQLite defines these names relative to its database file; the queue's own
@@ -189,7 +190,7 @@ test('preexisting unsafe SQLite sidecars are rejected without following or repai
  }finally{cleanup(parent)}
 });
 
-test('queue namespace survives restart and relocation and concurrent initializers agree',async()=>{
+test('queue namespace survives restart and relocation and concurrent initializers agree',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await mod('queue');const root=temp();let q;
  try{const directory=join(root,'queue');const source=`import {createDecisionQueue} from ${JSON.stringify(pathToFileURL(modulePath('queue')).href)};const q=createDecisionQueue(process.argv[1]);console.log(JSON.stringify(q.readNamespace()));q.close();`;
  const settled=await Promise.allSettled(Array.from({length:4},()=>worker(source,[directory])));for(const result of settled)assert.equal(result.status,'fulfilled',String(result.reason));const ids=settled.map(r=>r.value);assert.equal(new Set(ids).size,1);assert.match(ids[0],/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/);

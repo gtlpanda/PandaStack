@@ -7,6 +7,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { applicationFixture, oneShotIO } from './sa-ar01-fixtures.mjs'
+import { NO_LINUX_STORES } from '../platform.mjs'
 const ROOT = process.env.PANDASTACK_CANDIDATE_ROOT || fileURLToPath(new URL('../../', import.meta.url))
 const stage = await import(pathToFileURL(resolve(ROOT, 'graphs/security-audit/skills/security-audit/audit-stage.mjs')))
 const auditRun = await import(pathToFileURL(resolve(ROOT, 'graphs/security-audit/skills/security-audit/audit-run.mjs')))
@@ -55,7 +56,7 @@ await test('SA-AR01 completed rejection authority is an owning identity, never R
   assert.equal(touched, 0)
 })
 
-for (const method of ['readFileSync', 'writeFileSync']) await test(`SA-AR01 one ordinary ${method} failure after saved valid result replays without another callback`, async t => {
+for (const method of ['readFileSync', 'writeFileSync']) await test(`SA-AR01 one ordinary ${method} failure after saved valid result replays without another callback`, { skip: NO_LINUX_STORES }, async t => {
   const f = await fixture(t), files = await f.synthesis(), injected = eio()
   const error = await oneShotIO({ method, file: files.stateFile + (method === 'writeFileSync' ? '.tmp' : ''),
     afterFile: files.resultFile, thrown: injected }, f.execute)
@@ -72,7 +73,7 @@ for (const method of ['readFileSync', 'writeFileSync']) await test(`SA-AR01 one 
   await assertRecovered(f, files, [...f.calls], f.rows())
 })
 
-await test('SA-AR01 completed invalid synthesis retains existing bounded feedback and permits only the next legal attempt', async t => {
+await test('SA-AR01 completed invalid synthesis retains existing bounded feedback and permits only the next legal attempt', { skip: NO_LINUX_STORES }, async t => {
   const f = await fixture(t), files = await f.synthesis()
   f.setAnswer(() => f.fixtures.SYNTH({ units: [f.fixtures.UNIT('good'), f.fixtures.UNIT('bad', { starting_paths: ['src/absent.js'] })] }))
   const error = await caught(f.execute)
@@ -99,7 +100,7 @@ await test('SA-AR01 completed invalid synthesis retains existing bounded feedbac
   assert.equal(json(files.receiptFile).outcome, 'rejected')
 })
 
-await test('SA-AR01 zero retained facts remains a genuine completed semantic rejection', async t => {
+await test('SA-AR01 zero retained facts remains a genuine completed semantic rejection', { skip: NO_LINUX_STORES }, async t => {
   const f = await fixture(t)
   f.setAnswer(req => f.fixtures.RESEARCH(req.label.slice(6), { items: [] }))
   const planned = f.stage.planNativeStage(f.runDir)
@@ -111,7 +112,7 @@ await test('SA-AR01 zero retained facts remains a genuine completed semantic rej
   assert.equal(f.run.loadRun(f.runDir).state.last, 'init')
 })
 
-await test('SA-AR01 an explicit trusted workflow escalation keeps its distinct completed owner outcome', async t => {
+await test('SA-AR01 an explicit trusted workflow escalation keeps its distinct completed owner outcome', { skip: NO_LINUX_STORES }, async t => {
   const f = await fixture(t)
   f.setAnswer(() => null) // ordinary returned malformed data, not a provider or safety refusal
   const planned = f.stage.planNativeStage(f.runDir)
@@ -122,7 +123,7 @@ await test('SA-AR01 an explicit trusted workflow escalation keeps its distinct c
   assert.equal(f.calls.length, 4)
 })
 
-for (const kind of ['validate', 'verify']) await test(`SA-AR01 fresh ${kind} all-null round preserves its existing completed retry path`, async t => {
+for (const kind of ['validate', 'verify']) await test(`SA-AR01 fresh ${kind} all-null round preserves its existing completed retry path`, { skip: NO_LINUX_STORES }, async t => {
   const v = await import(pathToFileURL(resolve(ROOT, 'graphs/security-audit/tests/verdict-fixtures.mjs')))
   const defs = [{ name: 'ordinary', candidates: ['ordinary-fp'] }]
   const prepared = kind === 'validate' ? v.toValidate(defs) : await v.atVerify(defs)
@@ -145,7 +146,7 @@ for (const kind of ['validate', 'verify']) await test(`SA-AR01 fresh ${kind} all
   assert.equal(f.calls.length, 1, 'planning a legal attempt does not dispatch it')
 })
 
-await test('SA-AR01 one receipt-write failure retains its original semantic cause and replays only the saved application', async t => {
+await test('SA-AR01 one receipt-write failure retains its original semantic cause and replays only the saved application', { skip: NO_LINUX_STORES }, async t => {
   const f = await fixture(t), files = await f.synthesis()
   f.setAnswer(() => f.fixtures.SYNTH({ units: [f.fixtures.UNIT('bad', { starting_paths: ['src/absent.js'] })] }))
   const error = await oneShotIO({ method: 'writeFileSync', file: files.receiptFile + '.tmp',
@@ -166,7 +167,7 @@ await test('SA-AR01 one receipt-write failure retains its original semantic caus
   assert.equal(json(join(f.runDir, 'seed-feedback.json')).attempts.length, 1, 'same application replay consumes no extra semantic try')
 })
 
-await test('SA-AR01 changed capture and already-receipted result bytes refuse without another callback', async t => {
+await test('SA-AR01 changed capture and already-receipted result bytes refuse without another callback', { skip: NO_LINUX_STORES }, async t => {
   const f = await fixture(t), files = await f.synthesis()
   await oneShotIO({ method: 'readFileSync', file: files.stateFile, afterFile: files.resultFile, thrown: eio() }, f.execute)
   const input = join(files.planned.stage.dir, 'input.json'), originalInput = readFileSync(input), calls = [...f.calls], rows = f.rows()

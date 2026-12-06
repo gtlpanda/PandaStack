@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
+import { NO_LINUX_STORES } from '../platform.mjs'
 
 test('doctor uses the selected installation when its source checkout has no central config', async () => {
   const root = mkdtempSync(join(tmpdir(), 'doctor-alternate-root-'))
@@ -71,7 +72,7 @@ const run = { schemaVersion: 1, id: 'r1', repo: '/tmp/project', revision: null,
   runnerRoot: '/tmp/runner', runnerRevision: null, workflow: 'autobuild', backend: 'codex',
   parentRunId: null, startedAt: '2026-11-09T12:00:00Z', settings: {} }
 
-await test('temporary records are removed when close releases the descriptor and reports EIO', () => {
+await test('temporary records are removed when close releases the descriptor and reports EIO', { skip: NO_LINUX_STORES }, () => {
   const root = fs.mkdtempSync(join(tmpdir(), 'run-store-close-'))
   const originalOpen = fs.openSync
   const originalClose = fs.closeSync
