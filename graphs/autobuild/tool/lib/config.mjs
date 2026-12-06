@@ -8,6 +8,7 @@ import path from "node:path";
 
 import { readAgentConfig, validateConcurrency } from "../../../../scripts/agent-config.mjs";
 import { validateDecisionConfig } from "../../../../core/skills/decisions/config.mjs";
+import { codexModel } from "../../../../core/skills/native-runtime/codex-models.mjs";
 
 export const CONFIG_FILE = "autobuild.json";
 
@@ -339,14 +340,8 @@ export function statePath(config, ...parts) {
   return path.join(config.root, config.stateDir, ...parts);
 }
 
-// Role equivalents, not claims of identical capability. Explicit OpenAI model IDs pass through.
-export function codexModel(model) {
-  if (model === "fable" || /^(?:claude-)?opus(?:-|$)/i.test(model)) return "gpt-6-astra";
-  if (/^(?:claude-)?sonnet(?:-|$)/i.test(model)) return "gpt-6.1-sol";
-  if (/^(?:claude-)?haiku(?:-|$)/i.test(model)) return "gpt-6-luna";
-  if (/^claude-/i.test(model)) throw new Error(`No Codex equivalent for ${model}; set an explicit OpenAI model`);
-  return model;
-}
+// The model map lives in core; re-exported so existing imports of this path resolve.
+export { codexModel };
 
 // Shared launch precedence with provenance for read-only configuration inspection.
 export function resolveManagedModels({ backend, central, project = {}, env = {}, overrides = {} }) {

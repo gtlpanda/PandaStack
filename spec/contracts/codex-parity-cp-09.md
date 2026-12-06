@@ -51,7 +51,10 @@ it ran on Claude. Builder sessions already set it (graphs/autobuild/tool/lib/cod
 ### CP-09b core owns the Codex result reader and the model map
 
 `readCodexResult` and `codexModel` move into core/skills/native-runtime/ unchanged; the autobuild paths
-re-export them. A guard test fails when a file under core/ imports from graphs/. Unifying the three Codex
+re-export them. A guard test fails when a file under core/ imports from graphs/, beyond the two imports
+of run-records/doctor.mjs (autobuild's config resolver and Codex install finder; moving them is G8), a list
+that may only shrink. Amended pins: acceptance/phase1/p1-06.test.mjs and tests/run-followup.test.mjs copy
+config.mjs with a fixed file list, which now includes core/skills/native-runtime/codex-models.mjs. Unifying the three Codex
 usage readers is out of scope: every real builder log seen (3, 2026-12-05) has one `turn.completed`, so
 the readers agree on all observed data and multi-turn behaviour is untested.
 

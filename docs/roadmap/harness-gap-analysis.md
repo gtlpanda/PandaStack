@@ -139,10 +139,7 @@ Read in full by a subagent, which checked every quote against the source text:
 
 - **Posts:** Managed Agents: "a system with general interfaces that allow many different harnesses"; "We're opinionated about the shape of these interfaces, not about what runs behind them." Agent Skills: capabilities are composable and added by domain.
 - **PandaStack:**
-  - Three `core/` files import five things from `graphs/autobuild` [V]:
-    - `codex-exec.mjs:6` (`readCodexResult`; `classifyOutcome` moved into core in Phase 0)
-    - `codex-selection.mjs:6` (`codexModel`)
-    - `run-records/doctor.mjs:6-7` (`resolveManagedModels`, `resolveManagedConfig`, `findInstalls`, `assessInstalls`)
+  - One `core/` file still imports from `graphs/autobuild` [V]: `run-records/doctor.mjs:6-7` (`resolveManagedModels`, `resolveManagedConfig`, `findInstalls`, `assessInstalls`). `classifyOutcome` (Phase 0), `readCodexResult` and `codexModel` (CP-09b) moved into core; `acceptance/codex-parity/cp-09b-core-owns-codex.test.mjs` fails on any new core-to-graphs import.
   - The run-record schema only accepts `workflow: autobuild|build-app|session` and `backend: claude|codex` (`run-records/records.mjs:73-74`) [V].
   - Core-looking pieces live inside engineering graphs: usage limits, launchers and guard rules (G4) [V/S].
   - Engineering assumptions sit in shared pieces: `verify` detects the code stack, and harness-repair routes on the VERIFY line [S].

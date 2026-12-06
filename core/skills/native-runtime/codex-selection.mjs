@@ -3,7 +3,7 @@
 // runtime profile and the requested model and effort to Codex values, and refuses
 // every leaf Codex must not run in wave 1. Pure: no file, no process, no state.
 import { types } from 'node:util'
-import { codexModel } from '../../../graphs/autobuild/tool/lib/config.mjs'
+import { codexModel } from './codex-models.mjs'
 import { DOCTOR_EFFORTS } from '../run-records/doctor.mjs'
 import { codexExecArgs } from './codex-exec.mjs'
 import { CODEX_PROVIDER, sandboxForProfile } from './codex-provider.mjs'
