@@ -4724,3 +4724,25 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests.** acceptance/codex-parity/cp-09c-codex-dollars.test.mjs, 8 cases: 3 failed before the change (the
   $0.00 line, unknown tokens, the notice); the others pin what must not change (Claude total, no notice by
   default or on Claude, the totalBudgetUsd refusal) and the edge cases above.
+
+## 98. CP-09d: one wait loop after a usage limit; /build-app stops on a refusal while waiting (2026-12-06)
+
+- **What.** autobuild's loop and /build-app's driver each had their own `probeUntilAvailable`: probe on an
+  interval, honour a reset time the probe reports, give up at a cap. They are now one `waitUntilAvailable` in
+  core/skills/native-runtime/limits.mjs, with the probe passed in. Each caller keeps its own probe command (the
+  two Claude probes differ: autobuild's uses `probeModel` and `--strict-mcp-config`, build's hardcodes haiku and
+  has a 5-minute timeout); unifying those is the Claude-side G4 work.
+- **Behaviour change (/build-app only).** Its copy ignored a provider refusal and kept probing until the wait cap,
+  then paused as if usage never came back. A refusal is never retried (AGENTS.md), so the driver now records
+  `provider-refusal.json` (with `during: "usage-limit probe"`) and brakes (exit 3), as it does for a refused
+  slice session. autobuild already
+  stopped with exit 15; unchanged. Log lines keep their wording; build's "usage limit: available again" gains
+  autobuild's "; resuming".
+- **Found while testing.** driver-codex.test.mjs's final-QA case fails when the file runs on its own on macOS,
+  on main too. It needs the real temp path (macOS links /var to /private/var); the workflow runner sets
+  `TMPDIR` to it for every file, which is why the gate passes. Not a regression; graph tests run standalone
+  need `TMPDIR` set the same way.
+- **Tests.** cp-09d-one-wait.test.mjs, 7 cases (available, refusal, reported reset, stop, no budget, login wording,
+  one-loop guard), all red before the change (no core function). The new driver case failed before (the
+  refusal kept probing and paused at the cap) and passes now. Every existing wait test (loop, loop-auth-wait,
+  limit-wait-cap, driver, driver-codex, provider-refusal acceptance) is unchanged and green.

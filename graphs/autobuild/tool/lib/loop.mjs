@@ -34,7 +34,7 @@ import { frozenChanges, gateHasPaths, gateLine, gitControlChanges, gitControlDig
 import { cacheDigest, dropCache, treeDigest } from "./gate-cache.mjs";
 import { appendTiming, gateTotals, readTimings, timingLine } from "./gate-timings.mjs";
 import { huntEnabled, runBughunt, stopHunt } from "./bughunt.mjs";
-import { classifyOutcome, parseResetTime, planLimitWait } from "./limits.mjs";
+import { classifyOutcome, parseResetTime, planLimitWait, waitUntilAvailable } from "./limits.mjs";
 import { buildEnv, evidencePromptLine, sessionConfigEnv, git, sh, quote } from "./proc.mjs";
 import { evidenceDirProblem } from "./evidence.mjs";
 import { isOurs } from "../../../build/skills/build-app/driver/proc.mjs";
@@ -854,52 +854,32 @@ async function waitOutProvider(config, { verdict, who, retrying, log, limits, sl
 
 /**
  * Probes every probeEveryMinutes with a one-turn session until a session works again: usage is
- * back (`reason` "usage limit") or it authenticates (`reason` "authentication").
+ * back (`reason` "usage limit") or it authenticates (`reason` "authentication"). The waiting is
+ * core's waitUntilAvailable; this supplies autobuild's probe. A refusal is exit 15.
  */
 async function probeUntilAvailable(config, log, limits, sleepMs, maxWaitHours = limits.maxLimitWaitHours, reason = "usage limit") {
-  const started = Date.now();
-  const deadline = started + maxWaitHours * 3_600_000;
-  while (Date.now() < deadline) {
-    log(reason === "usage limit" ? `usage limit: reset time unknown; probing again in ${limits.probeEveryMinutes} min` : `${reason}: probing again in ${limits.probeEveryMinutes} min`);
-    await sleepMs(limits.probeEveryMinutes * 60_000);
-    const probeLog = statePath(config, "probe.jsonl");
-    const env = buildEnv(config, { CLAUDE_CODE_RETRY_WATCHDOG: "0" });
-    const code = config.backend === "codex" ? await runCodex(config, { role: "probe", prompt: "Reply OK.", logFile: probeLog }, track) : await new Promise((resolve) => {
-      const out = openSync(probeLog, "w");
-      const child = track(spawn(config.claudeBin, ["-p", "Reply with OK.", "--model", config.probeModel, "--max-turns", "1", "--tools", "", "--strict-mcp-config", "--output-format", "stream-json", "--verbose"], { cwd: config.root, env, stdio: ["ignore", out, out] }));
-      child.on("close", (exitCode) => {
-        closeSync(out);
-        resolve(exitCode ?? 1);
-      });
-      child.on("error", () => {
-        closeSync(out);
-        resolve(127);
-      });
+  const waited = await waitUntilAvailable({ probe: () => runProbe(config), probeEveryMinutes: limits.probeEveryMinutes,
+    maxWaitHours, marginMinutes: limits.limitMarginMinutes, sleepMs, log, reason });
+  return waited.refused ? { ok: false, code: 15, ms: waited.ms } : { ok: waited.ok, ms: waited.ms };
+}
+
+// One one-turn probe session on the configured provider: { code, result }.
+async function runProbe(config) {
+  const probeLog = statePath(config, "probe.jsonl");
+  const env = buildEnv(config, { CLAUDE_CODE_RETRY_WATCHDOG: "0" });
+  const code = config.backend === "codex" ? await runCodex(config, { role: "probe", prompt: "Reply OK.", logFile: probeLog }, track) : await new Promise((resolve) => {
+    const out = openSync(probeLog, "w");
+    const child = track(spawn(config.claudeBin, ["-p", "Reply with OK.", "--model", config.probeModel, "--max-turns", "1", "--tools", "", "--strict-mcp-config", "--output-format", "stream-json", "--verbose"], { cwd: config.root, env, stdio: ["ignore", out, out] }));
+    child.on("close", (exitCode) => {
+      closeSync(out);
+      resolve(exitCode ?? 1);
     });
-    const result = config.backend === "codex" ? readCodexResult(probeLog) : readResult(probeLog);
-    const errored = result && (result.is_error || result.subtype !== "success") ? result : null;
-    const verdict = classifyOutcome({ result: errored });
-    if (verdict.kind === 'provider_refusal') {
-      log('provider_refusal/nonretryable: Provider declined this work; automatic retry is blocked.');
-      return { ok: false, code: 15, ms: Date.now() - started };
-    }
-    if (code === 0 && result?.subtype === "success" && !result?.is_error && verdict.kind === "normal") {
-      log(`${reason}: available again; resuming`);
-      return { ok: true, ms: Date.now() - started };
-    }
-    if (verdict.kind === "usage_limit") {
-      const resetAt = parseResetTime(verdict.message);
-      if (resetAt) {
-        const plan = planLimitWait({ resetAt, maxWaitHours: (deadline - Date.now()) / 3_600_000, marginMinutes: limits.limitMarginMinutes });
-        if (plan.action === "wait") {
-          log(`usage limit: the probe reports a reset at ${resetAt.toISOString()}; waiting until ${plan.resumeAt.toISOString()}`);
-          await sleepMs(plan.waitMs);
-          return { ok: true, ms: Date.now() - started };
-        }
-      }
-    }
-  }
-  return { ok: false, ms: Date.now() - started };
+    child.on("error", () => {
+      closeSync(out);
+      resolve(127);
+    });
+  });
+  return { code, result: config.backend === "codex" ? readCodexResult(probeLog) : readResult(probeLog) };
 }
 
 /**

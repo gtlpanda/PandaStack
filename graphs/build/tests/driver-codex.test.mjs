@@ -270,6 +270,20 @@ await test('a usage limit with no reset time: the one-turn codex probe runs, the
   assert.equal(b.callsOf('S1').length, 1, 'the retry reached the fake once; the limited call never did')
 })
 
+await test('a provider refusal while waiting out a usage limit brakes the run; nothing is probed or retried again (CP-09d)', () => {
+  const b = box({ S1: good('S1'), probe: { refuse: true } }, { limitOnce: true })
+  const root = repo({ ...BACKLOG, slices: [slice(1, [])], requirements: ['R1'] })
+  const r = drive(b, root, { env: { HARNESS_BUILD_MAX_LIMIT_WAIT_HOURS: '0.01' } })
+  assert.equal(r.code, 3, `${r.out}\n${status(root).message}`)
+  // Before CP-09d the refused probe was probed again until the wait cap, and the run paused (exit 8).
+  assert.equal(b.callsOf('probe').length, 1, 'one probe: a refusal is never probed again')
+  // limitOnce stops the first S1 call before the fake, so 0 here means no retry after the refusal.
+  assert.equal(b.callsOf('S1').length, 0, 'the slice is not retried after the refusal')
+  assert.ok(existsSync(join(stateDir(root), 'provider-refusal.json')), 'the refusal is recorded for a person')
+  assert.match(status(root).message, /declined the usage-limit probe/)
+  assert.equal(JSON.parse(readFileSync(join(stateDir(root), 'provider-refusal.json'), 'utf8')).during, 'usage-limit probe')
+})
+
 await test('lock and resume: a live driver or a live session holds the lock; a build is pinned to its provider; resume continues without rebuilding', async () => {
   const b = box({ S1: good('S1'), S2: reply('escalate', {}, { reason: 'cannot do it' }) })
   const root = repo()

@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildEnv } from './proc.mjs'
-import { classifyOutcome, parseResetTime, planLimitWait } from '../../../../../core/skills/native-runtime/limits.mjs'
+import { classifyOutcome, waitUntilAvailable } from '../../../../../core/skills/native-runtime/limits.mjs'
 
 // Generated agent pins keep their role settings; unpinned agents use the central default. An
 // inherited CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL is blanked: set, it forces every
@@ -129,37 +129,18 @@ export function sessionVerdict(logFile, stopFailureFile) {
   return { result, ...classifyOutcome({ stopFailure, result: errored, text: readText(`${logFile}.stderr`) }) }
 }
 
-// After a usage limit with no reset time: a one-turn session every probeMinutes
-// until usage is back, up to maxWaitHours, or until stopped() is true. Returns { ok, ms }.
-// `probe` (default: the Claude Haiku probe) and `readProbe` let another provider supply its own one-turn probe.
+// After a usage limit with no reset time: a one-turn session every probeMinutes until usage is back,
+// up to maxWaitHours, or until stopped() is true. The waiting is core's waitUntilAvailable; this supplies
+// the probe. `probe` (default: the Claude Haiku probe) and `readProbe` let another provider supply its own.
+// Returns { ok, refused, ms }: a provider refusal ends the wait (refused: true) and is never probed again.
 export async function probeUntilAvailable({ bin, repo, probeLog, probeMinutes, maxWaitHours, marginMinutes, sleepMs, log, stopped = () => false, probe = null, readProbe = readResult }) {
-  const started = Date.now()
-  const deadline = started + maxWaitHours * 3_600_000
-  while (Date.now() < deadline && !stopped()) {
-    log(`usage limit: reset time unknown; probing again in ${probeMinutes} min`)
-    await sleepMs(probeMinutes * 60_000)
-    if (stopped()) break
+  const runProbe = async () => {
     const code = probe
       ? await probe()
       : await runClaude({ bin, repo, args: ['-p', 'Reply with OK.', '--model', 'haiku', '--max-turns', '1', '--tools', '', '--output-format', 'stream-json', '--verbose'], env: buildEnv(), logFile: probeLog, timeoutMs: 5 * 60_000 })
-    const result = readProbe(probeLog)
-    const errored = result && (result.is_error || result.subtype !== 'success') ? result : null
-    const verdict = classifyOutcome({ result: errored })
-    if (code === 0 && result && result.subtype === 'success' && !result.is_error && verdict.kind === 'normal') {
-      log('usage limit: available again')
-      return { ok: true, ms: Date.now() - started }
-    }
-    if (verdict.kind === 'usage_limit') {
-      const resetAt = parseResetTime(verdict.message)
-      const plan = resetAt && planLimitWait({ resetAt, maxWaitHours: (deadline - Date.now()) / 3_600_000, marginMinutes })
-      if (plan && plan.action === 'wait') {
-        log(`usage limit: the probe reports a reset at ${resetAt.toISOString()}; waiting until ${plan.resumeAt.toISOString()}`)
-        await sleepMs(plan.waitMs)
-        return { ok: true, ms: Date.now() - started }
-      }
-    }
+    return { code, result: readProbe(probeLog) }
   }
-  return { ok: false, ms: Date.now() - started }
+  return waitUntilAvailable({ probe: runProbe, probeEveryMinutes: probeMinutes, maxWaitHours, marginMinutes, sleepMs, log, stopped })
 }
 
 export function writeJson(file, value) {
