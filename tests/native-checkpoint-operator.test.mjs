@@ -14,6 +14,14 @@ import { test } from '../scripts/workflow-harness.mjs'
 
 const api = () => import('../core/skills/native-runtime/checkpoint-store.mjs')
 const WORK = realpathSync(mkdtempSync(join(tmpdir(), 'native-checkpoint-operator-')))
+// A case-insensitive temp filesystem (APFS, the macOS default) folds look-alike names that differ only in
+// case: `<callId>.JSON` onto the real row, and `NR-<sha>` onto `nr-<SHA>`. The look-alike test cannot set up
+// its fixture there.
+const CASE_INSENSITIVE = (() => {
+  const probe = join(WORK, 'case-probe')
+  writeFileSync(probe, '')
+  try { return existsSync(join(WORK, 'CASE-PROBE')) } finally { rmSync(probe) }
+})()
 const freshRoot = () => mkdtempSync(join(WORK, 'case-'))
 const sha = text => createHash('sha256').update(text).digest('hex')
 const callIdOf = n => 'nr-' + sha('operator-' + n)
@@ -142,7 +150,7 @@ try {
     } finally { await store.close() }
   })
 
-  await test('inspect lists look-alike names as strays and follows a symlinked dir', async () => {
+  await test('inspect lists look-alike names as strays and follows a symlinked dir', { skip: CASE_INSENSITIVE ? 'the temp filesystem is case-insensitive, so look-alike names that differ only in case collide' : false }, async () => {
     const { inspectCheckpoints } = await api()
     const dir = await closedStore()
     const lookAlikes = ['.lock.tmp', 'NR-' + sha('x') + '.json', 'nr-' + sha('x').toUpperCase() + '.json', 'nr-' + sha('x').slice(1) + '.json',
