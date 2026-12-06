@@ -4708,6 +4708,12 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   `bughuntBudgetUsd`, `reviewMaxTurns`, `reviewBudgetUsd`) are named once at launch as not enforced on Codex, with
   their source; defaults are not named. Existing configs keep running. This repo's own config will now show
   `maxBudgetUsd=15` and `bughuntBudgetUsd=20` on its Codex runs. `totalBudgetUsd` is still refused.
+- **New Codex projects (added after the first hunt).** `autobuild init --backend codex` copied the template's
+  `maxTurns: 200` and `maxBudgetUsd: 50`, so every new Codex project would have printed the notice on every run.
+  Codex init now drops every Claude-only cap; Claude init is unchanged. A ninth test case was red before
+  (`['maxBudgetUsd', 'maxTurns']` in the written limits). inspect-offering still refuses those caps for a Codex
+  offering: it is a strict report with no production caller, so it stays as CP-01d defines it, and the contract
+  now says so.
 - **Caught by the sanity audit.** `Number(null)` is 0, so a usage record with null counts would have been
   "reported" as zero tokens; only nonnegative integers count now. An env cap like `MAX_TURNS=abc` printed `NaN`;
   it is named as written. The cap list copied `CLAUDE_ONLY_CONTROLS` from inspect-offering; both now import one

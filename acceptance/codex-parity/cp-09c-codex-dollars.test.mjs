@@ -86,3 +86,25 @@ test('totalBudgetUsd on Codex is still refused before any session', () => {
   assert.equal(got.calls.length, 0, 'no Codex session starts')
   assert.match(got.out, /does not report dollar cost/)
 })
+
+test('a fresh Codex init writes no Claude-only cap, so a new Codex project gets no launch notice; Claude init keeps them', async () => {
+  const { mkdtempSync, realpathSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { spawnSync } = await import('node:child_process')
+  const { loadConfig } = await import(pathToFileURL(resolve(ROOT, 'graphs/autobuild/tool/lib/config.mjs')))
+  const { CLAUDE_ONLY_CONTROLS } = await import(pathToFileURL(resolve(ROOT, 'core/skills/native-runtime/claude-only-controls.mjs')))
+  const cli = resolve(ROOT, 'graphs/autobuild/tool/lib/cli.mjs')
+  const fresh = backend => {
+    const root = mkdtempSync(join(realpathSync(tmpdir()), `cp09c-init-${backend}-`))
+    const got = spawnSync(process.execPath, [cli, 'init', '--backend', backend], { cwd: root, encoding: 'utf8' })
+    assert.equal(got.status, 0, got.stderr)
+    return root
+  }
+  const codex = fresh('codex')
+  const limits = JSON.parse(readFileSync(join(codex, 'autobuild.json'), 'utf8')).limits
+  assert.deepEqual(CLAUDE_ONLY_CONTROLS.filter(key => key in limits), [])
+  assert.equal(limits.maxIterations, 40, 'the caps Codex does enforce stay')
+  assert.deepEqual(loadConfig(codex, CLEAN).codexUnenforcedCaps, [])
+  const claude = JSON.parse(readFileSync(join(fresh('claude'), 'autobuild.json'), 'utf8')).limits
+  assert.deepEqual([claude.maxTurns, claude.maxBudgetUsd], [200, 50])
+})
