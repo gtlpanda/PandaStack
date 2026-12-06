@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {join,resolve} from 'node:path';
-import {tmpdir} from 'node:os';
+import {tmpdir,NO_LINUX_STORES} from '../platform.mjs';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {execFileSync,spawnSync} from 'node:child_process';
 const ROOT=resolve(process.env.PANDASTACK_CANDIDATE_ROOT||fileURLToPath(new URL('../../',import.meta.url)));
@@ -27,7 +27,7 @@ for(const role of ['repo','runner'])for(const [label,suffix]of suffixes)test(`${
  assert.equal(fs.existsSync(storeDir),false,'actual whitespace worktree must remain unwritten');assert.deepEqual(fs.readdirSync(trimmed),[],'trimmed sibling must not become a proxy');assert.equal(rawGit(actual,'status','--porcelain'),'');assert.equal(calls,1);assert.equal(inside,null);assert.equal(result.value,23);assert.equal(result.warnings,warning);assert.equal(api.currentRunId(),null);
 });
 
-for(const role of ['repo','runner'])for(const [label,suffix]of suffixes)test(`${role} trailing ${label}: external and default metadata tracking preserve exact identities`,async t=>{
+for(const role of ['repo','runner'])for(const [label,suffix]of suffixes)test(`${role} trailing ${label}: external and default metadata tracking preserve exact identities`,{skip:NO_LINUX_STORES},async t=>{
  const api=await mod('tracking'),{createRunStore}=await mod('store'),dir=base(t),normal=join(dir,'normal'),actual=join(dir,'tree')+suffix;init(normal);init(actual);assert.equal(fs.existsSync(join(dir,'tree')),false);assert.equal(gitPath(actual,'rev-parse','--show-toplevel'),actual);
  const repo=role==='repo'?actual:normal,runner=role==='runner'?actual:normal;
  for(const kind of ['external','default']){const storeDir=kind==='external'?join(dir,'external'):undefined,id=role+'-'+label+'-'+kind;let calls=0,inside;
@@ -38,12 +38,12 @@ for(const role of ['repo','runner'])for(const [label,suffix]of suffixes)test(`${
  assert.equal(rawGit(actual,'status','--porcelain'),'');assert.equal(fs.existsSync(join(dir,'tree')),false);
 });
 
-for(const [label,suffix]of suffixes)test(`linked worktree trailing ${label} retains exact root and allowed default namespace`,async t=>{
+for(const [label,suffix]of suffixes)test(`linked worktree trailing ${label} retains exact root and allowed default namespace`,{skip:NO_LINUX_STORES},async t=>{
  const api=await mod('tracking'),{createRunStore}=await mod('store'),dir=base(t),main=join(dir,'main'),linked=join(dir,'linked')+suffix;init(main);rawGit(main,'worktree','add','-q','-b','linked',linked);assert.equal(rawGit(linked,'rev-parse','--show-toplevel'),linked+'\n');const location=gitPath(linked,'rev-parse','--path-format=absolute','--git-path','pandastack-runs');
  let inside;const result=await invoke(api,opts(linked,main,undefined,'linked-'+label),async()=>{inside=api.currentRunId();return 0;});assert.equal(inside,'linked-'+label);assert.equal(result.warnings,'');assert.equal(result.value,0);assert.equal(createRunStore(location).readRun('linked-'+label).repo,linked);assert.equal(rawGit(linked,'status','--porcelain'),'');
 });
 
-for(const [label,suffix]of suffixes.slice(0,2))test(`separate Git metadata owner trailing ${label} is preserved rather than trimmed`,async t=>{
+for(const [label,suffix]of suffixes.slice(0,2))test(`separate Git metadata owner trailing ${label} is preserved rather than trimmed`,{skip:NO_LINUX_STORES},async t=>{
  const api=await mod('tracking'),{createRunStore}=await mod('store'),dir=base(t),repo=join(dir,'project'),metadata=join(dir,'metadata')+suffix;init(repo,metadata);assert.equal(rawGit(repo,'rev-parse','--absolute-git-dir'),metadata+'\n');assert.equal(fs.existsSync(join(dir,'metadata')),false);
  const location=gitPath(repo,'rev-parse','--path-format=absolute','--git-path','pandastack-runs');assert.equal(location,join(metadata,'pandastack-runs'));
  let inside;const result=await invoke(api,opts(repo,repo,undefined,'separate-'+label),async()=>{inside=api.currentRunId();return 0;});assert.equal(inside,'separate-'+label);assert.equal(result.warnings,'');assert.equal(createRunStore(location).readRun('separate-'+label).repo,repo);assert.equal(rawGit(repo,'status','--porcelain'),'');
@@ -61,7 +61,7 @@ for(const kind of ['invalid-file','empty-directory','broken-symlink'])for(const 
  const result=await invoke(api,opts(role==='repo'?selected:normal,role==='runner'?selected:normal,storeDir,'metadata-'+role),async()=>{calls++;inside=api.currentRunId();return 0;});assert.equal(fs.existsSync(storeDir),false);assert.equal(calls,1);assert.equal(inside,null);assert.equal(result.value,0);assert.equal(result.warnings,warning);assert.ok(fs.lstatSync(entry));
 });
 
-test('genuine non-Git project and runner still record to explicit external shared store',async t=>{
+test('genuine non-Git project and runner still record to explicit external shared store',{skip:NO_LINUX_STORES},async t=>{
  const api=await mod('tracking'),{createRunStore}=await mod('store'),dir=base(t),repo=join(dir,'project','nested'),runner=join(dir,'runner'),storeDir=join(dir,'external');fs.mkdirSync(repo,{recursive:true});fs.mkdirSync(runner);let inside;
  const out=await invoke(api,opts(repo,runner,storeDir,'nongit'),async()=>{inside=api.currentRunId();return 0;});assert.equal(inside,'nongit');assert.equal(out.warnings,'');assert.equal(out.value,0);const record=createRunStore(storeDir).readRun('nongit');assert.equal(record.repo,repo);assert.equal(record.runnerRoot,runner);assert.equal(record.revision,null);assert.equal(record.runnerRevision,null);
 });
@@ -82,7 +82,7 @@ for(const [label,filename,contents,valid]of [
  ['diagnostic phrase in malformed config filename','not a git repository.config','[broken\n',false],
  ['ordinary malformed config filename','ordinary.config','[broken\n',false],
  ['valid empty config with genuine repository absence','valid.config','',true],
-])test(`Git configuration discovery: ${label}`,async t=>{
+])test(`Git configuration discovery: ${label}`,{skip:valid&&NO_LINUX_STORES},async t=>{
  const api=await mod('tracking'),{createRunStore}=await mod('store'),dir=base(t),repo=join(dir,'project'),runner=join(dir,'runner'),storeDir=join(dir,'external'),config=join(dir,filename);
  fs.mkdirSync(repo);fs.mkdirSync(runner);fs.writeFileSync(config,contents);
  const patch={GIT_CONFIG_GLOBAL:config,GIT_CONFIG_NOSYSTEM:'1',LC_ALL:'C'};

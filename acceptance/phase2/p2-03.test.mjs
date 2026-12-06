@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
+import { NO_LINUX_STORES } from '../platform.mjs';
 const ROOT=process.env.PANDASTACK_CANDIDATE_ROOT || fileURLToPath(new URL('../../',import.meta.url));
 const load=async()=>({...(await import(pathToFileURL(join(ROOT,'core/skills/decisions/queue.mjs')))),...(await import(pathToFileURL(join(ROOT,'core/skills/decisions/routing.mjs'))))});
 const temp=()=>mkdtempSync(join(tmpdir(),'p2-routing-'));
@@ -22,7 +23,7 @@ function processRun(args){
 }
 async function bounded(p,ms=6000){let timer;try{return await Promise.race([p,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('child exceeded deadline')),ms))]);}finally{clearTimeout(timer);}}
 
-test('routing waits only for its recipient, delivers durably, and leaves acknowledgment explicit',async()=>{
+test('routing waits only for its recipient, delivers durably, and leaves acknowledgment explicit',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue,waitForDecision}=await load();const root=temp(),repo=temp();let q,waiting;const controller=new AbortController();
  try{
   q=createDecisionQueue(join(root,'queue'));q.request(request(repo));q.request(request(repo,'other','run-b'));
@@ -36,7 +37,7 @@ test('routing waits only for its recipient, delivers durably, and leaves acknowl
  }finally{controller.abort();await waiting?.catch(()=>{});q?.close();rmSync(root,{recursive:true,force:true});rmSync(repo,{recursive:true,force:true});}
 });
 
-test('routing fails closed on timeout, abort, wrong recipient, stale revision and storage failure',async()=>{
+test('routing fails closed on timeout, abort, wrong recipient, stale revision and storage failure',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue,waitForDecision}=await load();const root=temp(),repo=temp();let q;
  try{
   q=createDecisionQueue(root);q.request(request(repo));const opts={queue:q,id:'question',recipient:recipient(repo),pollMs:10,timeoutMs:50};
@@ -51,7 +52,7 @@ test('routing fails closed on timeout, abort, wrong recipient, stale revision an
  }finally{q?.close();rmSync(root,{recursive:true,force:true});rmSync(repo,{recursive:true,force:true});}
 });
 
-test('CLI request, answer, wait, ack and replay share durable state across real processes',async()=>{
+test('CLI request, answer, wait, ack and replay share durable state across real processes',{skip:NO_LINUX_STORES},async()=>{
  const {createDecisionQueue}=await load();const root=temp(),repo=temp();let q,proc;
  try{
   const store=join(root,'queue'),file=join(root,'request.json'),who=join(root,'recipient.json'),reply=join(root,'answer.json');
@@ -69,7 +70,7 @@ test('CLI request, answer, wait, ack and replay share durable state across real 
  }finally{proc?.stop();if(proc)await bounded(proc.done).catch(()=>{});q?.close();rmSync(root,{recursive:true,force:true});rmSync(repo,{recursive:true,force:true});}
 });
 
-test('CLI rejects ambiguous flags and treats input text as inert data',async()=>{
+test('CLI rejects ambiguous flags and treats input text as inert data',{skip:NO_LINUX_STORES},async()=>{
  await load();const root=temp(),repo=temp();
  try{
   const store=join(root,'queue'),file=join(root,'request.json'),who=join(root,'recipient.json'),marker=join(root,'should-not-exist');

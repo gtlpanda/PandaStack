@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import { NO_LINUX_STORES } from '../platform.mjs';
 const ROOT=process.env.PANDASTACK_CANDIDATE_ROOT||fileURLToPath(new URL('../../',import.meta.url));
 async function fixture(t){
  const api=await import(pathToFileURL(resolve(ROOT,'graphs/security-audit/skills/security-audit/dispatch-journal.mjs')));
@@ -13,10 +14,10 @@ async function fixture(t){
  t.after(()=>assert.deepEqual(readFileSync(file),original));
  return {api,runDir,file,original,before:api.readAuditJournal(runDir)};
 }
-test('matching current metadata reads unchanged retained journal',async t=>{
+test('matching current metadata reads unchanged retained journal',{skip:NO_LINUX_STORES},async t=>{
  const x=await fixture(t);assert.equal(x.before.rows[0].state,'prepared');assert.deepEqual(x.api.readAuditJournal(x.runDir),x.before);assert.deepEqual(readFileSync(x.file),x.original);
 });
-for(const field of ['commit','run_id'])test('reader refuses valid changed '+field+' and recovers only after exact metadata restoration',async t=>{
+for(const field of ['commit','run_id'])test('reader refuses valid changed '+field+' and recovers only after exact metadata restoration',{skip:NO_LINUX_STORES},async t=>{
  const x=await fixture(t),meta=JSON.parse(x.original);
  if(field==='commit')meta.source_ref.commit=(meta.source_ref.commit[0]==='a'?'b':'a').repeat(meta.source_ref.commit.length);
  else meta.run_id=meta.run_id+'-different';

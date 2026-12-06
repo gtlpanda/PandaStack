@@ -5,6 +5,7 @@ import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import { NO_LINUX_STORES } from '../platform.mjs';
 const ROOT=fileURLToPath(new URL('../../',import.meta.url));
 const mod=()=>import(pathToFileURL(join(ROOT,'core/skills/run-records/store.mjs')).href);
 const run={schemaVersion:1,id:'read-run',repo:'/project/one',revision:'a'.repeat(40),runnerRoot:'/runner',runnerRevision:'b'.repeat(40),workflow:'autobuild',backend:'codex',parentRunId:null,startedAt:'2026-11-10T12:00:00.000Z',settings:{}};
@@ -16,7 +17,7 @@ const operations=[
  {name:'putRun replay',target:'run',call:s=>s.putRun(run)},
  {name:'appendEvent replay',target:'event',call:s=>s.appendEvent(event)},
 ];
-for(const operation of operations)test(`${operation.name} reports operational EIO as safe IO_ERROR`,async()=>{
+for(const operation of operations)test(`${operation.name} reports operational EIO as safe IO_ERROR`,{skip:NO_LINUX_STORES},async()=>{
  const {createRunStore}=await mod();const root=fs.mkdtempSync(join(tmpdir(),'pandastack-read-error-'));const saved=fs.readFileSync;let injected=0;
  try{
   const store=createRunStore(root);store.putRun(run);store.appendEvent(event);
@@ -31,7 +32,7 @@ for(const operation of operations)test(`${operation.name} reports operational EI
  }finally{fs.readFileSync=saved;syncBuiltinESMExports();fs.rmSync(root,{recursive:true,force:true})}
 });
 
-test('malformed JSON and invalid stored content remain CORRUPT on reads and replay',async()=>{
+test('malformed JSON and invalid stored content remain CORRUPT on reads and replay',{skip:NO_LINUX_STORES},async()=>{
  const {createRunStore}=await mod();const root=fs.mkdtempSync(join(tmpdir(),'pandastack-read-corrupt-'));
  try{
   for(const operation of operations)for(const content of ['{ malformed PRIVATE_CONTENT_9081',JSON.stringify({invalid:'PRIVATE_CONTENT_9081'})]){
