@@ -45,6 +45,7 @@ import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
 import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
 import { readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
+import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
 export const VERDICTS = ['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'ERROR']
 const DEFAULT_TIMEOUT_MS = 120_000
@@ -353,10 +354,15 @@ function runArmIn(dir, repo, source, arm, testFile, testText, workDir, timeoutMs
   linkDeps(repo, dir, packageDirOf(testFile, dir))
   const runner = runnerFor(testFile, dir)
   if (runner.error) return fail(runner.error)
+  return { arm, sha, ...captureRun(dir, runner, workDir, arm, timeoutMs, marker) }
+}
+
+// Reproduction and acceptance commands share the same isolated capture path.
+function captureRun(dir, runner, workDir, name, timeoutMs, marker) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
   // Output goes to a file, not a pipe: a child that keeps the pipe open can
   // never hold the run past its own end.
-  const capture=armCapture(workDir,arm),outFile=capture.path
+  const capture=armCapture(workDir,name),outFile=capture.path
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--',...runner.argv],seconds)
   const fd = openSync(outFile, 'wx',0o600)
   const started = Date.now()
@@ -374,7 +380,7 @@ function runArmIn(dir, repo, source, arm, testFile, testText, workDir, timeoutMs
   const notRun = !timedOut && (r.status === 126 || r.status === 127)
   const i = isolation()
   return {
-    arm, sha, command: runner.argv.map(a => a.replace(dir + '/', '')),
+    command: runner.argv.map(a => a.replace(dir + '/', '')),
     network: i.network ? `blocked${i.loopback ? ', loopback up' : ''}` : 'not blocked', processes: i.pidns ? 'own PID namespace' : i.timeout ? 'process group' : 'runner only',
     exit: r.status, timedOut, marker: out.includes(marker),
     error: captured.error ? captured.error : r.error && !timedOut ? r.error.message : notRun ? `the runner could not start (exit ${r.status})` : null,
@@ -400,6 +406,75 @@ export function verdictOf(head, base) {
   if (base.exit === 0) return ['REPRODUCED', 'fails at the head with its marker, passes at the merge-base']
   if (!base.marker) return ['REPRODUCED', 'fails at the head with its marker; at the merge-base it fails for another reason (the code under test is new)']
   return ['PREEXISTING', 'fails with its marker at the merge-base too: this change did not introduce it']
+}
+
+export function acceptanceVerdictOf(run) {
+  if (!run || typeof run !== 'object' || Array.isArray(run) || ![Object.prototype, null].includes(Object.getPrototypeOf(run))) {
+    return ['ERROR', 'the acceptance test could not run at the head: no run']
+  }
+  if (run.error) return ['ERROR', `the acceptance test could not run at the head: ${run.error}`]
+  if (run.timedOut) return ['ERROR', 'the acceptance test timed out at the head']
+  if (run.exit === 0) return ['PASS', 'the acceptance test passes at the head']
+  if (Number.isInteger(run.exit)) return ['FAIL', `the acceptance test fails at the head (exit ${run.exit})`]
+  return ['ERROR', 'the acceptance test could not run at the head: no exit status']
+}
+
+export function acceptanceArgv(command, testFile) {
+  if (typeof command !== 'string' || !command.trim()) return { error: 'the acceptance runner command must be a non-empty string' }
+  let words
+  try { words = shellWords(command) } catch (e) { return { error: `invalid acceptance runner command: ${e.message}` } }
+  if (!words.length || !words[0] || words.some(word => /[$`<>|&;()\n\0]/.test(word)) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) {
+    return { error: 'the acceptance runner must be a plain argument list without shell syntax' }
+  }
+  if (typeof testFile !== 'string' || !testFile.length || testFile.startsWith('/') || /[\\\0]/.test(testFile) ||
+      normalize(testFile) !== testFile || testFile.split('/').some(part => part === '..' || part.startsWith('-'))) {
+    return { error: 'the acceptance test must be a plain repo-relative path' }
+  }
+  return { argv: [...words, testFile] }
+}
+
+// Only merge-base configuration supplies runner words. The head supplies the
+// exact committed test bytes, never a new reproduction or a working-tree file.
+function recheckAcceptance(stateDir, intake, entry, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  const flips = intake.acceptance?.flips
+  if (!Array.isArray(flips) || !flips.some(f => f?.id === entry.id && f.test === entry.test)) {
+    return ['ERROR', 'the intake at this head does not list this flip']
+  }
+  try {
+    const readBase = file => {
+      const result = git(intake.repo, ['cat-file', 'blob', `${intake.target.mergeBase}:${file}`])
+      if (!result.ok) throw new Error(`could not read ${file} at the merge-base`)
+      return JSON.parse(result.stdout)
+    }
+    const config = readBase('autobuild.json')
+    const features = readBase(intake.acceptance.file)
+    const feature = features?.features?.find(f => f?.id === entry.id)
+    if (!feature) throw new Error(`feature ${entry.id} is missing at the merge-base`)
+    const runner = config?.runners?.[feature.testKind]
+    if (!runner) throw new Error(`no acceptance runner for testKind ${feature.testKind}`)
+    const command = acceptanceArgv(runner.command, entry.test)
+    if (command.error) return acceptanceVerdictOf({ error: command.error })
+    if (isolation().pidns !== true) return ['ERROR', 'Required non-root execution isolation is unavailable']
+    const exportRoot = privateTempDir('bughunt-acceptance-', 'Acceptance')
+    try {
+      const dir = join(exportRoot, 'head')
+      const error = exportTree(intake.repo, intake.target.head, dir) || unsafeTestPath(dir, entry.test)
+      if (error) return acceptanceVerdictOf({ error })
+      if (!existsSync(join(dir, entry.test)) || !lstatSync(join(dir, entry.test)).isFile()) {
+        return acceptanceVerdictOf({ error: `the acceptance test is missing or not a regular file at the head: ${entry.test}` })
+      }
+      linkDeps(intake.repo, dir, packageDirOf(entry.test, dir))
+      const run = captureRun(dir, { argv: command.argv, cwd: dir }, join(stateDir, 'work', 'acceptance'), 'acceptance', timeoutMs)
+      // captureResult leaves a missing receipt's error empty for kill statuses.
+      // Unless the deadline actually elapsed, that still proves no completion.
+      if (!run.log.complete && !run.timedOut && !run.error) run.error = 'Evidence capture did not complete'
+      return acceptanceVerdictOf(run)
+    } finally {
+      rmSync(exportRoot, { recursive: true, force: true })
+    }
+  } catch (e) {
+    return acceptanceVerdictOf({ error: e.message })
+  }
 }
 
 // The evidence file for one finding, merged by kind: a repro run never erases
@@ -520,6 +595,12 @@ export function recheck(stateDir, opts = {}) {
     ledger = out.ledger
     writeLedger(ledgerFile, ledger)
     corrected.push(...out.corrected)
+  }
+  for (const entry of ledger.acceptance || []) {
+    const [verdict, reason] = recheckAcceptance(stateDir, intake, entry, opts)
+    Object.assign(entry, { verdict, reason })
+    writeLedger(ledgerFile, ledger)
+    lines.push(`RECHECK ACCEPTANCE ${entry.id}: ${verdict} (${reason})`)
   }
   for (const c of corrected) lines.push(`RECHECK ${c.finding_id}: corrected ${c.from} -> ${c.to}`)
   lines.push(corrected.length ? `RECHECK: CORRECTED ${corrected.length}` : 'RECHECK: PASS')

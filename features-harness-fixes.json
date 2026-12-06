@@ -55,7 +55,7 @@
       ],
       "test": "acceptance/harness-fixes/hf-04-acceptance-evidence.test.mjs",
       "testKind": "node",
-      "passes": false
+      "passes": true
     },
     {
       "id": "HF-05",

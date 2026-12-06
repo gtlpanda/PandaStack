@@ -1,5 +1,38 @@
 # Phase 1 decisions
 
+- HF-04 revalidation (2026-12-05): This session inherited the uncommitted
+  HF-04 implementation, boundary tests and earlier progress entry at HEAD
+  bbebe9d. Run frozen acceptance before any edits: 14 pass, 0 fail, with the
+  real-isolation case skipped by the product probe. Preserve the implementation
+  and existing tests rather than manufacture a new failing baseline. Re-run all
+  explicitly required regressions and the five existing boundary cases; retain
+  fresh logs under logs/evidence/hf-04-revalidation. The explicit delegation
+  instruction permits a read-only gpt-6.1-sol sanity audit in this working copy;
+  it is static review, not a live hunt or model-quality evaluation. This session
+  changes only the required decision/progress documentation. Preserve the known
+  macOS manual-review limit and leave feature flags, staging and commits to the
+  outer harness. Full regressions and broad review remain pending for the PR.
+
+- HF-04 (2026-12-05): Follow the host-selected harness-fixes contract rather
+  than historical feature selections. Match each acceptance entry to its intake
+  flip, then read its feature and runner only from merge-base Git blobs. Import
+  the frozen shellWords helper; reject shell syntax and unsafe test paths before
+  checking isolation. Export the head only after isolation succeeds, refuse
+  symlinked or missing tests, and preserve the original test bytes. Extract the
+  existing reproduction capture body into captureRun without changing its
+  behavior or result fields, and reuse it for acceptance. Verify that extraction
+  against HEAD with a text comparison allowing only the local name substitution
+  and moving arm/sha to the caller. Acceptance also rejects incomplete capture
+  without an established timeout; output text cannot establish a verdict.
+  Save each acceptance verdict immediately, preserving entry keys and the
+  existing correction count and final RECHECK line. Do not write finding JSON
+  for acceptance. Keep all production changes in evidence.mjs and add only a
+  new boundary-test file. Use local static sanity review under the restriction
+  on builder-launched model sessions; no additional provider session, blocked
+  reproduction or isolation fallback is needed. Evidence lives in
+  logs/evidence/hf-04. The outer harness owns pass flags, staging, commits and
+  the commit gate; full regressions and broad review remain pending for the PR.
+
 - HF-03 (2026-12-05): Follow the host-selected harness-fixes contract in this
   checkout, superseding historical feature selections. Settle only a returning,
   correctly identified hunter's not_covered entries containing the literal

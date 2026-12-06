@@ -209,3 +209,86 @@ changes were performed. No isolation behavior or prior gate was changed.
 Full regressions and broad review remain pending for the PR, including earlier
 failures documented above. The outer harness owns the commit gate, pass flags,
 staging and commits; this builder stops with HF-03 uncommitted.
+
+## HF-04 — Recheck flipped acceptance tests in isolation
+
+Implemented only HF-04 from clean HEAD `bbebe9d` on `harness-fixes`, following
+AGENTS.md, CLAUDE.md, the selected feature list and the frozen HF-04 contract.
+Acceptance entries must match the intake by id and test. Runner commands come
+from merge-base Git blobs and become validated argument lists. Tests run from
+the head export through the existing isolation and receipt-backed capture path.
+Each verdict is saved in ledger order without changing correction counts or the
+final RECHECK line. Missing isolation stays ERROR/manual_review. No acceptance
+run writes F<n>.json. Engineering decisions are recorded in DECISIONS.md.
+
+Verification logs and receipts are in `logs/evidence/hf-04/` (gitignored).
+Commands ran from the repository root. Harness-style output was checked for
+FAIL lines independently of exit status.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `node --test acceptance/harness-fixes/hf-04-acceptance-evidence.test.mjs` (before implementation) | 1 | 1 passed, 13 failed, 1 built-in isolation skip; missing classifier/argv exports and unchanged null verdicts |
+| `node --test graphs/hunt/tests/acceptance-evidence-boundaries.test.mjs` (before implementation) | 1 | 0 passed, 5 failed; missing exports |
+| `node --test acceptance/harness-fixes/hf-04-acceptance-evidence.test.mjs graphs/hunt/tests/acceptance-evidence-boundaries.test.mjs` (after implementation) | 0 | 19 passed, 0 failed: 14 frozen acceptance cases and 5 new boundary cases; 1 built-in real-isolation skip |
+| `node graphs/hunt/tests/bughunt-flow.test.mjs` | 0 | 59 passed, 0 FAIL lines |
+| `node graphs/hunt/tests/evidence.test.mjs` | 0 | 12 passed, 0 FAIL lines; 14 built-in Linux-isolation skips |
+| `node graphs/hunt/tests/gate.test.mjs` | 0 | 23 passed, 0 FAIL lines |
+| `node --test tests/findings.test.mjs` | 0 | 39 harness cases passed, 0 FAIL lines |
+| `node --test acceptance/codex-parity/*.test.mjs` | 0 | 710 passed, 0 failed, 0 skipped |
+| `python3` (tracked-file hashes, capture extraction, log and index checks) | 0 | Frozen tracked files and staging unchanged; shared capture body matches HEAD after the mechanical extraction |
+| `git diff --check` | 0 | No whitespace errors |
+
+Local static sanity review: data flow PASS, edge/error handling PASS,
+security/isolation PASS, consistency PASS, missing pieces PASS. Details are
+recorded in `sanity.json` and `integrity.json`. Mocked wiring verifies runner
+argv, head exports, environment filtering, timeout/receipt classification and
+ordered ledger writes; it does not certify actual Linux isolation or live model
+quality. The real-isolation case skipped according to the product probe on
+this macOS host. No test was edited or manually skipped, and the incomplete
+capture hardening is limited to acceptance; reproduction behavior is preserved.
+
+No live providers, provider fallback, blocked reproductions, new worktrees,
+staging, commits, pass-flag changes, caller changes or catalog changes were
+performed. Full regressions and broad review remain pending for the PR,
+including the earlier additional failures recorded above. The outer harness
+owns the commit gate, pass flags, staging and commits; this builder stops with
+HF-04 uncommitted.
+
+## HF-04 — Retained implementation revalidated
+
+This session inherited the uncommitted HF-04 implementation, its five boundary
+tests and the preceding progress record at HEAD `bbebe9d`. Before any edits,
+the frozen acceptance test passed 14 cases with one built-in real-isolation
+skip. No new failing baseline was manufactured and no product or test edits
+were needed. This session appends only decision/progress documentation; the
+retained product diff remains confined to `graphs/hunt/skills/bughunt/evidence.mjs`.
+
+Fresh output is under `logs/evidence/hf-04-revalidation/` (gitignored).
+Commands ran from the repository root:
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `node --test acceptance/harness-fixes/hf-04-acceptance-evidence.test.mjs` | 0 | 14 passed, 0 failed; 1 built-in real-isolation skip |
+| `node --test graphs/hunt/tests/acceptance-evidence-boundaries.test.mjs` | 0 | 5 passed, 0 failed, 0 skipped |
+| `node graphs/hunt/tests/bughunt-flow.test.mjs` | 0 | 59 passed, 0 FAIL lines |
+| `node graphs/hunt/tests/evidence.test.mjs` | 0 | 12 passed, 0 FAIL lines; 14 built-in Linux-isolation skips |
+| `node graphs/hunt/tests/gate.test.mjs` | 0 | 23 passed, 0 FAIL lines |
+| `node --test tests/findings.test.mjs` | 0 | 39 harness cases passed, 0 FAIL lines |
+| `node --test acceptance/codex-parity/*.test.mjs` | 0 | 710 passed, 0 failed, 0 skipped |
+| `python3` (log, shared capture, tracked-file and index checks) | 0 | No harness FAIL lines; capture extraction matches HEAD after mechanical substitutions; frozen tracked files and staging unchanged |
+| `git diff --check` | 0 | No whitespace errors |
+
+Static sanity review: data flow PASS, edge/error handling PASS,
+security/isolation PASS, consistency PASS, missing pieces PASS. An independent
+read-only reviewer also found no concrete defects. Review and integrity
+receipts are `sanity.json` and `integrity.json` in the evidence directory.
+These checks establish mocked wiring and static behavior, not actual Linux
+isolation or live model quality. macOS remains ERROR/manual_review for actual
+acceptance runs when required isolation is unavailable.
+
+No existing test or frozen file was edited, no test was manually skipped, and
+no isolation fallback, live provider call, blocked reproduction, new worktree,
+staging, commit or pass-flag change was performed. Full regressions and broad
+review remain pending for the PR, including previously documented additional
+failures. The outer harness owns pass flags, staging, commits and the commit
+gate. HF-04 is ready for that handoff with its implementation uncommitted.
