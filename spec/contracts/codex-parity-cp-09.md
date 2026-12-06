@@ -82,7 +82,7 @@ limits path): it probes every `probeEveryMinutes` until the probe works, a probe
 budget, the budget runs out or `stopped()` is true, and resolves to `{ ok, refused, ms }`. Each caller supplies
 its own probe as `probe()` resolving to `{ code, result }` and keeps its own probe command: autobuild's loop
 (Claude with `probeModel`, or Codex `role: probe`) and /build-app's `probeUntilAvailable` adapter (Claude Haiku,
-or the Codex probe session), whose signature and log lines are unchanged. A provider refusal ends the wait at
+or the Codex probe session), whose signature is unchanged; its success line gains autobuild's "; resuming". A provider refusal ends the wait at
 once in both: autobuild exits 15 as before; /build-app now records `provider-refusal.json` and brakes (exit 3),
 where it used to keep probing until the wait cap. The guard fails if any non-test source outside core probes in
 a loop of its own (it looks for the loop's `probing again in` line) or defines `waitUntilAvailable`.
