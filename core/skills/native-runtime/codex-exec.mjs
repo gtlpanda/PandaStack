@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process'
 import { closeSync, fchmodSync, openSync } from 'node:fs'
 import { readCodexResult } from '../../../graphs/autobuild/tool/lib/codex.mjs'
-import { classifyOutcome } from '../../../graphs/autobuild/tool/lib/limits.mjs'
+import { classifyOutcome } from './limits.mjs'
 import { codexConcurrencyArgs } from '../../../scripts/agent-config.mjs'
 import { fail, fields, record } from './boundary.mjs'
 

@@ -15,7 +15,7 @@ import { DEFAULTS, loadConfig, codexModel } from '../../../../autobuild/tool/lib
 import { runCodex, readCodexResult } from '../../../../autobuild/tool/lib/codex.mjs'
 import { gitControlDigest, gitControlChanges } from '../../../../autobuild/tool/lib/gate.mjs'
 import { sliceTask } from '../../../../../core/skills/backlog/backlog.mjs'
-import { classifyOutcome } from './limits.mjs'
+import { classifyOutcome } from '../../../../../core/skills/native-runtime/limits.mjs'
 import { git } from './proc.mjs'
 import { trackSession, readText } from './session.mjs'
 
@@ -86,8 +86,8 @@ export async function runSliceSession({ config, prompt, rules, logFile, reportFi
 export const runProbeSession = ({ config, logFile, pidFile }) =>
   runCodex(config, { role: 'probe', prompt: 'Reply OK.', logFile, outputFile: `${logFile}.last` }, child => trackSession(child, { pidFile, group: true }))
 
-// How the session ended, in the terms the driver already has: the limits.mjs kinds plus provider_refusal,
-// which is never retried (AGENTS.md).
+// How the session ended, in the shared limits.mjs kinds. A Codex refusal is checked first and never retried
+// (AGENTS.md).
 export function codexVerdict(logFile) {
   const result = readCodexResult(logFile)
   if (result && result.providerRefusal) return { result, kind: 'provider_refusal', message: 'the provider declined this work; automatic retry is blocked' }

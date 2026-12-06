@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildEnv } from './proc.mjs'
-import { classifyOutcome, parseResetTime, planLimitWait } from './limits.mjs'
+import { classifyOutcome, parseResetTime, planLimitWait } from '../../../../../core/skills/native-runtime/limits.mjs'
 
 // Generated agent pins keep their role settings; unpinned agents use the central default. An
 // inherited CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL is blanked: set, it forces every

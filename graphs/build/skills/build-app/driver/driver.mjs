@@ -37,7 +37,7 @@ import {
 import { defaultBase, finalQaPrompt, qaReport, prBody, pushAndOpenPr } from './finish.mjs'
 import { isPrFirstDelivery } from '../../../../hunt/skills/bughunt/gate.mjs'
 import { prepareHunt, readHunt, landHunt, keepAttempt, bughuntPrompt, bughuntLine } from '../../../../hunt/skills/bughunt/land.mjs'
-import { parseResetTime, planLimitWait } from './limits.mjs'
+import { parseResetTime, planLimitWait } from '../../../../../core/skills/native-runtime/limits.mjs'
 import { buildEnv, git, run, isOurs, tail } from './proc.mjs'
 import { sessionSettings, sliceArgs, runClaude, runChild, sessionVerdict, probeUntilAvailable, stopSessions, writeJson, readResult, readText, NO_BG_CEILING } from './session.mjs'
 import { sliceChecks, devReport, outcomeOf, TEST_FILE } from './checks.mjs'

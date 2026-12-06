@@ -124,15 +124,15 @@ holds the Codex side; `tests/driver-codex.test.mjs` is the proof.
 - `skills/build-app/driver/checks.mjs`: the independent checks and the outcome.
 - `graphs/hunt/skills/bughunt/land.mjs`: the bug hunt's landing (intake, the fix worktree, its prompt, its checks, the fast-forward, the PR paragraph), shared with autobuild; `checks.mjs` and `finish.mjs` re-export what they used to define.
 - `skills/build-app/driver/session.mjs`: settings, starting a session, reading its result, the probe.
-- `skills/build-app/driver/limits.mjs`: usage-limit classification and reset times, ported verbatim.
+- `../../core/skills/native-runtime/limits.mjs`: usage-limit, auth and refusal classification and reset times, the one copy shared with autobuild and the native runtime.
 - `skills/build-app/driver/proc.mjs`: the session env and process helpers.
 - `skills/build-app/driver/hooks/`: `guard.mjs` with `guard-rules.mjs`, and `stop-failure.mjs`.
 - `skills/build-app/driver/codex-session.mjs`: the Codex side (slice session, report, host commit, QA and hunt CLI wiring).
-- `tests/`: `driver.test.mjs` (end to end, a fake `claude` and `gh` in `fixtures/`), `driver-codex.test.mjs` (the same on Codex: the frozen fake codex, stub QA and hunt CLIs), `guard.test.mjs`, `limits.test.mjs`.
+- `tests/`: `driver.test.mjs` (end to end, a fake `claude` and `gh` in `fixtures/`), `driver-codex.test.mjs` (the same on Codex: the frozen fake codex, stub QA and hunt CLIs), `guard.test.mjs`, `limits.test.mjs` (the driver's verdicts through the shared limits module).
 - `../../scripts/smoke-build.sh`: one real slice on a throwaway repo, with its cost and models.
 
 ## Credits
 
-`limits.mjs` is ported verbatim from the user's autobuild kit (`~/.autobuild`). The
-fake-`claude` tests, the stop-failure hook, `buildEnv`, the pid lock, and the
+`limits.mjs` (now shared from `core/skills/native-runtime/`) began as a port of the user's
+autobuild kit (`~/.autobuild`). The fake-`claude` tests, the stop-failure hook, `buildEnv`, the pid lock, and the
 SIGTERM-then-SIGKILL stop follow that kit's shape.

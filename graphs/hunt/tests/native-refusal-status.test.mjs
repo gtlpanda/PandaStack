@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from '../../../scripts/workflow-harness.mjs';
 import { readCodexResult } from '../../autobuild/tool/lib/codex.mjs';
-import { classifyOutcome } from '../../autobuild/tool/lib/limits.mjs';
+import { classifyOutcome } from '../../../core/skills/native-runtime/limits.mjs';
 import { adoptNativeHuntRefusal } from '../skills/bughunt/native-runner.mjs';
 import { publishNativeRefusal, publishNativePartialStatus, readRefusalAtCommon, readPartialStatusAtCommon,
   renderNativeHuntPartialStatus, nativeArtifactReference, nativeArtifactHash, prepareRefusalAdoption, assertNativeData, assertNativeHuntAdmission } from '../skills/bughunt/native-status.mjs';
