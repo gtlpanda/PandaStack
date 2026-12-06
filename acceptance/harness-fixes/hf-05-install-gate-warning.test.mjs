@@ -136,21 +136,35 @@ test('W5 plain ./install.sh with Codex present (~/.agents) and --skip=settings.j
   assert.match(r.stdout, /== Codex found: the same as \.\/install\.sh --codex ==/, 'fixture check: the Codex pass ran')
 })
 
-// ---- no-warning cases ----
-
-test('N1 normal install into an empty config dir: settings.json linked to ours, no warning', (t) => {
+test('W6 the warning needs no node: --skip=settings.json with a failing node first on PATH still warns in full', (t) => {
   const fx = fixture(t)
-  const r = fx.run(['--claude'])
-  assertNotWarned(r)
-  assert.equal(readlinkSync(fx.settings), join(ROOT, 'settings.json'))
+  const shimDir = join(fx.root, 'no-node')
+  mkdirSync(shimDir)
+  writeFileSync(join(shimDir, 'node'), '#!/bin/sh\necho "node shim: unavailable" >&2\nexit 1\n', { mode: 0o755 })
+  const r = fx.run(['--claude', '--skip=settings.json'], { PATH: `${shimDir}:${process.env.PATH}` })
+  assertWarned(r, fx.settings)
 })
 
-test('N2 normal install over a regular file of the person\'s own: merged with the hook, no warning', (t) => {
+// ---- no-warning cases ----
+
+test('N1 normal install into an empty config dir, run twice: settings.json linked to ours, no warning either time', (t) => {
+  const fx = fixture(t)
+  assertNotWarned(fx.run(['--claude']))
+  assert.equal(readlinkSync(fx.settings), join(ROOT, 'settings.json'))
+  const again = fx.run(['--claude'])
+  assertNotWarned(again)
+  assert.match(again.stdout, /, [1-9][0-9]* already linked/, 'fixture check: the second run found the links in place')
+})
+
+test('N2 normal install over a regular file of the person\'s own, run twice: merged with the hook, no warning either time', (t) => {
   const fx = fixture(t)
   writeFileSync(fx.settings, userSettings(false))
-  const r = fx.run(['--claude'])
-  assertNotWarned(r)
+  assertNotWarned(fx.run(['--claude']))
   assert.ok(readFileSync(fx.settings, 'utf8').includes(GATE_MARK), 'fixture check: the merge added the gate hook')
+  const again = fx.run(['--claude'])
+  assertNotWarned(again)
+  assert.ok(again.stdout.split('\n').includes('settings.json: your own file already has everything ours adds'),
+    `fixture check: the second run found nothing to merge:\n${again.stdout}`)
 })
 
 test('N3 normal install over a foreign symlink: replaced by a link to ours, no warning', (t) => {

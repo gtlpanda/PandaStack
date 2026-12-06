@@ -35,11 +35,14 @@ Add one check to `do_install`, after the link loop. It warns when **all** of the
    - `settings.json` is skipped (`is_skipped settings.json`). Evaluate this in a real run and in
      `--dry-run` alike, because a skipped file is never changed.
    - Or it is a real run (not `--dry-run`) and the file still lacks the gate after linking and
-     merging. This is a backstop: by the table above, no current path reaches it. In `--dry-run`
+     merging. This is a backstop: by the table above, no current path reaches it, so no acceptance
+case exercises it. In `--dry-run`
      with settings.json not skipped, never warn. The install would link or merge it, and the
      on-disk file has not changed yet.
 
-The check never runs for `--uninstall`.
+The check never runs for `--uninstall`. The check and its message must not use node: the skip path
+is the one install.sh's own error text gives people without node (`pass --skip=settings.json`).
+Re-running an install must not warn either (decide from the file, not from what this run linked).
 
 ## Pinned warning
 
@@ -85,8 +88,9 @@ exits 0.
 - W4: settings.json is a regular file of the person's own without the hook, skipped. The file is unchanged.
 - W5: plain `./install.sh --skip=settings.json` with `~/.agents` present, so the Codex pass runs.
   The warning appears exactly once.
+- W6: as W1 with a `node` that exits 1 first on PATH. The full warning still appears.
 - N1, N2, N3: a normal `--claude` install with no file, a regular file of the person's own (merged),
-  or a foreign link (replaced).
+  or a foreign link (replaced). N1 and N2 run twice; the second run must not warn.
 - N4: `--dry-run` of N1, N2 and N3.
 - N5: `--skip=settings.json` where the file in effect (a foreign link target, or a regular file)
   already has the gate group, in a real run and in `--dry-run`.
