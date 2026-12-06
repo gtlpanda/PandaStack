@@ -9,6 +9,7 @@ import path from "node:path";
 import { readAgentConfig, validateConcurrency } from "../../../../scripts/agent-config.mjs";
 import { validateDecisionConfig } from "../../../../core/skills/decisions/config.mjs";
 import { codexModel } from "../../../../core/skills/native-runtime/codex-models.mjs";
+import { CLAUDE_ONLY_CONTROLS } from "../../../../core/skills/native-runtime/claude-only-controls.mjs";
 
 export const CONFIG_FILE = "autobuild.json";
 
@@ -98,6 +99,19 @@ const LEGACY_ENV = {
   reviewEvery: ["AUTOBUILD_REVIEW_EVERY", "REVIEW_EVERY"],
 };
 
+// Claude-only caps. Codex reports tokens, not dollars, and has no turn cap, so a Codex run cannot enforce
+// these; one it was given explicitly is named at launch instead (D128 decision 4). totalBudgetUsd is not
+// named: a Codex run refuses it (resolveManagedConfig). An env value is named as written.
+export function configuredClaudeOnlyCaps(raw, env) {
+  const caps = [];
+  for (const key of CLAUDE_ONLY_CONTROLS.filter((control) => control !== "totalBudgetUsd")) {
+    const name = (LEGACY_ENV[key] ?? []).find((candidate) => env[candidate] !== undefined && env[candidate] !== "");
+    if (name) caps.push({ key, value: env[name], source: name });
+    else if (raw.limits?.[key] != null) caps.push({ key, value: raw.limits[key], source: CONFIG_FILE });
+  }
+  return caps;
+}
+
 export function expandHome(value) {
   if (typeof value !== "string") return value;
   if (value === "~") return homedir();
@@ -159,6 +173,7 @@ export function resolveManagedConfig({ project: raw = {}, env = {}, overrides = 
   if (config.backend === "codex") {
     if (!Number.isFinite(config.codex.sessionTimeoutMinutes) || config.codex.sessionTimeoutMinutes <= 0) throw new Error("codex.sessionTimeoutMinutes must be positive");
     if (config.limits.totalBudgetUsd != null) throw new Error("Codex does not report dollar cost; remove totalBudgetUsd and use maxIterations/sessionTimeoutMinutes instead");
+    config.codexUnenforcedCaps = configuredClaudeOnlyCaps(raw, env);
   }
   validateConcurrency(config.maxConcurrentSubagents);
   if (config.decisions !== undefined) config.decisions = validateDecisionConfig(config.decisions);

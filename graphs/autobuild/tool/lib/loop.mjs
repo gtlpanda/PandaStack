@@ -234,7 +234,11 @@ async function runLoopWork(config, options, decisionTrace) {
     const pre = preflight(config, log);
     if (pre !== 0) return pre;
     if (config.deliveryMode === "pr-first") log("PR-FIRST: focused acceptance and commit checks run locally; full regressions, broad review and hunt are deferred to the PR. No merge or review clearance is granted.");
-    if (config.backend === "codex") log(`Codex: ${config.model}; subagents ${config.subagentModel}; probes ${config.probeModel}; ${config.codex.sessionTimeoutMinutes} min/session. Dollar/turn caps and Claude tool hooks do not apply; ${config.deliveryMode === "pr-first" ? "focused commit" : "full"} gates run outside the session.`);
+    if (config.backend === "codex") {
+      log(`Codex: ${config.model}; subagents ${config.subagentModel}; probes ${config.probeModel}; ${config.codex.sessionTimeoutMinutes} min/session. Dollar/turn caps and Claude tool hooks do not apply; ${config.deliveryMode === "pr-first" ? "focused commit" : "full"} gates run outside the session.`);
+      const caps = config.codexUnenforcedCaps ?? [];
+      if (caps.length) log(`Not enforced on Codex: ${caps.map(({ key, value, source }) => `${key}=${value} (${source})`).join(", ")}. Bound the run with maxIterations and codex.sessionTimeoutMinutes.`);
+    }
     else log(`loop ${runId}: up to ${limits.maxIterations} iterations; ${limits.maxTurns} turns and $${limits.maxBudgetUsd} (estimated) per session; review every ${limits.reviewEvery} features (${limits.reviewMaxTurns} turns, $${limits.reviewBudgetUsd}); model ${config.model} (subagents ${config.subagentModel}${config.subagentModelForce === false ? " by default" : ""})`);
     await ciOptimizerStart(config, log);
 
@@ -250,6 +254,8 @@ async function runLoopWork(config, options, decisionTrace) {
     let iteration = 0;
     let noProgress = 0;
     let totalCost = 0;
+    // Codex reports tokens, never dollars: count what builder sessions report, and how many reported any.
+    const codexTokens = { sessions: 0, reported: 0, input: 0, output: 0 };
     let transientStreak = 0;
     let limitWaitedMs = 0;
 
@@ -434,7 +440,8 @@ async function runLoopWork(config, options, decisionTrace) {
       if (interrupted) return 130;
       const elapsed = Math.round((Date.now() - started) / 1000);
       const result = config.backend === "codex" ? readCodexResult(iterLog) : readResult(iterLog);
-      totalCost += Number(result?.total_cost_usd ?? 0);
+      if (config.backend === "codex") countCodexTokens(codexTokens, result);
+      else totalCost += Number(result?.total_cost_usd ?? 0);
 
       // Independent verification: never trust the session's own account.
       if (controlTampered(config, control, `iteration ${iteration + 1}`, log)) return 4;
@@ -580,7 +587,7 @@ async function runLoopWork(config, options, decisionTrace) {
       { const code = await reviewIfDue(); if (code !== 0) return code; }
     }
     if (interrupted) return 130;
-    log(`maxIterations=${limits.maxIterations} reached (estimated total $${totalCost.toFixed(2)}). Stopping.`);
+    log(`maxIterations=${limits.maxIterations} reached (${config.backend === "codex" ? codexSpend(codexTokens) : `estimated total $${totalCost.toFixed(2)}`}). Stopping.`);
     return 7;
   } finally {
     cleanup();
@@ -756,6 +763,23 @@ async function runClaudeWork(config, { role, prompt, appendSystemPrompt, maxTurn
     closeSync(out);
     closeSync(err);
   }
+}
+
+// A Codex session's token usage, when it reported any. A missing or malformed count (absent, null, a
+// string, negative) stays unknown, never zero.
+export function countCodexTokens(tokens, result) {
+  tokens.sessions += 1;
+  const input = result?.usage?.input_tokens, output = result?.usage?.output_tokens;
+  const count = (value) => Number.isSafeInteger(value) && value >= 0;
+  if (!count(input) || !count(output)) return;
+  tokens.reported += 1;
+  tokens.input += input;
+  tokens.output += output;
+}
+
+export function codexSpend(tokens) {
+  if (!tokens.reported) return "Codex: dollars unknown; no builder session reported tokens";
+  return `Codex: dollars unknown; tokens from ${tokens.reported} of ${tokens.sessions} builder sessions: input ${tokens.input}, output ${tokens.output}`;
 }
 
 function readResult(file) {

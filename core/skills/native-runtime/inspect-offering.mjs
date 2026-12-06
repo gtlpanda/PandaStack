@@ -10,9 +10,8 @@ import { fields, exact, fail } from './boundary.mjs'
 import { safeText } from './catalog-data.mjs'
 import { loadOfferingCatalog, checkCatalogDrift, providerImplementation } from './catalog.mjs'
 
-// autobuild `limits` keys that become Claude CLI flags and have no Codex equivalent.
-export const CLAUDE_ONLY_CONTROLS = Object.freeze(['maxBudgetUsd', 'maxTurns', 'totalBudgetUsd', 'bughuntBudgetUsd',
-  'reviewMaxTurns', 'reviewBudgetUsd'])
+import { CLAUDE_ONLY_CONTROLS } from './claude-only-controls.mjs'
+export { CLAUDE_ONLY_CONTROLS }
 
 const INPUT = 'INVALID_INSPECT_INPUT'
 const BACKENDS = ['claude', 'codex']
