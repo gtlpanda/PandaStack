@@ -23,7 +23,7 @@ feature gets a contract and a frozen test committed by the host before selection
 | 1 | CP-01 catalog + install, CP-02 graph host + Codex leaf, CP-03 shared references | existing native-runtime (NR-01, NR-02, OC-01) | 13 features, approved in the priority contract |
 | 2 | CP-05 QA/loop, CP-04 blueprint | CP-02e host, CP-03c role loader, CP-02d store | approved in the priority contract (D126): 13 features incl. the reconcile command (CP-05a/b), strict schema to Codex (CP-02h), role-body paths (CP-03d) |
 | 3 | CP-06 dev, CP-08 release | wave 2; release needs a verified `release-controlled` profile (network, `gh`) | dev uses the dev-build to harness-repair child edge |
-| 4 | CP-07 build-app, CP-09 existing offerings | CP-06; CP-09 (D128): a regression matrix first, then autobuild and hunt move onto the shared launcher (spec/contracts/codex-parity-cp-09.md lists the duplicates) | hunt's `runner` leaf needs a non-model leaf kind |
+| 4 | CP-07 build-app, CP-09 existing offerings | CP-06; CP-09 (D128, D129): a regression matrix first (Part 1, merged), then autobuild and /build-app launch through core and the hunt builds its argv there (spec/contracts/codex-parity-cp-09.md) | none: D129 keeps the hunt's model-free `runner` step and its own orchestration |
 | 5 | CP-10 bootstrap/config, CP-11 guided engineering, CP-12 git/docs/service tools, CP-13 marketing/SEO | catalog v2 rows, `install-plan`, `SKILL_DIR` rule | render and seo-check still hard-code `~/.claude` |
 | 6 | CP-14 full-install conformance; security-audit native entry | everything above; a verified `audit-source-only` recipe | clean Codex-only HOME, every catalog row inspected |
 

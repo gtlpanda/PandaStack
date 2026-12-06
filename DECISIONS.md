@@ -1052,6 +1052,19 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   not a refusal. D126's merge authority applies (hunt pass and green CI).
   Contract: spec/contracts/codex-parity-cp-09.md.
 
+- D129 (CP-09 Part 2, 2026-12-06): The user chose "launcher only" (1A) for the
+  hunt. Part 2 ends with one Codex argv builder, core's codexExecArgs, and one
+  Codex spawner for autobuild and /build-app, core's runCodexExec. The hunt
+  builds its argv with codexExecArgs but keeps its own orchestration, failure
+  handling, artifacts and model-free runner step. Moving the hunt onto
+  createNativeRuntime and adding a host-command leaf are dropped: they would
+  change the hunt's exit codes, per-step cwd and env, artifact names and the
+  runner refusal cp-02c pins. Each launch keeps today's exact argv (cp-09a,
+  cp-09e pins): core gains an ignoreUserConfig option (default on, so existing
+  callers are unchanged) and a schema-first output order for the hunt. Defaults
+  taken: /build-app's launches are pinned before they move; autobuild's logs
+  become owner-only (0o600), as core writes them.
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

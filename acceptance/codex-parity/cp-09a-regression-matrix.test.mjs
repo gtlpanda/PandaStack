@@ -1,6 +1,6 @@
 // CP-09a acceptance: autobuild and bughunt on Codex, before their launches move onto the shared
 // launcher (spec/contracts/codex-parity-cp-09.md). It pins what every Codex step receives today and
-// how each stage failure ends, so the migration in CP-09e..g cannot change either without an
+// how each stage failure ends, so the migration in CP-09e and CP-09f cannot change either without an
 // explicit amendment here. Wiring proof with a stand-in codex; no real provider, no network.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
