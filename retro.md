@@ -4675,3 +4675,22 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests.** 9 cases: 7 pass on macOS, 2 skip there (repair stages need Linux namespaces); 9/9 in a Linux
   container. Before the one-line fix, only the provider-env case failed. Two deliberate mutations
   (`--ignore-user-config` added to the builder argv; the fix reverted) each fail exactly their test.
+
+## 96. CP-09b: core owns the Codex result reader and the model map (2026-12-06)
+
+- **What.** `readCodexResult` and `codexModel` moved, byte for byte, from autobuild's `codex.mjs` and
+  `config.mjs` into `core/skills/native-runtime/codex-result.mjs` and `codex-models.mjs`. The autobuild paths
+  re-export them, so no importer in graphs/ changed (and no offering gained an undeclared core dependency).
+  Core's `codex-exec.mjs` and `codex-selection.mjs` now import locally: two of the four core-to-graphs imports
+  are gone. The other two are `run-records/doctor.mjs` reading autobuild's config resolver and install finder
+  (G8).
+- **Guard.** `acceptance/codex-parity/cp-09b-core-owns-codex.test.mjs` fails on any core-to-graphs import
+  outside those two (static, side-effect, dynamic incl. template literals, require, `new URL(..., import.meta.url)`)
+  and on a second definition of either function anywhere in the repo.
+- **Caught by the sanity audit.** Two tests copy `config.mjs` into a temp root with a fixed file list
+  (`acceptance/phase1/p1-06`, `tests/run-followup`), so the copied `config.mjs` could not find the new core file:
+  both failed with ERR_MODULE_NOT_FOUND. Their lists now include it (p1-06 is frozen Phase 1 acceptance: an
+  amendment recorded in the CP-09 contract). `run-followup` printed FAIL but its file exited 0 standalone; the
+  gate's runner exits 1. The guard's first version also missed template-literal and URL imports and other
+  definition forms; widened.
+- Also: a stale comment in `codex.mjs` said this repo's gate pins the Claude provider; `autobuild.json` pins codex.

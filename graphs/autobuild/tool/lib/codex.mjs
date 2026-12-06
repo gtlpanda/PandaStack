@@ -3,7 +3,7 @@ import { autobuildTracking } from '../../../../core/skills/run-records/adapters.
 // Codex sessions use the saved CLI login. No Claude flags, hooks or API fallback.
 import { codexConcurrencyArgs } from "../../../../scripts/agent-config.mjs";
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
+import { closeSync, openSync } from "node:fs";
 import { buildEnv, evidencePromptLine } from "./proc.mjs";
 import { observeContextLaunch } from './context-receipt.mjs';
 
@@ -41,8 +41,8 @@ async function runCodexWork(config, options, track) {
   const { args, input } = codexArgs(config, options);
   const out = openSync(options.logFile, "w");
   const err = openSync(`${options.logFile}.stderr`, "w");
-  // A Codex session says which provider it is: a project env.vars PANDASTACK_PROVIDER pin (this repo's gate pins claude)
-  // must not make the tools the session runs take the other one.
+  // A Codex session says which provider it is: a parent or project env.vars PANDASTACK_PROVIDER=claude
+  // must not make the tools the session runs take Claude.
   const env = buildEnv(config, { AUTOBUILD_BACKEND: "codex", PANDASTACK_PROVIDER: "codex", AUTOBUILD_ACTIVE: "1", AUTOBUILD_ROLE: options.role, AUTOBUILD_DELIVERY_MODE: config.deliveryMode ?? "full" });
   // A nested CLI must not attach itself to its parent's thread.
   delete env.CODEX_THREAD_ID;
@@ -75,27 +75,5 @@ async function runCodexWork(config, options, track) {
   }
 }
 
-/** Normalize only protocol events, never text inside a tool result or assistant message. */
-export function readCodexResult(file) {
-  if (!existsSync(file)) return null;
-  let result = null;
-  let providerRefusal;
-  let lineNumber = 0;
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    lineNumber++;
-    let event;
-    try { event = JSON.parse(line); } catch { continue; }
-    if (!event || typeof event !== 'object') continue;
-    const message = event.type === 'error' ? event.message : event.type === 'turn.failed' ? event.error?.message : null;
-    if (!providerRefusal && typeof message === 'string' && message.startsWith('This content was flagged for possible cybersecurity risk.')) {
-      providerRefusal = { kind: 'provider_refusal', retryable: false, event: event.type, line: lineNumber };
-    }
-    if (event.type === "turn.completed") result = { subtype: "success", is_error: false, num_turns: 1, usage: event.usage };
-    if (event.type === "turn.failed" || event.type === "error") {
-      result = { subtype: "error_during_execution", is_error: true, result: event.error?.message ?? event.message ?? "Codex failed" };
-    }
-  }
-  if (providerRefusal) return { ...result, subtype: 'error_during_execution', is_error: true,
-    result: 'Provider declined this work; automatic retry is blocked.', providerRefusal };
-  return result;
-}
+// The reader lives in core; this path is kept so existing imports resolve.
+export { readCodexResult } from '../../../../core/skills/native-runtime/codex-result.mjs';

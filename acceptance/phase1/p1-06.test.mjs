@@ -26,6 +26,7 @@ test('doctor uses the selected installation when its source checkout has no cent
       'core/skills/decisions/records.mjs',
       'graphs/autobuild/tool/lib/config.mjs',
       'graphs/autobuild/tool/lib/codex-installs.mjs',
+      'core/skills/native-runtime/codex-models.mjs', // CP-09b: config.mjs imports the model map from core
       'scripts/agent-config.mjs',
       'scripts/configure-agents.mjs',
     ]) {

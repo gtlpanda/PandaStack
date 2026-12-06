@@ -3,7 +3,7 @@
 // environment, the prompt, the role-to-sandbox mapping and any retry decision.
 import { spawn } from 'node:child_process'
 import { closeSync, fchmodSync, openSync } from 'node:fs'
-import { readCodexResult } from '../../../graphs/autobuild/tool/lib/codex.mjs'
+import { readCodexResult } from './codex-result.mjs'
 import { classifyOutcome } from './limits.mjs'
 import { codexConcurrencyArgs } from '../../../scripts/agent-config.mjs'
 import { fail, fields, record } from './boundary.mjs'
