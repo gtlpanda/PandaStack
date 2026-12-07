@@ -4823,3 +4823,5 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   acceptance-disposition cases pass unchanged.
 - **The first hunt of this change stopped at manual_review** for two run-only questions (the catalog hash, and
   whether the new tests pass): the hunters reviewing it still ran main's instructions, without needs_run.
+- **CI.** GitHub's first Actions run for #118 ended `startup_failure` with no jobs (the PR does not touch
+  .github/), could not be retried, and a close and reopen created no new run; this docs-only commit retriggers it.
