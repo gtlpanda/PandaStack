@@ -92,6 +92,9 @@ rows still live under `<runDir>/checkpoints`. graph-host.mjs then has no
   and using it would mark a graph-handled failure as a host bug.
 - The code appears only in the checkpoint row's completion. The workflow sees only
   `LEAF_FAILED`, so result.json, the host outcome and the CLI output never name it.
+  Amended by D131 (G4 step 2): the provider-availability codes USAGE_LIMIT, AUTH and
+  BILLING are named in the message (`LEAF_FAILED (<code>)`); this code and every other
+  one still are not.
 - No prompt text reaches the row (the binding keeps only `promptHash`), the outcome,
   result.json, stdout or stderr.
 

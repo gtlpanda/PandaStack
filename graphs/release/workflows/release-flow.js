@@ -185,11 +185,17 @@ function nodeFailure(name, context) {
   const who = NODES[name].agentType
   const where = context ? ` ${context}` : ''
   if (!lastNodeError) return `${who} returned no result${where} (skipped, or failed after retries)`
+  // A native leaf its provider stopped names the reason (core runtime.mjs, D131).
+  // Resuming the same run replays the stored failure, so the hints say to start a new run.
+  const provider = /^Native runtime: LEAF_FAILED \((USAGE_LIMIT|AUTH|BILLING)\)\.$/.exec(lastNodeError)
   // Observed on CLI 2.1.308: agents linked by install.sh into a running
   // session were not visible to the first workflow run, and appeared later.
   const hint = /not found/.test(lastNodeError)
     ? ' (run install.sh; a session that was already running may not see new agents yet: retry next iteration, or restart Claude Code)'
-    : ''
+    : !provider ? ''
+    : provider[1] === 'USAGE_LIMIT' ? ' (a provider usage limit: start a new run once it resets; resuming this one replays the failure)'
+    : provider[1] === 'AUTH' ? ' (the provider login failed: log in again, then start a new run)'
+    : ' (a provider billing or credit problem: a person has to resolve it before a new run)'
   return `${who} failed${where}: ${lastNodeError}${hint}`
 }
 

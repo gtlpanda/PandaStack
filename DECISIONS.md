@@ -1080,6 +1080,16 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   autobuild-only settings (inspectDoctor still does). Old import paths in
   graphs/autobuild re-export core.
 
+- D131 (G4 step 2, 2026-12-07): The user chose "availability codes only" (2A).
+  A native leaf that failed with USAGE_LIMIT, AUTH or BILLING reaches the graph
+  as "Native runtime: LEAF_FAILED (<code>)." and the six graphs' shared
+  nodeFailure adds what to do: start a new run once the limit resets, or after
+  logging in again; a person resolves billing. "A new run", because resuming the
+  same invocation replays the stored failure. Every other leaf code, PROMPT_TOO_LARGE included,
+  stays in the checkpoint row only, as CP-02g decided, and the message stays
+  "Native runtime: LEAF_FAILED.". The user also chose the Claude launcher (one
+  Claude -p argv builder and spawner in core) as G4's next piece.
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure
