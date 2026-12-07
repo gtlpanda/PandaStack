@@ -115,7 +115,10 @@ recording codex now also records the prompt it received and that pid-file check 
   that receives the prompt write's result. autobuild's session tracking, /build-app's pid file and the
   context receipts (`observeContextLaunch`) use it.
 Visible changes: autobuild's session logs become 0o600; a spawn that throws resolves 127 instead of
-rejecting; a fractional session timeout is rounded up to whole milliseconds.
+rejecting; a fractional session timeout is rounded up to whole milliseconds; `beforeLaunch` runs before the
+log files are opened, so a decision gate that refuses leaves no empty log; a Codex `codex.reasoningEffort`
+that is not a lowercase word is refused when the config loads (Codex refused it at launch before). A missing
+`maxConcurrentSubagents` is still an error, never a dropped flag.
 
 ### CP-09f the hunt builds its argv with core
 

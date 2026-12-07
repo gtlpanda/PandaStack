@@ -1,22 +1,23 @@
 import { withTrackedRun } from '../../../../core/skills/run-records/tracking.mjs';
 import { autobuildTracking } from '../../../../core/skills/run-records/adapters.mjs';
 // Codex sessions use the saved CLI login. No Claude flags, hooks or API fallback.
-import { codexConcurrencyArgs } from "../../../../scripts/agent-config.mjs";
-import { spawn } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
+// The argv and the spawn are core's (CP-09e2, D129); this file keeps autobuild's choices and prompt.
+import { codexExecArgs, runCodexExec } from '../../../../core/skills/native-runtime/codex-exec.mjs';
+import { validateConcurrency } from "../../../../scripts/agent-config.mjs";
 import { buildEnv, evidencePromptLine } from "./proc.mjs";
 import { observeContextLaunch } from './context-receipt.mjs';
 
 // `rules` replaces the autobuild session rules for another driver (/build-app); the default is unchanged.
 export function codexArgs(config, { prompt, appendSystemPrompt = "", role = "builder", outputFile, schemaFile, rules: rulesOverride } = {}) {
   const probe = role === "probe";
-  const args = ["exec", "--json", "--color", "never", "--sandbox", probe ? "read-only" : "workspace-write",
-    "-c", 'approval_policy="never"', "--model", probe ? config.probeModel : config.model,
-    "-c", `model_reasoning_effort=${JSON.stringify(probe ? "high" : config.codex.reasoningEffort)}`,
-    "-c", `agents.default_subagent_model=${JSON.stringify(config.subagentModel)}`];
-  args.push(...codexConcurrencyArgs(config.maxConcurrentSubagents));
-  if (outputFile) args.push("--output-last-message", outputFile);
-  if (schemaFile) args.push("--output-schema", schemaFile);
+  // ignoreUserConfig: false keeps user hooks running; the Codex review gate is one (D128 decision 3).
+  const args = codexExecArgs({
+    sandbox: probe ? "read-only" : "workspace-write", ignoreUserConfig: false,
+    model: probe ? config.probeModel : config.model, reasoningEffort: probe ? "high" : config.codex.reasoningEffort,
+    // Always sent: a missing value is an error, as before, never a dropped flag.
+    subagentModel: config.subagentModel, maxConcurrentSubagents: validateConcurrency(config.maxConcurrentSubagents),
+    ...(outputFile ? { outputFile } : {}), ...(schemaFile ? { schemaFile } : {}),
+  });
   const rules = rulesOverride !== undefined && !probe ? rulesOverride : probe ? "Do not use tools. Reply OK." : [
     "AUTOBUILD CODEX BACKEND: Read AGENTS.md and CLAUDE.md if present, and the project spec/contracts.",
     "No human is present. Do the authorized work without questions. Never push, change branches, edit git control files, or launch Claude.",
@@ -28,7 +29,6 @@ export function codexArgs(config, { prompt, appendSystemPrompt = "", role = "bui
     `If delegating, use ${config.subagentModel} for subagents. Keep them on this working copy with separate files.`,
     evidencePromptLine(config),
   ].join("\n");
-  args.push("-");
   return { args, input: `${prompt}\n\n${appendSystemPrompt}\n\n${rules}\n` };
 }
 
@@ -39,41 +39,22 @@ export async function runCodex(config, options, track = (child) => child) {
 
 async function runCodexWork(config, options, track) {
   const { args, input } = codexArgs(config, options);
-  const out = openSync(options.logFile, "w");
-  const err = openSync(`${options.logFile}.stderr`, "w");
   // A Codex session says which provider it is: a parent or project env.vars PANDASTACK_PROVIDER=claude
-  // must not make the tools the session runs take Claude.
+  // must not make the tools the session runs take Claude. core drops a parent's CODEX_THREAD_ID.
   const env = buildEnv(config, { AUTOBUILD_BACKEND: "codex", PANDASTACK_PROVIDER: "codex", AUTOBUILD_ACTIVE: "1", AUTOBUILD_ROLE: options.role, AUTOBUILD_DELIVERY_MODE: config.deliveryMode ?? "full" });
-  // A nested CLI must not attach itself to its parent's thread.
-  delete env.CODEX_THREAD_ID;
-  try {
-    options.beforeLaunch?.();
-    return await new Promise((resolve) => {
-      const child = track(spawn(config.codexBin, args, { cwd: config.root, env, detached: true, stdio: ["pipe", out, err] }));
-      const written = observeContextLaunch(child, options, { stdin: true });
-      const killGroup = (signal) => {
-        if (!child.pid) return;
-        try { process.kill(-child.pid, signal); } catch (error) { if (error.code !== "ESRCH") throw error; }
-      };
-      let timedOut = false;
-      let killTimer;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        killGroup("SIGTERM");
-        killTimer = setTimeout(() => killGroup("SIGKILL"), 5000);
-      }, (options.role === "probe" ? 2 : config.codex.sessionTimeoutMinutes) * 60_000);
-      const finish = (code) => { clearTimeout(timer); clearTimeout(killTimer); killGroup("SIGKILL"); resolve(timedOut ? 124 : code); };
-      child.once("close", (code) => finish(code ?? 1));
-      child.once("error", () => finish(127));
-      child.stdin.on("error", () => {}); // early CLI failure can close stdin before the prompt is sent
-      try { child.stdin.end(input, written); }
-      catch (error) { written(error); throw error; }
-    });
-  } finally {
-    closeSync(out);
-    closeSync(err);
-  }
+  options.beforeLaunch?.();
+  const minutes = options.role === "probe" ? 2 : config.codex.sessionTimeoutMinutes;
+  return runCodexExec(config.codexBin, args, {
+    cwd: config.root, env, input, logFile: options.logFile,
+    // core takes whole milliseconds; a configured fraction of a minute is rounded up.
+    timeoutMs: Math.ceil(minutes * 60_000),
+    // The caller's tracking and the context receipt see the child before its prompt is written.
+    onSpawn: (child) => { track(child); return observeContextLaunch(child, options, { stdin: true }); },
+  });
 }
 
+// The hunt's native runner builds its argv with core's codexExecArgs through this path (CP-09f): an import
+// under core/skills/ from bughunt would be a declared install dependency, and bughunt declares none.
+export { codexExecArgs };
 // The reader lives in core; this path is kept so existing imports resolve.
 export { readCodexResult } from '../../../../core/skills/native-runtime/codex-result.mjs';
