@@ -4803,3 +4803,25 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests.** cp-09f-hunt-argv.test.mjs, 3 cases: the order option (red first) with its default and refusals;
   every hunt role's exact argv, plus runner and unknown roles refused (passed before and after, a
   characterization pin); and a source guard that the hunt has no argv builder of its own (red first).
+
+## 102. Bug hunt: run-only questions no longer stall a clean hunt (2026-12-07)
+
+- **Problem.** A hunter that read an area, found no bug, but could only settle it by running something had no
+  status for that, so it filed `not_covered`. Any `not_covered` area makes the lens partial and the hunt
+  `manual_review`, even with 0 findings. In this session that held #112 for four hunts and CP-09e2 for one
+  ("could not confirm without running", "did not trace the fake-codex fixtures", "is the test wired into CI").
+  The hunter's own instructions reserved `not_covered` for "ran out of room".
+- **Fix (user's choice 1A).** A fourth status, `needs_run`, with the question in `note`. It counts as covered;
+  the lens records `questions: [{area, question}]` and the report lists each under its lens as "Only a run can
+  answer". A `needs_run` area with no question counts as not examined. `not_covered` now means "not read".
+  Questions are kept on one line, so they cannot forge report lines. CI still has to be green before a merge
+  (D126); the questions are what CI and the reviewer answer. bughunt-flow.js's catalog hash is updated.
+- **Tests.** graphs/hunt/tests/needs-run-coverage.test.mjs, 7 cases, all red first: covered with questions
+  kept and a pass disposition; no question is not examined; not_covered still blocks beside needs_run; one-line
+  questions; the report section; the hunter prompt and the schema enum; and (from the first hunt's impact map)
+  the report re-checks a stored ledger's questions, skipping malformed entries instead of throwing. The existing
+  acceptance-disposition cases pass unchanged.
+- **The first hunt of this change stopped at manual_review** for two run-only questions (the catalog hash, and
+  whether the new tests pass): the hunters reviewing it still ran main's instructions, without needs_run.
+- **CI.** GitHub's first Actions run for #118 ended `startup_failure` with no jobs (the PR does not touch
+  .github/), could not be retried, and a close and reopen created no new run; this docs-only commit retriggers it.

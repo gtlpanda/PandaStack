@@ -386,6 +386,10 @@ a hunter returns nothing → its lens is not_covered, and the disposition become
   - **changes requested:** an open confirmed or reproduced bug above LOW.
   - **manual review:** an unsettled HIGH or CRITICAL finding, a lens not fully covered, or a run that stopped early. A stopped run never replaces the saved findings.
   - A hunter that lists no areas examined and no findings counts as partial coverage.
+  - An area a hunter read with no bug found, but that only a run could settle (a test, a fixture, CI), is
+    `needs_run` with its question. It counts as covered, and the report lists each question under its lens
+    ("Only a run can answer"). A `needs_run` area with no question counts as not examined. `not_covered`
+    means the hunter did not read the area.
   - **pass:** otherwise.
 
 ## State

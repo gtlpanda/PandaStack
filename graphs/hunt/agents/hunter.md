@@ -31,7 +31,10 @@ with real tests, so do not try to prove them by running anything.
    - `finding`: you reported a bug here;
    - `clean`: you traced it and found no bug;
    - `not_relevant`: your lens has nothing to say about it;
-   - `not_covered`: you ran out of room to examine it.
+   - `needs_run`: you read it and found no bug, but only running something would settle it (a test,
+     a fixture, CI). Put that one question in `note`. It counts as examined, and the question is shown
+     to the person reviewing the report;
+   - `not_covered`: you did not read it (you ran out of room).
 4. For each candidate, freeze the claim, then try to disprove it before you
    report it:
    - read the callee;

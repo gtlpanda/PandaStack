@@ -501,7 +501,16 @@ export function renderReport(ledger, evidence = {}) {
   section('Stale: from an earlier head, not seen again', fs.filter(f => f.stale), f => L.push(`- ${f.finding_id} [${f.severity}] ${f.title} (at ${short(f.head)})`))
   L.push('', '## Coverage', '')
   if (!(ledger.coverage || []).length) L.push('None recorded.')
-  for (const c of ledger.coverage || []) L.push(`- ${c.lens}: ${c.status}${c.note ? ` (${c.note})` : ''}`)
+  for (const c of ledger.coverage || []) {
+    L.push(`- ${c.lens}: ${c.status}${c.note ? ` (${c.note})` : ''}`)
+    // Areas a hunter read with no bug found, with the question only a run can answer (needs_run). A stored
+    // ledger is re-checked here: an entry without text is skipped, and text is kept on one line.
+    for (const q of Array.isArray(c.questions) ? c.questions : []) {
+      const area = typeof q?.area === 'string' ? q.area.replace(/\s+/g, ' ').trim() : ''
+      const question = typeof q?.question === 'string' ? q.question.replace(/\s+/g, ' ').trim() : ''
+      if (area && question) L.push(`  - Only a run can answer (${area}): ${question}`)
+    }
+  }
   return L.join('\n') + '\n'
 }
 
