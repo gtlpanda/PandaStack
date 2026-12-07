@@ -29,12 +29,13 @@ import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, linkSync, mkdirSync, openSync, closeSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { statePath } from "./config.mjs";
+import { errorChannelVerdict, readClaudeResult } from "../../../../core/skills/native-runtime/claude-result.mjs";
 import { countPassing, featureById, nextFeature, readBlockers, readFeatures, readProgress, writeFeatures, blockedClosure } from "./features.mjs";
 import { frozenChanges, gateHasPaths, gateLine, gitControlChanges, gitControlDigest, reuseLines, runGate } from "./gate.mjs";
 import { cacheDigest, dropCache, treeDigest } from "./gate-cache.mjs";
 import { appendTiming, gateTotals, readTimings, timingLine } from "./gate-timings.mjs";
 import { huntEnabled, runBughunt, stopHunt } from "./bughunt.mjs";
-import { classifyOutcome, parseResetTime, planLimitWait, waitUntilAvailable } from "./limits.mjs";
+import { classifyOutcome, errorResult, parseResetTime, planLimitWait, waitUntilAvailable } from "./limits.mjs";
 import { buildEnv, evidencePromptLine, sessionConfigEnv, git, sh, quote } from "./proc.mjs";
 import { evidenceDirProblem } from "./evidence.mjs";
 import { isOurs } from "../../../build/skills/build-app/driver/proc.mjs";
@@ -439,7 +440,7 @@ async function runLoopWork(config, options, decisionTrace) {
       } finally { decisionGate?.close(); }
       if (interrupted) return 130;
       const elapsed = Math.round((Date.now() - started) / 1000);
-      const result = config.backend === "codex" ? readCodexResult(iterLog) : readResult(iterLog);
+      const result = config.backend === "codex" ? readCodexResult(iterLog) : readClaudeResult(iterLog);
       if (config.backend === "codex") countCodexTokens(codexTokens, result);
       else totalCost += Number(result?.total_cost_usd ?? 0);
 
@@ -528,8 +529,7 @@ async function runLoopWork(config, options, decisionTrace) {
       // A session that ended on an API problem rather than its own work.
       if (outcome === "INCOMPLETE") {
         // Only error channels are read: the transcript itself may discuss "limits" (product code, tests).
-        const errored = result && (result.is_error || result.subtype !== "success") ? result : null;
-        const verdict = classifyOutcome({ stopFailure: readStopFailure(config), result: errored, text: stderrOf(iterLog) });
+        const verdict = errorChannelVerdict({ result, stopFailure: readStopFailure(config), stderrFile: `${iterLog}.stderr` });
         if (WAITABLE.has(verdict.kind)) {
           if (verdict.kind !== "billing") log(`iteration ${iteration + 1}: ${PROBLEM[verdict.kind]} (${verdict.message || "no message"}); ${summary}; not counted`);
           // The cap covers every wait for this feature, so a probe that succeeds while the real
@@ -782,25 +782,6 @@ export function codexSpend(tokens) {
   return `Codex: dollars unknown; tokens from ${tokens.reported} of ${tokens.sessions} builder sessions: input ${tokens.input}, output ${tokens.output}`;
 }
 
-function readResult(file) {
-  if (!existsSync(file)) return null;
-  const lines = readFileSync(file, "utf8").trim().split("\n").reverse();
-  for (const line of lines) {
-    if (!line.includes('"type":"result"')) continue;
-    try {
-      return JSON.parse(line);
-    } catch {
-      /* keep looking */
-    }
-  }
-  return null;
-}
-
-function stderrOf(file) {
-  const candidate = `${file}.stderr`;
-  return existsSync(candidate) ? readFileSync(candidate, "utf8").slice(-20000) : "";
-}
-
 // Provider problems the loop waits out (or, for billing, stops on) instead of counting the session.
 const WAITABLE = new Set(["usage_limit", "auth", "billing"]);
 const PROBLEM = { usage_limit: "usage limit", auth: "authentication failed" };
@@ -879,7 +860,7 @@ async function runProbe(config) {
       resolve(127);
     });
   });
-  return { code, result: config.backend === "codex" ? readCodexResult(probeLog) : readResult(probeLog) };
+  return { code, result: config.backend === "codex" ? readCodexResult(probeLog) : readClaudeResult(probeLog) };
 }
 
 /**
@@ -920,7 +901,7 @@ async function runReview(config, { since, iteration, runId, log, cacheBefore }) 
     allowedTools: config.reviewTools,
     logFile: reviewLog,
   });
-  const result = config.backend === "codex" ? readCodexResult(reviewLog) : readResult(reviewLog);
+  const result = config.backend === "codex" ? readCodexResult(reviewLog) : readClaudeResult(reviewLog);
   keepOwnGateMemory(config, cacheBefore, "review", log);
   if (config.backend === "codex") finishCodexReview(config, { base, exitCode, result, log });
   if (classifyOutcome({ result }).kind === 'provider_refusal') {
@@ -932,6 +913,6 @@ async function runReview(config, { since, iteration, runId, log, cacheBefore }) 
   log(`review: done (${result?.subtype ?? "no_result"}, ${result?.num_turns ?? 0} turns); log ${path.relative(config.root, reviewLog)}`);
   // Only a review that ended in error (or with no result) is classified, and only from its error
   // channels: a successful review may well discuss logins or limits.
-  if (result && !result.is_error && result.subtype === "success") return { verdict: { kind: "normal" } };
-  return { verdict: classifyOutcome({ stopFailure: readStopFailure(config), result, text: stderrOf(reviewLog) }) };
+  if (result && !errorResult(result)) return { verdict: { kind: "normal" } };
+  return { verdict: errorChannelVerdict({ result, stopFailure: readStopFailure(config), stderrFile: `${reviewLog}.stderr` }) };
 }

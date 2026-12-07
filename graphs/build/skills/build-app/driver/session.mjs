@@ -1,14 +1,18 @@
 import { withTrackedRun } from '../../../../../core/skills/run-records/tracking.mjs'
 import { buildSessionTracking } from '../../../../../core/skills/run-records/adapters.mjs'
 // One headless Claude session: the settings it runs with, starting it, and
-// reading its result. runClaude, readResult, and probeUntilAvailable follow the
-// autobuild kit's lib/loop.mjs; the settings are this driver's own.
+// reading its result. runClaude follows the autobuild kit's lib/loop.mjs; the result
+// reader and the wait loop are core's (claude-result.mjs, limits.mjs); the settings
+// are this driver's own.
 import { claudeAgentSettings } from '../../../../../scripts/agent-config.mjs'
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildEnv } from './proc.mjs'
-import { classifyOutcome, waitUntilAvailable } from '../../../../../core/skills/native-runtime/limits.mjs'
+import { waitUntilAvailable } from '../../../../../core/skills/native-runtime/limits.mjs'
+import { errorChannelVerdict, readClaudeResult, readTail } from '../../../../../core/skills/native-runtime/claude-result.mjs'
+// The readers live in core (G4); these names are kept for the driver, its Codex session and the hunt bench.
+export { readClaudeResult as readResult, readTail as readText }
 
 // Generated agent pins keep their role settings; unpinned agents use the central default. An
 // inherited CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL is blanked: set, it forces every
@@ -104,36 +108,20 @@ export function sliceArgs({ prompt, model, settingsFile }) {
     '--append-system-prompt', SYSTEM_PROMPT, '--output-format', 'stream-json', '--verbose']
 }
 
-// The session's final result line, or null.
-export function readResult(file) {
-  if (!existsSync(file)) return null
-  const lines = readFileSync(file, 'utf8').trim().split('\n').reverse()
-  for (const line of lines) {
-    if (!line.includes('"type":"result"')) continue
-    try { return JSON.parse(line) } catch { /* keep looking */ }
-  }
-  return null
-}
-
-export function readText(file) {
-  return existsSync(file) ? readFileSync(file, 'utf8').slice(-20000) : ''
-}
-
 // How the session ended, from the API's point of view: only error channels are
 // read, since the transcript itself may discuss "limits" in product code.
 export function sessionVerdict(logFile, stopFailureFile) {
-  const result = readResult(logFile)
-  const errored = result && (result.is_error || result.subtype !== 'success') ? result : null
+  const result = readClaudeResult(logFile)
   let stopFailure = null
   try { stopFailure = existsSync(stopFailureFile) ? JSON.parse(readFileSync(stopFailureFile, 'utf8')) : null } catch { stopFailure = null }
-  return { result, ...classifyOutcome({ stopFailure, result: errored, text: readText(`${logFile}.stderr`) }) }
+  return { result, ...errorChannelVerdict({ result, stopFailure, stderrFile: `${logFile}.stderr` }) }
 }
 
 // After a usage limit with no reset time: a one-turn session every probeMinutes until usage is back,
 // up to maxWaitHours, or until stopped() is true. The waiting is core's waitUntilAvailable; this supplies
 // the probe. `probe` (default: the Claude Haiku probe) and `readProbe` let another provider supply its own.
 // Returns { ok, refused, ms }: a provider refusal ends the wait (refused: true) and is never probed again.
-export async function probeUntilAvailable({ bin, repo, probeLog, probeMinutes, maxWaitHours, marginMinutes, sleepMs, log, stopped = () => false, probe = null, readProbe = readResult }) {
+export async function probeUntilAvailable({ bin, repo, probeLog, probeMinutes, maxWaitHours, marginMinutes, sleepMs, log, stopped = () => false, probe = null, readProbe = readClaudeResult }) {
   const runProbe = async () => {
     const code = probe
       ? await probe()

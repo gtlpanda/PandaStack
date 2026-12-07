@@ -12,6 +12,11 @@
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
+/** The result only when the session ended in error; a successful transcript is never read for limits. */
+export function errorResult(result) {
+  return result && (result.is_error || result.subtype !== "success") ? result : null;
+}
+
 /**
  * Classifies how a session ended, from the StopFailure hook record (preferred),
  * the final result line and the raw stream text (fallback).
@@ -207,13 +212,13 @@ export async function waitUntilAvailable({ probe, probeEveryMinutes, maxWaitHour
     await sleepMs(probeEveryMinutes * 60_000);
     if (stopped()) break;
     const { code, result } = await probe();
-    const errored = result && (result.is_error || result.subtype !== "success") ? result : null;
+    const errored = errorResult(result);
     const verdict = classifyOutcome({ result: errored });
     if (verdict.kind === "provider_refusal") {
       log("provider_refusal/nonretryable: Provider declined this work; automatic retry is blocked.");
       return done(false, true);
     }
-    if (code === 0 && result?.subtype === "success" && !result.is_error && verdict.kind === "normal") {
+    if (code === 0 && result && !errored && verdict.kind === "normal") {
       log(`${reason}: available again; resuming`);
       return done(true);
     }
