@@ -28,6 +28,8 @@ test('doctor uses the selected installation when its source checkout has no cent
       'graphs/autobuild/tool/lib/codex-installs.mjs',
       'core/skills/native-runtime/codex-models.mjs', // CP-09b: config.mjs imports the model map from core
       'core/skills/native-runtime/claude-only-controls.mjs', // CP-09c: and the Claude-only control list
+      'core/skills/native-runtime/launch-settings.mjs', // G8: and the managed-launch settings
+      'core/skills/native-runtime/codex-installs.mjs', // G8: autobuild's codex-installs.mjs re-exports it
       'scripts/agent-config.mjs',
       'scripts/configure-agents.mjs',
     ]) {

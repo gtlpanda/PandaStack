@@ -6,10 +6,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import { readAgentConfig, validateConcurrency } from "../../../../scripts/agent-config.mjs";
+import { readAgentConfig } from "../../../../scripts/agent-config.mjs";
 import { validateDecisionConfig } from "../../../../core/skills/decisions/config.mjs";
 import { codexModel } from "../../../../core/skills/native-runtime/codex-models.mjs";
 import { CLAUDE_ONLY_CONTROLS } from "../../../../core/skills/native-runtime/claude-only-controls.mjs";
+import { MANAGED_LAUNCH_DEFAULTS, resolveManagedLaunch, resolveManagedModels } from "../../../../core/skills/native-runtime/launch-settings.mjs";
 
 export const CONFIG_FILE = "autobuild.json";
 
@@ -22,11 +23,12 @@ const STATIC_DEFAULTS = {
   prompt: "Read CLAUDE.md, SPEC.md, features.json, PROGRESS.md. Build the next feature.",
   systemPrompt: null,
   subagentModelForce: false,
-  probeModel: "claude-haiku-5-5",
-  claudeBin: "claude",
-  backend: "claude",
-  codexBin: "codex",
-  codex: { reasoningEffort: "medium", sessionTimeoutMinutes: 90 },
+  // Launch defaults: core's (launch-settings.mjs).
+  probeModel: MANAGED_LAUNCH_DEFAULTS.probeModel,
+  claudeBin: MANAGED_LAUNCH_DEFAULTS.claudeBin,
+  backend: MANAGED_LAUNCH_DEFAULTS.backend,
+  codexBin: MANAGED_LAUNCH_DEFAULTS.codexBin,
+  codex: { ...MANAGED_LAUNCH_DEFAULTS.codex },
   hooks: "inject",
   bughunt: true,
   bughuntBase: null,
@@ -136,9 +138,8 @@ export function loadConfig(root = findProjectRoot(), env = process.env, override
   return resolveManagedConfig({ project: raw, env, overrides, root });
 }
 
-// Backend precedence: --backend (overrides.backend) > AUTOBUILD_BACKEND > autobuild.json "backend" > the
-// host app the user is in (overrides.defaultBackend, see host-backend.mjs) > claude. loadConfig itself never
-// looks at the host: only a command that is about to start a provider supplies it.
+// Backend precedence is core's (launch-settings.mjs resolveManagedLaunch). loadConfig itself never looks at
+// the host app (overrides.defaultBackend): only a command that is about to start a provider supplies it.
 
 // Shared, read-only managed launch validation for the launcher and doctor.
 export function resolveManagedConfig({ project: raw = {}, env = {}, overrides = {}, root, central = readAgentConfig() } = {}) {
@@ -163,21 +164,12 @@ export function resolveManagedConfig({ project: raw = {}, env = {}, overrides = 
   if (!Array.isArray(config.commitGate) || config.commitGate.some(step => !step || typeof step.name !== "string" || !step.name.trim() || typeof step.command !== "string" || !step.command.trim())) {
     throw new Error("commitGate must be an array of named commands");
   }
-  config.backend = overrides.backend || env.AUTOBUILD_BACKEND || raw.backend || overrides.defaultBackend || config.backend;
-  if (!["claude", "codex"].includes(config.backend)) throw new Error('backend must be "claude" or "codex"');
-  Object.assign(config, resolveManagedModels({ backend: config.backend, central, project: raw, env, overrides }).values);
-  if (env.AUTOBUILD_CLAUDE_BIN) config.claudeBin = env.AUTOBUILD_CLAUDE_BIN;
-  if (env.AUTOBUILD_CODEX_BIN) config.codexBin = env.AUTOBUILD_CODEX_BIN;
-  const bin = config[`${config.backend}Bin`];
-  if (typeof bin !== "string" || !bin.trim() || /[\x00-\x1f\x7f]/.test(bin)) throw new Error("Invalid managed provider binary");
+  // Backend, models, binary, Codex session settings and concurrency: core's launch part, shared with the doctor.
+  Object.assign(config, resolveManagedLaunch({ merged: config, project: raw, env, overrides, central }));
   if (config.backend === "codex") {
-    if (!Number.isFinite(config.codex.sessionTimeoutMinutes) || config.codex.sessionTimeoutMinutes <= 0) throw new Error("codex.sessionTimeoutMinutes must be positive");
-    // The shared launcher passes only a lowercase word (core codex-exec.mjs); refuse anything else here, at load.
-    if (typeof config.codex.reasoningEffort !== "string" || !/^[a-z]+$/.test(config.codex.reasoningEffort)) throw new Error(`codex.reasoningEffort must be a lowercase word such as "medium"; got ${JSON.stringify(config.codex.reasoningEffort)}`);
     if (config.limits.totalBudgetUsd != null) throw new Error("Codex does not report dollar cost; remove totalBudgetUsd and use maxIterations/sessionTimeoutMinutes instead");
     config.codexUnenforcedCaps = configuredClaudeOnlyCaps(raw, env);
   }
-  validateConcurrency(config.maxConcurrentSubagents);
   if (config.decisions !== undefined) config.decisions = validateDecisionConfig(config.decisions);
   validateCiParityConfig(config);
   validateGateSchedule(config);
@@ -360,27 +352,5 @@ export function statePath(config, ...parts) {
 // The model map lives in core; re-exported so existing imports of this path resolve.
 export { codexModel };
 
-// Shared launch precedence with provenance for read-only configuration inspection.
-export function resolveManagedModels({ backend, central, project = {}, env = {}, overrides = {} }) {
-  const values = {}, sources = {};
-  const choose = (key, candidates) => {
-    const [value, source] = candidates.find(([value]) => value !== undefined);
-    // Launch roles require identifiers; null remains valid only in observational
-    // records. Match agent-config's grammar before provider mapping can coerce it.
-    if (typeof value !== "string" || !/^[A-Za-z0-9]/.test(value) || /[^A-Za-z0-9._:/-]/.test(value)) {
-      throw new Error(`${key} must be a nonempty model identifier`);
-    }
-    values[key] = backend === "codex" ? codexModel(value) : value;
-    sources[key] = source;
-  };
-  choose("model", [
-    [overrides.model || undefined, "cli"], [env.AUTOBUILD_MODEL || env.MODEL || undefined, "env"],
-    [project.model, "project"], [backend === "codex" ? "opus" : central.claude.orchestrator.model, backend === "codex" ? "default" : "central"],
-  ]);
-  choose("subagentModel", [
-    [env.AUTOBUILD_SUBAGENT_MODEL || env.SUBAGENT_MODEL || undefined, "env"], [project.subagentModel, "project"],
-    [backend === "codex" ? "sonnet" : central.claude.subagents.model, backend === "codex" ? "default" : "central"],
-  ]);
-  choose("probeModel", [[env.AUTOBUILD_PROBE_MODEL || undefined, "env"], [project.probeModel, "project"], [DEFAULTS.probeModel, "default"]]);
-  return { values, sources };
-}
+// Moved to core (launch-settings.mjs, G8); re-exported so existing imports of this path resolve.
+export { resolveManagedModels };
