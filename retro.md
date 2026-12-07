@@ -4816,7 +4816,10 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   answer". A `needs_run` area with no question counts as not examined. `not_covered` now means "not read".
   Questions are kept on one line, so they cannot forge report lines. CI still has to be green before a merge
   (D126); the questions are what CI and the reviewer answer. bughunt-flow.js's catalog hash is updated.
-- **Tests.** graphs/hunt/tests/needs-run-coverage.test.mjs, 6 cases, all red first: covered with questions
+- **Tests.** graphs/hunt/tests/needs-run-coverage.test.mjs, 7 cases, all red first: covered with questions
   kept and a pass disposition; no question is not examined; not_covered still blocks beside needs_run; one-line
-  questions; the report section; the hunter prompt and the schema enum. The existing acceptance-disposition
-  cases pass unchanged.
+  questions; the report section; the hunter prompt and the schema enum; and (from the first hunt's impact map)
+  the report re-checks a stored ledger's questions, skipping malformed entries instead of throwing. The existing
+  acceptance-disposition cases pass unchanged.
+- **The first hunt of this change stopped at manual_review** for two run-only questions (the catalog hash, and
+  whether the new tests pass): the hunters reviewing it still ran main's instructions, without needs_run.

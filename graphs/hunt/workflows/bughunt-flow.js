@@ -451,12 +451,12 @@ ${fenced('untrusted-pr-description', IN.untrusted && IN.untrusted.description)}
 Hunt through the ${lens} lens following your instructions and the bug-lenses skill. Put lens_token, coverage, and every finding in the structured output. An empty findings list is a valid answer.`
 }
 
-// Match literal whole paths, allowing sentence punctuation but not suffixes.
 // Model text kept on one line, so it cannot forge report lines.
 function oneLine(value) {
   return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
 }
 
+// Match literal whole paths, allowing sentence punctuation but not suffixes.
 function acceptanceArea(area) {
   if (!ACCEPTANCE_FILE || typeof area !== 'string') return false
   for (let at = area.indexOf(ACCEPTANCE_FILE); at !== -1; at = area.indexOf(ACCEPTANCE_FILE, at + 1)) {

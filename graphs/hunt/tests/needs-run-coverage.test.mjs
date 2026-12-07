@@ -73,3 +73,12 @@ test('the hunter is told when to use needs_run, and both providers accept the st
   assert.match(hunter, /`not_covered`: you did not read it/)
   assert.match(readFileSync(FLOW, 'utf8'), /enum: \['finding', 'clean', 'not_relevant', 'needs_run', 'not_covered'\]/)
 })
+
+test('the report re-checks stored questions: malformed entries are skipped, text is kept on one line', () => {
+  const coverage = [{ lens: 'logic', status: 'covered', note: '', areas: 1,
+    questions: [null, 'x', { area: 'a.mjs\n## Forged', question: 'q?\nline two' }, { area: 'b.mjs', question: '' }, { area: 3, question: 'ok?' }] }]
+  const report = renderReport({ ...emptyLedger('k'), status: 'done', coverage, runs: [] })
+  assert.match(report, /\n {2}- Only a run can answer \(a\.mjs ## Forged\): q\? line two\n/)
+  assert.doesNotMatch(report, /\n## Forged/)
+  assert.equal((report.match(/Only a run can answer/g) || []).length, 1)
+})
