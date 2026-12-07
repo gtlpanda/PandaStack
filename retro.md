@@ -4825,3 +4825,27 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   whether the new tests pass): the hunters reviewing it still ran main's instructions, without needs_run.
 - **CI.** GitHub's first Actions run for #118 ended `startup_failure` with no jobs (the PR does not touch
   .github/), could not be retried, and a close and reopen created no new run; this docs-only commit retriggers it.
+
+## 103. G4 step 1: one Claude result reader, in core (2026-12-07)
+
+- **Problem.** autobuild's `loop.mjs` and /build-app's `session.mjs` each had their own `readResult` (the last
+  parsable `"type":"result"` line), their own 20000-character stderr tail, and their own "only error channels"
+  verdict. A third copy of the error test sat in core's `waitUntilAvailable`.
+- **Change.** `core/skills/native-runtime/claude-result.mjs`: `readClaudeResult`, `readTail` and
+  `errorChannelVerdict({result, stopFailure, stderrFile})`. `limits.mjs` exports `errorResult`, the one "ended
+  in error" test; the verdict, `waitUntilAvailable` and the review's early return in loop.mjs all use it.
+  loop.mjs (iteration and review verdicts, probe and review result reads) and session.mjs (`sessionVerdict`,
+  the probe default) call core; session.mjs re-exports the old names `readResult` and `readText` for the
+  driver, its Codex session and the hunt bench. No behaviour change: the review path already returned early
+  on a successful result, so `errorResult` passes its result through unchanged.
+- **Both backends.** A Codex result has the same `subtype`/`is_error` shape (`codex-result.mjs`), and
+  autobuild's loop already judged both backends with this one verdict; hence the neutral name. /build-app's
+  `codex-session.mjs` keeps its own rule (`is_error` only); unchanged.
+- **Tests.** acceptance/codex-parity/g4-claude-result.test.mjs, 5 cases: last parsable line wins, the tail,
+  the error-channels-only verdict, a guard that only core reads a result line, tails a whole log or computes
+  the verdict itself (it found the third copy in `waitUntilAvailable`), and the guard's patterns against
+  spellings and lookalikes. The existing guard and limits tests pass unchanged.
+- **Sanity audit** (Explore): no behaviour change found. It flagged an unsorted guard list, a reader case
+  that tested nothing, no guard on the tail, a misleading `claudeVerdict` name (the loop runs it on Codex
+  results too) and a stale session.mjs comment; all fixed. Not taken: codex-gate.mjs's `succeeded` still
+  spells out its own success test (outside this change).
