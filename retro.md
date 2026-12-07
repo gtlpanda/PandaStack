@@ -4888,3 +4888,29 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Lesson.** Tests on scripts/workflow-harness.mjs print `FAIL` and count it for test-workflow.mjs, but exit
   0 under `node --test`; a focused `node --test` run reported 0 failures while run-followup was failing. Read
   their output for `FAIL`, or run them through scripts/test-workflow.mjs.
+
+## 105. G4 step 2: a native leaf stopped by its provider says why (2026-12-07)
+
+- **Problem.** A Codex leaf that hit a usage limit, a failed login or a billing problem reached the graph as a
+  bare `Native runtime: LEAF_FAILED.` (runtime.mjs), so the escalation could not say why the run stopped or
+  what to do. CP-02g had kept every leaf code out of results and output on purpose.
+- **Decision (D131, user's choice 2A).** Name only the provider-availability codes. The runtime's message
+  becomes `Native runtime: LEAF_FAILED (USAGE_LIMIT).` (or AUTH, BILLING); the error code stays
+  `LEAF_FAILED`. The six graphs' identical `nodeFailure` matches that exact message and adds what to do:
+  start a new run once the limit resets (or after logging in again); a person resolves billing. Every other
+  code (PROMPT_TOO_LARGE, EXIT_NONZERO, PROVIDER_REFUSAL, OPERATOR_ABANDONED...) stays unnamed, so the CP-02g
+  and CP-05b pins hold. cp-02g's contract carries an amendment note; the six workflow catalog hashes changed.
+- **Tests.** acceptance/codex-parity/g4-leaf-availability.test.mjs, 4 cases: harness-repair through the real
+  runtime escalates with the code and the hint for each of the three, and for every other Codex provider code
+  plus PROMPT_TOO_LARGE and OPERATOR_ABANDONED escalates with neither and no trace of the code; resuming the
+  same invocation replays the stored failure without calling the provider (why the hint says "a new run");
+  the names match the Codex launcher's codes; every graph's own nodeFailure source gives the same hints only
+  for the runtime's exact message. The three behaviour cases fail on main.
+- **Sanity audit** (Explore, read-only): no leak on any failed-completion path (fresh dispatch, replay, graph
+  host, result.json, events). It caught the first hint wording, "run it again", which would have sent a person
+  to resume a run that only replays the failure; reworded after checking dev-native's invocation handling. It
+  also flagged an unanchored pattern, an escalate status not asserted for unnamed codes, missing codes, no
+  replay test and a vacuous precedence check; all fixed.
+- **Not covered.** A Claude Workflow agent stopped by a usage limit: its error text was never observed, so
+  nodeFailure does not guess at it. Anyone can still settle a leaf with one of the three codes (a provider,
+  the failHeldCheckpoint library call); a wrong one only costs a misleading hint.
