@@ -318,7 +318,7 @@ const FIXVERIFY_SCHEMA = obj({
 })
 const HUNT_SCHEMA = obj({
   lens_token: STR,
-  coverage: { type: 'array', items: obj({ area: STR, status: { type: 'string', enum: ['finding', 'clean', 'not_relevant', 'not_covered'] }, note: STR }) },
+  coverage: { type: 'array', items: obj({ area: STR, status: { type: 'string', enum: ['finding', 'clean', 'not_relevant', 'needs_run', 'not_covered'] }, note: STR }) },
   findings: { type: 'array', items: CANDIDATE_SCHEMA },
 })
 
@@ -452,6 +452,11 @@ Hunt through the ${lens} lens following your instructions and the bug-lenses ski
 }
 
 // Match literal whole paths, allowing sentence punctuation but not suffixes.
+// Model text kept on one line, so it cannot forge report lines.
+function oneLine(value) {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+}
+
 function acceptanceArea(area) {
   if (!ACCEPTANCE_FILE || typeof area !== 'string') return false
   for (let at = area.indexOf(ACCEPTANCE_FILE); at !== -1; at = area.indexOf(ACCEPTANCE_FILE, at + 1)) {
@@ -662,15 +667,21 @@ lenses.forEach((lens, i) => {
     return
   }
   // A hunter that lists no areas and no findings shows no sign of having looked.
-  const notCovered = h.coverage.filter(c => c.status === 'not_covered')
+  // A needs_run area was read with no bug found; it counts as examined only when it names the question a run
+  // would answer, which the report then shows. Without a question it is treated as not examined.
+  const questions = h.coverage.filter(c => c.status === 'needs_run' && oneLine(c.note))
+    .map(c => ({ area: oneLine(c.area), question: oneLine(c.note) }))
+  const notCovered = h.coverage.filter(c => c.status === 'not_covered' || (c.status === 'needs_run' && !oneLine(c.note)))
   const settled = notCovered.filter(c => acceptanceArea(c.area)).length
   const open = notCovered.length - settled
   const empty = !h.coverage.length && !h.findings.length
   const note = [
     open ? `${open} area(s) not examined` : empty ? 'the hunter listed no areas examined' : '',
     settled ? `${settled} area(s) settled by acceptance runs` : '',
+    questions.length ? `${questions.length} area(s) need a run to confirm` : '',
   ].filter(Boolean).join('; ')
-  ledger.coverage.push({ lens, status: open || empty ? 'partial' : 'covered', note, areas: h.coverage.length, ...(settled ? { settled } : {}) })
+  ledger.coverage.push({ lens, status: open || empty ? 'partial' : 'covered', note, areas: h.coverage.length,
+    ...(settled ? { settled } : {}), ...(questions.length ? { questions } : {}) })
   let kept = 0
   for (const c of h.findings) {
     const problems = candidateProblems(c)

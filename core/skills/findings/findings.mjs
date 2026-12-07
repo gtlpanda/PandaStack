@@ -501,7 +501,11 @@ export function renderReport(ledger, evidence = {}) {
   section('Stale: from an earlier head, not seen again', fs.filter(f => f.stale), f => L.push(`- ${f.finding_id} [${f.severity}] ${f.title} (at ${short(f.head)})`))
   L.push('', '## Coverage', '')
   if (!(ledger.coverage || []).length) L.push('None recorded.')
-  for (const c of ledger.coverage || []) L.push(`- ${c.lens}: ${c.status}${c.note ? ` (${c.note})` : ''}`)
+  for (const c of ledger.coverage || []) {
+    L.push(`- ${c.lens}: ${c.status}${c.note ? ` (${c.note})` : ''}`)
+    // Areas a hunter read with no bug found, with the question only a run can answer (needs_run).
+    for (const q of Array.isArray(c.questions) ? c.questions : []) L.push(`  - Only a run can answer (${q.area}): ${q.question}`)
+  }
   return L.join('\n') + '\n'
 }
 
