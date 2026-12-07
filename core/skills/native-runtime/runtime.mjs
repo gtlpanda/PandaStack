@@ -5,6 +5,13 @@ import { registryWorkflow } from './registry.mjs'
 import { fields, exact, json, fail, error, nonempty, record, sha, canonical, ownErrorCode } from './boundary.mjs'
 
 const GRACE_MS = 1000
+// A failed leaf reaches the graph as LEAF_FAILED. Only these provider-availability codes are named in its
+// message, so a graph can say why it stopped (D131); every other leaf code stays in the checkpoint row only
+// (CP-02g). The names match codex-exec.mjs's CODEX_EXEC_CODES.
+const NAMED_LEAF_CODES = new Set(['USAGE_LIMIT', 'AUTH', 'BILLING'])
+const leafFailed = code => NAMED_LEAF_CODES.has(code)
+  ? Object.assign(new Error(`Native runtime: LEAF_FAILED (${code}).`), { code: 'LEAF_FAILED' })
+  : error('LEAF_FAILED')
 export const PROFILES = new Set(['audit-source-only', 'source-review', 'build-workspace', 'release-controlled'])
 const SafeMath = Object.create(Math)
 SafeMath.random = () => { throw error('NONDETERMINISTIC_WORKFLOW') }
@@ -270,7 +277,7 @@ export function createNativeRuntime(options) {
             } catch { throw scope.stop('CHECKPOINT_ERROR') }
           }
           scope.ensure()
-          if (completion.outcome === 'failed') throw error('LEAF_FAILED')
+          if (completion.outcome === 'failed') throw leafFailed(completion.code)
           // Semantic validation failure is ordinary graph-handled failure. Its
           // exact returned transport evidence has already been durably settled.
           return contract.decode(completion.wire)
