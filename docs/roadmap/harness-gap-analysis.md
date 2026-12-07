@@ -139,13 +139,13 @@ Read in full by a subagent, which checked every quote against the source text:
 
 - **Posts:** Managed Agents: "a system with general interfaces that allow many different harnesses"; "We're opinionated about the shape of these interfaces, not about what runs behind them." Agent Skills: capabilities are composable and added by domain.
 - **PandaStack:**
-  - One `core/` file still imports from `graphs/autobuild` [V]: `run-records/doctor.mjs:6-7` (`resolveManagedModels`, `resolveManagedConfig`, `findInstalls`, `assessInstalls`). `classifyOutcome` (Phase 0), `readCodexResult` and `codexModel` (CP-09b) moved into core; `acceptance/codex-parity/cp-09b-core-owns-codex.test.mjs` fails on any new core-to-graphs import.
+  - **Fixed (G8, 2026-12-07, D130):** `core/` no longer imports from `graphs/` [V]. The managed-launch settings (`launch-settings.mjs`: backend, models and their sources, binaries, Codex session settings, concurrency, `resolveSettings`), the Codex install finder and the run-record adapters moved to `core/skills/native-runtime`; the doctor (`inspectDoctor`) moved to `graphs/autobuild/tool/lib/doctor.mjs`; `run-records` keeps records, store and tracking and imports only itself and `scripts/`. The move also removed a hidden catalog cycle: native-runtime depends on run-records, and the doctor in run-records reached native-runtime's model map through autobuild's config. `classifyOutcome` (Phase 0), `readCodexResult` and `codexModel` (CP-09b) moved earlier; `acceptance/codex-parity/cp-09b-core-owns-codex.test.mjs` now allows no core-to-graphs import at all.
   - The run-record schema only accepts `workflow: autobuild|build-app|session` and `backend: claude|codex` (`run-records/records.mjs:73-74`) [V].
   - Core-looking pieces live inside engineering graphs: usage limits, launchers and guard rules (G4) [V/S].
   - Engineering assumptions sit in shared pieces: `verify` detects the code stack, and harness-repair routes on the VERIFY line [S].
 - **Unblocks:** goal 2. The extracting agent should find one dependency direction, from graphs into core, and closed lists turned into registries.
 - **Rough effort:** medium. Much of it overlaps G4 and G5: moving limits, launchers and model mapping into core fixes most of the imports.
-- **Cheap guard to add first:** a check that fails when `core/` imports from `graphs/`, so the boundary stops eroding while other work lands.
+- **Guard (in place since CP-09b):** `cp-09b-core-owns-codex.test.mjs` fails when `core/` imports from `graphs/`; its exception list is empty since G8.
 
 ## Measure, then keep or remove (all untested)
 

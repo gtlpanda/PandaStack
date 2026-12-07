@@ -86,11 +86,11 @@ function parse(args) {
 
 // Imported lazily so a missing module is a clear coded failure, not a stack trace.
 async function loadDependencies() {
-  const [catalog, doctor, agentConfig] = await Promise.all([import('./catalog.mjs'),
-    import('../run-records/doctor.mjs'), import('../../../scripts/agent-config.mjs')])
+  const [catalog, settings, agentConfig] = await Promise.all([import('./catalog.mjs'),
+    import('./launch-settings.mjs'), import('../../../scripts/agent-config.mjs')])
   return { loadOfferingCatalog: catalog.loadOfferingCatalog, discoverOfferings: catalog.discoverOfferings,
     projectOfferingPreflight: catalog.projectOfferingPreflight, providerImplementation: catalog.providerImplementation,
-    resolveSettings: doctor.resolveSettings,
+    resolveSettings: settings.resolveSettings,
     readAgentConfig: agentConfig.readAgentConfig }
 }
 async function loadChecked(load) {

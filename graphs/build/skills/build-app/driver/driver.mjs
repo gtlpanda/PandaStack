@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { withTrackedRun } from '../../../../../core/skills/run-records/tracking.mjs'
-import { buildTracking, autobuildTracking } from '../../../../../core/skills/run-records/adapters.mjs'
+import { buildTracking, autobuildTracking } from '../../../../../core/skills/native-runtime/adapters.mjs'
 import { readAgentConfig } from '../../../../../scripts/agent-config.mjs'
 // driver.mjs — the /build-app driver: builds an approved backlog unattended, one
 // slice per fresh headless `claude -p "/dev --slice ..."` session, landing each on

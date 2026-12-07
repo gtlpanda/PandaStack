@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import cp from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
-import {ROOT,mod,temp,cleanup} from './support.mjs';
+import {ROOT,doctorModule,temp,cleanup} from './support.mjs';
 test('default doctor never executes discovered provider binaries',async()=>{
- const {inspectDoctor}=await mod('doctor');const repo=temp(),bin=join(repo,'codex');
+ const {inspectDoctor}=await doctorModule();const repo=temp(),bin=join(repo,'codex');
  fs.writeFileSync(bin,'#!/bin/sh\nexit 0\n',{mode:0o700});
  const saved=cp.spawnSync;let calls=0;
  try{
@@ -23,7 +23,7 @@ test('default doctor never executes discovered provider binaries',async()=>{
  }finally{cp.spawnSync=saved;syncBuiltinESMExports();cleanup(repo);}
 });
 test('trusted injected capability evidence remains explicitly supported',async()=>{
- const {inspectDoctor}=await mod('doctor');const repo=temp();let called=0;
+ const {inspectDoctor}=await doctorModule();const repo=temp();let called=0;
  try{
   const report=await inspectDoctor({repo,pandaRoot:ROOT,env:{},capabilityProbe:async()=>{called++;return{version:'fixture-1.0',controls:Object.fromEntries(['model','effort','concurrency'].map(k=>[k,{status:'supported',evidence:'Explicit trusted fixture evidence.'}]))};}});
   assert.equal(called,1);assert.equal(report.status,'ready');assert.equal(report.runtime.version,'fixture-1.0');

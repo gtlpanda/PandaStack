@@ -23,7 +23,7 @@ const cases=[
  ['missing prefix is still omitted',{prefix:['missing'],where:'root',expected:false}],
 ];
 for(const backend of ['codex','claude'])for(const repoName of ['repo:part','repo with spaces'])for(const [name,spec] of cases)test(`${backend} ${repoName}: ${name}`,async()=>{
- const {inspectDoctor}=await import(pathToFileURL(join(ROOT,'core/skills/run-records/doctor.mjs')));
+ const {inspectDoctor}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/doctor.mjs')));
  const {loadConfig}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/config.mjs')));
  const {buildEnv}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/proc.mjs')));
  const root=mkdtempSync(join(tmpdir(),'p1-path-serialization-')),repo=join(root,repoName),outside=join(root,'outside'),cwd=process.cwd(),oldPath=process.env.PATH;

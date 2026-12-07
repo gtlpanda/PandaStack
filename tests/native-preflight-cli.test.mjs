@@ -62,7 +62,7 @@ const failure = (result, code) => {
   return result.err[0]
 }
 async function realSettings(backend, env = {}) {
-  const { resolveSettings } = await import('../core/skills/run-records/doctor.mjs')
+  const { resolveSettings } = await import('../core/skills/native-runtime/launch-settings.mjs')
   return resolveSettings({ backend, central: JSON.parse(realConfigText()), project: {}, env, overrides: {} })
 }
 function snapshot(dir) {

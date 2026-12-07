@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { inspectDoctor } from '../core/skills/run-records/doctor.mjs'
+import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
 import { HostProviderUsageError, detectHostProvider } from '../core/skills/native-runtime/host-provider.mjs'
 
 export async function main(args) {

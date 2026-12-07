@@ -1065,6 +1065,21 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   taken: /build-app's launches are pinned before they move; autobuild's logs
   become owner-only (0o600), as core writes them.
 
+- D130 (G8, 2026-12-07): The user chose "split by meaning" (3A), then, once a
+  catalog cycle turned up, "into native-runtime" (3A1). native-runtime already
+  depends on run-records, and the launch code needs native-runtime's model map,
+  so the doctor in run-records could not import it; today that cycle is hidden
+  behind its import of autobuild's config. So the managed-launch settings (backend,
+  models and their sources, binaries, Codex session settings, concurrency:
+  launch-settings.mjs), the Codex install finder, resolveSettings, DOCTOR_EFFORTS
+  and the run-record adapters move to native-runtime; inspectDoctor, which checks
+  an autobuild.json against everything autobuild's launcher refuses, moves to
+  graphs/autobuild; run-records keeps records, store and tracking. autobuild's
+  resolveManagedConfig is core's launch part plus its own gate, CI, evidence and
+  dollar-cap checks. One declared change: resolveSettings no longer refuses
+  autobuild-only settings (inspectDoctor still does). Old import paths in
+  graphs/autobuild re-export core.
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

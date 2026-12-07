@@ -1,9 +1,9 @@
 // Snapshot only managed settings, never prompts, argv, or arbitrary environment.
 import { readFileSync } from 'node:fs'
-import { sanitizeSettings } from './records.mjs'
+import { sanitizeSettings } from '../run-records/records.mjs'
 import { resolve } from 'node:path'
 import { readAgentConfig } from '../../../scripts/agent-config.mjs'
-import { resolveSettings } from './doctor.mjs'
+import { resolveSettings } from './launch-settings.mjs'
 export const runnerRoot = resolve(import.meta.dirname, '../../..')
 function snapshot(backend, project) {
   try {

@@ -8,7 +8,7 @@
 //      Codex alternative (the rule itself is tested on adversarial text first);
 //   4. helpers: each helper that can run offline runs through the documented SKILL_DIR command
 //      from the installed location. verify.sh, retention.sh and the capture helpers are never
-//      executed here (syntax check only), nor the run-records doctor, which can probe `codex`.
+//      executed here (syntax check only), nor autobuild's doctor, which can probe `codex`.
 // This is not a run of Codex: a skill staying NATIVE_UNVERIFIED means its helpers are not run here.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'

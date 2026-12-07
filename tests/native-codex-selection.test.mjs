@@ -108,7 +108,7 @@ await test('every accepted role reaches the CP-02b sandbox: build-workspace writ
 })
 
 await test('the doctor accepts exactly DOCTOR_EFFORTS, which no caller can change', async () => {
-  const { DOCTOR_EFFORTS, resolveSettings } = await import('../core/skills/run-records/doctor.mjs')
+  const { DOCTOR_EFFORTS, resolveSettings } = await import('../core/skills/native-runtime/launch-settings.mjs')
   const central = readAgentConfig()
   for (const effort of DOCTOR_EFFORTS) {
     const settings = resolveSettings({ central, backend: 'codex', project: { codex: { reasoningEffort: effort } } })

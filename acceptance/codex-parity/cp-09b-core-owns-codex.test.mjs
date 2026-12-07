@@ -10,12 +10,9 @@ const ROOT = process.env.PANDASTACK_CANDIDATE_ROOT || fileURLToPath(new URL('../
 const SELF = fileURLToPath(import.meta.url)
 const load = path => import(pathToFileURL(resolve(ROOT, path)))
 
-// Imports from core/ into graphs/ that remain, each with the reason. This list may only shrink.
-// doctor.mjs reads autobuild's whole config resolver and Codex install finder; moving those is G8.
-const ALLOWED = [
-  "core/skills/run-records/doctor.mjs -> ../../../graphs/autobuild/tool/lib/codex-installs.mjs",
-  "core/skills/run-records/doctor.mjs -> ../../../graphs/autobuild/tool/lib/config.mjs",
-]
+// Imports from core/ into graphs/ that remain, each with the reason. This list may only shrink, and since G8
+// (the managed-launch settings in core, the doctor in graphs/autobuild) it is empty.
+const ALLOWED = []
 
 // Every module specifier in a source file: static `from '...'`, side-effect `import '...'`, dynamic
 // `import('...')` or `import(`...`)` (with or without options), `require('...')`, and

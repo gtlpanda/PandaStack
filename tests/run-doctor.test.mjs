@@ -6,7 +6,8 @@ import { test } from '../scripts/workflow-harness.mjs'
 import { ROOT } from '../scripts/configure-agents.mjs'
 import { readAgentConfig } from '../scripts/agent-config.mjs'
 import { loadConfig } from '../graphs/autobuild/tool/lib/config.mjs'
-import { inspectDoctor, resolveSettings } from '../core/skills/run-records/doctor.mjs'
+import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
+import { resolveSettings } from '../core/skills/native-runtime/launch-settings.mjs'
 import { main } from '../scripts/pandastack.mjs'
 
 const central = readAgentConfig()

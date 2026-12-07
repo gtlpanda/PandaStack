@@ -4,7 +4,7 @@
 // every leaf Codex must not run in wave 1. Pure: no file, no process, no state.
 import { types } from 'node:util'
 import { codexModel } from './codex-models.mjs'
-import { DOCTOR_EFFORTS } from '../run-records/doctor.mjs'
+import { DOCTOR_EFFORTS } from './launch-settings.mjs'
 import { codexExecArgs } from './codex-exec.mjs'
 import { CODEX_PROVIDER, sandboxForProfile } from './codex-provider.mjs'
 import { exact, fail, fields, nonempty } from './boundary.mjs'

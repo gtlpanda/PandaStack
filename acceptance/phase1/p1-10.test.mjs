@@ -40,7 +40,7 @@ const cases=[
  ['explicit symlink parent binary',{bin:'link/../bin/fixture-provider',where:'external-bin',expected:true}],
 ];
 for(const backend of ['codex','claude'])for(const [name,spec] of cases)test(`${backend} PATH parity: ${name}`,async()=>{
- const {inspectDoctor}=await import(pathToFileURL(join(ROOT,'core/skills/run-records/doctor.mjs')));
+ const {inspectDoctor}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/doctor.mjs')));
  const {loadConfig}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/config.mjs')));
  const {buildEnv}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/proc.mjs')));
  const root=mkdtempSync(join(tmpdir(),'p1-path-matrix-')),repo=join(root,'repo'),outside=join(root,'outside'),absolute=join(root,'absolute'),external=join(root,'external');

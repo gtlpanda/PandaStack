@@ -189,8 +189,6 @@
         "core/skills/run-records/SKILL.md",
         "core/skills/run-records/records.mjs",
         "core/skills/run-records/tracking.mjs",
-        "core/skills/run-records/doctor.mjs",
-        "core/skills/run-records/adapters.mjs",
         "core/skills/run-records/store.mjs"
       ],
       "requiredRuntimes": [],

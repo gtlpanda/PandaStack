@@ -4849,3 +4849,42 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   that tested nothing, no guard on the tail, a misleading `claudeVerdict` name (the loop runs it on Codex
   results too) and a stale session.mjs comment; all fixed. Not taken: codex-gate.mjs's `succeeded` still
   spells out its own success test (outside this change).
+## 104. G8: core no longer imports from graphs; the doctor is autobuild's (2026-12-07)
+
+- **Problem.** `core/skills/run-records/doctor.mjs` imported autobuild's whole config resolver and its Codex
+  install finder, the last two exceptions in the core-to-graphs guard. Moving them was not mechanical:
+  native-runtime already depends on run-records (records, DOCTOR_EFFORTS, resolveSettings), and the launch
+  code needs native-runtime's model map, so the doctor in run-records importing it would form a cycle the
+  installer rejects. The cycle already existed, hidden behind the doctor's import of autobuild's config.
+- **Decision (D130).** The user chose "split by meaning" (3A), then "into native-runtime" (3A1).
+- **Commit (a).** `core/skills/native-runtime/launch-settings.mjs`: launch defaults, `resolveManagedModels`
+  (moved) and `resolveManagedLaunch` (backend precedence, models, binaries, Codex session timeout and effort,
+  concurrency). autobuild's `resolveManagedConfig` delegates that part and keeps its own gate, CI, evidence,
+  decision and dollar-cap checks. `codex-installs.mjs` moved to core. autobuild's paths re-export both.
+  One ordering change: concurrency is now checked before the Codex `totalBudgetUsd` refusal (tested: a config
+  with both errors reports concurrency on the branch, dollars on main).
+- **Commit (b).** `resolveSettings`, `DOCTOR_EFFORTS` and the project shape checks joined launch-settings.mjs;
+  `adapters.mjs` (run-record settings snapshots) moved to native-runtime; `inspectDoctor` moved to
+  `graphs/autobuild/tool/lib/doctor.mjs` and now calls core's `resolveSettings` plus autobuild's own
+  `resolveManagedConfig`, so it still refuses everything a launch would. run-records keeps records, store and
+  tracking; its SKILL.md and catalog entry changed (new entry hash). The guard's exception list is empty.
+- **Declared change.** `resolveSettings` (native preflight, run-record snapshots) no longer refuses settings
+  only autobuild reads: gate scheduling, CI parity, the CI optimizer, evidence, decisions, hooks, delivery mode,
+  commit gate and the Codex dollar cap. The doctor still refuses all of them.
+- **Tests.** acceptance/codex-parity/g8-launch-settings.test.mjs, 7 cases: one copy of the launch checks and
+  the re-exports; shared defaults; the same refusals through autobuild and core; the same launch values for
+  valid configurations, with the backend precedence spelled out; the Codex dollar refusal and the declared
+  ordering; the declared resolveSettings change (core resolves a gate-only setting, the doctor fails it, both
+  refuse a launch error); run-records imports only itself and scripts/, and the catalog drift check is clean.
+  Each case that guards a move failed on the commit before it. About 20 test files changed only their import
+  paths, including the frozen phase-1 acceptance tests (their support.mjs gained explicit loaders for the two
+  halves of the old doctor); p1-06 and run-followup copy the new files into their scratch checkouts; the
+  oc-01 catalog fixture drops the two moved files from run-records.
+- **Sanity audit** (Explore, read-only while nothing else ran). It predicted two gate failures, both confirmed
+  by running them and then fixed: run-followup's scratch copy lacked records.mjs, which launch-settings.mjs
+  now imports, and the cp-01b catalog fixture still listed the moved files. It also flagged weak tests (a
+  tautological model check, a hand-built merge instead of the exported one, no valid-config parity, no
+  committed ordering test, temp folders left behind) and a stale comment; all fixed.
+- **Lesson.** Tests on scripts/workflow-harness.mjs print `FAIL` and count it for test-workflow.mjs, but exit
+  0 under `node --test`; a focused `node --test` run reported 0 failures while run-followup was failing. Read
+  their output for `FAIL`, or run them through scripts/test-workflow.mjs.
