@@ -3,7 +3,7 @@ import {pathToFileURL,fileURLToPath} from 'node:url';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 export const ROOT=fileURLToPath(new URL('../../',import.meta.url));
-export const load=async()=>({...await import(pathToFileURL(join(ROOT,'core/skills/run-records/doctor.mjs'))),...await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/config.mjs')))});
+export const load=async()=>({...await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/doctor.mjs'))),...await import(pathToFileURL(join(ROOT,'core/skills/native-runtime/launch-settings.mjs'))),...await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/config.mjs')))});
 export const supported=()=>({version:'fixture-1.0',controls:Object.fromEntries(['model','effort','concurrency'].map(k=>[k,{status:'supported',evidence:'Trusted injected callback only; no process executes.'}]))});
 export async function inspect({backend,project={},env={},overrides={}}){
  const {inspectDoctor,loadConfig}=await load();

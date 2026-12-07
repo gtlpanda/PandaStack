@@ -14,7 +14,7 @@ import { ROOT, PATHS, fixture, completion, devAnswer, plan, pass, review, reconA
 
 const url = path => pathToFileURL(resolve(ROOT, path)).href
 const loadSelection = () => import(url('core/skills/native-runtime/codex-selection.mjs'))
-const loadDoctor = () => import(url('core/skills/run-records/doctor.mjs'))
+const loadDoctor = () => import(url('core/skills/native-runtime/launch-settings.mjs'))
 const loadRuntime = () => import(url('core/skills/native-runtime/runtime.mjs'))
 const loadRoles = () => import(url('core/skills/native-runtime/role-files.mjs'))
 const loadCatalog = () => import(url('core/skills/native-runtime/catalog.mjs'))

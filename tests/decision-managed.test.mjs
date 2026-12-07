@@ -7,7 +7,7 @@ import { createDecisionQueue } from '../core/skills/decisions/queue.mjs'
 import { createDecisionTrace } from '../core/skills/decisions/observations.mjs'
 import { prepareDecisionGate, decisionStopMessage, validateDecisionFeature } from '../graphs/autobuild/tool/lib/decisions.mjs'
 import { resolveManagedConfig, loadConfig } from '../graphs/autobuild/tool/lib/config.mjs'
-import { inspectDoctor } from '../core/skills/run-records/doctor.mjs'
+import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
 
 const revision = 'a'.repeat(40), feature = { id: 'F-1', passes: false }
 const code = expected => error => error.code === expected && !error.message.includes('PRIVATE_INPUT')

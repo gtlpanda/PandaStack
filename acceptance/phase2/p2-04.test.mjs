@@ -169,7 +169,7 @@ test('loadConfig and default doctor validate decisions without opening a queue o
   writeFileSync(binary,'#!/usr/bin/env node\nimport fs from "node:fs";fs.writeFileSync('+JSON.stringify(sentinel)+',"unexpected provider execution");\n');chmodSync(binary,0o755);
   const revision=configure(repo,store),before=git(repo,'status','--porcelain');assert.equal(before,'');assert.equal(existsSync(store),false);
   const {loadConfig}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/config.mjs')));
-  const {inspectDoctor}=await import(pathToFileURL(join(ROOT,'core/skills/run-records/doctor.mjs')));
+  const {inspectDoctor}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/doctor.mjs')));
   for(const backend of ['claude','codex']){
    const env={...process.env,AUTOBUILD_BACKEND:backend,AUTOBUILD_CODEX_BIN:binary,AUTOBUILD_CLAUDE_BIN:binary};
    const loaded=loadConfig(repo,env);assert.equal(loaded.decisions.store,store);assert.equal(loaded.decisions.runId,'managed-a');assert.equal(loaded.decisions.featureId,'F-1');assert.deepEqual(loaded.decisions.ids,['choice']);

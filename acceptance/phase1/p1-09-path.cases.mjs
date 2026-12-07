@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 const ROOT=fileURLToPath(new URL('../../',import.meta.url));
 for(const backend of ['codex','claude'])test(`doctor resolves ${backend} relative project PATH independently of inspector cwd`,async()=>{
- const {inspectDoctor}=await import(pathToFileURL(join(ROOT,'core/skills/run-records/doctor.mjs')));
+ const {inspectDoctor}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/doctor.mjs')));
  const {loadConfig}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/config.mjs')));
  const {buildEnv}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/proc.mjs')));
  const repo=mkdtempSync(join(tmpdir(),'p1-relative-path-')),outside=mkdtempSync(join(tmpdir(),'p1-outside-cwd-')),cwd=process.cwd();

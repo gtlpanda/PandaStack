@@ -8,7 +8,7 @@ import { test } from '../scripts/workflow-harness.mjs'
 import { ROOT } from '../scripts/configure-agents.mjs'
 import { loadConfig } from '../graphs/autobuild/tool/lib/config.mjs'
 import { sessionSettings } from '../graphs/autobuild/tool/lib/loop.mjs'
-import { inspectDoctor } from '../core/skills/run-records/doctor.mjs'
+import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
 
 async function fixture(work) {
   const repo = mkdtempSync(join(tmpdir(), 'launch parity '))

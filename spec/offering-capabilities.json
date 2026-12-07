@@ -367,14 +367,12 @@
         "core/skills/run-records/SKILL.md",
         "core/skills/run-records/records.mjs",
         "core/skills/run-records/tracking.mjs",
-        "core/skills/run-records/doctor.mjs",
-        "core/skills/run-records/adapters.mjs",
         "core/skills/run-records/store.mjs"
       ],
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "023e63314310b689ed308f795ac3cce1d1c0dd3063e397bb6c9cdc80d7f8cbca",
+      "entrySha256": "daaa993eb86ca46ea419abfa7d633474ab5516e3e136f9fe0d2179d5281cb1b5",
       "providers": {
         "claude": {
           "implementation": "partial",

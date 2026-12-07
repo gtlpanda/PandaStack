@@ -1,5 +1,5 @@
 import { withTrackedRun } from '../../../../../core/skills/run-records/tracking.mjs'
-import { buildSessionTracking } from '../../../../../core/skills/run-records/adapters.mjs'
+import { buildSessionTracking } from '../../../../../core/skills/native-runtime/adapters.mjs'
 // One headless Claude session: the settings it runs with, starting it, and
 // reading its result. runClaude, readResult, and probeUntilAvailable follow the
 // autobuild kit's lib/loop.mjs; the settings are this driver's own.

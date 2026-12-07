@@ -42,9 +42,13 @@ test('autobuild\'s defaults are core\'s launch defaults, and its codex object is
   assert.ok(Object.isFrozen(d) && Object.isFrozen(d.codex))
 })
 
+// Core's launch part, the way core's resolveSettings calls it.
+const coreLaunch = ({ project = {}, env = {}, overrides = {} }) =>
+  core.resolveManagedLaunch({ merged: core.mergeLaunchSettings(project, central), project, env, overrides, central })
+const LAUNCH_KEYS = ['backend', 'model', 'subagentModel', 'probeModel', 'claudeBin', 'codexBin']
+const pick = config => Object.fromEntries(LAUNCH_KEYS.map(key => [key, config[key]]))
+
 test('the launcher refuses the same launch settings through autobuild and through core', () => {
-  const merged = project => ({ ...core.MANAGED_LAUNCH_DEFAULTS, maxConcurrentSubagents: central.maxConcurrentSubagents, ...project,
-    codex: { ...core.MANAGED_LAUNCH_DEFAULTS.codex, ...(project.codex ?? {}) } })
   const cases = [
     [{ project: { backend: 'gemini' } }, /backend must be "claude" or "codex"/],
     [{ project: {}, env: { AUTOBUILD_BACKEND: 'x' } }, /backend must be "claude" or "codex"/],
@@ -57,20 +61,74 @@ test('the launcher refuses the same launch settings through autobuild and throug
   ]
   for (const [{ project, env = {} }, message] of cases) {
     assert.throws(() => autobuild.resolveManagedConfig({ project, env, central }), message, JSON.stringify(project))
-    assert.throws(() => core.resolveManagedLaunch({ merged: merged(project), project, env, central }), message, JSON.stringify(project))
+    assert.throws(() => coreLaunch({ project, env }), message, JSON.stringify(project))
   }
 })
 
-test('backend precedence and environment binaries resolve the same way; autobuild keeps its Codex dollar refusal', () => {
-  const launch = core.resolveManagedLaunch({ merged: { ...core.MANAGED_LAUNCH_DEFAULTS, maxConcurrentSubagents: 2 },
-    project: { backend: 'claude' }, env: { AUTOBUILD_BACKEND: 'codex', AUTOBUILD_CODEX_BIN: '/opt/codex' }, overrides: {}, central })
-  assert.equal(launch.backend, 'codex')
-  assert.equal(launch.codexBin, '/opt/codex')
-  assert.equal(launch.model, core.resolveManagedModels({ backend: 'codex', central }).values.model)
-  assert.equal(core.resolveManagedLaunch({ merged: { ...core.MANAGED_LAUNCH_DEFAULTS, maxConcurrentSubagents: 2 }, project: {},
-    overrides: { backend: 'claude', defaultBackend: 'codex' }, central }).backend, 'claude')
-  const config = autobuild.resolveManagedConfig({ project: { backend: 'codex' }, env: { AUTOBUILD_CODEX_BIN: '/opt/codex' }, central })
-  assert.equal(config.codexBin, '/opt/codex')
-  assert.deepEqual(config.codexUnenforcedCaps, [])
+test('valid configurations resolve to the same launch values through autobuild and core, precedence included', () => {
+  const cases = [
+    { project: {} },
+    { project: { backend: 'codex', model: 'sonnet', probeModel: 'haiku' } },
+    { project: { backend: 'claude', claudeBin: '/opt/claude' }, env: { AUTOBUILD_BACKEND: 'codex', AUTOBUILD_CODEX_BIN: '/opt/codex' } },
+    { project: { backend: 'codex' }, env: { AUTOBUILD_BACKEND: 'codex', AUTOBUILD_MODEL: 'opus' }, overrides: { backend: 'claude' } },
+    { project: {}, overrides: { defaultBackend: 'codex' } },
+    { project: { backend: 'claude' }, overrides: { defaultBackend: 'codex' } },
+    { project: {}, env: { AUTOBUILD_CLAUDE_BIN: '', AUTOBUILD_BACKEND: '' } },
+  ]
+  for (const input of cases) {
+    const viaCore = coreLaunch(input)
+    assert.deepEqual(pick(autobuild.resolveManagedConfig({ ...input, central })), viaCore, JSON.stringify(input))
+  }
+  // The precedence itself: --backend > AUTOBUILD_BACKEND > project > the host app > the default.
+  const backend = input => coreLaunch(input).backend
+  assert.equal(backend({ project: { backend: 'codex' }, env: { AUTOBUILD_BACKEND: 'codex' }, overrides: { backend: 'claude' } }), 'claude')
+  assert.equal(backend({ project: { backend: 'claude' }, env: { AUTOBUILD_BACKEND: 'codex' } }), 'codex')
+  assert.equal(backend({ project: { backend: 'claude' }, overrides: { defaultBackend: 'codex' } }), 'claude')
+  assert.equal(backend({ project: {}, overrides: { defaultBackend: 'codex' } }), 'codex')
+  assert.equal(backend({ project: {} }), 'claude')
+  assert.equal(coreLaunch({ project: { backend: 'codex' }, env: { AUTOBUILD_CODEX_BIN: '/opt/codex' } }).codexBin, '/opt/codex')
+})
+
+test('autobuild keeps its Codex dollar refusal, after core\'s launch checks', () => {
+  assert.deepEqual(autobuild.resolveManagedConfig({ project: { backend: 'codex' }, central }).codexUnenforcedCaps, [])
   assert.throws(() => autobuild.resolveManagedConfig({ project: { backend: 'codex', limits: { totalBudgetUsd: 5 } }, central }), /does not report dollar cost/)
+  // Declared ordering change (D130): with both errors, core's concurrency check now reports first.
+  assert.throws(() => autobuild.resolveManagedConfig({ project: { backend: 'codex', maxConcurrentSubagents: 0, limits: { totalBudgetUsd: 5 } }, central }),
+    /maxConcurrentSubagents must be a positive safe integer/)
+})
+
+test('core settings check launch settings only; autobuild\'s doctor still refuses everything its launcher does', async () => {
+  const { inspectDoctor } = await load('graphs/autobuild/tool/lib/doctor.mjs')
+  const { mkdtempSync, realpathSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const configuration = async project => {
+    const repo = mkdtempSync(join(realpathSync(tmpdir()), 'g8-doctor-'))
+    try {
+      writeFileSync(join(repo, 'autobuild.json'), JSON.stringify(project))
+      return (await inspectDoctor({ repo, backend: 'codex', env: {} })).checks.find(c => c.id === 'configuration').status
+    } finally { rmSync(repo, { recursive: true, force: true }) }
+  }
+  // An autobuild-only setting (gate scheduling): settings resolve, the doctor fails the configuration.
+  const gateOnly = { gateOrder: 'sometimes' }
+  assert.equal(core.resolveSettings({ backend: 'codex', central, project: gateOnly }).values.effort, 'medium')
+  assert.equal(await configuration(gateOnly), 'fail')
+  // A launch setting: both refuse it.
+  const launch = { codex: { sessionTimeoutMinutes: 0 } }
+  assert.throws(() => core.resolveSettings({ backend: 'codex', central, project: launch }), /sessionTimeoutMinutes must be positive/)
+  assert.equal(await configuration(launch), 'fail')
+  assert.equal(await configuration({}), 'pass')
+})
+
+test('run-records keeps only records: it imports only itself and scripts/, and the catalog has no undeclared edge', async () => {
+  const dir = join(ROOT, 'core/skills/run-records')
+  const outside = []
+  for (const file of readdirSync(dir).filter(name => name.endsWith('.mjs'))) {
+    for (const [, spec] of readFileSync(join(dir, file), 'utf8').matchAll(/(?:from\s+|import\(\s*)['"](\.[^'"]+)['"]/g)) {
+      const target = relative(ROOT, resolve(dir, spec))
+      if (!target.startsWith('core/skills/run-records/') && !target.startsWith('scripts/')) outside.push(`${file} -> ${spec}`)
+    }
+  }
+  assert.deepEqual(outside, [])
+  const { checkCatalogDrift } = await load('core/skills/native-runtime/catalog.mjs')
+  assert.deepEqual(checkCatalogDrift({ installationRoot: ROOT }), { ok: true, problems: [] })
 })

@@ -1,5 +1,5 @@
 import { withTrackedRun, currentRunId } from '../../../../core/skills/run-records/tracking.mjs';
-import { autobuildTracking } from '../../../../core/skills/run-records/adapters.mjs';
+import { autobuildTracking } from '../../../../core/skills/native-runtime/adapters.mjs';
 import { createDecisionTrace } from '../../../../core/skills/decisions/observations.mjs';
 import { prepareDecisionGate, decisionStopMessage, decisionRevision, validateDecisionFeature } from './decisions.mjs';
 // The autobuild loop: one fresh headless Claude session per feature, until every feature

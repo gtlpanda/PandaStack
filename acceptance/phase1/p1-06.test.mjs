@@ -20,16 +20,15 @@ test('doctor uses the selected installation when its source checkout has no cent
     // Copy the actual entry point and its dependencies unchanged, preserving
     // module-relative paths but deliberately omitting source/agent-config.json.
     for (const file of [
-      'core/skills/run-records/doctor.mjs',
+      'graphs/autobuild/tool/lib/doctor.mjs', // G8: the doctor moved to autobuild
       'core/skills/run-records/records.mjs',
       'core/skills/decisions/config.mjs',
       'core/skills/decisions/records.mjs',
       'graphs/autobuild/tool/lib/config.mjs',
-      'graphs/autobuild/tool/lib/codex-installs.mjs',
       'core/skills/native-runtime/codex-models.mjs', // CP-09b: config.mjs imports the model map from core
       'core/skills/native-runtime/claude-only-controls.mjs', // CP-09c: and the Claude-only control list
       'core/skills/native-runtime/launch-settings.mjs', // G8: and the managed-launch settings
-      'core/skills/native-runtime/codex-installs.mjs', // G8: autobuild's codex-installs.mjs re-exports it
+      'core/skills/native-runtime/codex-installs.mjs', // G8: the doctor's Codex install finder
       'scripts/agent-config.mjs',
       'scripts/configure-agents.mjs',
     ]) {
@@ -53,7 +52,7 @@ test('doctor uses the selected installation when its source checkout has no cent
     for (const [file, text] of renderAgentConfig(pandaRoot, central)) {
       writeFileSync(join(pandaRoot, file), text)
     }
-    const { inspectDoctor } = await import(pathToFileURL(join(source, 'core/skills/run-records/doctor.mjs')).href)
+    const { inspectDoctor } = await import(pathToFileURL(join(source, 'graphs/autobuild/tool/lib/doctor.mjs')).href)
     const report = await inspectDoctor({
       repo, pandaRoot, backend: 'codex', env: {},
       capabilityProbe: async () => ({

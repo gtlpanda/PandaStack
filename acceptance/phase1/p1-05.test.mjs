@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ROOT, mod, temp, cleanup, baseRun, event } from './support.mjs';
+import { ROOT, mod, doctorModule, temp, cleanup, baseRun, event } from './support.mjs';
 import { NO_LINUX_STORES } from '../platform.mjs';
 const probe=async()=>({version:'fixture-1.0',controls:Object.fromEntries(['model','effort','concurrency'].map(k=>[k,{status:'supported',evidence:'Fixture validates this control'}]))});
 test('doctor blocks launch-invalid configuration through the shared managed validator',async()=>{
- const {inspectDoctor}=await mod('doctor');
+ const {inspectDoctor}=await doctorModule();
  const {loadConfig}=await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/config.mjs')));
  const repo=temp();
  try {

@@ -192,7 +192,7 @@ await test('a workflow hash mismatch is catalog drift only, and limitations are 
 
 async function realDependencies() {
   const [catalog, doctor, agentConfig] = await Promise.all([import('../core/skills/native-runtime/catalog.mjs'),
-    import('../core/skills/run-records/doctor.mjs'), import('../scripts/agent-config.mjs')])
+    import('../core/skills/native-runtime/launch-settings.mjs'), import('../scripts/agent-config.mjs')])
   return { loadOfferingCatalog: catalog.loadOfferingCatalog, discoverOfferings: catalog.discoverOfferings,
     projectOfferingPreflight: catalog.projectOfferingPreflight, providerImplementation: catalog.providerImplementation,
     resolveSettings: doctor.resolveSettings, readAgentConfig: agentConfig.readAgentConfig }

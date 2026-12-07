@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from '../scripts/workflow-harness.mjs'
 import { ROOT } from '../scripts/configure-agents.mjs'
-import { inspectDoctor } from '../core/skills/run-records/doctor.mjs'
+import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
 import { main } from '../scripts/pandastack.mjs'
 
 async function fixture(work) {

@@ -39,7 +39,7 @@ test('catalog validation rejects duplicate paths refs and executable data before
  const getter={};Object.defineProperty(getter,'schemaVersion',{enumerable:true,get(){hooks++;return 1;}});assert.ok(api.validateCatalog(getter).length>0);assert.ok(api.validateCatalog(new Proxy({},{ownKeys(){hooks++;return [];}})).length>0);assert.equal(hooks,0);
 });
 test('selected settings preserve real config resolver output while auth runtime payer stay unknown',async t=>{
- const api=await load(),x=fixture(t);symlinkSync(x.source,join(x.skillsRoot,'security-audit'),'dir');const {resolveSettings}=await import(pathToFileURL(resolve(ROOT,'core/skills/run-records/doctor.mjs')));const central=JSON.parse(readFileSync(resolve(ROOT,'agent-config.json')));
+ const api=await load(),x=fixture(t);symlinkSync(x.source,join(x.skillsRoot,'security-audit'),'dir');const {resolveSettings}=await import(pathToFileURL(resolve(ROOT,'core/skills/native-runtime/launch-settings.mjs')));const central=JSON.parse(readFileSync(resolve(ROOT,'agent-config.json')));
  for(const backend of ['codex','claude']){const settings=resolveSettings({backend,central,project:{},env:{},overrides:{}}),discovery=api.discoverOfferings({catalog:x.catalog,installationRoot:x.installationRoot,skillsRoot:x.skillsRoot,backend}),report=api.projectOfferingPreflight({catalog:x.catalog,discovery,offeringId:'security-audit',backend,settings});assert.deepEqual(report.settings,settings);assert.equal(report.readiness,'unknown');for(const key of ['auth','account','payer'])assert.deepEqual(report[key],{status:'unknown',value:null});assert.equal(report.backend,backend);}
 });
 test('unsupported backend secret-bearing options and missing source never become readiness',async t=>{

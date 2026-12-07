@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test, NO_LINUX_STORES } from '../scripts/workflow-harness.mjs'
 import { ROOT } from '../scripts/configure-agents.mjs'
 import { loadConfig } from '../graphs/autobuild/tool/lib/config.mjs'
-import { inspectDoctor } from '../core/skills/run-records/doctor.mjs'
+import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
 import { createRun, sanitizeSettings, validateRun } from '../core/skills/run-records/records.mjs'
 import { createRunStore } from '../core/skills/run-records/store.mjs'
 

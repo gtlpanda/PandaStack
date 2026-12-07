@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { test, NO_LINUX_STORES } from '../scripts/workflow-harness.mjs'
-import { inspectDoctor } from '../core/skills/run-records/doctor.mjs'
+import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
 import { loadConfig } from '../graphs/autobuild/tool/lib/config.mjs'
 import { createRunStore } from '../core/skills/run-records/store.mjs'
 

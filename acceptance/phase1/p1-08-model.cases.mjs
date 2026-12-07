@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT=fileURLToPath(new URL('../../',import.meta.url));
 const load=async()=>({
- ...(await import(pathToFileURL(join(ROOT,'core/skills/run-records/doctor.mjs')))),
+ ...(await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/doctor.mjs')))),
+ ...(await import(pathToFileURL(join(ROOT,'core/skills/native-runtime/launch-settings.mjs')))),
  ...(await import(pathToFileURL(join(ROOT,'graphs/autobuild/tool/lib/config.mjs')))),
  ...(await import(pathToFileURL(join(ROOT,'core/skills/run-records/records.mjs')))),
 });

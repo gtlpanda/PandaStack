@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, delimiter } from 'node:path'
 import { test } from '../scripts/workflow-harness.mjs'
 import { ROOT } from '../scripts/configure-agents.mjs'
-import { inspectDoctor } from '../core/skills/run-records/doctor.mjs'
+import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
 import { npmCodex } from '../graphs/autobuild/tool/test-fixtures/codex-installs.mjs'
 
 // Doctor reads versions from package.json only; any subprocess here is a regression.

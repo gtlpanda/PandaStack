@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ROOT, mod, temp, cleanup } from './support.mjs';
+import { ROOT, doctorModule, settingsModule, temp, cleanup } from './support.mjs';
 const central=JSON.parse(readFileSync(join(ROOT,'agent-config.json')));
 const probe = (status='supported', evidence='Fixture proves native control') => async()=>({version:'fixture-1.0',controls:Object.fromEntries(['model','effort','concurrency'].map(k=>[k,{status,evidence}]))});
 function pandaFixture(root) {
@@ -12,7 +12,7 @@ function pandaFixture(root) {
  for(const name of readdirSync(join(ROOT,'graphs')))for(const dir of ['agents','workflows']) {try{cpSync(join(ROOT,'graphs',name,dir),join(root,'graphs',name,dir),{recursive:true});}catch(e){if(e.code!=='ENOENT')throw e;}}
 }
 test('doctor configuration resolves actual precedence and provider-specific effort',async()=>{
- const {resolveSettings}=await mod('doctor');
+ const {resolveSettings}=await settingsModule();
  const c=resolveSettings({backend:'claude',central,project:{model:'haiku',maxConcurrentSubagents:2},env:{AUTOBUILD_MODEL:'sonnet',MODEL:'haiku'},overrides:{model:'opus'}});
  assert.equal(c.values.model,'opus');assert.equal(c.sources.model,'cli');assert.equal(c.values.maxConcurrentSubagents,2);assert.equal(c.sources.maxConcurrentSubagents,'project');assert.equal(c.values.advisorModel,central.claude.advisor.model);
  const e=resolveSettings({backend:'claude',central,env:{AUTOBUILD_MODEL:'sonnet',MODEL:'haiku'}});assert.equal(e.values.model,'sonnet');assert.equal(e.sources.model,'env');
@@ -23,7 +23,7 @@ test('doctor configuration resolves actual precedence and provider-specific effo
  assert.throws(()=>resolveSettings({backend:'claude',central,project:{maxConcurrentSubagents:0}}));
 });
 test('doctor requires evidence, detects generated drift, and does not write config',async()=>{
- const {inspectDoctor}=await mod('doctor');const panda=temp(),repo=temp();
+ const {inspectDoctor}=await doctorModule();const panda=temp(),repo=temp();
  try{pandaFixture(panda);const original=readFileSync(join(panda,'settings.json'),'utf8');
  const args={repo,pandaRoot:panda,backend:'codex',env:{},capabilityProbe:probe()};
  let binary; await inspectDoctor({...args,env:{AUTOBUILD_CODEX_BIN:'/explicit/codex'},capabilityProbe:async input=>{binary=input.bin;return probe()();}});assert.equal(binary,'/explicit/codex');
@@ -39,7 +39,7 @@ test('doctor requires evidence, detects generated drift, and does not write conf
  }finally{cleanup(panda);cleanup(repo);}
 });
 test('doctor CLI rejects malformed flags and reports missing CLI without model calls',async()=>{
- await mod('doctor');const repo=temp();
+ await doctorModule();const repo=temp();
  try {const cli=join(ROOT,'scripts/pandastack.mjs');
  for(const args of [['doctor','--backend'],['doctor','--unknown','x'],['doctor','--backend','codex','--backend','claude']]) {const out=spawnSync(process.execPath,[cli,...args],{encoding:'utf8'});assert.equal(out.status,1,out.stdout+out.stderr);}
  const out=spawnSync(process.execPath,[cli,'doctor','--repo',repo,'--backend','codex','--json'],{encoding:'utf8',env:{...process.env,AUTOBUILD_CODEX_BIN:'/no/such/pandastack-cli'}});

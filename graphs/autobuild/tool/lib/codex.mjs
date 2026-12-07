@@ -1,5 +1,5 @@
 import { withTrackedRun } from '../../../../core/skills/run-records/tracking.mjs';
-import { autobuildTracking } from '../../../../core/skills/run-records/adapters.mjs';
+import { autobuildTracking } from '../../../../core/skills/native-runtime/adapters.mjs';
 // Codex sessions use the saved CLI login. No Claude flags, hooks or API fallback.
 // The argv and the spawn are core's (CP-09e2, D129); this file keeps autobuild's choices and prompt.
 import { codexExecArgs, runCodexExec } from '../../../../core/skills/native-runtime/codex-exec.mjs';

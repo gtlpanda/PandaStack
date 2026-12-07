@@ -1,6 +1,6 @@
 ---
 name: run-records
-description: Validate and store local run metadata and inspect managed launch configuration with the read-only doctor. Use when code must create, validate or store PandaStack run records, or when checking a repo's managed launch setup with `pandastack.mjs doctor`.
+description: Validate and store local run metadata and observe a run's lifecycle. Use when code must create, validate or store PandaStack run records.
 ---
 
 # Run records
@@ -14,17 +14,12 @@ values. Only schema version and parent ID have construction defaults.
 Never include prompts, commands, output, credentials, or raw environment values.
 Validation rejects unknown fields; settings sanitization drops unknown keys.
 The record functions perform no filesystem writes or provider calls. Use
-`store.mjs` for immutable local run/event persistence and `doctor.mjs` for
-`resolveSettings` and read-only `inspectDoctor`. The CLI is
+`store.mjs` for immutable local run/event persistence.
+Managed launch settings with provenance (`resolveSettings`) and the settings
+snapshots taken for autobuild and /build-app runs belong to the native runtime
+(`launch-settings.mjs`, `adapters.mjs`). The read-only doctor, `inspectDoctor`,
+is autobuild's (`graphs/autobuild/tool/lib/doctor.mjs`); its CLI is
 `node scripts/pandastack.mjs doctor --repo PATH --backend codex [--json]`.
-Doctor checks generated drift and resolves executable presence without executing
-provider code, including `--version`, regardless of binary or PATH source. Default
-runtime version is null and controls are unknown with explicit nonexecution evidence;
-missing executables remain blocked. Earlier live version outputs reflect prior
-behavior. Only an explicitly trusted caller-injected `capabilityProbe` can supply
-runtime evidence; project files cannot. Injected evidence is normalized and errors
-are reported safely. Bare-name discovery can be supplied by that callback; explicit
-binary paths still require local availability.
 Use `tracking.mjs` with `withTrackedRun(options, work)` for lifecycle observation;
 `currentRunId()` returns the async-scoped parent. Work returns its integer exit
 code unchanged; errors retain identity. Default storage is Git's per-worktree
