@@ -91,15 +91,41 @@ once in both: autobuild exits 15 as before; /build-app now records `provider-ref
 where it used to keep probing until the wait cap. The guard fails if any non-test source outside core probes in
 a loop of its own (it looks for the loop's `probing again in` line) or defines `waitUntilAvailable`.
 
-## Part 2 (contracted in detail when Part 1 is merged)
+## Part 2 (D129: launcher only)
 
-- CP-09e: autobuild's builder, review and probe launch through core's `codexExecArgs`/`runCodexExec`. The
-  shared launcher gains what autobuild needs (child hook for tracking and context receipts, extra env,
-  subagent model and concurrency, `--ignore-user-config` as an option). Amends cp-02a's argv pin.
-- CP-09f: the native runtime gains a host-command leaf kind that runs a fixed command with no model, for
-  the hunt's `runner` step (`codex-selection.mjs` maps `runner` to null today).
-- CP-09g: the hunt's native runner moves onto `createNativeRuntime` and the shared provider. bughunt then
-  declares native-runtime (catalog row, expected-state fixture, hashes). Amends cp-02a and cp-03c.
+Part 2 ends with one Codex argv builder (core's `codexExecArgs`) and one Codex spawner for autobuild and
+/build-app (core's `runCodexExec`). Every launch keeps today's exact argv, prompt and env, pinned by cp-09a
+and cp-09e.
+
+### CP-09e1 /build-app's launches are pinned (acceptance/codex-parity/cp-09e-launch-pins.test.mjs)
+
+/build-app reaches Codex through autobuild's `runCodex`, so it moves with autobuild, and the cp-09a matrix does
+not cover it. Pinned before the move: the slice session's exact argv (with its report and schema files), its
+prompt (the slice prompt, then /build-app's rules in place of autobuild's), and its env; the probe's argv
+(read-only, probe model, effort high), prompt and env. Neither passes `--ignore-user-config` or gets the
+parent's `CODEX_THREAD_ID`. The driver's pid file names the session before its prompt is written. The cp-09a
+recording codex now also records the prompt it received and that pid-file check (`CP09_PIDFILE`).
+
+### CP-09e2 autobuild and /build-app launch through core
+
+`codexArgs` builds its argv with `codexExecArgs`, and `runCodexWork` spawns with `runCodexExec`. Core gains:
+- `ignoreUserConfig` (boolean, default true): false leaves `--ignore-user-config` out. Existing callers are
+  unchanged; cp-02a's "no off switch" case is amended to the default plus the explicit off.
+- `onSpawn(child)`, called once right after spawn and before the prompt is written. It may return a callback
+  that receives the prompt write's result. autobuild's session tracking, /build-app's pid file and the
+  context receipts (`observeContextLaunch`) use it.
+Visible changes: autobuild's session logs become 0o600; a spawn that throws resolves 127 instead of
+rejecting; a fractional session timeout is rounded up to whole milliseconds.
+
+### CP-09f the hunt builds its argv with core
+
+`nativeLeafArgs` calls `codexExecArgs` with `skipGitRepoCheck: true`, `ignoreUserConfig: false` and a new
+`outputSchemaFirst: true`, which puts `--output-schema` before `--output-last-message` as the hunt passes them
+today. The hunt keeps its own spawner, orchestration, failure handling, artifacts and runner step.
+
+Dropped (D129): a host-command leaf in the native runtime, and the hunt on `createNativeRuntime`. They would
+change the hunt's exit codes 8/9/10/12, per-step cwd and env, artifact names, and the runner refusal cp-02c
+pins.
 
 Out of scope: the Claude-side duplicates (two `claude -p` argv builders, two Claude spawners, two result
 readers), left for a later G4 part.

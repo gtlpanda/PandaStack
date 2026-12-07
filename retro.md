@@ -4742,7 +4742,24 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   on main too. It needs the real temp path (macOS links /var to /private/var); the workflow runner sets
   `TMPDIR` to it for every file, which is why the gate passes. Not a regression; graph tests run standalone
   need `TMPDIR` set the same way.
-- **Tests.** cp-09d-one-wait.test.mjs, 7 cases (available, refusal, reported reset, stop, no budget, login wording,
+- **Tests.** cp-09d-one-wait.test.mjs, 8 cases (available, refusal, reported reset, stop before a probe, stop before the wait, no budget, login wording,
   one-loop guard), all red before the change (no core function). The new driver case failed before (the
   refusal kept probing and paused at the cap) and passes now. Every existing wait test (loop, loop-auth-wait,
   limit-wait-cap, driver, driver-codex, provider-refusal acceptance) is unchanged and green.
+
+## 99. CP-09 Part 1 merged; Part 2 scoped to "launcher only"; /build-app's Codex launches pinned (2026-12-06)
+
+- **Part 1 merged.** #112..#115 merged in order with merge commits. #112 needed five hunts: runs 1-4 found
+  nothing but ended at manual_review on questions the hunters said needed running the test. A comment naming
+  the code that settles them (step order in loop.mjs, the CI gate step in autobuild.json) let run 5 cover every
+  lens. Each later PR was behind main once its base merged; branch protection blocks that, and review-status
+  never exempts a merge commit, so each needed main merged in, a fresh hunt and fresh CI. All passed first time.
+- **Part 2 scope (D129).** A read-only survey showed autobuild's Codex argv equals core's except
+  `--ignore-user-config`, the hunt's differs by `--skip-git-repo-check` and the output-flag order, and moving the
+  hunt onto createNativeRuntime would change far more than the launcher (exit codes, per-step cwd and env,
+  artifact names, a model forced onto the runner step). The user chose launcher only: one argv builder in core,
+  core's spawner for autobuild and /build-app, the hunt's orchestration unchanged.
+- **CP-09e1.** /build-app reaches Codex through autobuild's runCodex, so it moves with autobuild, and nothing
+  pinned its launches. cp-09e-launch-pins.test.mjs, 2 cases, pins the slice session's and the probe's exact argv,
+  prompt and env, and that the driver's pid file names the session before the prompt is written. Both pass today;
+  they guard the move. The cp-09a recording codex also records the prompt and that pid-file check.
