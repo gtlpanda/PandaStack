@@ -4763,3 +4763,31 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   pinned its launches. cp-09e-launch-pins.test.mjs, 2 cases, pins the slice session's and the probe's exact argv,
   prompt and env, and that the driver's pid file names the session before the prompt is written. Both pass today;
   they guard the move. The cp-09a recording codex also records the prompt and that pid-file check.
+
+## 100. CP-09e2: autobuild and /build-app launch Codex through core (2026-12-06)
+
+- **What.** autobuild's `codexArgs` builds its argv with core's `codexExecArgs`, and `runCodexWork` spawns with
+  core's `runCodexExec`. /build-app goes through `runCodex`, so it moved too. autobuild keeps its own choices
+  (sandbox per role, models, effort, prompt and rules, env, timeout) and core does the rest.
+- **Core gained two options.** `ignoreUserConfig` (default true; existing callers unchanged): autobuild passes
+  false because the flag stops user hooks, and the Codex review gate is one. `onSpawn(child)`, called once right
+  after spawn and before the prompt is written, may return a callback for the prompt write's result: autobuild's
+  session tracking, /build-app's pid file and the context receipts use it. A hook that throws, or a prompt write
+  that throws, kills the child and cancels the timers before the run rejects. Before, a throwing tracker in
+  autobuild left the child running.
+- **Visible changes.** autobuild's session logs are 0o600, as core writes them. A spawn that throws synchronously
+  resolves 127 instead of rejecting. A fractional session timeout is rounded up to whole milliseconds.
+  `beforeLaunch` runs before the logs are opened, so a refusing decision gate leaves no empty log.
+- **Caught by the sanity audit.** core accepts only a lowercase word as the effort, so a config like
+  `"reasoningEffort": "High"` would have crashed the loop mid-run (Codex itself used to refuse it at launch, a
+  handled failed session); autobuild now refuses it when the config loads. A missing `maxConcurrentSubagents`
+  was silently dropped from the argv by core's optional check; autobuild validates it first, as before. A
+  prompt-write callback that threw would have skipped the cleanup; it now runs in a `finally`.
+- **Unchanged, by test.** The cp-09a matrix (autobuild and hunt argv, env, failure endings) and the cp-09e1 pins
+  (/build-app's argv, prompt, env, pid file before the prompt) pass unmodified.
+- **Tests.** cp-09e2-core-launcher.test.mjs, 10 cases. The first 7 were red first: the option and its refusals, onSpawn order
+  and callback, no-return hook and a child that cannot start, a throwing hook (killed and rejected at once, not
+  held to the 60 s deadline), a non-function hook refused before any file exists, the autobuild source guard
+  (no spawner or argv builder of its own) and owner-only logs. Three more from the audit: a spawn that throws
+  (127, no hook call), the effort refused at load (red first), the concurrency still required. Amended pin: cp-02a's "no off switch" case now
+  checks the default and the explicit off; the cp-02a contract says the same.

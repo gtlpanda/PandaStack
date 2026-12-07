@@ -104,10 +104,14 @@ describe('CP-02a args builder (wiring proof, not runtime certification)', () => 
     }
   })
 
-  test('--ignore-user-config has no off switch', async () => {
+  // Amended by CP-09e2 (D129): --ignore-user-config is on by default and left out only for an explicit
+  // ignoreUserConfig: false, which autobuild, /build-app and the hunt pass to keep user hooks running.
+  test('--ignore-user-config is on unless ignoreUserConfig is false', async () => {
     const { codexExecArgs } = await loadExec()
-    const args = codexExecArgs({ sandbox: 'read-only', model: 'm', reasoningEffort: 'low', ignoreUserConfig: false })
-    assert.ok(args.includes('--ignore-user-config'))
+    const base = { sandbox: 'read-only', model: 'm', reasoningEffort: 'low' }
+    assert.ok(codexExecArgs(base).includes('--ignore-user-config'))
+    assert.ok(codexExecArgs({ ...base, ignoreUserConfig: true }).includes('--ignore-user-config'))
+    assert.ok(!codexExecArgs({ ...base, ignoreUserConfig: false }).includes('--ignore-user-config'))
   })
 
   const badInputs = [

@@ -33,18 +33,24 @@ const check = ok => { if (!ok) fail(INPUT) }
 const options = value => fields(value, INPUT)
 const optional = (value, ok) => value === undefined || ok(value)
 
-/** The argv for `codex exec`, prompt on stdin. `--ignore-user-config` has no off switch. */
+/**
+ * The argv for `codex exec`, prompt on stdin. `--ignore-user-config` is on unless `ignoreUserConfig` is false:
+ * autobuild, /build-app and the hunt turn it off because it stops user hooks, and the Codex review gate is one
+ * (D128 decision 3, D129).
+ */
 export function codexExecArgs(input) {
   const o = options(input)
   check(SANDBOXES.includes(o.sandbox) && matches(o.model, MODEL) && matches(o.reasoningEffort, EFFORT))
   check(optional(o.subagentModel, value => matches(value, MODEL)))
   check(optional(o.maxConcurrentSubagents, positiveInteger))
   check(optional(o.skipGitRepoCheck, value => typeof value === 'boolean'))
+  check(optional(o.ignoreUserConfig, value => typeof value === 'boolean'))
   check(optional(o.outputFile, text) && optional(o.schemaFile, text))
   // Network access is a workspace-write setting only; it is never a way to widen read-only.
   check(optional(o.networkAccess, value => typeof value === 'boolean'))
   check(o.networkAccess !== true || o.sandbox === 'workspace-write')
-  const args = ['exec', '--json', '--color', 'never', '--sandbox', o.sandbox, '--ignore-user-config']
+  const args = ['exec', '--json', '--color', 'never', '--sandbox', o.sandbox]
+  if (o.ignoreUserConfig !== false) args.push('--ignore-user-config')
   if (o.skipGitRepoCheck === true) args.push('--skip-git-repo-check')
   args.push('-c', 'approval_policy="never"', '--model', o.model,
     '-c', `model_reasoning_effort=${JSON.stringify(o.reasoningEffort)}`)
@@ -64,11 +70,12 @@ function runOptions(bin, args, input) {
   check(optional(o.input, value => typeof value === 'string'))
   check(positiveInteger(o.timeoutMs) && optional(o.graceMs, nonNegativeInteger))
   check(optional(o.signal, value => value instanceof AbortSignal))
+  check(optional(o.onSpawn, value => typeof value === 'function'))
   const env = { ...options(o.env) }
   // A nested CLI must not attach itself to its parent's thread.
   delete env.CODEX_THREAD_ID
   return { cwd: o.cwd, env, input: o.input ?? '', logFile: o.logFile, timeoutMs: o.timeoutMs,
-    graceMs: o.graceMs ?? DEFAULT_GRACE_MS, signal: o.signal }
+    graceMs: o.graceMs ?? DEFAULT_GRACE_MS, signal: o.signal, onSpawn: o.onSpawn }
 }
 
 // Private log files: the mode is forced even when the file already existed.
@@ -100,7 +107,9 @@ function signalGroup(child, signal) {
 /**
  * Run `bin args` in its own process group and resolve to an exit code: the child's
  * code, 1 when it ended on a signal, 124 on timeout, 130 on abort, 127 when it
- * could not start. Invalid input rejects before any file or process exists.
+ * could not start. Invalid input rejects before any file or process exists. `onSpawn(child)` runs once,
+ * right after spawn and before the prompt is written (a caller's session tracking); it may return a
+ * callback that receives the prompt write's result.
  */
 export async function runCodexExec(bin, args, input) {
   const o = runOptions(bin, args, input)
@@ -146,9 +155,24 @@ function superviseChild(bin, args, o, [out, err], resolveExit) {
   o.signal?.addEventListener('abort', onAbort, { once: true })
   child.once('error', () => finish(SPAWN_FAILED_EXIT))
   child.once('close', code => finish(code ?? 1))
+  // A caller's hook that throws, or a prompt write that throws, ends the run at once: the child is killed
+  // and the timers cancelled, so nothing outlives the rejection.
+  const abandon = error => {
+    settled = true
+    cancelDeadline()
+    cancelForce()
+    o.signal?.removeEventListener('abort', onAbort)
+    signalGroup(child, 'SIGKILL')
+    throw error
+  }
+  let written
+  try { written = o.onSpawn?.(child) } catch (error) { abandon(error) }
+  if (typeof written !== 'function') written = undefined
   // A child that exits before reading its prompt closes stdin early (EPIPE).
   child.stdin.on('error', () => {})
-  child.stdin.end(o.input)
+  try { child.stdin.end(o.input, written) } catch (error) {
+    try { written?.(error) } finally { abandon(error) }
+  }
 }
 
 // Provider text is bounded and kept on one line so it cannot forge log lines.

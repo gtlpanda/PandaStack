@@ -172,6 +172,8 @@ export function resolveManagedConfig({ project: raw = {}, env = {}, overrides = 
   if (typeof bin !== "string" || !bin.trim() || /[\x00-\x1f\x7f]/.test(bin)) throw new Error("Invalid managed provider binary");
   if (config.backend === "codex") {
     if (!Number.isFinite(config.codex.sessionTimeoutMinutes) || config.codex.sessionTimeoutMinutes <= 0) throw new Error("codex.sessionTimeoutMinutes must be positive");
+    // The shared launcher passes only a lowercase word (core codex-exec.mjs); refuse anything else here, at load.
+    if (typeof config.codex.reasoningEffort !== "string" || !/^[a-z]+$/.test(config.codex.reasoningEffort)) throw new Error(`codex.reasoningEffort must be a lowercase word such as "medium"; got ${JSON.stringify(config.codex.reasoningEffort)}`);
     if (config.limits.totalBudgetUsd != null) throw new Error("Codex does not report dollar cost; remove totalBudgetUsd and use maxIterations/sessionTimeoutMinutes instead");
     config.codexUnenforcedCaps = configuredClaudeOnlyCaps(raw, env);
   }

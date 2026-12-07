@@ -37,19 +37,22 @@ Synchronous. `options`:
 | `subagentModel` | optional, same rule as `model` |
 | `maxConcurrentSubagents` | optional, a positive safe integer |
 | `skipGitRepoCheck` | optional boolean, default false |
+| `ignoreUserConfig` | optional boolean, default true; false leaves `--ignore-user-config` out (CP-09e2, D129) |
 | `outputFile` | optional non-empty string, becomes `--output-last-message` |
 | `schemaFile` | optional non-empty string, becomes `--output-schema` |
 
 The result always starts with `exec` and ends with `-` (the prompt is sent on stdin;
 prompt assembly is the caller's). It always contains, in some order:
 `--json`, `--color never`, `--sandbox <sandbox>`, `--ignore-user-config` (exactly
-once), `-c approval_policy="never"`, `--model <model>`,
+once, unless `ignoreUserConfig` is false), `-c approval_policy="never"`, `--model <model>`,
 `-c model_reasoning_effort=<JSON string>`. Optional flags appear only when asked for:
 `--skip-git-repo-check`, `-c agents.default_subagent_model=<JSON string>`, the
 `codexConcurrencyArgs` pair, `--output-last-message`, `--output-schema`.
 
-`--ignore-user-config` has no option to turn it off (decision 3 of the priority
-contract: shared-host leaves do not inherit user Codex config). Its real effect on
+`--ignore-user-config` is on by default (decision 3 of the priority contract: shared-host
+leaves do not inherit user Codex config). Amended by CP-09e2 (D129): an explicit
+`ignoreUserConfig: false` leaves it out. autobuild, /build-app and the hunt pass false,
+because the flag stops user hooks and the Codex review gate is one (D128 decision 3). Its real effect on
 Codex 0.167.0 is an untested hypothesis; this feature pins only that the flag is
 passed. `codex exec --help` on 0.167.0 lists the flag, which is the only check made.
 
@@ -74,6 +77,7 @@ an array of strings. `options`:
 | `timeoutMs` | required positive safe integer |
 | `graceMs` | optional non-negative safe integer, default 5000 |
 | `signal` | optional `AbortSignal` |
+| `onSpawn` | optional function, called once with the child right after spawn and before the prompt is written; it may return a callback that receives the prompt write's result. If it throws, the child is killed and the run rejects with that error (CP-09e2) |
 
 Rules:
 
