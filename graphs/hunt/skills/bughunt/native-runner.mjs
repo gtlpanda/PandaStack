@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildEnv, git } from '../../../autobuild/tool/lib/proc.mjs';
 import { gitControlDigest, gitControlChanges } from '../../../autobuild/tool/lib/gate.mjs';
-import { readCodexResult } from '../../../autobuild/tool/lib/codex.mjs';
+import { codexExecArgs, readCodexResult } from '../../../autobuild/tool/lib/codex.mjs';
 // Through autobuild's re-export, not core directly: an import under core/skills/ is a declared install
 // dependency (catalog drift check), and bughunt does not declare native-runtime.
 import { classifyOutcome } from '../../../autobuild/tool/lib/limits.mjs';
@@ -87,10 +87,13 @@ export function nativeLeafArgs(config, opts, paths) {
   // Claude workflow pins may be customized independently of the Codex models.
   const model = opts.agentType === 'advisor' ? config.model : config.subagentModel;
   if (!model || !ROLES.has(opts.agentType)) throw new Error(`Unsupported hunt node ${opts.agentType}/${opts.model}`);
-  return ['exec', '--json', '--color', 'never', '--sandbox', writing ? 'workspace-write' : 'read-only',
-    '--skip-git-repo-check', '-c', 'approval_policy="never"', '--model', model,
-    '-c', `model_reasoning_effort=${JSON.stringify(config.codex.reasoningEffort)}`,
-    '--output-schema', paths.schema, '--output-last-message', paths.output, '-'];
+  // Core builds the argv (CP-09f, D129). ignoreUserConfig: false keeps user hooks, and so the Codex review
+  // gate, running (D128 decision 3); the schema-first order is the hunt's own, pinned by cp-09a.
+  return codexExecArgs({
+    sandbox: writing ? 'workspace-write' : 'read-only', ignoreUserConfig: false, skipGitRepoCheck: true,
+    model, reasoningEffort: config.codex.reasoningEffort,
+    schemaFile: paths.schema, outputFile: paths.output, outputSchemaFirst: true,
+  });
 }
 
 // A fresh process group per leaf. Stop and deadline terminate descendants too.

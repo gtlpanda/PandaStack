@@ -38,6 +38,7 @@ Synchronous. `options`:
 | `maxConcurrentSubagents` | optional, a positive safe integer |
 | `skipGitRepoCheck` | optional boolean, default false |
 | `ignoreUserConfig` | optional boolean, default true; false leaves `--ignore-user-config` out (CP-09e2, D129) |
+| `outputSchemaFirst` | optional boolean, default false; true puts `--output-schema` before `--output-last-message`, the hunt's order (CP-09f) |
 | `outputFile` | optional non-empty string, becomes `--output-last-message` |
 | `schemaFile` | optional non-empty string, becomes `--output-schema` |
 

@@ -45,6 +45,7 @@ export function codexExecArgs(input) {
   check(optional(o.maxConcurrentSubagents, positiveInteger))
   check(optional(o.skipGitRepoCheck, value => typeof value === 'boolean'))
   check(optional(o.ignoreUserConfig, value => typeof value === 'boolean'))
+  check(optional(o.outputSchemaFirst, value => typeof value === 'boolean'))
   check(optional(o.outputFile, text) && optional(o.schemaFile, text))
   // Network access is a workspace-write setting only; it is never a way to widen read-only.
   check(optional(o.networkAccess, value => typeof value === 'boolean'))
@@ -57,8 +58,10 @@ export function codexExecArgs(input) {
   if (o.networkAccess === true) args.push('-c', 'sandbox_workspace_write.network_access=true')
   if (o.subagentModel !== undefined) args.push('-c', `agents.default_subagent_model=${JSON.stringify(o.subagentModel)}`)
   if (o.maxConcurrentSubagents !== undefined) args.push(...codexConcurrencyArgs(o.maxConcurrentSubagents))
-  if (o.outputFile !== undefined) args.push('--output-last-message', o.outputFile)
-  if (o.schemaFile !== undefined) args.push('--output-schema', o.schemaFile)
+  // The hunt passes the schema first (CP-09f keeps its argv exactly as it was); everyone else the reverse.
+  const last = o.outputFile !== undefined ? ['--output-last-message', o.outputFile] : []
+  const schema = o.schemaFile !== undefined ? ['--output-schema', o.schemaFile] : []
+  args.push(...(o.outputSchemaFirst === true ? [...schema, ...last] : [...last, ...schema]))
   args.push('-')
   return args
 }
