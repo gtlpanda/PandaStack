@@ -5009,3 +5009,27 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   its brake names the code. Answered with a test: a `USAGE_LIMIT_PAUSED` row in the driver's QA-exit table.
   Running that file showed another case failing on main too; it passes with the realpath TMPDIR the gate
   sets (a symlinked macOS temp dir), filed as a papercut.
+
+## 109. G4 2a: /build-app's final QA never resumes an earlier QA invocation on a rebuilt tree (2026-12-08)
+
+- **Bug (D134), on main before D133.** The /build-app driver rebuilds `slice/final` from integration before every
+  final QA and, when a QA does not finish, sets its tree aside on `attempt/final-*`. The QA loop keeps an
+  invocation in flight after a host failure whose run directory exists, and after a driver stop or session
+  timeout kills it (it installs no signal handler). The next /build-app run after `resume` then resumed that
+  invocation on the rebuilt tree, replaying finished fixes whose edits were not there: a run could report a fix
+  the code does not have.
+- **Found by** the sanity audit of D133 part 1 (for the pause, fixed there) and the advisor reviewing part 2's
+  design (a stop or timeout during a multi-hour wait would make it common).
+- **Fix.** `qa-loop.mjs` takes an optional args key `fresh` (boolean, kept out of `workflowArgs`); the driver's
+  `writeQaArgs` always passes `true`. It drops the inflight invocation and mints a new one, keeping the old run
+  directory, unless part of it may still be running.
+- **The audit of this change** found that a first version dropped it unconditionally, which removed the
+  protection a held call gives: an earlier host still alive, or a Codex leaf that outlived its host in its own
+  process group, could have edited the tree beside the new QA. Now a checkpoint lock (exit 4 `OWNER_BUSY`) or a
+  held or corrupt call (exit 4 `CHECKPOINT_UNCERTAIN`), read with the read-only `graph-reconcile list`, keeps the
+  old refusal and its reconcile hint. An invalid inflight file stays exit 2. It also corrected this entry's
+  causal wording and CP-05d's unamended clauses.
+- **Tests.** Six QA loop cases: drop and re-mint; held, unreadable and locked runs refused; settled runs
+  (failed, deferred) dropped; no inflight file; an invalid one; type checks. The driver's QA-args key list too.
+  The first two QA loop cases and the driver case were red first. A mutation that skips the held check fails
+  the held and lock cases. The QA loop, driver Codex, CP-05d and g4-limit-pause suites pass.

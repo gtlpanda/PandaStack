@@ -152,7 +152,9 @@ await test('a two-slice backlog builds on Codex: one codex exec per slice, host 
   assert.equal(st.state, 'done')
   // The final QA: the native loop's args file, then the driver's commit of exactly what it touched.
   const [qa] = lines(b.qaLog)
-  assert.deepEqual(Object.keys(qa.args), ['schemaVersion', 'repo', 'installationRoot', 'codexBin', 'env', 'timeoutMs', 'base', 'maxFixRounds'])
+  assert.deepEqual(Object.keys(qa.args), ['schemaVersion', 'repo', 'installationRoot', 'codexBin', 'env', 'timeoutMs', 'base', 'maxFixRounds', 'fresh'])
+  // D134: the final QA runs on a slice/final just rebuilt from integration, so it never resumes an earlier invocation.
+  assert.equal(qa.args.fresh, true)
   assert.equal(qa.args.schemaVersion, 1)
   assert.equal(qa.args.repo, gitOut(root, 'rev-parse', '--show-toplevel'))
   assert.equal(qa.args.installationRoot, INSTALL_ROOT)

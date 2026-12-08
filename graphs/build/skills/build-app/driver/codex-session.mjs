@@ -159,6 +159,8 @@ export function writeQaArgs(file, { repo, base, codexBin, timeoutMs, env = proce
   const args = {
     schemaVersion: 1, repo, installationRoot: INSTALL_ROOT, codexBin, env: leafEnv(env),
     timeoutMs: Math.min(Math.max(Math.floor(timeoutMs), 1001), MAX_NATIVE_TIMEOUT_MS), base, maxFixRounds: 3,
+    // Every final QA runs on a slice/final just rebuilt from integration: never resume an earlier QA invocation (D134).
+    fresh: true,
   }
   writeFileSync(file, `${JSON.stringify(args)}\n`, { mode: 0o600 })
   return args

@@ -39,7 +39,9 @@ It starts only these processes, each with `process.env` of qa-loop as its enviro
 - `git`, by name (PATH lookup), only with the subcommands `rev-parse` and `status`;
 - the host: `process.execPath <codeRoot>/core/skills/native-runtime/graph-host.mjs
   --args-file <hostArgsFile>` (CP-02e). It never imports graph-host.mjs;
-- `bash <installationRoot>/core/skills/verify/verify.sh`, only on `done`.
+- `bash <installationRoot>/core/skills/verify/verify.sh`, only on `done`;
+- (D134) `process.execPath <codeRoot>/core/skills/native-runtime/graph-reconcile.mjs list
+  --run-dir <runDir>`, read-only, only with `fresh` and an earlier inflight invocation.
 
 `<codeRoot>` is the realpath of the directory three levels above qa-loop.mjs (the tree
 qa-loop.mjs lives in). graph-host.mjs and graph-reconcile.mjs are always taken from
@@ -63,7 +65,7 @@ stdin input.
 
 Opened for reading; `fstat` must show a regular file of at most 1048576 bytes. Its bytes
 must decode as UTF-8 (fatal) and parse as one JSON object with exactly these keys
-(`base` and `maxFixRounds` are optional):
+(`base`, `maxFixRounds` and, since D134, `fresh` are optional):
 
 | key | rule |
 |---|---|
@@ -75,6 +77,7 @@ must decode as UTF-8 (fatal) and parse as one JSON object with exactly these key
 | `timeoutMs` | safe integer from 1001 to 86400000. The host's `timeoutMs`, and the bound on verify.sh |
 | `base` | optional; CP-05c `workflowArgs` decides (absent, `null` or `''` means no PR) |
 | `maxFixRounds` | optional; CP-05c `workflowArgs` decides (a positive safe integer) |
+| `fresh` | optional boolean (Amended by D134, 2026-12-08). `true`: the caller rebuilt the tree since any earlier invocation ran, so step 5 drops the inflight invocation instead of resuming it, unless part of it may still be running (below). Not passed to `workflowArgs`. Any other type is exit 1 `INVALID_LOOP_INPUT` |
 
 `base` and `maxFixRounds` are checked by calling `workflowArgs(emptyLedger(), {repo,
 base, maxFixRounds})` (keys absent from the file are absent from the call). Its
@@ -177,7 +180,8 @@ row flipped to partial). CP-06's freeze amends the refusal case.
      automatically): the loop lock guards only qa-loop's own bookkeeping, from the
      ledger read to the inflight removal. A held leaf is still held by the checkpoint
      store, which the takeover never touches, so the host still refuses with
-     `OWNER_BUSY` or `CHECKPOINT_UNCERTAIN` (case 8).
+     `OWNER_BUSY` or `CHECKPOINT_UNCERTAIN` (case 8). (D134: with `fresh`, qa-loop itself
+     refuses such an invocation, exit 4, before any host runs.)
    - Not covered (known limit, untested): a dead owner's `pid` reused by an unrelated
      process makes a stale lock look alive (exit 4 until that process exits; an operator
      may remove the file), and separate pid namespaces sharing one repository can make a
@@ -188,7 +192,15 @@ row flipped to partial). CP-06's freeze amends the refusal case.
 4. **Workflow args.** `args = workflowArgs(ledger, {repo: <toplevel>, base?,
    maxFixRounds?})`: exactly `{repo, base?, maxFixRounds, knownStuckSigs}` (loop.md
    step 3.2), with `knownStuckSigs` the ledger's `stuckSigs`.
-5. **Invocation.**
+5. **Invocation.** (Amended by D134: with `fresh: true`, an inflight file is read by the
+   rule below first (an invalid one is still exit 2 `INFLIGHT_INVALID`, nothing removed).
+   If its run directory has a `checkpoints` directory, qa-loop runs `graph-reconcile.mjs
+   list --run-dir <runDir>` (read-only, no lock taken). A lock there is exit 4
+   `OWNER_BUSY`, and a `prepared`, `uncertain` or `corrupt` row is exit 4
+   `CHECKPOINT_UNCERTAIN`, each with the invocation id and the reconcile hint: what
+   resuming it would give, since part of it may still be running. A failed `list` is exit
+   3 `IO_ERROR`. Otherwise the inflight file is removed, its run directory stays, and the
+   rules below mint a new invocation.)
    - If `<ledgerDir>/native-inflight.json` exists (lstat), it is resumed: it must be a
      regular file (not a symlink) of at most 4096 bytes holding JSON with exactly the
      three keys above, `schemaVersion` 1, an `invocationId` matching the pattern and
@@ -234,7 +246,8 @@ missing `runDir` means nothing ever ran under that invocation id, and the next i
 can mint a new one. An existing `runDir` may hold a held build-workspace call (a checker
 or fixer that may have written to the tree), so its invocation is never abandoned:
 every later iteration resumes it until an operator settles it with CP-05b and a rerun
-records it.
+records it. (Amended by D134: with `fresh`, an invocation whose run holds no lock and no
+held call is dropped instead; one that does is still refused, exit 4, as step 5 says.)
 
 The hint is the command an operator runs first (CP-05b, "What the operator does after a
 crash"), exactly `node <codeRoot>/core/skills/native-runtime/graph-reconcile.mjs list

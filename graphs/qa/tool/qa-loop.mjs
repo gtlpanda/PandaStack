@@ -55,8 +55,12 @@ const MAX_TIMEOUT_MS = 86400000
 const VERIFY_TAIL_LINES = 20
 
 const ARGS_KEYS = ['schemaVersion', 'repo', 'installationRoot', 'codexBin', 'env', 'timeoutMs']
-const OPTIONAL_ARGS_KEYS = ['base', 'maxFixRounds']
+// The optional keys that go to workflowArgs, and `fresh`, which only this CLI reads (D134).
+const WORKFLOW_OPTIONAL_KEYS = ['base', 'maxFixRounds']
+const OPTIONAL_ARGS_KEYS = [...WORKFLOW_OPTIONAL_KEYS, 'fresh']
 const INFLIGHT_KEYS = ['schemaVersion', 'invocationId', 'runDir']
+// graph-reconcile list's report, read only with `fresh` (D134).
+const MAX_RECONCILE_BYTES = 16 * 1024 * 1024
 const LOCK_KEYS = ['schemaVersion', 'pid', 'token']
 const LOCK_ATTEMPTS = 3
 const RESULT_KEYS = ['schemaVersion', 'workflowId', 'offeringId', 'invocationId', 'status', 'result']
@@ -235,12 +239,13 @@ function loopInput(file) {
   check(isAbsolutePath(file.repo) && isAbsolutePath(file.installationRoot) && isAbsolutePath(file.codexBin))
   check(isPlainObject(file.env) && Object.values(file.env).every(value => typeof value === 'string'))
   check(Number.isSafeInteger(file.timeoutMs) && file.timeoutMs >= MIN_TIMEOUT_MS && file.timeoutMs <= MAX_TIMEOUT_MS)
+  check(!Object.hasOwn(file, 'fresh') || typeof file.fresh === 'boolean')
   const options = {}
-  for (const key of OPTIONAL_ARGS_KEYS) if (Object.hasOwn(file, key)) options[key] = file[key]
+  for (const key of WORKFLOW_OPTIONAL_KEYS) if (Object.hasOwn(file, key)) options[key] = file[key]
   // CP-05c decides base and maxFixRounds; its INVALID_ARGS is this CLI's bad input.
   try { workflowArgs(emptyLedger(), { repo: file.repo, ...options }) } catch { invalidInput() }
   return { repo: file.repo, installationRoot: file.installationRoot, codexBin: file.codexBin, env: file.env,
-    timeoutMs: file.timeoutMs, options }
+    timeoutMs: file.timeoutMs, options, fresh: file.fresh === true }
 }
 
 // ---------------------------------------------------------------- step 2: repository
@@ -480,6 +485,38 @@ function settleInflightAfterHostFailure(paths, invocation) {
 
 const operatorHint = runDir => `node ${RECONCILE_PATH} list --run-dir ${runDir}`
 
+// D134, for `fresh`: drops the inflight invocation only when nothing of it can still be running. A checkpoint
+// lock (its host may be alive) is OWNER_BUSY and a held or unreadable call (a leaf that may still be writing)
+// is CHECKPOINT_UNCERTAIN: exit 4 with the reconcile hint, exactly what resuming it would give, so a person
+// settles it first. An invalid inflight file stays exit 2 INFLIGHT_INVALID with nothing removed (step 5's rule).
+function dropEarlierInvocation(paths) {
+  const earlier = readInflight(paths)
+  if (earlier === undefined) return
+  const held = heldBy(earlier.runDir)
+  if (held !== null) {
+    const refusal = new LoopError(4, held)
+    refusal.invocationId = earlier.invocationId
+    refusal.hint = operatorHint(earlier.runDir)
+    throw refusal
+  }
+  removeFile(paths.inflight)
+}
+
+// What still holds a run directory, from `graph-reconcile list` (read-only, no lock taken): null when nothing.
+function heldBy(runDir) {
+  let checkpoints
+  try { checkpoints = lstatOrUndefined(join(runDir, 'checkpoints')) } catch { fail(3, 'IO_ERROR') }
+  if (checkpoints === undefined) return null // the host never opened its store: nothing ran
+  const r = runChild(process.execPath, [RECONCILE_PATH, 'list', '--run-dir', runDir], { timeoutMs: 60_000, maxBuffer: MAX_RECONCILE_BYTES })
+  if (!succeeded(r)) fail(3, 'IO_ERROR')
+  let report
+  try { report = JSON.parse(r.stdout) } catch { fail(3, 'IO_ERROR') }
+  if (!isPlainObject(report) || !Array.isArray(report.rows)) fail(3, 'IO_ERROR')
+  if (report.lock !== null) return 'OWNER_BUSY'
+  const held = report.rows.some(row => !isPlainObject(row) || ['prepared', 'uncertain', 'corrupt'].includes(row.state))
+  return held ? 'CHECKPOINT_UNCERTAIN' : null
+}
+
 // Maps a host exit other than 0 to qa-loop's refusal. Always throws.
 function hostRefusal(r, paths, invocation) {
   const code = r.error === undefined && r.signal === null ? hostErrorCode(r.stderr) : null
@@ -659,6 +696,10 @@ function iterate(argv) {
 function iterateLocked(input, toplevel, paths) {
   const { ledger, warning } = loadLedger(paths.ledgerFile)
   const args = workflowArgs(ledger, { repo: toplevel, ...input.options })
+  // D134: a caller passes `fresh` when it rebuilt the tree since any earlier invocation ran (the /build-app
+  // driver rebuilds slice/final from integration before every final QA). That invocation's finished fixes are
+  // not on this tree, so it is dropped, never resumed, unless part of it may still be running.
+  if (input.fresh) dropEarlierInvocation(paths)
   const invocation = claimInvocation(paths)
   const stored = invocation.resumed ? ledger.runs.find(run => run.invocationId === invocation.invocationId) : undefined
   if (stored !== undefined) return replayRecorded(paths, invocation, stored, warning)
