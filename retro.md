@@ -5004,3 +5004,8 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Gate.** The first full run failed on catalog drift: the four edited SKILL.md files (/blueprint,
   /build-app, /dev, /release-pr) are pinned by `entrySha256`. Repinned after checking each old pin was
   the file's hash on main; `checkCatalogDrift` then reported no problems.
+- **Bug hunt** (38a4505): 0 findings across 6 lenses, `RECHECK: PASS`, but `manual_review`: the errors
+  lens did not review the tests, and the contract lens could not find the /build-app driver to check that
+  its brake names the code. Answered with a test: a `USAGE_LIMIT_PAUSED` row in the driver's QA-exit table.
+  Running that file showed another case failing on main too; it passes with the realpath TMPDIR the gate
+  sets (a symlinked macOS temp dir), filed as a papercut.

@@ -174,3 +174,6 @@ on its own model), or whether a one-turn Codex probe runs first through
      (unchanged).
 6. **QA loop** (`tests/qa-loop.test.mjs`): exit 3 `USAGE_LIMIT_PAUSED` with a run
    directory removes the in-flight file, and the next run mints a new invocation.
+7. **/build-app** (`graphs/build/tests/driver-codex.test.mjs`): the QA loop's exit 3
+   `USAGE_LIMIT_PAUSED` brakes the driver with the code in its message and "run /build-app
+   resume to retry it".
