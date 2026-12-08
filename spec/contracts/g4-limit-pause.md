@@ -149,10 +149,13 @@ in-process wait keeps the tree, so it will resume.
 - **Time:**
   - `timeoutMs` bounds working time across all attempts. Each attempt's deadline is now
     plus what is left of it, so the wait never uses it up.
-  - A resumed attempt starts only with at least 10 s, and at least a quarter of
-    `timeoutMs`, left (`attemptFloorMs`). The provider takes its grace and a 500 ms settle
-    margin off the deadline, and replay and store I/O come first, so a shorter attempt
-    could settle the deferred leaf as a terminal `TIMEOUT`. Below the floor the run ends
+  - A resumed attempt starts only with enough working time left (`attemptFloorMs`): at
+    least 10 s, and at least a quarter of `timeoutMs`, plus what the provider takes off
+    each leaf's deadline. On the CLI that margin is `graceMs` plus the provider's 500 ms
+    settle margin. A library caller's provider is its own, so the margin is 0 there, and
+    the 10 s absorbs the Codex default of 1 s.
+  - Replay and store I/O also come first, so a shorter attempt could settle the
+    deferred leaf as a terminal `TIMEOUT`. Below the floor the run ends
     `USAGE_LIMIT_PAUSED`, and a rerun starts with its full working time. So a run with
     `timeoutMs` under 10 s never waits.
   - The wait is bounded separately. It stops once another `everyMs` would take the total
@@ -241,7 +244,7 @@ in-process wait keeps the tree, so it will resume.
 7. **/build-app** (`graphs/build/tests/driver-codex.test.mjs`): the QA loop's exit 3
    `USAGE_LIMIT_PAUSED` brakes the driver with the code in its message and "run /build-app
    resume to retry it".
-8. **Part 2** (`acceptance/codex-parity/g4-limit-wait.test.mjs`, 13 cases):
+8. **Part 2** (`acceptance/codex-parity/g4-limit-wait.test.mjs`, 14 cases):
    - the defaults and the floor;
    - the default wait applies when `limitWait` is omitted;
    - a limit that clears after two attempts finishes on the same invocation, with the
@@ -253,7 +256,8 @@ in-process wait keeps the tree, so it will resume.
      resumable;
    - an abort during a later attempt keeps the runtime's code;
    - a later attempt's deadline excludes the waits but not earlier work;
-   - below the floor the run stops paused;
+   - below the floor the run stops paused, including a CLI `graceMs` large enough that the
+     margin decides it (bug hunt F1);
    - `limitWait` is validated in the library and the CLI;
    - **CLI with a fake `codex` that always reports a usage limit:** `limitWait` is
      honoured end to end, and a host whose parent is killed during its wait exits and

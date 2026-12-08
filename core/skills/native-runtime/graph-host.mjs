@@ -43,11 +43,13 @@ const LIBRARY_KEYS = [...VALUE_KEYS, 'provider']
 // same invocation again, until the wait would pass maxMs. The defaults are autobuild's probe cadence and wait cap.
 export const LIMIT_WAIT_DEFAULTS = Object.freeze({ everyMs: 1800000, maxMs: 93600000 })
 const MAX_LIMIT_WAIT_MS = 604800000
-// A resumed attempt needs at least this much working time, and at least a quarter of timeoutMs. The Codex provider
-// takes its grace and a 500 ms settle margin off the deadline, and replay and store I/O come first, so a shorter
-// attempt could settle the re-sent leaf as a terminal TIMEOUT; stopping paused keeps it resumable with full time.
+// A resumed attempt needs at least this much working time, and at least a quarter of timeoutMs, on top of what the
+// provider itself takes off each leaf's deadline (leafMarginMs: for the CLI's Codex provider, graceMs plus its
+// 500 ms settle margin). Replay and store I/O come first, so a shorter attempt could settle the re-sent leaf as a
+// terminal TIMEOUT; stopping paused keeps it resumable with full time. A library caller's provider is its own, so
+// its margin is 0 there, and the 10 s minimum absorbs the Codex default of 1 s.
 const MIN_ATTEMPT_MS = 10000
-export const attemptFloorMs = timeoutMs => Math.max(MIN_ATTEMPT_MS, Math.floor(timeoutMs / 4))
+export const attemptFloorMs = (timeoutMs, leafMarginMs = 0) => Math.max(MIN_ATTEMPT_MS, Math.floor(timeoutMs / 4)) + leafMarginMs
 
 class HostInputError extends Error {
   constructor() { super(`Graph host: ${INPUT}.`); this.code = INPUT }
@@ -312,18 +314,19 @@ async function runAttempt(input, admitted, workLeftMs) {
 // crash while waiting holds nothing; the attempt itself is the probe (finished leaves replay, the deferred leaf
 // is sent again on its own model). timeoutMs bounds working time only. The wait stops at its cap, below the
 // working-time floor, or on an abort, leaving the run paused and resumable.
-// `waitSignal` (the CLI's lost-parent watch) ends a wait and starts no further attempt; it never aborts one.
-async function runAdmitted(input, admitted, waitSignal) {
+// `cli.waitSignal` (the CLI's lost-parent watch) ends a wait and starts no further attempt; it never aborts one.
+// `cli.leafMarginMs` is what the CLI's provider takes off each leaf's deadline.
+async function runAdmitted(input, admitted, cli) {
   try { makeRunDir(input.runDir) } catch { return outcomeError(3, 'IO_ERROR') }
   const { everyMs, maxMs } = input.limitWait
-  const floorMs = attemptFloorMs(input.timeoutMs)
+  const floorMs = attemptFloorMs(input.timeoutMs, cli.leafMarginMs)
   let workLeftMs = input.timeoutMs, waitedMs = 0
   for (;;) {
     const attempt = await runAttempt(input, admitted, workLeftMs)
     workLeftMs -= attempt.workMs
     if (attempt.outcome.error !== 'USAGE_LIMIT_PAUSED') return attempt.outcome
     if (waitedMs + everyMs > maxMs || workLeftMs < floorMs) return attempt.outcome
-    if (!await sleepUnlessAborted(everyMs, [input.signal, waitSignal])) return attempt.outcome
+    if (!await sleepUnlessAborted(everyMs, [input.signal, cli.waitSignal])) return attempt.outcome
     waitedMs += everyMs
   }
 }
@@ -346,16 +349,16 @@ function sleepUnlessAborted(ms, signals) {
 
 /** Runs one registered workflow. Never rejects: every result is an outcome. */
 export function runGraphHost(options) {
-  return runHost(options, undefined)
+  return runHost(options, { waitSignal: undefined, leafMarginMs: 0 })
 }
 
-async function runHost(options, waitSignal) {
+async function runHost(options, cli) {
   let input
   try { input = hostInput(options) } catch { return outcomeError(1, INPUT) }
   try {
     const admitted = admit(input)
     if (admitted.exitCode !== undefined) return admitted
-    return await runAdmitted(input, admitted, waitSignal)
+    return await runAdmitted(input, admitted, cli)
   } catch {
     // Not reachable through the steps above, each of which returns its own outcome.
     return outcomeError(3, 'IO_ERROR')
@@ -412,7 +415,8 @@ function cliInput(parsed) {
     provider = createCodexProvider({ codexBin: file.codexBin, cwd: file.cwd, env: file.env, runDir: join(values.runDir, 'provider'),
       ...(hasGrace ? { graceMs: file.graceMs } : {}), ...(hasSkip ? { skipGitRepoCheck: file.skipGitRepoCheck } : {}) })
   } catch { throw new HostInputError() }
-  return { ...values, provider }
+  // What the provider takes off each leaf's deadline: the attempt floor adds it (G4 part 2).
+  return { values: { ...values, provider }, leafMarginMs: (hasGrace ? file.graceMs : DEFAULT_GRACE_MS) + LEAF_START_MS }
 }
 
 async function graphHostMain(argv, out = process.stdout, err = process.stderr) {
@@ -430,7 +434,7 @@ async function graphHostMain(argv, out = process.stdout, err = process.stderr) {
     const orphaned = new AbortController()
     const watch = setInterval(() => { if (process.ppid !== parent) orphaned.abort() }, PARENT_CHECK_MS)
     watch.unref()
-    try { outcome = await runHost({ ...input, signal: controller.signal }, orphaned.signal) }
+    try { outcome = await runHost({ ...input.values, signal: controller.signal }, { waitSignal: orphaned.signal, leafMarginMs: input.leafMarginMs }) }
     finally {
       clearInterval(watch)
       process.off('SIGINT', abort)

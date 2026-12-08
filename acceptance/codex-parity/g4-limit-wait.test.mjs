@@ -81,7 +81,7 @@ async function startAndReachWait(dir, fake, options) {
 test('defaults: every 30 minutes, for up to 26 hours (autobuild\'s); the working-time floor is 10 s or a quarter of timeoutMs', async () => {
   const { LIMIT_WAIT_DEFAULTS, attemptFloorMs } = await load('core/skills/native-runtime/graph-host.mjs')
   assert.deepEqual(LIMIT_WAIT_DEFAULTS, { everyMs: 1800000, maxMs: 93600000 })
-  assert.deepEqual([3000, 40000, 60000, 10800000].map(attemptFloorMs), [10000, 10000, 15000, 2700000])
+  assert.deepEqual([3000, 40000, 60000, 10800000].map(ms => attemptFloorMs(ms)), [10000, 10000, 15000, 2700000])
 })
 
 test('with no limitWait the host waits by default (it is still waiting well after the attempt), and an abort ends it', async t => {
@@ -260,4 +260,18 @@ test('CLI: a host whose parent dies stops at its wait and never sends the deferr
   await new Promise(done => setTimeout(done, 4500))
   assert.equal(codexCalls(dir), 1, 'the deferred leaf was never sent again')
   assert.equal(existsSync(lockOf(dir)), false)
+})
+
+test('CLI: the floor adds the provider\'s own margin (graceMs + 500), so a large graceMs stops paused instead of a resumed TIMEOUT', async t => {
+  // Hunt F1. timeoutMs 40 s with graceMs 30 s: the floor is 10 s + 30.5 s, more than the ~39 s left after the
+  // first attempt, so the run stops paused. Without the margin it would resume with a leaf budget of under 9 s.
+  const dir = tempDir(t)
+  const file = join(dir, 'args.json')
+  writeFileSync(file, JSON.stringify({ ...cliArgs(dir, limitedCodex(dir), { everyMs: 200, maxMs: 450 }), timeoutMs: 40000, graceMs: 30000 }))
+  const r = spawnSync(process.execPath, [HOST, '--args-file', file], { encoding: 'utf8', timeout: 120000 })
+  assert.equal(r.status, 3, r.stderr)
+  assert.equal(r.stderr, '{"error":"USAGE_LIMIT_PAUSED"}\n')
+  assert.equal(codexCalls(dir), 1, 'no resumed attempt below the floor')
+  const { attemptFloorMs } = await load('core/skills/native-runtime/graph-host.mjs')
+  assert.deepEqual([attemptFloorMs(100000, 30500), attemptFloorMs(40000, 30500), attemptFloorMs(3000)], [55500, 40500, 10000])
 })

@@ -5075,3 +5075,16 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   - **Runs:** three repeat runs passed. A fake that aborted before attaching its listener showed the runtime's
     `CLEANUP_UNCONFIRMED` for a provider that never settles; the fake was fixed. Related suites (9 files, 87
     tests) and g4-limit-pause pass.
+- **Bug hunt** (c572f25, range from 2a): one LOW finding, F1, confirmed by the skeptic.
+  - **The finding:** the floor ignored the provider's `graceMs`. A hand-written args file with a large `graceMs`
+    could resume an attempt whose leaf budget is below 1 ms, and the deferred leaf would settle as a terminal
+    `TIMEOUT`. No caller sets `graceMs`.
+  - **The hunt's reproduction** could not run: its sandbox needs non-root isolation this machine lacks.
+  - **Fix:** a red-first CLI test (graceMs 30 s, timeoutMs 40 s: 3 codex calls before the fix, 1 after) and the
+    margin added to `attemptFloorMs`. The CLI passes `graceMs + 500`; the library adds none.
+  - **My own slip:** `[...].map(attemptFloorMs)` passed each array index as the new margin argument; the defaults
+    test caught it.
+- **Gate.** The first run on the F1 fix failed only in security-audit tests: a validator subprocess timed out
+  after 30 s, two files were killed at 600 s, and the step took 2242 s. Nothing in security-audit uses the host;
+  both files passed run directly (~50 s); the identical code's rerun passed (669 s). Cause untested (load
+  suspected); filed as a papercut.

@@ -1154,7 +1154,8 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   invocation again: finished leaves replay, the deferred leaf is sent again on its
   own model. It stops on any other outcome, when another wait would pass
   limitWait.maxMs, when less working time is left than the floor (10 s, or a quarter
-  of timeoutMs if that is more), or on an abort, which ends a wait at once and leaves
+  of timeoutMs if that is more, plus the CLI provider's own leaf margin, graceMs +
+  500 ms), or on an abort, which ends a wait at once and leaves
   the run paused and resumable. The host CLI checks its parent once a second; once it
   is gone (a QA loop killed alone cannot forward a signal through spawnSync), a wait
   ends the same way and no further attempt starts, so an orphan never wakes to send

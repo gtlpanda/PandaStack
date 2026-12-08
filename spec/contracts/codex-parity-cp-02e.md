@@ -303,7 +303,9 @@ CP-02b's default `nowMs`).
 (Amended by D135: with a usage-limit wait there is one such deadline per attempt,
 `D = Date.now() + workLeft`, where `workLeft` is `timeoutMs` less the working time of
 the attempts before it. The waits are not counted, and a resumed attempt starts only
-with at least 10 s, and at least a quarter of `timeoutMs`, left. The sleep between attempts is
+with at least 10 s, and at least a quarter of `timeoutMs`, left, plus the leaf margin
+that step 1 takes off (`graceMs + 500`; the library, whose provider is the caller's, adds
+none). The sleep between attempts is
 the host's one timer, cleared on an abort.)
 
 So a leaf timeout settles before the runtime gives up, and the runtime gives up
