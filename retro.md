@@ -4965,3 +4965,42 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   outliving it (their children are detached into groups of their own), and a zero or negative
   HARNESS_BUILD_SESSION_TIMEOUT_MS would now have thrown at launch; it now falls back to the default, tested. The
   Codex launcher's tests (cp-02a, cp-09a, cp-09e, cp-09e2, native-codex-exec) pass unchanged.
+
+## 108. G4 usage-limit pause, part 1: a native run pauses and resumes (2026-12-07)
+
+- **Decision (D133).** The user chose pause and resume the same run (1A) over a wait inside the leaf, which
+  the run's own time bound would have cut short (runs are told to allow 1 to 3 hours; /build-app gives
+  its QA loop 6), graph-host runs first (2A), and an automatic wait in part 2 (3A).
+- **Change.** `checkpoint-store.mjs`: a failed `USAGE_LIMIT` completion settles a prepared row as the new
+  state `deferred` and answers `{state:'paused', blockers:['paused_usage_limit']}`; the next reserve of
+  the same binding rewrites it `prepared` and dispatches it again; inspect lists it, `failHeldCheckpoint`
+  refuses it (`NOT_HELD`), any other completion in a deferred row is CORRUPT. `runtime.mjs` accepts the
+  new blocker (one `PAUSE_BLOCKERS` list). `graph-host.mjs` reports that pause as exit 3
+  `USAGE_LIMIT_PAUSED`. The runtime's existing pause did the rest: no new leaf starts, running ones
+  settle, and the graph's escalation is never written.
+- **CLIs.** /dev, the QA loop, /blueprint and /release-pr already pass a host exit 3 and its code through,
+  and /dev resumes an invocation. One new rule in `qa-loop.mjs`: on `USAGE_LIMIT_PAUSED` it drops its
+  in-flight invocation, so the QA starts over (below). The /dev, /blueprint, /release-pr and /build-app
+  SKILL.md files name the code.
+- **Contracts.** CP-02d ("never `paused`", states, settle, reserve), CP-02e (exit 3, Resume, "no pause
+  control"), CP-05a (states, `NOT_HELD`) and the runtime's pause blockers carry D133 notes. CP-02g did not
+  need one: its replay clauses are about `PROMPT_TOO_LARGE`, which stays failed (the survey had flagged it).
+- **Tests.** `acceptance/codex-parity/g4-limit-pause.test.mjs`, 9 cases, plus one in `tests/qa-loop.test.mjs`.
+  The first 7 were written before the code: 4 failed on main for the stated reason (settle answered
+  `undefined`, the runtime refused the blocker, the host exited 0 `escalate`); of the 3 that passed on main,
+  2 pin what must not change (other codes, an AUTH run) and 1 checks that a malformed deferred row is
+  CORRUPT, which holds on main only because the state was unknown there. The QA loop case failed first
+  too (the harness printed `FAIL` while `node --test` counted a pass). Related suites (14 files, 136
+  tests): 0 failures; 9 security-audit cases skip on macOS (Linux `/proc`).
+- **Sanity audit** (Explore, read-only) found one real bug: /build-app's final QA, paused, would have
+  resumed its invocation on a tree the driver had rebuilt from integration (`setAside`, then resume's
+  fresh `slice/final`), replaying fixes whose edits were not there; a run could report a fix missing
+  from the code. Fixed by the QA loop's new rule. It also found docs gaps (/build-app's SKILL.md;
+  CP-05b, CP-05d and the executor contract unamended; the crash window and older run directories
+  undeclared) and coverage gaps, now covered: a pause during `parallel()` with cap 2 (the running leaf
+  settles, queued ones never start; the first version of that test assumed an order the runtime does
+  not promise, and was made deterministic), and graph-reconcile on a deferred row. Correction: my draft
+  listed CP-02g for amendment; its replay clauses are about `PROMPT_TOO_LARGE`.
+- **Gate.** The first full run failed on catalog drift: the four edited SKILL.md files (/blueprint,
+  /build-app, /dev, /release-pr) are pinned by `entrySha256`. Repinned after checking each old pin was
+  the file's hash on main; `checkCatalogDrift` then reported no problems.

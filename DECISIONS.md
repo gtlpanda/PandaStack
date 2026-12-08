@@ -1110,6 +1110,27 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   negative HARNESS_BUILD_SESSION_TIMEOUT_MS as unset (6 h), as it already treated
   an unreadable one.
 
+- D133 (G4 usage-limit pause, part 1, 2026-12-07): The user chose pause and resume
+  the same run (1A), graph-host runs first (2A), and the CLI side waits, then
+  resumes (3A, part 2). On the CP-02d file store a leaf that fails with USAGE_LIMIT
+  is deferred, not failed: its row becomes `deferred`, settle answers a pause with
+  blocker `paused_usage_limit` (the runtime now accepts it), so no new leaf starts,
+  and the graph host exits 3 USAGE_LIMIT_PAUSED with no result.json. Running the
+  same invocation again sends the deferred leaf again; every leaf that returned
+  replays. /dev resumes with its invocationId. The QA loop drops its in-flight
+  invocation on that code (a pause holds no call), so its next run, and /build-app
+  resume, start the final QA over: /build-app rebuilds the QA's tree from
+  integration, where replayed fixes would be missing. /blueprint and /release-pr
+  start the stage over. AUTH, BILLING and every other code still fail and replay.
+  Declared: a graph-host run that meets a usage limit no longer exits 0 with an
+  escalated result; a leaf stopped part-way through a writable session is sent
+  again on the tree it left; the deferred attempt's usage is dropped; land's merge
+  marker still refuses a second merge; a crash between a deferred call's re-dispatch
+  and the provider leaves a held row; older run directories keep their failed rows.
+  CP-02d, CP-02e, CP-05a, CP-05b, CP-05d, native-runtime-executor and the runtime's
+  pause blockers are amended in place. Out of scope: security-audit's journal, the native
+  hunt (exit 8), the Claude Workflow path. Spec: spec/contracts/g4-limit-pause.md.
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

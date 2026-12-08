@@ -47,6 +47,8 @@ other binding or id is INVALID_RUNTIME_INPUT and touches nothing.
   binding that differs from the given one rejects with CONFLICT, whatever the state,
   and changes nothing.
 - The result never has another key and is never `paused`. Pause is out of scope.
+  Amended by D133 (G4, spec/contracts/g4-limit-pause.md): a `deferred` row with an equal binding is rewritten `prepared`
+  (same binding) and resolves `{state:'dispatch'}`: the call is sent again.
 - Two reserves of one callId in the same store resolve with exactly one `dispatch`
   (the others `uncertain`). Reserves of different ids both persist.
 - `dispatch` resolves only after the prepared file is durable: written, fsynced, and
@@ -64,6 +66,10 @@ other binding or id is INVALID_RUNTIME_INPUT and touches nothing.
   `uncertain` row is CONFLICT: a held call is not closed by a late result.
 - On success it resolves `undefined`. The runtime feeds any other value to its pause
   check and would fail the run.
+  Amended by D133 (G4, spec/contracts/g4-limit-pause.md): a `failed` completion with code `USAGE_LIMIT` on a
+  `prepared` row is written `deferred` and resolves `{state:'paused',
+  blockers:['paused_usage_limit']}`, which the runtime accepts as a pause; an equal
+  repeat on the `deferred` row resolves it again, any other completion is CONFLICT.
 
 ### uncertain
 
@@ -97,7 +103,8 @@ mode is not changed):
 - `<callId>.json`: one file per call, mode 0600, one JSON object with exactly
   `version` (1), `callId`, `binding`, `state` (`prepared` | `returned` | `failed` |
   `uncertain`), `completion` (only when `returned`/`failed`) and `code` (only when
-  `uncertain`).
+  `uncertain`). Amended by D133 (G4, spec/contracts/g4-limit-pause.md): also `deferred`, with a `completion`
+  that is `failed` with code `USAGE_LIMIT` (any other is CORRUPT); `uncertain` leaves it.
 - Every write goes to a unique temp file `<callId>.json.tmp-<random>` (0600, `wx`),
   is fsynced, then `rename`d over the final name. A temp file is never read and is
   removed on failure. A call file is therefore never torn.
@@ -153,7 +160,8 @@ CHECKPOINT_ERROR, so corruption or a write failure never reaches the provider.
 
 - No reconcile, unlock or rerun command (root decision 4: held calls stay terminal in
   wave 1; a fresh invocation id starts fresh, and that is the host's choice, CP-02e).
-- No `paused` reply, budget or control semantics. No provider code, host CLI, run
+- No `paused` reply, budget or control semantics (Amended by D133 (G4, spec/contracts/g4-limit-pause.md): the usage-limit
+  pause above is the one exception). No provider code, host CLI, run
   directory or result file. No change to runtime.mjs or the security-audit bridge.
 - No cancellation of an in-progress filesystem call; the signal is checked on entry.
 - No cross-host or network filesystem guarantee.

@@ -93,6 +93,10 @@ commits the design and the backlog there; it never pushes. `Edit` runs
 Held leaves. A stage that exits 3 with `CHECKPOINT_UNCERTAIN` is never
 resumed. Running the stage again starts a new invocation.
 
+Usage limits. A stage that exits 3 with `USAGE_LIMIT_PAUSED` met the
+provider's usage limit. Tell the person; once the limit resets, run the stage
+again. It starts a new invocation, so the stage starts over.
+
 ## When to ask
 
 The interview comes in section 3, once, before anything is designed. Its
@@ -281,6 +285,7 @@ contradiction questions than an interview can hold). Do not ask.
 | `write-docs.mjs` prints anything but `write-docs: wrote ` | Report it, switch back, delete `integration/<app>`, and stop (section 6.3). |
 | Codex: a stage exits 1 (bad input), 2 (refusal) or 3 (failure) | Report the `{"error"}` line from stderr and stop; never retry with another provider. |
 | Codex: exit 3 with `CHECKPOINT_UNCERTAIN` | Never resume that invocation; running the stage again starts a new one. |
+| Codex: exit 3 with `USAGE_LIMIT_PAUSED` | The provider's usage limit was reached. Tell the person; once it resets, run the stage again (it starts over). |
 | Codex: `approve` exits 4 | A rollback step failed or the commit holds other paths than it printed: stop and hand the repository to a person. |
 
 ## 8. Report

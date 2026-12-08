@@ -1,7 +1,9 @@
 // Generic durable checkpoint store (spec/contracts/codex-parity-cp-02d.md). It
 // implements the reserve/settle/uncertain port exactly as runtime.mjs calls it:
 // one atomic 0600 JSON file per call in a 0700 directory, guarded by an exclusive
-// `.lock` that is held until close() and never broken automatically.
+// `.lock` that is held until close() and never broken automatically. A call stopped
+// at a usage limit is deferred (spec/contracts/g4-limit-pause.md): settle answers a
+// pause and the next reserve of the same binding sends it again.
 //
 // The operator API (spec/contracts/codex-parity-cp-05a.md) adds checkpointDirOf,
 // inspectCheckpoints, failHeldCheckpoint and breakCheckpointLock. They reuse the
@@ -24,7 +26,15 @@ const LOCK = '.lock'
 const LOCK_READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 const VERSION = 1
 // State -> the one extra key its row carries. A Map, so no inherited name is a state.
-const EXTRA_KEY = new Map([['prepared', null], ['returned', 'completion'], ['failed', 'completion'], ['uncertain', 'code']])
+const EXTRA_KEY = new Map([['prepared', null], ['returned', 'completion'], ['failed', 'completion'], ['uncertain', 'code'],
+  ['deferred', 'completion']])
+
+// G4 (D133, spec/contracts/g4-limit-pause.md): a call its provider stopped at a usage limit is deferred, not
+// failed. Its row keeps the failed completion, settle answers a pause (the runtime then starts no new leaf),
+// and the next reserve of the same binding sends the call again. AUTH and BILLING need a person: they fail.
+const DEFERRED_CODE = 'USAGE_LIMIT'
+const isDeferred = completion => completion.outcome === 'failed' && completion.code === DEFERRED_CODE
+const usageLimitPause = () => ({ state: 'paused', blockers: ['paused_usage_limit'] })
 
 // Own constructor: the message is fixed per code and never carries a path, a
 // binding, a completion or system error text.
@@ -123,7 +133,12 @@ function parseRow(text, callId) {
   const keys = ['version', 'callId', 'binding', 'state', ...(extra ? [extra] : [])]
   if (Object.keys(row).length !== keys.length || keys.some(key => !Object.hasOwn(row, key))) fail('CORRUPT')
   if (row.callId !== callId || !record(row.binding) || row.binding.callId !== callId) fail('CORRUPT')
-  if (extra === 'completion' && (!record(row.completion) || row.completion.outcome !== row.state)) fail('CORRUPT')
+  if (extra === 'completion') {
+    if (!record(row.completion)) fail('CORRUPT')
+    // A deferred row holds the failed USAGE_LIMIT completion; every other completion row holds its own outcome.
+    const consistent = row.state === 'deferred' ? isDeferred(row.completion) : row.completion.outcome === row.state
+    if (!consistent) fail('CORRUPT')
+  }
   if (extra === 'code' && (typeof row.code !== 'string' || !HELD_CODE.test(row.code))) fail('CORRUPT')
   return row
 }
@@ -266,6 +281,11 @@ export async function createFileCheckpointStore(options) {
       }
       if (canonical(row.binding) !== canonical(given)) fail('CONFLICT')
       if (row.state === 'returned' || row.state === 'failed') return { state: 'completed', completion: row.completion }
+      if (row.state === 'deferred') {
+        // The usage limit may have reset: the call is prepared and sent again; the deferred attempt is dropped.
+        await writeRow(dir, { version: VERSION, callId, binding: row.binding, state: 'prepared' })
+        return { state: 'dispatch' }
+      }
       return { state: 'uncertain' }
     })
   }
@@ -281,11 +301,12 @@ export async function createFileCheckpointStore(options) {
       if (row === null) fail('NOT_FOUND')
       if (row.state === 'uncertain') fail('CONFLICT') // a held call is not closed by a late result
       if (row.state === 'prepared') {
-        await writeRow(dir, { version: VERSION, callId, binding: row.binding, state: given.outcome, completion: given })
-        return undefined
+        const state = isDeferred(given) ? 'deferred' : given.outcome
+        await writeRow(dir, { version: VERSION, callId, binding: row.binding, state, completion: given })
+        return state === 'deferred' ? usageLimitPause() : undefined
       }
       if (canonical(row.completion) !== canonical(given)) fail('CONFLICT')
-      return undefined
+      return row.state === 'deferred' ? usageLimitPause() : undefined
     })
   }
 
@@ -402,10 +423,10 @@ function selectionOf(value) {
   return typeof provider === 'string' && typeof model === 'string' && typeof effort === 'string' ? { provider, model, effort } : null
 }
 
-// uncertain -> its held code; failed -> the completion's code when well formed.
+// uncertain -> its held code; failed or deferred -> the completion's code when well formed.
 function rowCodeOf(row) {
   if (row.state === 'uncertain') return row.code
-  if (row.state !== 'failed') return null
+  if (row.state !== 'failed' && row.state !== 'deferred') return null
   const code = own(row.completion, 'code')
   return typeof code === 'string' && HELD_CODE.test(code) ? code : null
 }
@@ -481,10 +502,11 @@ export async function inspectCheckpoints(options) {
 
 // Under the lock: a prepared or uncertain row becomes failed with its binding
 // unchanged (an uncertain row's code is dropped: the failed layout has no code).
+// A deferred row is not held: the next run sends it again (G4, D133).
 async function failRow(dir, callId, completion) {
   const row = await readRow(dir, callId)
   if (row === null) fail('NOT_FOUND')
-  if (row.state === 'returned' || row.state === 'failed') fail('NOT_HELD')
+  if (row.state === 'returned' || row.state === 'failed' || row.state === 'deferred') fail('NOT_HELD')
   await writeRow(dir, { version: VERSION, callId, binding: row.binding, state: 'failed', completion })
 }
 

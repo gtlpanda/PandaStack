@@ -172,6 +172,9 @@ invocation in that run directory. The runtime's call ids hash the invocation id.
   `CHECKPOINT_UNCERTAIN` with zero provider calls. Held calls stay terminal in
   wave 1. The host has no reconcile command and never re-dispatches one.
 - A new `invocationId` in the same `runDir` starts fresh and dispatches again.
+- Amended by D133 (G4, spec/contracts/g4-limit-pause.md): a call the store deferred for a usage limit is not held:
+  the run that met it exits 3 `USAGE_LIMIT_PAUSED`, and the same invocation run again
+  sends it again (completed leaves still replay).
 - The binding covers the workflow's prompt, not the role instructions. A role file
   edited between a run and its resume does not cause a `CONFLICT`. This is a known
   limit, not a guarantee.
@@ -271,7 +274,7 @@ sets `process.exitCode` and lets the event loop drain; it never calls `process.e
 | 0 | the graph returned, any status, result.json written, and both closes succeeded | none |
 | 1 | bad input: argv, args file, library options | `INVALID_HOST_INPUT` |
 | 2 | refused before the run directory exists | catalog codes, `CATALOG_NO_PINS`, registry codes (`REGISTRY_MISMATCH`), `UNKNOWN_WORKFLOW`, `OFFERING_UNSUPPORTED`, CP-03c role codes |
-| 3 | the run started and failed, could not be recorded, or could not be closed (result.json may exist only in that last case) | runtime codes, store codes other than `OWNER_BUSY`, `IO_ERROR`, `INVALID_RESULT`, `WORKFLOW_ERROR` |
+| 3 | the run started and failed, could not be recorded, or could not be closed (result.json may exist only in that last case) | runtime codes, store codes other than `OWNER_BUSY`, `IO_ERROR`, `INVALID_RESULT`, `WORKFLOW_ERROR`; `USAGE_LIMIT_PAUSED` (D133: a usage-limit pause, resumed by the same invocation) |
 | 4 | the run lock is held | `OWNER_BUSY` |
 
 ## Deadlines nest
@@ -306,7 +309,8 @@ scheduling (CP-02b). That it is enough under heavy load is not guaranteed.
 - No `checkCatalogDrift` call and no CP-01d `inspectOffering` (no probe, no
   readiness claim). Exit 0 is not readiness or certification.
 - No reconcile, unlock or rerun command, no budget or pause control, no Claude
-  fallback and no retry of a refused or thrown leaf.
+  fallback and no retry of a refused or thrown leaf. (Amended by D133 (G4, spec/contracts/g4-limit-pause.md): the store's
+  usage-limit pause is reported as `USAGE_LIMIT_PAUSED`; the host does not wait.)
 - No host contract text beyond the role instructions. No role-file hash in the
   checkpoint binding (see Resume).
 - No change to autobuild, hunt, runtime.mjs, registry.mjs or any other module.
