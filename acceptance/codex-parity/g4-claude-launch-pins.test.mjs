@@ -46,7 +46,17 @@ const shapeEnv = env => Object.fromEntries(Object.entries(env).map(([key, value]
 const MODELS = { AUTOBUILD_MODEL: 'claude-x-main', AUTOBUILD_SUBAGENT_MODEL: 'claude-x-sub', AUTOBUILD_PROBE_MODEL: 'claude-x-probe' }
 // Today's logs are created with the default mode, not 0600.
 const DEFAULT_MODE = 0o666 & ~process.umask()
-const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+// Whether a process ended within `ms`. A zombie (ended, not yet reaped) counts as ended.
+async function endsWithin(pid, ms) {
+  const until = Date.now() + ms
+  for (;;) {
+    let state = ''
+    try { state = execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim() } catch { return true }
+    if (state === '' || state.startsWith('Z')) return true
+    if (Date.now() >= until) return false
+    await new Promise(r => setTimeout(r, 50))
+  }
+}
 
 test('autobuild: builder, review and probe launches keep their argv, environment, directory, stdio and logs', async () => {
   const root = project(['F-1'], { finalReview: true, maxLimitWaitHours: 1 })
@@ -142,12 +152,14 @@ test('/build-app: group launch, timeout, signal exit and missing binary', async 
   assert.equal(only(grouped.launches).ownGroup, true)
   assert.equal(grouped.launches[0].tracked, true)
   assert.equal(grouped.launches[0].stdin, 'null')
-  // A timeout resolves 124 and ends the whole group: the delegate, a grandchild, does not outlive it.
-  const slow = await buildLaunch(({ dir, pidFile, logFile }) => session.runChild({ bin: RECORDER, repo: dir, logFile, timeoutMs: 1500, pidFile, args: ['x'], env: buildEnv() }),
-    { delegate: 'setTimeout(() => process.exit(0), 8000)' })
+  // A timeout resolves 124 and ends the whole group: the delegate, a grandchild, does not outlive it. The
+  // deadline leaves room for a loaded machine to start both processes; the delegate ends itself well after it.
+  const slow = await buildLaunch(({ dir, pidFile, logFile }) => session.runChild({ bin: RECORDER, repo: dir, logFile, timeoutMs: 5000, pidFile, args: ['x'], env: buildEnv() }),
+    { delegate: 'setTimeout(() => process.exit(0), 20000)' })
   assert.equal(slow.code, 124)
   assert.equal(slow.pidLeft, false, 'the pid file is removed after a timeout')
-  assert.ok(slow.delegatePid > 0 && !alive(slow.delegatePid), 'the group was ended')
+  assert.ok(slow.delegatePid > 0, 'the delegate started before the deadline')
+  assert.ok(await endsWithin(slow.delegatePid, 3000), 'the group was ended')
   // A child that ends on a signal resolves 1.
   const killed = await buildLaunch(({ dir, pidFile, logFile }) => session.runClaude({ bin: RECORDER, repo: dir, logFile, timeoutMs: 60_000, pidFile, args: ['-p', 'x'], env: buildEnv() }),
     { selfKill: true })
