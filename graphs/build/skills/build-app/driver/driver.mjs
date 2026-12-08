@@ -57,6 +57,9 @@ export const EXIT = { done: 0, brake: 3, preflight: 6, apiDown: 7, limitTooFar: 
 // checkout this driver runs from, so a Codex-only machine needs no ~/.claude.
 export function settingsFromEnv(env = process.env, backend = 'claude') {
   const num = (k, d) => (env[k] !== undefined && Number.isFinite(Number(env[k])) ? Number(env[k]) : d)
+  // A session deadline must be above 0 (core's launcher refuses anything else); like an unreadable value, any
+  // other falls back to the default.
+  const deadline = (k, d) => { const value = num(k, d); return value > 0 ? value : d }
   const codex = backend === 'codex'
   return {
     backend: codex ? 'codex' : 'claude',
@@ -66,7 +69,7 @@ export function settingsFromEnv(env = process.env, backend = 'claude') {
     // The native CLIs the Codex final QA and bug hunt run (a test points these at a stub).
     qaLoopCli: env.HARNESS_BUILD_QA_LOOP || QA_LOOP_CLI,
     huntCli: env.HARNESS_BUILD_HUNT_CLI || HUNT_CLI,
-    sessionTimeoutMs: num('HARNESS_BUILD_SESSION_TIMEOUT_MS', 6 * 3_600_000),
+    sessionTimeoutMs: deadline('HARNESS_BUILD_SESSION_TIMEOUT_MS', 6 * 3_600_000),
     maxSleepMs: num('HARNESS_BUILD_MAX_SLEEP_MS', Infinity),
     maxLimitWaitHours: num('HARNESS_BUILD_MAX_LIMIT_WAIT_HOURS', 26),
     probeMinutes: num('HARNESS_BUILD_PROBE_MINUTES', 30),

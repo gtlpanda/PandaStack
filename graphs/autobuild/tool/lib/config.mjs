@@ -169,6 +169,8 @@ export function resolveManagedConfig({ project: raw = {}, env = {}, overrides = 
   if (config.backend === "codex") {
     if (config.limits.totalBudgetUsd != null) throw new Error("Codex does not report dollar cost; remove totalBudgetUsd and use maxIterations/sessionTimeoutMinutes instead");
     config.codexUnenforcedCaps = configuredClaudeOnlyCaps(raw, env);
+  } else {
+    validateClaudeCaps(config.limits);
   }
   if (config.decisions !== undefined) config.decisions = validateDecisionConfig(config.decisions);
   validateCiParityConfig(config);
@@ -186,6 +188,19 @@ export function resolveManagedConfig({ project: raw = {}, env = {}, overrides = 
   // The default joins like every other logsDir use, so it stays under the project root.
   if (root) config.evidenceDir = config.evidence.dir === undefined ? path.join(root, config.logsDir, "evidence") : path.resolve(root, config.evidence.dir);
   return config;
+}
+
+// The per-session caps a Claude launch passes as --max-turns and --max-budget-usd, and the hunt's deadline (core
+// claude-exec.mjs refuses anything else), checked here so a bad value stops the run at load, not mid-run.
+function validateClaudeCaps(limits) {
+  // JSON.stringify would show NaN (an unreadable environment value) as null.
+  const shown = (value) => (typeof value === "string" ? JSON.stringify(value) : String(value));
+  for (const key of ["maxTurns", "reviewMaxTurns"]) {
+    if (!Number.isSafeInteger(limits[key]) || limits[key] < 1) throw new Error(`limits.${key} must be a whole number of at least 1; got ${shown(limits[key])}`);
+  }
+  for (const key of ["maxBudgetUsd", "reviewBudgetUsd", "bughuntBudgetUsd", "bughuntTimeoutMinutes"]) {
+    if (typeof limits[key] !== "number" || !Number.isFinite(limits[key]) || limits[key] <= 0) throw new Error(`limits.${key} must be a number above 0; got ${shown(limits[key])}`);
+  }
 }
 
 export const WORKFLOW_DIR = ".github/workflows";

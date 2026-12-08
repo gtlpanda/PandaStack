@@ -1,9 +1,8 @@
 // Shared Codex `exec` launcher (spec/contracts/codex-parity-cp-02a.md): how a
 // child is built, run in its own process group, and classified. Callers own the
 // environment, the prompt, the role-to-sandbox mapping and any retry decision.
-import { spawn } from 'node:child_process'
-import { closeSync, fchmodSync, openSync } from 'node:fs'
 import { readCodexResult } from './codex-result.mjs'
+import { TIMEOUT_EXIT, runSupervised } from './supervise.mjs'
 import { classifyOutcome } from './limits.mjs'
 import { codexConcurrencyArgs } from '../../../scripts/agent-config.mjs'
 import { fail, fields, record } from './boundary.mjs'
@@ -12,9 +11,6 @@ const INPUT = 'INVALID_CODEX_EXEC_INPUT'
 const SANDBOXES = ['read-only', 'workspace-write']
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/
 const EFFORT = /^[a-z]+$/
-const TIMEOUT_EXIT = 124
-const ABORT_EXIT = 130
-const SPAWN_FAILED_EXIT = 127
 const DEFAULT_GRACE_MS = 5000
 const MESSAGE_MAX = 300
 
@@ -81,101 +77,16 @@ function runOptions(bin, args, input) {
     graceMs: o.graceMs ?? DEFAULT_GRACE_MS, signal: o.signal, onSpawn: o.onSpawn }
 }
 
-// Private log files: the mode is forced even when the file already existed.
-function openPrivateLog(file) {
-  const fd = openSync(file, 'w', 0o600)
-  try { fchmodSync(fd, 0o600) } catch (error) { closeSync(fd); throw error }
-  return fd
-}
-
-// setTimeout fires at once above 2^31-1 ms, so a longer wait is armed in steps.
-// Returns the function that cancels it.
-const TIMER_MAX_MS = 2 ** 31 - 1
-function startTimer(ms, onDone) {
-  let timer
-  const arm = remaining => {
-    timer = setTimeout(() => remaining > TIMER_MAX_MS ? arm(remaining - TIMER_MAX_MS) : onDone(), Math.min(remaining, TIMER_MAX_MS))
-  }
-  arm(ms)
-  return () => clearTimeout(timer)
-}
-
-// Signal the whole group. ESRCH (group gone) and EPERM (id no longer ours) leave
-// nothing to do; throwing here would escape from a timer as an uncaught error.
-function signalGroup(child, signal) {
-  if (!child?.pid) return
-  try { process.kill(-child.pid, signal) } catch (error) { if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error }
-}
-
 /**
  * Run `bin args` in its own process group and resolve to an exit code: the child's
  * code, 1 when it ended on a signal, 124 on timeout, 130 on abort, 127 when it
  * could not start. Invalid input rejects before any file or process exists. `onSpawn(child)` runs once,
  * right after spawn and before the prompt is written (a caller's session tracking); it may return a
- * callback that receives the prompt write's result.
+ * callback that receives the prompt write's result. The supervision is core's supervise.mjs, shared with
+ * the Claude launcher.
  */
 export async function runCodexExec(bin, args, input) {
-  const o = runOptions(bin, args, input)
-  if (o.signal?.aborted) return ABORT_EXIT
-  const out = openPrivateLog(o.logFile)
-  let err
-  try {
-    err = openPrivateLog(`${o.logFile}.stderr`)
-    return await new Promise(resolveExit => superviseChild(bin, args, o, [out, err], resolveExit))
-  } finally {
-    closeSync(out)
-    if (err !== undefined) closeSync(err)
-  }
-}
-
-function superviseChild(bin, args, o, [out, err], resolveExit) {
-  let child, reason = null, settled = false, cancelForce = () => {}
-  const finish = code => {
-    if (settled) return
-    settled = true
-    cancelDeadline()
-    cancelForce()
-    o.signal?.removeEventListener('abort', onAbort)
-    // A descendant that stayed in the group must not outlive the run.
-    signalGroup(child, 'SIGKILL')
-    resolveExit(reason ?? code)
-  }
-  // The first reason wins; SIGKILL follows SIGTERM after the grace period.
-  const stop = code => {
-    if (reason !== null || settled) return
-    reason = code
-    signalGroup(child, 'SIGTERM')
-    cancelForce = startTimer(o.graceMs, () => signalGroup(child, 'SIGKILL'))
-  }
-  const onAbort = () => stop(ABORT_EXIT)
-  const cancelDeadline = startTimer(o.timeoutMs, () => stop(TIMEOUT_EXIT))
-  try {
-    child = spawn(bin, args, { cwd: o.cwd, env: o.env, detached: true, stdio: ['pipe', out, err] })
-  } catch {
-    finish(SPAWN_FAILED_EXIT)
-    return
-  }
-  o.signal?.addEventListener('abort', onAbort, { once: true })
-  child.once('error', () => finish(SPAWN_FAILED_EXIT))
-  child.once('close', code => finish(code ?? 1))
-  // A caller's hook that throws, or a prompt write that throws, ends the run at once: the child is killed
-  // and the timers cancelled, so nothing outlives the rejection.
-  const abandon = error => {
-    settled = true
-    cancelDeadline()
-    cancelForce()
-    o.signal?.removeEventListener('abort', onAbort)
-    signalGroup(child, 'SIGKILL')
-    throw error
-  }
-  let written
-  try { written = o.onSpawn?.(child) } catch (error) { abandon(error) }
-  if (typeof written !== 'function') written = undefined
-  // A child that exits before reading its prompt closes stdin early (EPIPE).
-  child.stdin.on('error', () => {})
-  try { child.stdin.end(o.input, written) } catch (error) {
-    try { written?.(error) } finally { abandon(error) }
-  }
+  return runSupervised(bin, args, { ...runOptions(bin, args, input), group: true })
 }
 
 // Provider text is bounded and kept on one line so it cannot forge log lines.
