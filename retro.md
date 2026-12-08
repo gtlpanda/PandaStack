@@ -4949,14 +4949,19 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   options are refused (a mistyped option would have been dropped in silence); autobuild refuses a bad Claude
   turn or dollar cap at load, with a message, instead of passing `NaN` or a string on to claude. Removed on
   the way: autobuild's probe closed its log in both its error and close handlers.
-- **Tests.** acceptance/codex-parity/g4-claude-exec.test.mjs, 7 cases: each caller's argv (the bench against
+- **Tests.** acceptance/codex-parity/g4-claude-exec.test.mjs, 8 cases: each caller's argv (the bench against
   today's literal, autobuild's hunt in the one order), refusals, the spawner's logs, single log, stdin, exit
   codes and a bounded deadline without a group, a throwing tracking hook ending the child, a grouped child's
-  leftover descendant killed (and an ungrouped one left alone), the one-copy guard, and the cap checks at load.
+  leftover descendant killed (and an ungrouped one left alone), the one-copy guard, the cap checks at load,
+  and /build-app's session deadline fallback.
 - **Sanity audit** (Explore, read-only). It found a sixth Claude launch the contract missed (autobuild's final
   hunt appended `--max-budget-usd` outside any builder); a model pattern that would have refused Vertex
   `@` model ids; deadlines that now threw when fractional; a session left in the driver's tracking if its
   pid-file write failed; a deadline test that could not tell whether the signal landed; and doc errors (a
   pid-file option that does not exist, three options where there are four). All fixed; the hunt's flag
-  moves after `--model` (declared, untested against the real claude binary). The
+  moves after `--model` (declared, untested against the real claude binary).
+- **Bug hunt.** The first run (604e49c) found nothing but left the contract lens partial (it did not review the
+  new tests' code) and asked two run-only questions: no native CLI that runChild starts relies on a descendant
+  outliving it (their children are detached into groups of their own), and a zero or negative
+  HARNESS_BUILD_SESSION_TIMEOUT_MS would now have thrown at launch; it now falls back to the default, tested. The
   Codex launcher's tests (cp-02a, cp-09a, cp-09e, cp-09e2, native-codex-exec) pass unchanged.

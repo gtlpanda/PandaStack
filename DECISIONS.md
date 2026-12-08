@@ -1106,7 +1106,9 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   deadline; autobuild's final hunt passes --max-budget-usd after --model instead
   of last (named flags; untested against the real claude binary). autobuild
   refuses a non-numeric or non-positive Claude turn or dollar cap, or hunt timeout,
-  at load, where it used to pass it on to claude.
+  at load, where it used to pass it on to claude; /build-app treats a zero or
+  negative HARNESS_BUILD_SESSION_TIMEOUT_MS as unset (6 h), as it already treated
+  an unreadable one.
 
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before

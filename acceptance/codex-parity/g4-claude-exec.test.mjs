@@ -171,3 +171,11 @@ test('autobuild refuses a Claude turn or dollar cap the launcher would refuse, a
   assert.equal(resolveManagedConfig({ project: { limits: { maxBudgetUsd: 2.5 } }, env: { MAX_TURNS: '30' } }).limits.maxTurns, 30)
   assert.equal(resolveManagedConfig({ project: { backend: 'codex', limits: { maxTurns: 'x' } }, env: {} }).backend, 'codex')
 })
+
+test('/build-app keeps a session deadline the launcher accepts: a zero or negative setting falls back to the default', async () => {
+  const { settingsFromEnv } = await load('graphs/build/skills/build-app/driver/driver.mjs')
+  const DEFAULT = 6 * 3_600_000
+  for (const value of ['0', '-5', 'soon']) assert.equal(settingsFromEnv({ HARNESS_BUILD_SESSION_TIMEOUT_MS: value }).sessionTimeoutMs, DEFAULT, value)
+  assert.equal(settingsFromEnv({ HARNESS_BUILD_SESSION_TIMEOUT_MS: '90000' }).sessionTimeoutMs, 90000)
+  assert.equal(settingsFromEnv({}).sessionTimeoutMs, DEFAULT)
+})
