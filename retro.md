@@ -4914,3 +4914,21 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Not covered.** A Claude Workflow agent stopped by a usage limit: its error text was never observed, so
   nodeFailure does not guess at it. Anyone can still settle a leaf with one of the three codes (a provider,
   the failHeldCheckpoint library call); a wrong one only costs a misleading hint.
+## 106. G4 Claude launcher, part A: today's Claude launches pinned (2026-12-07)
+
+- **Why.** The user chose one Claude launcher (core argv builder and spawner) as G4's next piece. Like CP-09e1
+  before the Codex move, every Claude launch is pinned first, so the move can be checked against today.
+- **What.** spec/contracts/g4-claude-launcher.md lists the five Claude launches, their supervision, what is
+  pinned and what is not. acceptance/codex-parity/g4-claude-launch-pins.test.mjs, 4 cases, through a
+  recording claude (g4-recording-claude.mjs): autobuild's builder, probe and review in a real `autobuild run`,
+  and /build-app's slice, group, timeout, signal, missing-binary and probe launches: argv, environment,
+  directory, stdin, log routing and mode, process group, pid file and exit codes. They pass on main, 3 runs of 3.
+- **Found while pinning.** autobuild's probe switches the retry watchdog off (`CLAUDE_CODE_RETRY_WATCHDOG=0`).
+  The caller writes the pid file after spawn returns, while the child already runs, so the recorder waits up
+  to two seconds for it. This machine's own session set CLAUDE_CODE_RETRY_WATCHDOG, so the test clears the
+  recorded variables, the loop's limit overrides and the run-record store first.
+- **Sanity audit** (Explore, read-only). It found an assertion that could not fail (a pid-file check after the
+  folder was deleted), unpinned log routing, log modes, timeout kill and signal exit, a stdin check any
+  character device passed, an incomplete scrub, a needless two-second wait, and contract errors (the
+  /build-app probe has no pid file, a fixed timeout and no run tracking). All fixed. A slip of mine: one rerun
+  overlapped the gate; that gate was stopped and the pins rerun alone.
