@@ -224,10 +224,12 @@ row flipped to partial). CP-06's freeze amends the refusal case.
 | 0 | the done path below | 0, or 3 on a check failure listed there |
 | 4 `OWNER_BUSY`, or 3 `CHECKPOINT_UNCERTAIN` | keeps the inflight file; the ledger is unchanged | 4, with the hint |
 | 1, 2, or another 3 code | passes the host's code through; the ledger is unchanged | the host's exit |
+| 3 `USAGE_LIMIT_PAUSED` (D133) | passes it through; removes the inflight file even when `runDir` exists (nothing is held), so the next iteration starts a new invocation; the ledger is unchanged | 3 |
 | anything else (a signal, another exit, or stderr that is not one `{"error":<CODE>}` line) | `HOST_FAILED`; the ledger is unchanged | 3 |
 
 After any host exit other than 0, the inflight file is kept when `runDir` exists and
-removed when it does not. CP-02e creates the run directory only at its step 8, so a
+removed when it does not (Amended by D133 (G4, spec/contracts/g4-limit-pause.md): except exit 3 `USAGE_LIMIT_PAUSED`,
+which always removes it: the tree its finished leaves edited may be gone by the next run). CP-02e creates the run directory only at its step 8, so a
 missing `runDir` means nothing ever ran under that invocation id, and the next iteration
 can mint a new one. An existing `runDir` may hold a held build-workspace call (a checker
 or fixer that may have written to the tree), so its invocation is never abandoned:

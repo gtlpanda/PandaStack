@@ -73,7 +73,8 @@ Row    = { callId, state, code, invocationId, workflowPath, agentType, label,
 **rows.** One entry per file whose name is `<callId>.json` with `callId` matching
 `^nr-[0-9a-f]{64}$`, sorted by `callId` (code-unit order). Every row has exactly the
 keys above:
-- `state` is `prepared`, `uncertain`, `returned`, `failed`, or `corrupt`.
+- `state` is `prepared`, `uncertain`, `returned`, `failed`, or `corrupt`. Amended by D133 (G4, spec/contracts/g4-limit-pause.md):
+  also `deferred`, whose `code` is its completion's (`USAGE_LIMIT`).
 - A file the store's own parser rejects (CP-02d's CORRUPT rule) is a row with state
   `corrupt` and every other field `null`. Its bytes are never changed.
 - `code`: for `uncertain`, the row's held code. For `failed`, the completion's `code`
@@ -116,7 +117,8 @@ failed leaf the graph handles instead of `CHECKPOINT_UNCERTAIN`.
   3. Take `<dir>/.lock` exactly as the factory does (exclusive create, nonce). An
      existing lock is OWNER_BUSY, and that lock and every row stay byte-identical.
   4. Read the row with the store's parser. Absent is NOT_FOUND; unparsable is CORRUPT.
-  5. `returned` and `failed` rows are NOT_HELD.
+  5. `returned` and `failed` rows are NOT_HELD. Amended by D133 (G4, spec/contracts/g4-limit-pause.md): so is a `deferred` row:
+     it is not held, and the next run sends it again.
   6. A `prepared` or `uncertain` row is rewritten atomically (CP-02d write rule: unique
      0600 temp, fsync, rename, directory fsync) as
      `{version: 1, callId, binding, state: 'failed', completion}`. `binding` is the

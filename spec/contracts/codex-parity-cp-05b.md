@@ -111,7 +111,8 @@ first refusal decides:
 4. A `.lock` in the report (`lock` not `null`), whatever its owner: exit 4 `OWNER_BUSY`.
    This comes before any row check, for every call id.
 5. The report's row for `--call-id`: absent is `NOT_FOUND`; state `corrupt` is `CORRUPT`;
-   `returned` or `failed` is `NOT_HELD`; a `prepared` or `uncertain` row whose `selection`
+   `returned` or `failed` is `NOT_HELD` (Amended by D133 (G4, spec/contracts/g4-limit-pause.md): so is `deferred`, a
+   usage-limited call the next run sends again); a `prepared` or `uncertain` row whose `selection`
    is `null` is `SELECTION_MISSING` (new: a binding without a selection cannot get a
    conformant failed completion, and the command never stores a non-conformant one). All
    exit 2.

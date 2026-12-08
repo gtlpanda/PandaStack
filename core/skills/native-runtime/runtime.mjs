@@ -48,6 +48,10 @@ function completionFor(value, selection) {
   return c
 }
 
+// A pause names its reasons as a sorted, unique subset of these. paused_usage_limit
+// comes from the file store's deferred calls (G4, spec/contracts/g4-limit-pause.md).
+const PAUSE_BLOCKERS = Object.freeze(['paused_budget', 'paused_uncertain', 'paused_usage_limit', 'report_stale'])
+
 // A run has one cancellation latch shared by nested workflows and all leaves.
 // Pending checkpoint work is never assumed rolled back; after its bound no
 // further checkpoint/provider work may start, even if a late promise resolves.
@@ -90,7 +94,7 @@ function runScope({ deadlineMs, nowMs, signal, onEvent, cap }) {
     const p = json(value, 'CHECKPOINT_ERROR')
     exact(p, ['state', 'blockers'], 'CHECKPOINT_ERROR')
     if (p.state !== 'paused' || !Array.isArray(p.blockers) || !p.blockers.length ||
-      p.blockers.some((b, i) => !['paused_budget', 'paused_uncertain', 'report_stale'].includes(b) || (i && p.blockers[i - 1] >= b))) fail('CHECKPOINT_ERROR')
+      p.blockers.some((b, i) => !PAUSE_BLOCKERS.includes(b) || (i && p.blockers[i - 1] >= b))) fail('CHECKPOINT_ERROR')
     const blockers = [...new Set([...(pauseError?.blockers || []), ...p.blockers])].sort()
     pauseError = Object.assign(error('CONTROL_PAUSED'), { blockers })
     for (const waiter of queue.splice(0)) waiter.reject(pauseError)

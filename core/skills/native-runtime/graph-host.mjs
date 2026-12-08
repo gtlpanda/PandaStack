@@ -233,6 +233,16 @@ function resultRecord(input, returned) {
   return { status, result, bytes }
 }
 
+// A rejected run's exit-3 code. The file store pauses a run only for a usage limit
+// (spec/contracts/g4-limit-pause.md): that pause is USAGE_LIMIT_PAUSED, and running the
+// same invocation again resumes it. Every other rejection keeps the runtime's own code.
+function runFailureCode(e) {
+  // Read as an own data property, as ownErrorCode reads `code`: no getter runs.
+  const blockers = ownErrorCode(e) === 'CONTROL_PAUSED' ? Object.getOwnPropertyDescriptor(e, 'blockers')?.value : null
+  const usageLimit = Array.isArray(blockers) && blockers.length === 1 && blockers[0] === 'paused_usage_limit'
+  return usageLimit ? 'USAGE_LIMIT_PAUSED' : codeOf(e, 'WORKFLOW_ERROR')
+}
+
 // Steps 10 and 11 under the lock. Returns the outcome before the closes.
 async function execute(input, admitted, store) {
   let runtime
@@ -244,7 +254,7 @@ async function execute(input, admitted, store) {
   } catch (e) { return { outcome: outcomeError(3, codeOf(e, 'WORKFLOW_ERROR')) } }
   let returned
   try { returned = await runtime.run(input.workflowId, input.args, { invocationId: input.invocationId }) }
-  catch (e) { return { runtime, outcome: outcomeError(3, codeOf(e, 'WORKFLOW_ERROR')) } }
+  catch (e) { return { runtime, outcome: outcomeError(3, runFailureCode(e)) } }
   try {
     const { status, result, bytes } = resultRecord(input, returned)
     await writeResult(input.runDir, bytes)

@@ -212,6 +212,22 @@ try {
     }
   })
 
+  // G4 (D133, spec/contracts/g4-limit-pause.md): a usage-limit pause holds no call, and the tree its finished
+  // leaves edited may not be the one a later run sees (/build-app sets the final QA's tree aside), so the
+  // invocation is dropped and the next run starts the QA over.
+  await test('a usage-limit pause (exit 3 USAGE_LIMIT_PAUSED) drops the inflight file even with a run directory; the next run starts a new invocation', () => {
+    const c = makeCase()
+    assertError(loop(c, { runDir: true, exit: 3, stderr: `${JSON.stringify({ error: 'USAGE_LIMIT_PAUSED' })}\n` }), 3, 'USAGE_LIMIT_PAUSED')
+    const [first] = hostCalls(c)
+    assert.ok(existsSync(join(c.runsDir, first.invocationId)), 'the paused run directory stays')
+    assert.equal(existsSync(c.inflight), false, 'nothing is held, so the invocation is not kept')
+    assert.equal(existsSync(c.ledgerFile), false, 'the ledger is unchanged')
+    const report = assertDone(loop(c, donePlan()))
+    const second = hostCalls(c)[1]
+    assert.notEqual(second.invocationId, first.invocationId)
+    assert.deepEqual([report.invocationId, report.resumed], [second.invocationId, false])
+  })
+
   await test('a ledger write failure is exit 3 LEDGER_IO_ERROR with the inflight file kept; the rerun replays and records', () => {
     const c = makeCase()
     mkdirSync(c.ledgerFile, { recursive: true })   // a directory where ledger.json goes: read as unparseable, the write fails

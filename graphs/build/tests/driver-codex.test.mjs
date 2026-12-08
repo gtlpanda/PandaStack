@@ -356,6 +356,8 @@ await test('the final QA does not pass: braked with every slice landed, nothing 
   for (const [step, why] of [
     [{ status: 'escalate', reason: 'a HIGH finding stays' }, /the final QA did not pass \(.*escalate: a HIGH finding stays/],
     [{ exit: 2, error: 'OFFERING_UNSUPPORTED' }, /the final QA \(the native QA loop\) did not complete \(exit 2, OFFERING_UNSUPPORTED\).*no other provider is tried/],
+    // G4 (D133): a usage limit pauses the QA loop; the brake names the code, and /build-app resume runs the final QA over.
+    [{ exit: 3, error: 'USAGE_LIMIT_PAUSED' }, /the final QA \(the native QA loop\) did not complete \(exit 3, USAGE_LIMIT_PAUSED\).*run \/build-app resume to retry it/],
   ]) {
     const b = box({ S1: good('S1'), S2: good('S2') })
     const root = repo()

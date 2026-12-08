@@ -494,7 +494,11 @@ function hostRefusal(r, paths, invocation) {
   } else {
     refusal = new LoopError(3, 'HOST_FAILED')
   }
-  settleInflightAfterHostFailure(paths, invocation)
+  // A usage-limit pause holds no call (spec/contracts/g4-limit-pause.md), so nothing needs its invocation kept.
+  // Resuming it would replay finished fixes on whatever tree the next run sees, and /build-app sets the final
+  // QA's tree aside and rebuilds it from integration: the next iteration starts the QA over instead.
+  if (status === 3 && code === 'USAGE_LIMIT_PAUSED') removeFile(paths.inflight)
+  else settleInflightAfterHostFailure(paths, invocation)
   throw refusal
 }
 

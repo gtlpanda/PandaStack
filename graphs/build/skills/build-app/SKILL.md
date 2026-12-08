@@ -89,6 +89,9 @@ What differs from Claude:
   on Claude (the probe is a one-turn `codex exec`). Codex's `You've hit your usage
   limit`, the raw `usage_limit_reached` code and `401 Unauthorized` are matched by the
   shared limits module and tested on recorded-shape logs, not on a live limit.
+  The final QA (the native QA loop) pauses at a usage limit instead: the driver brakes
+  with `USAGE_LIMIT_PAUSED` in its message, and `/build-app resume` after the reset
+  runs the final QA over (spec/contracts/g4-limit-pause.md).
 - Provider refusal. A refused slice is not an escalated attempt: the run brakes
   at once, `provider-refusal.json` is written in `STATE`, and every later run
   refuses to start until a person removes that file. Refused work is never

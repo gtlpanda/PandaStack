@@ -102,6 +102,12 @@ call with `node "$ROOT/core/skills/native-runtime/graph-reconcile.mjs" list
 the same args file again with `invocationId` set to the printed one: the run
 replays every finished leaf with no new call and continues.
 
+Usage limits. Exit 3 with `USAGE_LIMIT_PAUSED` means a leaf met the provider's
+usage limit and the run paused: nothing is held and every finished leaf is
+kept. Tell the person. Once the limit resets, run the same args file again
+with `invocationId` set to the printed one: the leaf that met the limit is
+sent again and the run continues.
+
 ## When to ask
 
 Questions come before any code exists, or not at all.
