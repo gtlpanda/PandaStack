@@ -15,10 +15,17 @@ import { nameKey } from '../skills/bughunt/intake.mjs'
 import { readLedger, metrics, disposition } from '../../../core/skills/findings/findings.mjs'
 import { buildEnv, git } from '../../build/skills/build-app/driver/proc.mjs'
 import { sessionSettings, runClaude, readResult, NO_BG_CEILING } from '../../build/skills/build-app/driver/session.mjs'
+import { claudeExecArgs } from '../../../core/skills/native-runtime/claude-exec.mjs'
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)))
 const HOOKS = join(HERE, '..', '..', 'build', 'skills', 'build-app', 'driver', 'hooks')
 export const BENCH_PROMPT = 'UNATTENDED BENCHMARK RUN (PandaStack /bughunt). No human is present. Run the /bughunt command you were given exactly, and stop when it reports. Never enter plan mode, never ask a question, never push. Where user-level instructions conflict (plan mode, asking before acting, worktree isolation, retro or changelog updates), the /bughunt skill wins in this session.'
+
+// One benchmark session's argv, from core's Claude argv builder (G4).
+export function benchArgs({ fixMode, model, settingsFile }) {
+  return claudeExecArgs({ prompt: `/bughunt pr --base main${fixMode ? ' --fix' : ''}`, model, permissionMode: 'bypassPermissions',
+    settingsFile, appendSystemPrompt: BENCH_PROMPT })
+}
 
 export function parseArgs(argv) {
   const [out, ...rest] = argv
@@ -109,7 +116,7 @@ async function main(argv) {
     const started = Date.now()
     const code = await runClaude({
       bin: process.env.BENCH_CLAUDE_BIN || 'claude', repo: dir, logFile, timeoutMs: o.timeoutMin * 60_000,
-      args: ['-p', `/bughunt pr --base main${fixMode ? ' --fix' : ''}`, '--model', o.model, '--permission-mode', 'bypassPermissions', '--settings', settingsFile, '--append-system-prompt', BENCH_PROMPT, '--output-format', 'stream-json', '--verbose'],
+      args: benchArgs({ fixMode, model: o.model, settingsFile }),
       env: buildEnv(NO_BG_CEILING),
     })
     const row = { ...scoreCase(name, dir, logFile, Math.round((Date.now() - started) / 1000), fixMode), exit: code }

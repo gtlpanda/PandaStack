@@ -167,7 +167,7 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
     : await runClaude({
         bin: config.claudeBin, repo, logFile,
         timeoutMs: config.limits.bughuntTimeoutMinutes * 60_000,
-        args: [...sliceArgs({ prompt, model: config.model, settingsFile }), "--max-budget-usd", String(config.limits.bughuntBudgetUsd)],
+        args: sliceArgs({ prompt, model: config.model, settingsFile, maxBudgetUsd: config.limits.bughuntBudgetUsd }),
         env: buildEnv(config, { ...NO_BG_CEILING, HARNESS_BUILD_ACTIVE: "1", HARNESS_BUILD_GUARD: guardFile, HARNESS_BUILD_STOP_FAILURE: stopFailure }),
       });
   const keep = (why) => `${why}; its branch is kept as ${keepAttempt(repo, prep.branch, stamp)}`;

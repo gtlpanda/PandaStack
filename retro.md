@@ -4932,3 +4932,31 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   character device passed, an incomplete scrub, a needless two-second wait, and contract errors (the
   /build-app probe has no pid file, a fixed timeout and no run tracking). All fixed. A slip of mine: one rerun
   overlapped the gate; that gate was stopped and the pins rerun alone.
+
+## 107. G4 Claude launcher, part B: one Claude argv builder and spawner, in core (2026-12-07)
+
+- **Change (D132).** `core/skills/native-runtime/claude-exec.mjs`: `claudeExecArgs` builds every Claude `-p`
+  argv in the one flag order all launches already used; `runClaudeExec` spawns with stdin from /dev/null.
+  The supervision (logs, deadline, abort, group signalling, exit codes) moved out of codex-exec.mjs into
+  `supervise.mjs`, shared by both launchers, with options for stdin, a process group of its own and an
+  optional deadline. autobuild's session and probe, /build-app's runClaude, runChild and probe, and the hunt
+  bench (new `benchArgs`) build and spawn through it. Hooks stay at the call sites: track(), context
+  receipts, the driver's session tracking and pid file (onSpawn), run tracking, env composition.
+- **Checked against the part A pins.** All four pins pass unchanged except the log mode, amended on purpose:
+  Claude logs are now owner-only (0600), as Codex logs became in D129.
+- **Declared changes.** Logs 0600; a grouped child's leftover descendants are killed when it ends (as for
+  Codex); beforeLaunch runs before the logs are opened; a spawn that throws resolves 127; unknown launcher
+  options are refused (a mistyped option would have been dropped in silence); autobuild refuses a bad Claude
+  turn or dollar cap at load, with a message, instead of passing `NaN` or a string on to claude. Removed on
+  the way: autobuild's probe closed its log in both its error and close handlers.
+- **Tests.** acceptance/codex-parity/g4-claude-exec.test.mjs, 7 cases: each caller's argv (the bench against
+  today's literal, autobuild's hunt in the one order), refusals, the spawner's logs, single log, stdin, exit
+  codes and a bounded deadline without a group, a throwing tracking hook ending the child, a grouped child's
+  leftover descendant killed (and an ungrouped one left alone), the one-copy guard, and the cap checks at load.
+- **Sanity audit** (Explore, read-only). It found a sixth Claude launch the contract missed (autobuild's final
+  hunt appended `--max-budget-usd` outside any builder); a model pattern that would have refused Vertex
+  `@` model ids; deadlines that now threw when fractional; a session left in the driver's tracking if its
+  pid-file write failed; a deadline test that could not tell whether the signal landed; and doc errors (a
+  pid-file option that does not exist, three options where there are four). All fixed; the hunt's flag
+  moves after `--model` (declared, untested against the real claude binary). The
+  Codex launcher's tests (cp-02a, cp-09a, cp-09e, cp-09e2, native-codex-exec) pass unchanged.

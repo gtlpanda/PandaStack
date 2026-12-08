@@ -1090,6 +1090,24 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   "Native runtime: LEAF_FAILED.". The user also chose the Claude launcher (one
   Claude -p argv builder and spawner in core) as G4's next piece.
 
+- D132 (G4 Claude launcher, 2026-12-07): core's claude-exec.mjs is the one Claude
+  -p argv builder (claudeExecArgs) and spawner (runClaudeExec); autobuild's
+  session and probe, /build-app's slices, native CLIs and probe, and the hunt
+  bench and autobuild's final hunt launch through it. The process supervision moved
+  from codex-exec.mjs to supervise.mjs, shared by both launchers, with four options
+  the Claude launches need: stdin from /dev/null, no process group of their own, no
+  deadline, and one log for both streams. Every launch keeps the argv, environment,
+  directory, stdio, group, tracking and exit codes pinned before the move, except:
+  Claude logs become owner-only (0600) and a grouped child's leftover descendants
+  are killed when it ends (both as D129 took them for Codex); beforeLaunch runs
+  before the logs are opened; a spawn that throws resolves 127; a tracking hook
+  that throws now kills the child; deadlines above 2^31-1 ms wait instead of
+  firing at once; the launcher refuses unknown options and a zero or negative
+  deadline; autobuild's final hunt passes --max-budget-usd after --model instead
+  of last (named flags; untested against the real claude binary). autobuild
+  refuses a non-numeric or non-positive Claude turn or dollar cap, or hunt timeout,
+  at load, where it used to pass it on to claude.
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

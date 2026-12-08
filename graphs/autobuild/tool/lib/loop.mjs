@@ -25,11 +25,11 @@ import { prepareDecisionGate, decisionStopMessage, decisionRevision, validateDec
 // the branch and lands its verified fixes before the loop reports done.
 
 import { claudeAgentSettings, readAgentConfig, validateConcurrency } from "../../../../scripts/agent-config.mjs";
-import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, linkSync, mkdirSync, openSync, closeSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { statePath } from "./config.mjs";
 import { errorChannelVerdict, readClaudeResult } from "../../../../core/skills/native-runtime/claude-result.mjs";
+import { claudeExecArgs, runClaudeExec } from "../../../../core/skills/native-runtime/claude-exec.mjs";
 import { countPassing, featureById, nextFeature, readBlockers, readFeatures, readProgress, writeFeatures, blockedClosure } from "./features.mjs";
 import { frozenChanges, gateHasPaths, gateLine, gitControlChanges, gitControlDigest, reuseLines, runGate } from "./gate.mjs";
 import { cacheDigest, dropCache, treeDigest } from "./gate-cache.mjs";
@@ -736,33 +736,15 @@ async function runClaudeWork(config, { role, prompt, appendSystemPrompt, maxTurn
     CLAUDE_CODE_RETRY_WATCHDOG: "1",
     CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS: String(config.limits.watchdogMaxWaitMs),
   });
-  const args = [
-    "-p", prompt,
-    "--model", config.model,
-    "--max-turns", String(maxTurns),
-    "--max-budget-usd", String(maxBudgetUsd),
-    "--permission-mode", "dontAsk",
-    "--settings", settingsFile,
-    "--allowedTools", ...allowedTools,
-    "--disallowedTools", ...config.disallowedTools,
-    "--strict-mcp-config",
-    "--append-system-prompt", appendSystemPrompt,
-    "--output-format", "stream-json", "--verbose", "--include-hook-events",
-  ];
-  const out = openSync(logFile, "w");
-  const err = openSync(`${logFile}.stderr`, "w");
-  try {
-    beforeLaunch?.();
-    return await new Promise((resolve) => {
-      const child = track(spawn(config.claudeBin, args, { cwd: config.root, env, stdio: ["ignore", out, err] }));
-      observeContextLaunch(child, { onContextSupplied, onContextUncertain });
-      child.on("close", (code) => resolve(code ?? 1));
-      child.on("error", () => resolve(127));
-    });
-  } finally {
-    closeSync(out);
-    closeSync(err);
-  }
+  const args = claudeExecArgs({
+    prompt, model: config.model, maxTurns, maxBudgetUsd, permissionMode: "dontAsk", settingsFile,
+    allowedTools, disallowedTools: config.disallowedTools, strictMcpConfig: true, appendSystemPrompt, includeHookEvents: true,
+  });
+  beforeLaunch?.();
+  return runClaudeExec(config.claudeBin, args, {
+    cwd: config.root, env, logFile,
+    onSpawn: (child) => { track(child); observeContextLaunch(child, { onContextSupplied, onContextUncertain }); },
+  });
 }
 
 // A Codex session's token usage, when it reported any. A missing or malformed count (absent, null, a
@@ -848,18 +830,11 @@ async function probeUntilAvailable(config, log, limits, sleepMs, maxWaitHours = 
 async function runProbe(config) {
   const probeLog = statePath(config, "probe.jsonl");
   const env = buildEnv(config, { CLAUDE_CODE_RETRY_WATCHDOG: "0" });
-  const code = config.backend === "codex" ? await runCodex(config, { role: "probe", prompt: "Reply OK.", logFile: probeLog }, track) : await new Promise((resolve) => {
-    const out = openSync(probeLog, "w");
-    const child = track(spawn(config.claudeBin, ["-p", "Reply with OK.", "--model", config.probeModel, "--max-turns", "1", "--tools", "", "--strict-mcp-config", "--output-format", "stream-json", "--verbose"], { cwd: config.root, env, stdio: ["ignore", out, out] }));
-    child.on("close", (exitCode) => {
-      closeSync(out);
-      resolve(exitCode ?? 1);
-    });
-    child.on("error", () => {
-      closeSync(out);
-      resolve(127);
-    });
-  });
+  const code = config.backend === "codex"
+    ? await runCodex(config, { role: "probe", prompt: "Reply OK.", logFile: probeLog }, track)
+    : await runClaudeExec(config.claudeBin,
+      claudeExecArgs({ prompt: "Reply with OK.", model: config.probeModel, maxTurns: 1, tools: "", strictMcpConfig: true }),
+      { cwd: config.root, env, logFile: probeLog, oneLog: true, onSpawn: track });
   return { code, result: config.backend === "codex" ? readCodexResult(probeLog) : readClaudeResult(probeLog) };
 }
 

@@ -44,8 +44,9 @@ const TEXT_AFTER = new Set(['-p', '--append-system-prompt'])
 const shape = args => args.map((arg, i) => TEXT_AFTER.has(args[i - 1]) ? '<text>' : isAbsolute(arg) ? '<path>' : arg)
 const shapeEnv = env => Object.fromEntries(Object.entries(env).map(([key, value]) => [key, isAbsolute(value) ? '<path>' : value]))
 const MODELS = { AUTOBUILD_MODEL: 'claude-x-main', AUTOBUILD_SUBAGENT_MODEL: 'claude-x-sub', AUTOBUILD_PROBE_MODEL: 'claude-x-probe' }
-// Today's logs are created with the default mode, not 0600.
-const DEFAULT_MODE = 0o666 & ~process.umask()
+// Logs are owner-only. Amended on purpose by part B (D132): before the core launcher they had the default mode
+// (0o666 & ~umask); core writes every launch's logs 0600, as it does for Codex (D129).
+const LOG_MODE = 0o600
 // Whether a process ended within `ms`. A zombie (ended, not yet reaped) counts as ended.
 async function endsWithin(pid, ms) {
   const until = Date.now() + ms
@@ -73,7 +74,7 @@ test('autobuild: builder, review and probe launches keep their argv, environment
       assert.equal(realpathSync(launch.cwd), where)
       assert.equal(launch.stdin, 'null', 'stdin is /dev/null')
       assert.equal(launch.ownGroup, false, 'no process group of its own')
-      assert.deepEqual([launch.stdoutMode, launch.stderrMode], [DEFAULT_MODE, DEFAULT_MODE], 'logs keep the default mode')
+      assert.deepEqual([launch.stdoutMode, launch.stderrMode], [LOG_MODE, LOG_MODE], 'logs are owner-only')
     }
     const SESSION = (maxTurns, budget, allowed) => ['-p', '<text>', '--model', 'claude-x-main', '--max-turns', maxTurns, '--max-budget-usd', budget,
       '--permission-mode', 'dontAsk', '--settings', '<path>', '--allowedTools', ...allowed, '--disallowedTools', ...DEFAULTS.disallowedTools,
@@ -139,7 +140,7 @@ test('/build-app: a slice launch keeps its argv, environment, directory, stdio, 
   assert.equal(launch.ownGroup, false)
   assert.equal(launch.tracked, true, 'the pid file names the session while it runs')
   assert.equal(pidLeft, false, 'and is removed when it ends')
-  assert.deepEqual([launch.stdoutMode, launch.stderrMode], [DEFAULT_MODE, DEFAULT_MODE])
+  assert.deepEqual([launch.stdoutMode, launch.stderrMode], [LOG_MODE, LOG_MODE])
   assert.match(log, /^G4-STDOUT$/m)
   assert.doesNotMatch(log, /G4-STDERR/)
   assert.match(stderr, /^G4-STDERR$/m)

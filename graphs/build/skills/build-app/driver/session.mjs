@@ -1,16 +1,16 @@
 import { withTrackedRun } from '../../../../../core/skills/run-records/tracking.mjs'
 import { buildSessionTracking } from '../../../../../core/skills/native-runtime/adapters.mjs'
 // One headless Claude session: the settings it runs with, starting it, and
-// reading its result. runClaude follows the autobuild kit's lib/loop.mjs; the result
-// reader and the wait loop are core's (claude-result.mjs, limits.mjs); the settings
-// are this driver's own.
+// reading its result. The argv builder and the spawner are core's (claude-exec.mjs,
+// shared with autobuild), as are the result reader and the wait loop (claude-result.mjs,
+// limits.mjs); the settings and the session tracking are this driver's own.
 import { claudeAgentSettings } from '../../../../../scripts/agent-config.mjs'
-import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildEnv } from './proc.mjs'
 import { waitUntilAvailable } from '../../../../../core/skills/native-runtime/limits.mjs'
 import { errorChannelVerdict, readClaudeResult, readTail } from '../../../../../core/skills/native-runtime/claude-result.mjs'
+import { claudeExecArgs, runClaudeExec } from '../../../../../core/skills/native-runtime/claude-exec.mjs'
 // The readers live in core (G4); these names are kept for the driver, its Codex session and the hunt bench.
 export { readClaudeResult as readResult, readTail as readText }
 
@@ -81,21 +81,17 @@ export async function runClaude(options) {
 
 // `group`: the child is started detached and a stop or timeout ends its whole process group
 // (the native CLIs start children of their own).
+// The timeout, the 30 s grace before SIGKILL and the exit codes are core's (runClaudeExec); this keeps the
+// session in the driver's tracking while it runs, and out of it afterwards even when it never started.
 async function runClaudeWork({ bin, repo, args, env, logFile, timeoutMs, pidFile, group = false }) {
-  const out = openSync(logFile, 'w')
-  const err = openSync(`${logFile}.stderr`, 'w')
+  let child = null
   try {
-    return await new Promise(resolve => {
-      const child = trackSession(spawn(bin, args, { cwd: repo, env, stdio: ['ignore', out, err], detached: group }), { pidFile, group })
-      let timedOut = false
-      const timer = setTimeout(() => { timedOut = true; signalSession(child, 'SIGTERM'); setTimeout(() => signalSession(child, 'SIGKILL'), 30_000).unref() }, timeoutMs)
-      const done = code => { clearTimeout(timer); sessions.delete(child); groups.delete(child); if (pidFile) rmSync(pidFile, { force: true }); resolve(code) }
-      child.on('close', code => done(timedOut ? 124 : (code ?? 1)))
-      child.on('error', () => done(127))
-    })
+    return await runClaudeExec(bin, args, { cwd: repo, env, logFile, timeoutMs, group,
+      // Held before tracking, so a pid-file write that throws still leaves it to be removed below.
+      onSpawn: spawned => { child = spawned; trackSession(spawned, { pidFile, group }) } })
   } finally {
-    closeSync(out)
-    closeSync(err)
+    if (child) { sessions.delete(child); groups.delete(child) }
+    if (pidFile) rmSync(pidFile, { force: true })
   }
 }
 
@@ -103,9 +99,9 @@ async function runClaudeWork({ bin, repo, args, env, logFile, timeoutMs, pidFile
 // logFile.stderr, and a stop or timeout ends its whole process group. Resolves its exit code.
 export const runChild = options => runClaudeWork({ ...options, group: true })
 
-export function sliceArgs({ prompt, model, settingsFile }) {
-  return ['-p', prompt, '--model', model, '--permission-mode', 'bypassPermissions', '--settings', settingsFile,
-    '--append-system-prompt', SYSTEM_PROMPT, '--output-format', 'stream-json', '--verbose']
+// maxBudgetUsd: autobuild's final hunt runs as a slice with a dollar cap of its own.
+export function sliceArgs({ prompt, model, settingsFile, maxBudgetUsd }) {
+  return claudeExecArgs({ prompt, model, maxBudgetUsd, permissionMode: 'bypassPermissions', settingsFile, appendSystemPrompt: SYSTEM_PROMPT })
 }
 
 // How the session ended, from the API's point of view: only error channels are
@@ -125,7 +121,7 @@ export async function probeUntilAvailable({ bin, repo, probeLog, probeMinutes, m
   const runProbe = async () => {
     const code = probe
       ? await probe()
-      : await runClaude({ bin, repo, args: ['-p', 'Reply with OK.', '--model', 'haiku', '--max-turns', '1', '--tools', '', '--output-format', 'stream-json', '--verbose'], env: buildEnv(), logFile: probeLog, timeoutMs: 5 * 60_000 })
+      : await runClaude({ bin, repo, args: claudeExecArgs({ prompt: 'Reply with OK.', model: 'haiku', maxTurns: 1, tools: '' }), env: buildEnv(), logFile: probeLog, timeoutMs: 5 * 60_000 })
     return { code, result: readProbe(probeLog) }
   }
   return waitUntilAvailable({ probe: runProbe, probeEveryMinutes: probeMinutes, maxWaitHours, marginMinutes, sleepMs, log, stopped })
