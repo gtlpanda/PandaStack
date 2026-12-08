@@ -69,7 +69,8 @@ node "$SKILL_DIR/release-native.mjs" <docs|ready|approve|land|verify> --args-fil
   and you go on to `verify`. Never work around it; on `escalate`, follow step 5.
 - `verify` reads the merge SHA and targets the CLI saved at `merged`.
   `verifyRound` and `prior` are step 3's.
-- `timeoutMs` bounds the stage (1001 to 86400000); give each at least an hour.
+- `timeoutMs` bounds the stage's working time (1001 to 86400000; a usage-limit wait
+  is not counted); give each at least an hour.
 
 The leaf environment. `env` is the leaf's whole environment: `HOME`,
 `CODEX_HOME` when it is set, `PATH`, and `GH_CONFIG_DIR` and `GH_HOST` when
@@ -184,5 +185,5 @@ must learn the release is waiting on them without checking the session.
 | `rollback-recommended` | Show the advisor's diagnosis and ask; never roll back yourself (a rollback is a revert PR through the same graphs). |
 | Codex: `approve` exits 2 `NOT_READY` or `HEAD_MISMATCH` | Run stage `ready` again and approve only the head and base it reports as `ready-to-merge`. |
 | Codex: `land` exits 2 `NO_APPROVAL` | Ask for the approval (step 4) and run `approve` before `land`. |
-| Codex: a verb exits 3 with `USAGE_LIMIT_PAUSED` | The provider's usage limit was reached: report it and stop. Once it resets the verb can run again; it starts a new invocation. If the limit stopped `land`'s merger, its merge marker refuses a second attempt (`MERGE_ALREADY_ATTEMPTED`): a person checks the PR. |
+| Codex: a verb exits 3 with `USAGE_LIMIT_PAUSED` | The provider's usage limit was reached, and the verb's own wait for the reset (every 30 minutes, up to 26 hours, silent; SIGTERM or Ctrl-C stops it cleanly) ran out or was stopped: report it and stop. Once it resets the verb can run again; it starts a new invocation. If the limit stopped `land`'s merger, its merge marker refuses a second attempt (`MERGE_ALREADY_ATTEMPTED`): a person checks the PR. |
 | Codex: any verb exits 1, 3 or 4 | Report the `{"error"}` line from stderr and stop. |

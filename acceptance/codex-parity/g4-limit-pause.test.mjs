@@ -14,6 +14,8 @@ import { ROOT, completion, pass, review, fixture, checkpointPort, reconArgs, res
 const load = rel => import(pathToFileURL(resolve(ROOT, rel)).href)
 const storeApi = () => load('core/skills/native-runtime/checkpoint-store.mjs')
 const PAUSE = { state: 'paused', blockers: ['paused_usage_limit'] }
+// Part 2 makes the host wait for the reset by default; these cases test the pause itself (maxMs 0: no wait).
+const NO_WAIT = { everyMs: 1, maxMs: 0 }
 const RECEIPT = { provider: 'codex', model: 'fake-model', effort: 'high', invocationId: 'fake-call' }
 const failed = code => ({ outcome: 'failed', code, usage: null, receipt: { ...RECEIPT } })
 const RETURNED = { outcome: 'returned', wire: { json: '{}' }, usage: null, receipt: { ...RECEIPT } }
@@ -213,7 +215,8 @@ test('host: exit 3 USAGE_LIMIT_PAUSED and no result.json; the same invocation th
   const dir = tempDir(t)
   const fake = limitedReviewer()
   const options = { installationRoot: ROOT, workflowId: 'harness-repair', offeringId: 'dev', invocationId: 'inv-g4',
-    args: { repo: join(dir, 'repo') }, runDir: join(dir, 'run'), provider: fake.provider, timeoutMs: 30000, maxConcurrentSubagents: 1 }
+    args: { repo: join(dir, 'repo') }, runDir: join(dir, 'run'), provider: fake.provider, timeoutMs: 30000, maxConcurrentSubagents: 1,
+    limitWait: NO_WAIT }
   const resultFile = join(dir, 'run', 'result.json')
   const checkpoints = join(dir, 'run', 'checkpoints')
 
@@ -238,7 +241,7 @@ test('graph-reconcile: a deferred call is listed with its code and refused by fa
   const fake = limitedReviewer()
   const runDir = join(dir, 'run')
   assert.equal((await runGraphHost({ installationRoot: ROOT, workflowId: 'harness-repair', offeringId: 'dev', invocationId: 'inv-reconcile',
-    args: { repo: join(dir, 'repo') }, runDir, provider: fake.provider, timeoutMs: 30000, maxConcurrentSubagents: 1 })).error, 'USAGE_LIMIT_PAUSED')
+    args: { repo: join(dir, 'repo') }, runDir, provider: fake.provider, timeoutMs: 30000, maxConcurrentSubagents: 1, limitWait: NO_WAIT })).error, 'USAGE_LIMIT_PAUSED')
   const cli = (...argv) => spawnSync(process.execPath, [resolve(ROOT, 'core/skills/native-runtime/graph-reconcile.mjs'), ...argv], { encoding: 'utf8' })
   const listed = cli('list', '--run-dir', runDir)
   assert.equal(listed.status, 0, listed.stderr)

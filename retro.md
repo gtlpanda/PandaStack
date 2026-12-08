@@ -5033,3 +5033,45 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   (failed, deferred) dropped; no inflight file; an invalid one; type checks. The driver's QA-args key list too.
   The first two QA loop cases and the driver case were red first. A mutation that skips the held check fails
   the held and lock cases. The QA loop, driver Codex, CP-05d and g4-limit-pause suites pass.
+
+## 110. G4 usage-limit wait, part 2: the graph host waits for the reset and resumes (2026-12-08)
+
+- **Decision (D135).** The user chose the resumed run as the probe (2A): no probe model or command, and the
+  check uses the leaf's own model.
+- **Change.** `graph-host.mjs` `runAdmitted` runs attempts. After one that ends `USAGE_LIMIT_PAUSED` it closes
+  the runtime and the store, sleeps `limitWait.everyMs` (abortable, no timer left), reopens the store and runs
+  the same invocation again. `timeoutMs` bounds working time only: each attempt's deadline is what is left of
+  it. It stops at the wait cap, below a working-time floor of a quarter of `timeoutMs` (at least 1 s), on an
+  abort (still resumable), or on any other outcome. A paused attempt whose close fails ends the run.
+  `limitWait {everyMs, maxMs}` is an optional library option and CLI args key, default 30 minutes and 26 hours.
+- **The advisor's review of the first design** (before any code) changed four things. The store was to stay open
+  through the wait: a kill then left a stale lock, so it now closes and reopens. The "known limit" for
+  /build-app was an untested claim and false: it needed D134 first. Part 1's tests would have waited 30
+  minutes, so they now pass `maxMs: 0`. A 1 s floor could have turned the deferred call into a terminal
+  `TIMEOUT`, so the floor is now a quarter of `timeoutMs`. The four graphs' prompts hold no date, so a resume
+  after midnight replays.
+- **Docs.** /dev, /blueprint, /release-pr and /build-app's SKILL.md say the command can block silently for up
+  to 26 hours and that SIGTERM or Ctrl-C stops it; four catalog pins repinned. CP-02e is amended: the option,
+  the args key, the per-attempt deadline, and the D133 note that said the host does not wait.
+- **The sanity audit of the code** found a bug the change introduced. A QA loop killed alone (it runs the host
+  through `spawnSync`, so it cannot forward a signal) left a host asleep in its wait, holding no lock. A newer
+  QA with `fresh` then saw nothing held and started, and the orphan would wake and send the old QA's fixes into
+  the same tree. The host CLI now checks its parent once a second; once it is gone, a wait ends and no further
+  attempt starts. The audit also found:
+  - a floor below the Codex provider's own margin (now 10 s, or a quarter of `timeoutMs`);
+  - stale "`timeoutMs` bounds the whole run" lines in three SKILL.md files;
+  - a `--test-timeout` the gate does not use (the stall risk is now declared);
+  - an overclaiming `[V]` in the gap analysis;
+  - timing-fragile tests (timers started at the limited call, not at the wait; a 6-attempt case packed into
+    1 s of working time).
+- **Tests.** `acceptance/codex-parity/g4-limit-wait.test.mjs`, 13 cases. The first version's 9 were all red
+  first (the host refused the unknown key).
+  - **Rewrite:** cases act once the run lock is released after the first attempt, an abort in a later attempt
+    comes from inside that attempt, and the working-time bound is checked through each leaf's deadline.
+  - **New:** the default wait when `limitWait` is omitted, no abort listener left, and two CLI cases with a fake
+    `codex` that always reports a usage limit, one of which kills the host's parent mid-wait.
+  - **Mutation checks:** a deadline reset to the full `timeoutMs` fails the deadline case, and a disabled parent
+    watch fails the orphan case.
+  - **Runs:** three repeat runs passed. A fake that aborted before attaching its listener showed the runtime's
+    `CLEANUP_UNCONFIRMED` for a provider that never settles; the fake was fixed. Related suites (9 files, 87
+    tests) and g4-limit-pause pass.

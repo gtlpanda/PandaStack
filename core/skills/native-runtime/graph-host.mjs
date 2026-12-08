@@ -39,6 +39,15 @@ const MAX_LEAF_PROMPT_BYTES = 1048576
 // The library keys besides `provider` and `signal`; the CLI args file carries the same.
 const VALUE_KEYS = ['installationRoot', 'workflowId', 'offeringId', 'invocationId', 'args', 'runDir', 'timeoutMs', 'maxConcurrentSubagents']
 const LIBRARY_KEYS = [...VALUE_KEYS, 'provider']
+// G4 part 2 (spec/contracts/g4-limit-pause.md): after a usage-limit pause the host waits everyMs, then runs the
+// same invocation again, until the wait would pass maxMs. The defaults are autobuild's probe cadence and wait cap.
+export const LIMIT_WAIT_DEFAULTS = Object.freeze({ everyMs: 1800000, maxMs: 93600000 })
+const MAX_LIMIT_WAIT_MS = 604800000
+// A resumed attempt needs at least this much working time, and at least a quarter of timeoutMs. The Codex provider
+// takes its grace and a 500 ms settle margin off the deadline, and replay and store I/O come first, so a shorter
+// attempt could settle the re-sent leaf as a terminal TIMEOUT; stopping paused keeps it resumable with full time.
+const MIN_ATTEMPT_MS = 10000
+export const attemptFloorMs = timeoutMs => Math.max(MIN_ATTEMPT_MS, Math.floor(timeoutMs / 4))
 
 class HostInputError extends Error {
   constructor() { super(`Graph host: ${INPUT}.`); this.code = INPUT }
@@ -69,15 +78,25 @@ function hostValues(input) {
   check(integerIn(input.timeoutMs, 1, MAX_TIMEOUT_MS))
   check(integerIn(input.maxConcurrentSubagents, 1, MAX_SUBAGENTS))
   const args = json(input.args, INPUT)
+  const limitWait = Object.hasOwn(input, 'limitWait') ? limitWaitValue(input.limitWait) : LIMIT_WAIT_DEFAULTS
   return { installationRoot: input.installationRoot, workflowId: input.workflowId, offeringId: input.offeringId,
     invocationId: input.invocationId, args, runDir: input.runDir, timeoutMs: input.timeoutMs,
-    maxConcurrentSubagents: input.maxConcurrentSubagents }
+    maxConcurrentSubagents: input.maxConcurrentSubagents, limitWait }
+}
+
+// Exactly {everyMs, maxMs}: everyMs from 1 to 86400000, maxMs from 0 (never wait) to 604800000.
+function limitWaitValue(value) {
+  const wait = fields(value, INPUT)
+  const keys = Object.keys(wait)
+  check(keys.length === 2 && Object.hasOwn(wait, 'everyMs') && Object.hasOwn(wait, 'maxMs'))
+  check(integerIn(wait.everyMs, 1, MAX_TIMEOUT_MS) && integerIn(wait.maxMs, 0, MAX_LIMIT_WAIT_MS))
+  return Object.freeze({ everyMs: wait.everyMs, maxMs: wait.maxMs })
 }
 
 function hostInput(options) {
   const input = fields(options, INPUT)
   const keys = Object.keys(input)
-  check(keys.every(key => LIBRARY_KEYS.includes(key) || key === 'signal') && LIBRARY_KEYS.every(key => Object.hasOwn(input, key)))
+  check(keys.every(key => LIBRARY_KEYS.includes(key) || key === 'signal' || key === 'limitWait') && LIBRARY_KEYS.every(key => Object.hasOwn(input, key)))
   const values = hostValues(input)
   const provider = fields(input.provider, INPUT)
   // Read once here: the wrapped provider never looks the method up again.
@@ -244,12 +263,12 @@ function runFailureCode(e) {
 }
 
 // Steps 10 and 11 under the lock. Returns the outcome before the closes.
-async function execute(input, admitted, store) {
+async function execute(input, admitted, store, workLeftMs) {
   let runtime
   try {
     runtime = createNativeRuntime({ registry: admitted.registry, provider: wrapProvider(input, admitted.instructions),
       resolveLeaf: wrapResolveLeaf(admitted.instructions), checkpoints: store,
-      maxConcurrentSubagents: input.maxConcurrentSubagents, deadlineMs: Date.now() + input.timeoutMs,
+      maxConcurrentSubagents: input.maxConcurrentSubagents, deadlineMs: Date.now() + workLeftMs,
       ...(input.signal === undefined ? {} : { signal: input.signal }) })
   } catch (e) { return { outcome: outcomeError(3, codeOf(e, 'WORKFLOW_ERROR')) } }
   let returned
@@ -263,37 +282,80 @@ async function execute(input, admitted, store) {
 }
 
 // Step 12: runtime first, then the store (which releases the run lock). An
-// earlier error keeps its code; a close failure turns a success into exit 3.
+// earlier error keeps its code; a close failure turns a success into exit 3, and a
+// usage-limit pause too, since the host would wait and run again next (G4 part 2).
 async function closeAll(runtime, store, outcome) {
   let failure = null
   try { await runtime?.close() } catch { failure = 'CLEANUP_UNCONFIRMED' }
   try { await store.close() } catch (e) { failure ??= codeOf(e, 'IO_ERROR') }
-  if (outcome.exitCode !== 0 || failure === null) return outcome
-  return outcomeError(3, failure)
+  if (failure === null) return outcome
+  if (outcome.exitCode === 0 || outcome.error === 'USAGE_LIMIT_PAUSED') return outcomeError(3, failure)
+  return outcome
 }
 
-async function runAdmitted(input, admitted) {
-  try { makeRunDir(input.runDir) } catch { return outcomeError(3, 'IO_ERROR') }
+// Steps 9 to 12 once: open the store (the run lock), run, close. Returns the outcome and the working time used.
+async function runAttempt(input, admitted, workLeftMs) {
+  const started = Date.now()
   let store
   try { store = await createFileCheckpointStore({ dir: checkpointDirOf(input.runDir) }) }
   catch (e) {
     const code = codeOf(e, 'IO_ERROR')
-    return outcomeError(code === 'OWNER_BUSY' ? 4 : 3, code)
+    return { outcome: outcomeError(code === 'OWNER_BUSY' ? 4 : 3, code), workMs: Date.now() - started }
   }
   let runtime, outcome
-  try { ({ runtime, outcome } = await execute(input, admitted, store)) }
+  try { ({ runtime, outcome } = await execute(input, admitted, store, workLeftMs)) }
   catch (e) { outcome = outcomeError(3, codeOf(e, 'WORKFLOW_ERROR')) }
-  return closeAll(runtime, store, outcome)
+  return { outcome: await closeAll(runtime, store, outcome), workMs: Date.now() - started }
+}
+
+// G4 part 2: attempts until one ends other than USAGE_LIMIT_PAUSED. Between attempts the store is closed, so a
+// crash while waiting holds nothing; the attempt itself is the probe (finished leaves replay, the deferred leaf
+// is sent again on its own model). timeoutMs bounds working time only. The wait stops at its cap, below the
+// working-time floor, or on an abort, leaving the run paused and resumable.
+// `waitSignal` (the CLI's lost-parent watch) ends a wait and starts no further attempt; it never aborts one.
+async function runAdmitted(input, admitted, waitSignal) {
+  try { makeRunDir(input.runDir) } catch { return outcomeError(3, 'IO_ERROR') }
+  const { everyMs, maxMs } = input.limitWait
+  const floorMs = attemptFloorMs(input.timeoutMs)
+  let workLeftMs = input.timeoutMs, waitedMs = 0
+  for (;;) {
+    const attempt = await runAttempt(input, admitted, workLeftMs)
+    workLeftMs -= attempt.workMs
+    if (attempt.outcome.error !== 'USAGE_LIMIT_PAUSED') return attempt.outcome
+    if (waitedMs + everyMs > maxMs || workLeftMs < floorMs) return attempt.outcome
+    if (!await sleepUnlessAborted(everyMs, [input.signal, waitSignal])) return attempt.outcome
+    waitedMs += everyMs
+  }
+}
+
+// Resolves true after ms, or false at once when any of the signals aborts. Leaves no timer or listener behind.
+function sleepUnlessAborted(ms, signals) {
+  const live = signals.filter(signal => signal !== undefined)
+  if (live.some(signal => signal.aborted)) return Promise.resolve(false)
+  return new Promise(resolve => {
+    const finish = slept => {
+      clearTimeout(timer)
+      for (const signal of live) signal.removeEventListener('abort', onAbort)
+      resolve(slept)
+    }
+    const onAbort = () => finish(false)
+    const timer = setTimeout(() => finish(true), ms)
+    for (const signal of live) signal.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /** Runs one registered workflow. Never rejects: every result is an outcome. */
-export async function runGraphHost(options) {
+export function runGraphHost(options) {
+  return runHost(options, undefined)
+}
+
+async function runHost(options, waitSignal) {
   let input
   try { input = hostInput(options) } catch { return outcomeError(1, INPUT) }
   try {
     const admitted = admit(input)
     if (admitted.exitCode !== undefined) return admitted
-    return await runAdmitted(input, admitted)
+    return await runAdmitted(input, admitted, waitSignal)
   } catch {
     // Not reachable through the steps above, each of which returns its own outcome.
     return outcomeError(3, 'IO_ERROR')
@@ -303,10 +365,11 @@ export async function runGraphHost(options) {
 // ---------------------------------------------------------------- CLI
 
 const MAX_ARGS_BYTES = 1048576
+const PARENT_CHECK_MS = 1000
 const DEFAULT_GRACE_MS = 500 // CP-02b's default
 const LEAF_START_MS = 500 // CP-02b's settle margin: a leaf needs timeoutMs > graceMs + this
 const ARGS_KEYS = ['schemaVersion', ...VALUE_KEYS, 'codexBin', 'cwd', 'env']
-const OPTIONAL_ARGS_KEYS = ['graceMs', 'skipGitRepoCheck']
+const OPTIONAL_ARGS_KEYS = ['graceMs', 'skipGitRepoCheck', 'limitWait']
 
 // Exactly `--args-file <absolute path>`.
 function argsFilePath(argv) {
@@ -361,8 +424,15 @@ async function graphHostMain(argv, out = process.stdout, err = process.stderr) {
     const abort = () => controller.abort()
     process.on('SIGINT', abort)
     process.on('SIGTERM', abort)
-    try { outcome = await runGraphHost({ ...input, signal: controller.signal }) }
+    // G4 part 2: a host whose parent is gone (a QA loop killed alone cannot forward a signal through spawnSync)
+    // stops at its usage-limit wait instead of waking later to send work no one is waiting for.
+    const parent = process.ppid
+    const orphaned = new AbortController()
+    const watch = setInterval(() => { if (process.ppid !== parent) orphaned.abort() }, PARENT_CHECK_MS)
+    watch.unref()
+    try { outcome = await runHost({ ...input, signal: controller.signal }, orphaned.signal) }
     finally {
+      clearInterval(watch)
       process.off('SIGINT', abort)
       process.off('SIGTERM', abort)
     }

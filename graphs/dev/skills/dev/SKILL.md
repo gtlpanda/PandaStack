@@ -75,7 +75,8 @@ node "$SKILL_DIR/dev-native.mjs" run --args-file <file>
   section 3, run `plan` again. A missing or unreadable `plan.json` or
   `ledger.json` is `NO_SAVED_PLAN` or `NO_SAVED_LEDGER`: say so and stop.
 - `maxFixRounds` defaults to 3, and `knownStuckSigs` to `[]`.
-- `timeoutMs` bounds the whole run (1001 to 86400000). Live runs took
+- `timeoutMs` bounds the run's working time (1001 to 86400000); a usage-limit
+  wait is not counted (it has its own cap, below). Live runs took
   about 30 minutes to plan and 55 to 85 to build 7 or 8 components; give it at
   least three hours.
 
@@ -102,11 +103,15 @@ call with `node "$ROOT/core/skills/native-runtime/graph-reconcile.mjs" list
 the same args file again with `invocationId` set to the printed one: the run
 replays every finished leaf with no new call and continues.
 
-Usage limits. Exit 3 with `USAGE_LIMIT_PAUSED` means a leaf met the provider's
-usage limit and the run paused: nothing is held and every finished leaf is
-kept. Tell the person. Once the limit resets, run the same args file again
-with `invocationId` set to the printed one: the leaf that met the limit is
-sent again and the run continues.
+Usage limits. When a leaf meets the provider's usage limit, the run waits
+for it to reset and then continues by itself: it tries again every 30
+minutes for up to 26 hours, printing nothing meanwhile, so the command can
+block that long. SIGTERM or Ctrl-C stops the wait cleanly. Exit 3 with
+`USAGE_LIMIT_PAUSED` means it stopped paused (the wait ran out, or it was
+stopped): nothing is held and every finished leaf is kept. Tell the person.
+Once the limit resets, run the same args file again with `invocationId` set
+to the printed one: the leaf that met the limit is sent again and the run
+continues.
 
 ## When to ask
 
