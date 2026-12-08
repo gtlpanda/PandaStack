@@ -1131,6 +1131,22 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   pause blockers are amended in place. Out of scope: security-audit's journal, the native
   hunt (exit 8), the Claude Workflow path. Spec: spec/contracts/g4-limit-pause.md.
 
+- D134 (G4 2a, 2026-12-08): /build-app's final QA never resumes an earlier QA
+  invocation whose tree it has rebuilt. The driver rebuilds slice/final from
+  integration before every final QA (setAside keeps the old tree on
+  attempt/final-*). The QA loop keeps an invocation in flight after a host failure
+  whose run directory exists, and after it is killed by a driver stop or session
+  timeout; the next /build-app run after `resume` then resumed it on the rebuilt
+  tree, replaying finished fixes whose edits were not there, so a run could report a
+  fix the code does not have. Fix: the QA loop takes an optional args key `fresh`
+  (boolean) and the driver always passes `true`. It drops the inflight invocation
+  unless part of it may still be running: a checkpoint lock in its run (exit 4
+  OWNER_BUSY) or a held or corrupt call (exit 4 CHECKPOINT_UNCERTAIN), read with
+  `graph-reconcile list`, keep the old refusal so a person settles it first. Found
+  by the sanity audits of D133 part 1 and of this change and by the advisor for
+  part 2 (a stop during a multi-hour wait would make it common); reachable on main
+  through any driver stop or timeout during the final QA. CP-05d is amended.
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

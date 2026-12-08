@@ -21,7 +21,7 @@ import {
   chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { test } from '../scripts/workflow-harness.mjs'
 
 const ROOT = resolve(import.meta.dirname, '..')
@@ -64,7 +64,8 @@ const VERIFY = {
 function setup() {
   mkdirSync(join(TREE, 'graphs/qa/tool'), { recursive: true })
   for (const name of ['qa-loop.mjs', 'qa-ledger.mjs']) cpSync(join(ROOT, 'graphs/qa/tool', name), join(TREE, 'graphs/qa/tool', name))
-  mkdirSync(join(TREE, 'core/skills/native-runtime'), { recursive: true })
+  // The real native runtime (graph-reconcile reads checkpoints for `fresh`, D134), with the host stubbed over it.
+  cpSync(join(ROOT, 'core/skills/native-runtime'), join(TREE, 'core/skills/native-runtime'), { recursive: true })
   writeFileSync(join(TREE, 'core/skills/native-runtime/graph-host.mjs'), STUB_HOST)
 }
 
@@ -175,6 +176,88 @@ try {
     assert.deepEqual(hostCalls(c).map(call => call.invocationId), [invocationId, invocationId])
     assert.equal(readJson(c.ledgerFile).runs[0].invocationId, invocationId)
     assert.equal(existsSync(c.inflight), false)
+  })
+
+  // D134: a caller that rebuilt the tree since an earlier invocation ran (the /build-app driver rebuilds
+  // slice/final from integration before every final QA) passes `fresh: true`, so finished fixes are never
+  // replayed onto a tree that does not hold them.
+  await test('fresh: true drops an in-flight invocation and mints a new one; the earlier run directory stays', () => {
+    const c = makeCase()
+    assertError(loop(c, { ...donePlan(), stdout: '' }), 3, 'INVALID_RESULT')
+    const { invocationId: earlier, runDir } = readJson(c.inflight)
+    assert.ok(existsSync(runDir), 'the earlier invocation ran')
+    const report = assertDone(loop(c, donePlan(), { fresh: true }))
+    const second = hostCalls(c)[1]
+    assert.notEqual(second.invocationId, earlier)
+    assert.deepEqual([report.invocationId, report.resumed, report.status], [second.invocationId, false, 'done'])
+    assert.ok(existsSync(runDir), 'the earlier run directory stays for inspection')
+    assert.equal(existsSync(c.inflight), false)
+  })
+
+  // An earlier invocation left in flight, with these checkpoint files in its run directory.
+  const leftInFlight = (files) => {
+    const c = makeCase()
+    assertError(loop(c, { ...donePlan(), stdout: '' }), 3, 'INVALID_RESULT')
+    const inflight = readJson(c.inflight)
+    const dir = join(inflight.runDir, 'checkpoints')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    for (const [name, value] of Object.entries(files)) writeFileSync(join(dir, name), typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 })
+    return { c, inflight }
+  }
+  const callId = 'nr-' + 'a'.repeat(64)
+  const row = (state, extra = {}) => ({ [`${callId}.json`]: { version: 1, callId, binding: { callId }, state, ...extra } })
+  const refusedAsHeld = (c, inflight, code) => {
+    const hint = `node ${realpathSync(TREE)}/core/skills/native-runtime/graph-reconcile.mjs list --run-dir ${inflight.runDir}`
+    assert.deepEqual(loop(c, donePlan(), { fresh: true }), { code: 4, stdout: '', stderr: `${JSON.stringify({ error: code, invocationId: inflight.invocationId, hint })}\n` })
+    assert.deepEqual(readJson(c.inflight), inflight, 'the inflight file is kept')
+    assert.equal(hostCalls(c).length, 1, 'no new host run')
+  }
+
+  await test('fresh with a held call in the earlier run is exit 4 CHECKPOINT_UNCERTAIN with the hint; nothing dropped or run', () => {
+    for (const files of [row('prepared'), row('uncertain', { code: 'RUNTIME_ABORTED' }), { [`${callId}.json`]: 'not json' }]) {
+      const { c, inflight } = leftInFlight(files)
+      refusedAsHeld(c, inflight, 'CHECKPOINT_UNCERTAIN')
+    }
+  })
+
+  await test('fresh with a checkpoint lock in the earlier run (its host may be alive) is exit 4 OWNER_BUSY', () => {
+    const { c, inflight } = leftInFlight({ '.lock': JSON.stringify({ nonce: 'b'.repeat(64), pid: process.pid }) + '\n' })
+    refusedAsHeld(c, inflight, 'OWNER_BUSY')
+  })
+
+  await test('fresh drops an earlier run whose calls all settled (failed, deferred), and runs a new invocation', () => {
+    const failed = { outcome: 'failed', code: 'USAGE_LIMIT', usage: null, receipt: {} }
+    for (const files of [row('failed', { completion: failed }), row('deferred', { completion: failed })]) {
+      const { c, inflight } = leftInFlight(files)
+      const report = assertDone(loop(c, donePlan(), { fresh: true }))
+      assert.notEqual(report.invocationId, inflight.invocationId)
+      assert.equal(report.resumed, false)
+    }
+  })
+
+  await test('fresh with no inflight file mints as usual (the driver\'s first final QA); an invalid one is still exit 2 INFLIGHT_INVALID, kept', () => {
+    const c = makeCase()
+    const report = assertDone(loop(c, donePlan(), { fresh: true }))
+    assert.equal(report.resumed, false)
+    const bad = makeCase()
+    mkdirSync(dirname(bad.inflight), { recursive: true })
+    writeFileSync(bad.inflight, 'not json')
+    assertError(loop(bad, donePlan(), { fresh: true }), 2, 'INFLIGHT_INVALID')
+    assert.equal(readFileSync(bad.inflight, 'utf8'), 'not json')
+    assert.deepEqual(hostCalls(bad), [])
+  })
+
+  await test('fresh must be a boolean; fresh: false resumes the in-flight invocation as before', () => {
+    for (const fresh of [1, 'yes', null, {}]) {
+      const c = makeCase()
+      assertError(loop(c, donePlan(), { fresh }), 1, 'INVALID_LOOP_INPUT')
+      assert.deepEqual(hostCalls(c), [], 'nothing ran')
+    }
+    const c = makeCase()
+    assertError(loop(c, { ...donePlan(), stdout: '' }), 3, 'INVALID_RESULT')
+    const { invocationId } = readJson(c.inflight)
+    const report = assertDone(loop(c, donePlan(), { fresh: false }))
+    assert.deepEqual([report.invocationId, report.resumed], [invocationId, true])
   })
 
   await test('host exits: codes pass through, OWNER_BUSY and CHECKPOINT_UNCERTAIN are exit 4 with the hint, anything else is HOST_FAILED; inflight kept exactly when the run directory exists', () => {
