@@ -28,10 +28,25 @@ export function validateAgentConfig(config) {
   keys(config.claude, ['orchestrator', 'advisor', 'subagents', 'agentOverrides'], 'claude')
   for (const name of ['orchestrator', 'advisor', 'subagents']) validateRole(config.claude[name], `claude.${name}`, EFFORTS)
   validateOverrides(config.claude.agentOverrides, 'claude', EFFORTS)
-  // G5.1 (D136): Codex's own roles, read by agent type at run time; never derived from the claude block.
-  if (!object(config.codex)) throw new Error('agent-config: codex must be an object with keys advisor, subagents, agentOverrides')
-  keys(config.codex, ['advisor', 'subagents', 'agentOverrides'], 'codex')
+  // G5.1 (D136, D137): Codex's own roles, read at run time; never derived from the claude block. Native leaves use
+  // advisor, subagents and the overrides (model and effort); autobuild, /build-app and the hunt use orchestrator and
+  // probe, whose effort is a launch setting (codex.reasoningEffort; the probe's is fixed), so they carry a model only.
+  const CODEX_KEYS = ['orchestrator', 'advisor', 'subagents', 'probe', 'agentOverrides']
+  if (!object(config.codex)) throw new Error(`agent-config: codex must be an object with keys ${CODEX_KEYS.join(', ')}`)
+  keys(config.codex, CODEX_KEYS, 'codex')
   for (const name of ['advisor', 'subagents']) validateRole(config.codex[name], `codex.${name}`, CODEX_EFFORTS)
+  for (const name of ['orchestrator', 'probe']) {
+    keys(config.codex[name], ['model'], `codex.${name}`)
+    validateRole(config.codex[name], `codex.${name}`, CODEX_EFFORTS, true)
+    if (config.codex[name].model === undefined) throw new Error(`codex.${name}.model must be a nonempty model identifier`)
+  }
+  // A Codex model is a model id, never a Claude name, which typed-name mapping would read back through this block.
+  const roles = [...['orchestrator', 'advisor', 'subagents', 'probe'].map(n => [n, config.codex[n]]), ...Object.entries(config.codex.agentOverrides)]
+  for (const [name, role] of roles) {
+    if (typeof role.model === 'string' && (/^claude-/i.test(role.model) || /^(?:opus|sonnet|haiku)(?:-|$)/i.test(role.model) || role.model === 'fable')) {
+      throw new Error(`codex ${name} model must be a Codex model id, not a Claude name: ${role.model}`)
+    }
+  }
   validateOverrides(config.codex.agentOverrides, 'codex', CODEX_EFFORTS)
   return config
 }
@@ -41,6 +56,13 @@ export function validateConcurrency(value) {
 }
 export function readAgentConfig(file = CONFIG_URL) {
   return validateAgentConfig(JSON.parse(readFileSync(file, 'utf8')))
+}
+// The code tree's agent-config.json, read once per process (a failed read is not kept, so a fixed file is read next
+// time). Codex selection and typed-name mapping use it, so a host waiting out a usage limit keeps its config (D136).
+let cached = null
+export function cachedAgentConfig() {
+  cached ??= readAgentConfig()
+  return cached
 }
 export function agentRole(config, name) {
   return name === 'advisor' ? config.claude.advisor : { ...config.claude.subagents, ...config.claude.agentOverrides[name] }

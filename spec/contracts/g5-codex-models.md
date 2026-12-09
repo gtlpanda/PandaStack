@@ -87,20 +87,90 @@ No config reaches a native leaf.
 - The refusal of unknown Claude names moves to G5.1b's `codexModel`.
 - cp-02c gets an "Amended by D136" note.
 
-## G5.1b (next pull request)
+## G5.1b (D137)
 
-- **New roles:** `orchestrator` (`gpt-6-astra`, effort `medium`) and `probe` (`gpt-6-luna`, model
-  only), with their readers.
-- **Launch settings:** the Codex defaults for the model, the subagent model and the probe model,
-  and the default `codex.reasoningEffort`, come from the block, with source `central`.
-- **The Codex defaults** in `codex-session.mjs` and `native-cli.mjs` do the same.
-- **`autobuild init --backend codex`** stops writing model ids, so a new project inherits the block.
-- **Names a user types** map to fixed Codex roles, independent of the `claude` block: `opus` to
-  orchestrator, `fable` to advisor, `sonnet` to subagents, `haiku` to probe; bare or `claude-`
-  prefixed. Any other `claude-*` name is still refused. With the shipped block this reproduces the
-  old table.
-- **`codex-models.mjs`** loses its table, and a guard keeps the `gpt-6` ids in `agent-config.json`
-  only, among code files.
+**The block** gains `orchestrator` and `probe`, each with a **model only** (`gpt-6-astra` and
+`gpt-6-luna`).
+- Their efforts are not the block's: autobuild's session effort is the existing launch setting
+  `codex.reasoningEffort` (per project; default `medium`), and the probe's is fixed (`high`).
+- Validation requires both roles and refuses an `effort` key on them.
+
+**Launch settings.** On Codex, the default model, subagent model and probe model are the block's
+`orchestrator`, `subagents` and `probe` models, recorded with source `central`, as Claude's defaults
+already are. Claude's probe default stays `claude-haiku-5-5`.
+
+**Names a user types.** `codexModel(model, config)` maps a name of a Claude family, bare or
+`claude-` prefixed, to a fixed role of the `codex` block:
+- `opus` to orchestrator, `fable` to advisor, `sonnet` to subagents, `haiku` to probe;
+- the mapping never reads the `claude` block;
+- any other `claude-*` name throws `No Codex equivalent`, as before;
+- anything else passes through.
+
+The accepted names are exactly the old table's:
+- `opus`, `sonnet` and `haiku` in any case, bare or `claude-` prefixed, alone or followed by `-`;
+- `fable` only as exactly `fable`, so `Fable` and `fable-5` pass through and `claude-fable-5-1` is
+  refused.
+
+On 23 inputs, including those edge forms, the old function at `main` and the new one agree. The
+config is read only when a family matches, from `cachedAgentConfig()` (the code tree's file, read
+once per process, also behind native selection's `codexConfig`) unless one is passed. A second
+argument that is not an agent config, such as a `map` index, is a TypeError: call it with one
+argument.
+
+**Validation also refuses a Claude name as a `codex` model** (`sonnet`, `claude-…`, `fable`), so
+typed-name mapping can never read a Claude name back out of the block. A provider-prefixed id such
+as `anthropic/claude-sonnet-4.6` is a model id and is accepted.
+
+**Repositories with no `autobuild.json`.** /build-app and the hunt share one
+`codexProjectlessConfig(root, env, central)` from autobuild's config.
+- It is built from autobuild's getter-free defaults and `central` alone: the block's three models
+  and `central`'s concurrency.
+- It matches the old inline objects field for field with the shipped config.
+- Neither reads `AUTOBUILD_MODEL` there, as before.
+
+**`autobuild init --backend codex`** writes `backend` and no model ids, so a new project takes the
+block. An existing project's ids still win, as project settings do.
+
+**Guard.** No `.mjs`, `.js` or `.cjs` file under `core/`, `graphs/` or `scripts/` names
+`gpt-6-astra`, `gpt-6.1-sol` or `gpt-6-luna`; `agent-config.json` holds them.
+- It skips `test`, `tests`, `test-native`, `fixtures` and `node_modules` folders, and `*.test.mjs`
+  files.
+- It matches only these three ids. Another hard-coded id, or one in `.json`, `.md` or `kit/`, gets
+  past it.
+
+**Acceptance** (`acceptance/codex-parity/g5-codex-defaults.test.mjs`):
+- pins that pass before and after: the Codex launch defaults, every typed name and /build-app's
+  projectless config give the old table's model;
+- the sources are `central`;
+- a block that differs in every model is followed by the defaults, the typed names (which ignore a
+  swapped `claude` block) and the projectless config;
+- validation;
+- `init` writes no ids;
+- the guard.
+
+**Known limits.**
+- The native hunt's referee leaf runs on `config.model` (the orchestrator) and its other leaves on
+  `config.subagentModel`, so editing `codex.advisor` or an override does not change hunt leaves.
+  The doctor records Codex's `advisorModel` as the orchestrator. Both predate G5.1.
+- The hunt's projectless path is not exercised by a test; it calls the same helper as /build-app's,
+  which is.
+
+**Declared (D137).**
+- The doctor and preflight label Codex's default models `central` instead of `default`; the values
+  are the same. Run records were and stay `runtime`: autobuild passes them the resolved config.
+- `init --backend codex` no longer writes model ids into `autobuild.json`.
+- A typed Claude name follows the `codex` block's role, never the `claude` block.
+- Tests amended:
+  - cp-09b (frozen): it called `codexModel` as a `map` callback, which now passes the index as the
+    config;
+  - run-doctor: the source label;
+  - p1-06 (frozen), run-followup and G5.1a's test: their inline blocks gain the new roles.
+- Docs: the autobuild SKILL.md (repinned), the autobuild tool README, the autobuild graph README
+  and the README now point at the block.
+- **Frozen files edited** (on `autobuild.json`'s frozen list): `agent-config.json`,
+  `scripts/agent-config.mjs`, cp-09b, p1-06, `tests/run-doctor.test.mjs`,
+  `tests/run-followup.test.mjs`, G5.1a's test, this test, this contract and
+  `spec/offering-capabilities.json`. All are edited on purpose.
 
 ## Declared changes (D136, G5.1a)
 

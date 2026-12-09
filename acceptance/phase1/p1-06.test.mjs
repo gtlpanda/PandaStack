@@ -47,8 +47,10 @@ test('doctor uses the selected installation when its source checkout has no cent
       },
       // D136: agent-config requires the codex block.
       codex: {
+        orchestrator: { model: 'gpt-6-astra' },
         advisor: { model: 'gpt-6-astra', effort: 'high' },
         subagents: { model: 'gpt-6.1-sol', effort: 'high' },
+        probe: { model: 'gpt-6-luna' },
         agentOverrides: {},
       },
     }

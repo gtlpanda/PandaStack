@@ -367,5 +367,14 @@ export function statePath(config, ...parts) {
 // The model map lives in core; re-exported so existing imports of this path resolve.
 export { codexModel };
 
+// The Codex config of a repository with no autobuild.json (/build-app's slices and final QA, the native hunt):
+// autobuild's defaults with the codex block's models (G5.1b, D137). A repository with autobuild.json uses loadConfig.
+// Built from the getter-free defaults and `central` alone, so a caller's central config is the only one read.
+export function codexProjectlessConfig(root, env = process.env, central = readAgentConfig()) {
+  return { ...structuredClone(STATIC_DEFAULTS), maxConcurrentSubagents: central.maxConcurrentSubagents, root, backend: "codex",
+    codexBin: env.AUTOBUILD_CODEX_BIN || STATIC_DEFAULTS.codexBin,
+    model: central.codex.orchestrator.model, subagentModel: central.codex.subagents.model, probeModel: central.codex.probe.model };
+}
+
 // Moved to core (launch-settings.mjs, G8); re-exported so existing imports of this path resolve.
 export { resolveManagedModels };

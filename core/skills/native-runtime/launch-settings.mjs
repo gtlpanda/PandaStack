@@ -26,18 +26,20 @@ export function resolveManagedModels({ backend, central, project = {}, env = {},
     if (typeof value !== 'string' || !/^[A-Za-z0-9]/.test(value) || /[^A-Za-z0-9._:/-]/.test(value)) {
       throw new Error(`${key} must be a nonempty model identifier`)
     }
-    values[key] = backend === 'codex' ? codexModel(value) : value
+    values[key] = backend === 'codex' ? codexModel(value, central) : value
     sources[key] = source
   }
   choose('model', [
     [overrides.model || undefined, 'cli'], [env.AUTOBUILD_MODEL || env.MODEL || undefined, 'env'],
-    [project.model, 'project'], [backend === 'codex' ? 'opus' : central.claude.orchestrator.model, backend === 'codex' ? 'default' : 'central'],
+    [project.model, 'project'], [backend === 'codex' ? central.codex.orchestrator.model : central.claude.orchestrator.model, 'central'],
   ])
   choose('subagentModel', [
     [env.AUTOBUILD_SUBAGENT_MODEL || env.SUBAGENT_MODEL || undefined, 'env'], [project.subagentModel, 'project'],
-    [backend === 'codex' ? 'sonnet' : central.claude.subagents.model, backend === 'codex' ? 'default' : 'central'],
+    [backend === 'codex' ? central.codex.subagents.model : central.claude.subagents.model, 'central'],
   ])
-  choose('probeModel', [[env.AUTOBUILD_PROBE_MODEL || undefined, 'env'], [project.probeModel, 'project'], [MANAGED_LAUNCH_DEFAULTS.probeModel, 'default']])
+  // Codex's probe model is the codex block's (D137); Claude's stays the launch default.
+  choose('probeModel', [[env.AUTOBUILD_PROBE_MODEL || undefined, 'env'], [project.probeModel, 'project'],
+    backend === 'codex' ? [central.codex.probe.model, 'central'] : [MANAGED_LAUNCH_DEFAULTS.probeModel, 'default']])
   return { values, sources }
 }
 

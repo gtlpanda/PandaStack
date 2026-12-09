@@ -283,7 +283,8 @@ function init(backend) {
     if (backend === "codex") {
       const file = path.join(root, CONFIG_FILE);
       const config = JSON.parse(readFileSync(file, "utf8"));
-      Object.assign(config, { backend, model: "gpt-6-astra", subagentModel: "gpt-6.1-sol", probeModel: "gpt-6-luna" });
+      // No model ids (D137): the project takes the codex block of agent-config.json unless it sets its own.
+      Object.assign(config, { backend });
       config.frozen.push("AGENTS.md", ".codex");
       // Codex enforces none of these, so a fresh Codex project would print "Not enforced on Codex" on every run.
       for (const key of CLAUDE_ONLY_CONTROLS) delete config.limits[key];

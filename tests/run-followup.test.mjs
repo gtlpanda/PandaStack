@@ -24,8 +24,9 @@ await test('explicit central config is isolated from absent and invalid source d
   const central = { maxConcurrentSubagents: 3, claude: {
     orchestrator: { model: 'opus', effort: 'high' }, subagents: { model: 'sonnet', effort: 'high' },
     advisor: { model: 'fable', effort: 'high' }, agentOverrides: {},
-  }, codex: { // D136: agent-config requires the codex block
-    advisor: { model: 'gpt-6-astra', effort: 'high' }, subagents: { model: 'gpt-6.1-sol', effort: 'high' }, agentOverrides: {},
+  }, codex: { // D136, D137: agent-config requires the codex block
+    orchestrator: { model: 'gpt-6-astra' }, advisor: { model: 'gpt-6-astra', effort: 'high' },
+    subagents: { model: 'gpt-6.1-sol', effort: 'high' }, probe: { model: 'gpt-6-luna' }, agentOverrides: {},
   } }
   for (const malformed of [false, true]) {
     if (malformed) fs.writeFileSync(join(root, 'agent-config.json'), '{invalid')

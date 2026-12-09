@@ -453,20 +453,24 @@ autobuild run --backend codex --max-iterations 1
 autobuild run --backend codex
 ```
 
-For new projects, `autobuild init --backend codex` writes the backend/models and
+For new projects, `autobuild init --backend codex` writes the backend (models come from the
+`codex` block of `agent-config.json` unless the project sets its own) and
 adds an AGENTS.md section pointing at the shared CLAUDE.md project rules. Init
 never overwrites an existing config. For those projects use the run flag, set
 `AUTOBUILD_BACKEND=codex`, or set `"backend": "codex"` in autobuild.json and commit
 that configuration before running. Claude remains the default.
 
-| Role | Claude family | Codex equivalent |
-| --- | --- | --- |
-| Builder, review, final audit | Opus | `gpt-6-astra` |
-| Subagents | Sonnet | `gpt-6.1-sol` |
-| Availability probe | Haiku | `gpt-6-luna` |
+| Role | Claude family | `codex` block role | Shipped Codex model |
+| --- | --- | --- | --- |
+| Builder, review, final audit | Opus | `orchestrator` | `gpt-6-astra` |
+| Advisor (native graph leaves; autobuild has none) | Fable | `advisor` | `gpt-6-astra` |
+| Subagents | Sonnet | `subagents` | `gpt-6.1-sol` |
+| Availability probe | Haiku | `probe` | `gpt-6-luna` |
 
-These are role mappings, not equal-performance claims. Existing Claude model
-names translate automatically; explicit OpenAI IDs pass through. Use `--model`
+The Codex models come from the `codex` block of PandaStack's `agent-config.json`
+(D136, D137); edit it there. These are role mappings, not equal-performance
+claims. A Claude name you type maps to the block's role for its family, never to
+the `claude` block; explicit model ids pass through. Use `--model`
 or `AUTOBUILD_MODEL` for the main model; `AUTOBUILD_SUBAGENT_MODEL` and
 `AUTOBUILD_PROBE_MODEL` override the other roles. CLI flags beat environment,
 which beats project config. Codex gets `agents.default_subagent_model`; unlike
