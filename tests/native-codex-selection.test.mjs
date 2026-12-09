@@ -74,16 +74,20 @@ await test('a symbol key or a non-enumerable own key is refused', async () => {
   assertRefused(() => resolveLeaf(hidden))
 })
 
-await test('the refusal is a fresh Error with only a code: no cause, no echo of the codexModel message', async () => {
-  const { resolveLeaf } = await api()
-  const error = refusal(() => resolveLeaf(context({ requestedModel: 'claude-secret-model-7' })))
+await test('the refusal is a fresh Error with only a code: no cause, no echo of the model', async () => {
+  // D136: the model comes from the codex block, so the refused model is a config value.
+  const { createCodexResolveLeaf } = await api()
+  const { readAgentConfig } = await import('../scripts/agent-config.mjs')
+  const config = structuredClone(readAgentConfig())
+  config.codex.subagents.model = 'secret model 7'
+  const error = refusal(() => createCodexResolveLeaf(config)(context()))
   assert.ok(error instanceof Error)
   assert.deepEqual(Object.keys(error), ['code'])
   assert.equal(Object.hasOwn(error, 'cause'), false)
-  assert.ok(!String(error.stack).includes('claude-secret-model-7'))
-  assert.ok(!String(error.stack).includes('No Codex equivalent'))
+  assert.ok(!String(error.stack).includes('secret model 7'))
   // A launcher refusal (NUL in the model) carries the same code, not the launcher's.
-  assert.equal(refusal(() => resolveLeaf(context({ requestedModel: 'gpt-6\0x' }))).code, 'INVALID_SELECTION')
+  config.codex.subagents.model = 'gpt-6\0x'
+  assert.equal(refusal(() => createCodexResolveLeaf(config)(context())).code, 'INVALID_SELECTION')
 })
 
 await test('every accepted role reaches the CP-02b sandbox: build-workspace writes, source-review reads', async () => {

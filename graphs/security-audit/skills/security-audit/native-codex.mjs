@@ -14,7 +14,7 @@ import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSyn
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { codexModel } from '../../../autobuild/tool/lib/config.mjs'
+import { codexRole, readAgentConfig } from '../../../../scripts/agent-config.mjs'
 import { createCodexProvider, CODEX_PROVIDER } from '../../../../core/skills/native-runtime/codex-provider.mjs'
 import { ROLE_PROFILES } from '../../../../core/skills/native-runtime/codex-selection.mjs'
 import { assembleRoleInstructions } from '../../../../core/skills/native-runtime/role-files.mjs'
@@ -78,12 +78,27 @@ Your final message must be exactly one JSON object with a single property \`json
 Where the instructions above name fields of a record that the schema does not list (a trace, evidence, blockers), include them.
 ${JSON.stringify(schema)}`
 
-// The Codex models the pinned workflow asks for, from its own NODES table ('sonnet' -> a Codex model), so the preflight covers every model a leaf can pick.
-export function workflowCodexModels(source = readFileSync(WORKFLOW_SOURCE, 'utf8')) {
+// The Codex models the pinned workflow's roles run on: its own NODES table's agent types, each through the codex block of
+// agent-config.json (G5.1, D136), so the preflight covers every model a leaf can pick.
+export function workflowCodexModels(source = readFileSync(WORKFLOW_SOURCE, 'utf8'), config = readAgentConfig()) {
   const nodes = source.slice(source.indexOf('const NODES = {'), source.indexOf('\n}\n', source.indexOf('const NODES = {')))
-  const models = [...nodes.matchAll(/\bmodel: '([^']+)'/g)].map(m => codexModel(m[1]))
+  const models = [...nodes.matchAll(/\bagentType: '([^']+)'/g)].map(m => codexRole(config, m[1]).model)
   if (models.length === 0) throw error('WORKFLOW_MODELS_UNREADABLE')
   return [...new Set(models)].sort()
+}
+
+// One audit leaf's selection: an audit role of the security-audit workflow, on its codex-block model and effort, only
+// when that model passed the preflight (`isVerified`). Anything else is the one fixed INVALID_SELECTION.
+export function auditLeafSelection(config, context, isVerified) {
+  try {
+    const ok = context && context.workflowId === 'security-audit-flow' && Object.hasOwn(ROLE_PROFILES, context.agentType) &&
+      ROLE_PROFILES[context.agentType] === 'audit-source-only'
+    const role = ok ? codexRole(config, context.agentType) : null
+    if (role !== null && EFFORT.test(role.effort) && isVerified(role.model)) {
+      return { selection: { provider: CODEX_PROVIDER, model: role.model, effort: role.effort }, profile: 'audit-source-only' }
+    }
+  } catch { /* one fixed refusal below */ }
+  return fail('INVALID_SELECTION')
 }
 
 /**
@@ -91,7 +106,7 @@ export function workflowCodexModels(source = readFileSync(WORKFLOW_SOURCE, 'utf8
  * `problems`) when any model's preflight fails, and a receipt per model is written either way. Library only: starts `codex` for the preflight
  * and per leaf, a loopback server per leaf, and writes under `<runDir>/native-codex/`.
  */
-export function createNativeCodexHost({ runDir, codexBin, authFile, installationRoot = REPO_ROOT, models = workflowCodexModels() }) {
+export function createNativeCodexHost({ runDir, codexBin, authFile, installationRoot = REPO_ROOT, config = readAgentConfig(), models = workflowCodexModels(undefined, config) }) {
   if (![runDir, codexBin, authFile].every(p => typeof p === 'string' && isAbsolute(p) && !p.includes('\0'))) fail('INVALID_RUNTIME_INPUT')
   const base = join(runDir, NATIVE_DIR)
   const verified = new Map()
@@ -197,15 +212,9 @@ export function createNativeCodexHost({ runDir, codexBin, authFile, installation
     })
   }
 
-  // The leaf selection: an audit role of the security-audit workflow, a model whose preflight passed, no other profile. Refused before any reservation.
+  // The leaf selection: an audit role on its codex-block model, which must have passed the preflight. Refused before any reservation.
   function resolveLeaf(context) {
-    try {
-      const ok = context && context.workflowId === 'security-audit-flow' && Object.hasOwn(ROLE_PROFILES, context.agentType) &&
-        ROLE_PROFILES[context.agentType] === 'audit-source-only' && EFFORT.test(context.requestedEffort)
-      const model = ok ? codexModel(context.requestedModel) : null
-      if (model !== null && verified.has(model)) return { selection: { provider: CODEX_PROVIDER, model, effort: context.requestedEffort }, profile: 'audit-source-only' }
-    } catch { /* one fixed refusal below */ }
-    return fail('INVALID_SELECTION')
+    return auditLeafSelection(config, context, model => verified.has(model))
   }
 
   return Object.freeze({ prepare, provider, resolveLeaf, close, verifiedModels: () => [...verified.keys()], dir: base })

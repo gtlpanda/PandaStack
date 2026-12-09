@@ -1170,6 +1170,27 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   live: that a limited Codex request fails at once, and that limits are per model.
   CP-02e is amended in place; spec/contracts/g4-limit-pause.md Part 2.
 
+- D136 (G5.1a, 2026-12-08): The user chose a codex block in agent-config.json (1A),
+  named endpoints in PandaStack config (2A, G5.2) and a named key variable hidden
+  from tools (3A, G5.3). G5.1a: agent-config.json gains a required `codex` block
+  (advisor, subagents, agentOverrides; efforts from CODEX_EFFORTS, the runtime's
+  list, now defined in scripts/agent-config.mjs and re-exported as DOCTOR_EFFORTS).
+  codexRole(config, agentType) mirrors agentRole. Native Codex leaves
+  (createCodexResolveLeaf; the exported resolveLeaf reads agent-config.json from the
+  code tree once per process) and security-audit (workflowCodexModels,
+  auditLeafSelection) take model and effort from it by agent type; the workflow
+  literal's model and effort stay Claude's pins and are not read for Codex. The
+  shipped block reproduces the old alias table for every node the native selection
+  accepts (29 of 39) and for security-audit's preflight list and resolver (pinned). Declared:
+  an unmapped claude-* literal no longer refuses a native leaf; a hand-edited literal
+  effort no longer changes Codex; editing the claude block no longer changes native
+  Codex leaves; a config without `codex` is refused (two test fixtures updated).
+  CP-02c amended in place (its cases that varied the request now check the role).
+  Files on autobuild.json's frozen list edited: agent-config.json,
+  scripts/agent-config.mjs, scripts/configure-agents.mjs, the cp-02c test and
+  contract, p1-06 and run-followup.
+  G5.1b moves autobuild, /build-app, the hunt and init off the alias table.
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure
