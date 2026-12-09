@@ -2,25 +2,37 @@
 import { readFileSync } from 'node:fs'
 export const CONFIG_URL = new URL('../agent-config.json', import.meta.url)
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+// The efforts a Codex role may take: the native runtime's list (launch-settings re-exports it as DOCTOR_EFFORTS).
+export const CODEX_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'minimal', 'none'])
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/
 const object = x => x !== null && typeof x === 'object' && !Array.isArray(x)
 function keys(value, allowed, label) {
   if (!object(value) || Object.keys(value).some(k => !allowed.includes(k))) throw new Error(`${label}: expected an object with keys ${allowed.join(', ')}`)
 }
+// One role: {model, effort}, both required unless `partial` (an override may set either).
+function validateRole(value, label, efforts, partial = false) {
+  keys(value, ['model', 'effort'], label)
+  if ((!partial || value.model !== undefined) && (typeof value.model !== 'string' || !MODEL_ID.test(value.model))) throw new Error(`${label}.model must be a nonempty model identifier`)
+  if ((!partial || value.effort !== undefined) && !efforts.includes(value.effort)) throw new Error(`${label}.effort must be ${efforts.join('|')}`)
+}
+function validateOverrides(overrides, label, efforts) {
+  if (!object(overrides)) throw new Error(`${label}.agentOverrides must be an object`)
+  for (const [name, value] of Object.entries(overrides)) {
+    if (!/^[a-z][a-z0-9-]*$/.test(name) || name === 'advisor') throw new Error(`invalid agent override: ${name}`)
+    validateRole(value, `${label}.agentOverrides.${name}`, efforts, true)
+  }
+}
 export function validateAgentConfig(config) {
-  keys(config, ['maxConcurrentSubagents', 'claude'], 'agent-config')
+  keys(config, ['maxConcurrentSubagents', 'claude', 'codex'], 'agent-config')
   validateConcurrency(config.maxConcurrentSubagents)
   keys(config.claude, ['orchestrator', 'advisor', 'subagents', 'agentOverrides'], 'claude')
-  const role = (value, label, partial = false) => {
-    keys(value, ['model', 'effort'], label)
-    if ((!partial || value.model !== undefined) && (typeof value.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(value.model))) throw new Error(`${label}.model must be a nonempty model identifier`)
-    if ((!partial || value.effort !== undefined) && !EFFORTS.includes(value.effort)) throw new Error(`${label}.effort must be ${EFFORTS.join('|')}`)
-  }
-  for (const name of ['orchestrator', 'advisor', 'subagents']) role(config.claude[name], `claude.${name}`)
-  if (!object(config.claude.agentOverrides)) throw new Error('claude.agentOverrides must be an object')
-  for (const [name, value] of Object.entries(config.claude.agentOverrides)) {
-    if (!/^[a-z][a-z0-9-]*$/.test(name) || name === 'advisor') throw new Error(`invalid agent override: ${name}`)
-    role(value, `claude.agentOverrides.${name}`, true)
-  }
+  for (const name of ['orchestrator', 'advisor', 'subagents']) validateRole(config.claude[name], `claude.${name}`, EFFORTS)
+  validateOverrides(config.claude.agentOverrides, 'claude', EFFORTS)
+  // G5.1 (D136): Codex's own roles, read by agent type at run time; never derived from the claude block.
+  if (!object(config.codex)) throw new Error('agent-config: codex must be an object with keys advisor, subagents, agentOverrides')
+  keys(config.codex, ['advisor', 'subagents', 'agentOverrides'], 'codex')
+  for (const name of ['advisor', 'subagents']) validateRole(config.codex[name], `codex.${name}`, CODEX_EFFORTS)
+  validateOverrides(config.codex.agentOverrides, 'codex', CODEX_EFFORTS)
   return config
 }
 export function validateConcurrency(value) {
@@ -32,6 +44,10 @@ export function readAgentConfig(file = CONFIG_URL) {
 }
 export function agentRole(config, name) {
   return name === 'advisor' ? config.claude.advisor : { ...config.claude.subagents, ...config.claude.agentOverrides[name] }
+}
+// The Codex model and effort for an agent type, by the same rule as agentRole (G5.1, D136).
+export function codexRole(config, name) {
+  return name === 'advisor' ? config.codex.advisor : { ...config.codex.subagents, ...config.codex.agentOverrides[name] }
 }
 export function claudeAgentSettings(config = readAgentConfig()) {
   validateAgentConfig(config)

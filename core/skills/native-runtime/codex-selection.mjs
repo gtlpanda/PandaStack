@@ -1,9 +1,12 @@
 // Codex leaf selection (spec/contracts/codex-parity-cp-02c.md): the `resolveLeaf`
 // a native host hands to createNativeRuntime for Codex. It maps a graph role to a
-// runtime profile and the requested model and effort to Codex values, and refuses
-// every leaf Codex must not run in wave 1. Pure: no file, no process, no state.
+// runtime profile, and the agent type to its Codex model and effort from
+// agent-config.json's `codex` block (G5.1, D136), and refuses every leaf Codex must
+// not run in wave 1. The workflow literal's model and effort are Claude's pins and
+// are not read. createCodexResolveLeaf is pure; the exported resolveLeaf reads the
+// config once per process.
 import { types } from 'node:util'
-import { codexModel } from './codex-models.mjs'
+import { codexRole, readAgentConfig } from '../../../scripts/agent-config.mjs'
 import { DOCTOR_EFFORTS } from './launch-settings.mjs'
 import { codexExecArgs } from './codex-exec.mjs'
 import { CODEX_PROVIDER, sandboxForProfile } from './codex-provider.mjs'
@@ -40,11 +43,26 @@ export const CODEX_REFUSED_WORKFLOWS = Object.freeze(['security-audit-flow'])
  * The Codex `{selection, profile}` for one leaf context, or a throw of
  * INVALID_SELECTION with a fixed message that never echoes the context.
  */
+export function createCodexResolveLeaf(config) {
+  return context => {
+    // Every failure below is replaced by the one fixed refusal.
+    try { return select(config, context) }
+    catch { fail(CODE) }
+  }
+}
+
+// agent-config.json from the code tree, read once per process: a host that waits out a
+// usage limit (D135) keeps the config it started with, so no resume switches a model.
+let config = null
+export function codexConfig() {
+  config ??= readAgentConfig()
+  return config
+}
+
 export function resolveLeaf(context) {
-  // Every failure below, including codexModel's own message (which names the
-  // model), is replaced by the one fixed refusal.
-  try { return select(context) }
-  catch { fail(CODE) }
+  let current
+  try { current = codexConfig() } catch { fail(CODE) } // an unreadable config refuses like any other failure
+  return createCodexResolveLeaf(current)(context)
 }
 
 // A detached copy read through own data descriptors: a hole, getter, proxy or own
@@ -60,7 +78,7 @@ function stringList(value) {
   return list
 }
 
-function select(context) {
+function select(config, context) {
   const c = fields(context, CODE)
   exact(c, CONTEXT_KEYS, CODE)
   check(['workflowId', 'agentType', 'label', 'phase', 'requestedModel', 'requestedEffort'].every(key => nonempty(c[key])))
@@ -77,9 +95,8 @@ function select(context) {
   const sandbox = sandboxForProfile(profile)
   check(sandbox !== null)
 
-  const effort = c.requestedEffort
+  const { model, effort } = codexRole(config, c.agentType)
   check(DOCTOR_EFFORTS.includes(effort))
-  const model = codexModel(c.requestedModel)
   // The launcher's own argument checks, run before any reserve rather than at dispatch.
   codexExecArgs({ sandbox, model, reasoningEffort: effort })
 

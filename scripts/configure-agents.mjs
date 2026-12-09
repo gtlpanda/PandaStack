@@ -45,7 +45,7 @@ export function renderAgentConfig(root, config) {
       files.set(file, output)
     }
   }
-  for (const name of Object.keys(config.claude.agentOverrides)) if (!agents.has(name)) throw new Error(`unknown agent override: ${name}`)
+  for (const name of [...Object.keys(config.claude.agentOverrides), ...Object.keys(config.codex.agentOverrides)]) if (!agents.has(name)) throw new Error(`unknown agent override: ${name}`)
   return files
 }
 export function syncAgentConfig(root = ROOT, check = false) {

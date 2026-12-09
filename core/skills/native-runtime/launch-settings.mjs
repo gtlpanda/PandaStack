@@ -3,7 +3,7 @@
 // provenance (resolveSettings) that run records and the native preflight use. One copy: autobuild's resolver
 // (graphs/autobuild/tool/lib/config.mjs) adds its own gate, CI and evidence checks on top of it, and its doctor
 // (graphs/autobuild/tool/lib/doctor.mjs) checks a project file against both.
-import { validateAgentConfig, validateConcurrency } from '../../../scripts/agent-config.mjs'
+import { CODEX_EFFORTS, validateAgentConfig, validateConcurrency } from '../../../scripts/agent-config.mjs'
 import { sanitizeSettings } from '../run-records/records.mjs'
 import { codexModel } from './codex-models.mjs'
 
@@ -78,7 +78,8 @@ export function mergeLaunchSettings(project, central) {
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 // The effort values a managed launch accepts. Shared with the Codex leaf selection.
-export const DOCTOR_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'minimal', 'none'])
+// The Codex efforts, defined beside the codex block they validate (scripts/agent-config.mjs, D136).
+export const DOCTOR_EFFORTS = CODEX_EFFORTS
 const efforts = new Set(DOCTOR_EFFORTS)
 function validateProject(project, env, overrides) {
   if (![project, env, overrides].every(object) || Object.keys(overrides).some(k => k !== 'model')) throw Error('Invalid configuration')

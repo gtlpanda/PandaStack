@@ -9,5 +9,14 @@
       "runner": { "model": "haiku" },
       "release-checker": { "model": "haiku" }
     }
+  },
+  "codex": {
+    "advisor": { "model": "gpt-6-astra", "effort": "high" },
+    "subagents": { "model": "gpt-6.1-sol", "effort": "high" },
+    "agentOverrides": {
+      "checker": { "model": "gpt-6-luna" },
+      "runner": { "model": "gpt-6-luna" },
+      "release-checker": { "model": "gpt-6-luna" }
+    }
   }
 }

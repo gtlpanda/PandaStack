@@ -4,7 +4,8 @@ Part of the Codex parity priority (spec/contracts/codex-parity-priority.md, D125
 This feature adds the `resolveLeaf` a native host hands to
 `createNativeRuntime({resolveLeaf})` for Codex. It maps each graph role to a runtime
 profile, maps the requested model and effort to Codex values, and refuses every leaf
-Codex must not run in wave 1. It runs nothing and reads no file. It does not change
+Codex must not run in wave 1. It runs nothing and reads no file (Amended by D136 (G5.1, spec/contracts/g5-codex-models.md): the exported
+`resolveLeaf` reads agent-config.json once per process; `createCodexResolveLeaf` reads none). It does not change
 runtime.mjs, codex-provider.mjs, codex-exec.mjs, role-files.mjs, the catalog, any
 role file, autobuild or hunt.
 
@@ -42,7 +43,8 @@ CP-01b rule 3. That edge is already declared, so `checkCatalogDrift` stays clean
 ## Public API
 
 Three exports from codex-selection.mjs and one from doctor.mjs. Names and shapes are
-stable: CP-02e imports them.
+stable: CP-02e imports them. (Amended by D136 (G5.1, spec/contracts/g5-codex-models.md): two more, `createCodexResolveLeaf(config)` and
+`codexConfig()`.)
 
 ### `DOCTOR_EFFORTS` (doctor.mjs)
 
@@ -93,7 +95,9 @@ no Codex sandbox in wave 1. This also refuses scribe and advisor under release-f
 ### `resolveLeaf(context) -> { selection: { provider, model, effort }, profile }`
 
 Synchronous and pure. It reads no file, starts no process and keeps no state. The
-runtime calls it as `resolveLeaf(json(context))` before any reserve.
+runtime calls it as `resolveLeaf(json(context))` before any reserve. (Amended by D136 (G5.1, spec/contracts/g5-codex-models.md): it reads
+agent-config.json on its first call and keeps that config for the process; a read or
+validation failure is the same INVALID_SELECTION and is not cached.)
 
 `context` must be a plain object (`fields` rules: no proxy, getter or other
 prototype) with exactly the seven keys the runtime sends:
@@ -115,10 +119,16 @@ Steps, in order. Any failure throws (Errors, below):
    `audit-source-only` and `release-controlled` rows are refused in every workflow,
    from CP-02b's single mapping.
 4. `effort = requestedEffort`, unchanged. Refuse when it is not in `DOCTOR_EFFORTS`.
+   (Amended by D136 (G5.1, spec/contracts/g5-codex-models.md): the effort is the codex role's, `codexRole(config, agentType).effort`.)
 5. `model = codexModel(requestedModel)`. sonnet becomes gpt-6.1-sol, fable becomes
    gpt-6-astra, haiku becomes gpt-6-luna (and `claude-` prefixed forms, and opus, as
    `codexModel` defines). An explicit OpenAI id passes unchanged. Refuse when
    `codexModel` throws (an unmapped `claude-*` model).
+   Amended by D136 (G5.1, spec/contracts/g5-codex-models.md): the model and effort now come
+   from `codexRole(config, agentType)`, agent-config.json's `codex` block read once per process;
+   `requestedModel` and `requestedEffort` are still required non-empty but not read, so an
+   unmapped `claude-*` request no longer refuses. A launcher-rejected model or an effort outside
+   DOCTOR_EFFORTS in the block still refuses.
 6. Refuse when `codexExecArgs({ sandbox: sandboxForProfile(profile), model,
    reasoningEffort: effort })` throws. A selection CP-02b would reject at dispatch
    (which the runtime holds as `DISPATCH_UNCERTAIN`) is refused here, before reserve.

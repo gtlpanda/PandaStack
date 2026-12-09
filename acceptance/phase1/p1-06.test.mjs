@@ -45,6 +45,12 @@ test('doctor uses the selected installation when its source checkout has no cent
         subagents: { model: 'sonnet', effort: 'high' },
         agentOverrides: {},
       },
+      // D136: agent-config requires the codex block.
+      codex: {
+        advisor: { model: 'gpt-6-astra', effort: 'high' },
+        subagents: { model: 'gpt-6.1-sol', effort: 'high' },
+        agentOverrides: {},
+      },
     }
     writeFileSync(join(pandaRoot, 'agent-config.json'), JSON.stringify(central))
     writeFileSync(join(pandaRoot, 'settings.json'), '{}')

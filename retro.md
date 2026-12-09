@@ -5088,3 +5088,35 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   after 30 s, two files were killed at 600 s, and the step took 2242 s. Nothing in security-audit uses the host;
   both files passed run directly (~50 s); the identical code's rerun passed (669 s). Cause untested (load
   suspected); filed as a papercut.
+
+## 111. G5.1a: native Codex leaves pick their model by role from agent-config (2026-12-08)
+
+- **Decisions (D136).** The user chose a `codex` block in agent-config.json (1A), named endpoints in PandaStack's
+  config (2A) and a named key variable hidden from tools (3A); G5.1 ships in two parts, G5.1a here.
+- **Change.** agent-config.json gains a required `codex` block (advisor, subagents, overrides); `codexRole` mirrors
+  `agentRole`; Codex efforts are the runtime's list (`CODEX_EFFORTS`, re-exported as `DOCTOR_EFFORTS` to avoid an
+  import cycle). Native leaves (`createCodexResolveLeaf`; `resolveLeaf` reads the config once per process from the
+  code tree) and security-audit (`workflowCodexModels`, the new `auditLeafSelection`) select by agent type; the
+  workflow literal stays Claude's pin. configure-agents refuses a codex override naming an unknown agent.
+- **The advisor's review of the contract** (before code) found: cp-02c's frozen pins vary the request and would
+  break (amended, declared); when and where the config is read (once per process, code tree, a factory seam);
+  my first rule for typed Claude names inverted through the claude block, contradicting 1A (G5.1b maps them to
+  fixed Codex roles instead, told to the user); fields nothing would read (orchestrator and probe move to G5.1b
+  with their readers); Codex efforts must be the runtime's list, not Claude's.
+- **Tests.** `acceptance/codex-parity/g5-codex-models.test.mjs`, 7 cases:
+  - two pins that passed at main and after: of 39 workflow nodes the 29 the native selection accepts get the old
+    table's model; security-audit's preflight list and its resolver for each of its nodes do too;
+  - validation;
+  - a config differing in every field, followed by native leaves and security-audit;
+  - Claude's files untouched by the block;
+  - read-once: a fresh process counts real reads of agent-config.json over two `resolveLeaf` calls. A mutation that
+    re-reads on every call fails it. CP-02c's four request-varying cases and one native-selection case now
+  check the role; two inline test configs (run-followup, p1-06) gained the block.
+- **Sanity audit.** It found data flow, behaviour on all 39 nodes and 27 role files, edge cases and other readers
+  sound. Six consistency faults, all fixed:
+  - a wrong case count;
+  - a read-once test that never called `resolveLeaf`;
+  - four cp-02c clauses left stale;
+  - "every node pinned", when 10 nodes are refused and security-audit's resolver was not pinned;
+  - a stale gap-analysis path;
+  - an undercount of the frozen files edited.

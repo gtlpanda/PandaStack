@@ -19,6 +19,9 @@ const loadRuntime = () => import(url('core/skills/native-runtime/runtime.mjs'))
 const loadRoles = () => import(url('core/skills/native-runtime/role-files.mjs'))
 const loadCatalog = () => import(url('core/skills/native-runtime/catalog.mjs'))
 const loadConfig = () => import(url('graphs/autobuild/tool/lib/config.mjs'))
+// Amended by D136 (G5.1): a leaf's Codex model and effort come from agent-config.json's codex block by agent type.
+const loadAgentConfig = () => import(url('scripts/agent-config.mjs'))
+const withCodex = async edit => { const { readAgentConfig } = await loadAgentConfig(); const c = structuredClone(readAgentConfig()); edit(c.codex); return c }
 
 const FIXED_MESSAGE = 'Native runtime: INVALID_SELECTION.'
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'minimal', 'none']
@@ -130,7 +133,8 @@ describe('CP-02c role-to-profile table', () => {
 describe('CP-02c resolveLeaf', () => {
   test('every catalog workflow and role: a Codex selection the runtime accepts, or INVALID_SELECTION', async () => {
     const { resolveLeaf, ROLE_PROFILES } = await loadSelection()
-    const { codexModel } = await loadConfig()
+    const { readAgentConfig, codexRole } = await loadAgentConfig()
+    const config = readAgentConfig()
     const files = Object.fromEntries((await roleFiles()).map(r => [r.name, r]))
     let accepted = 0
     for (const { workflowId, roles } of await catalogRoles()) {
@@ -145,7 +149,8 @@ describe('CP-02c resolveLeaf', () => {
           continue
         }
         const chosen = resolveLeaf(ctx)
-        assert.deepEqual(chosen, { selection: { provider: 'codex', model: codexModel(model), effort }, profile })
+        const role = codexRole(config, agentType)
+        assert.deepEqual(chosen, { selection: { provider: 'codex', model: role.model, effort: role.effort }, profile })
         assert.ok(['source-review', 'build-workspace', 'release-controlled'].includes(chosen.profile))
         accepted++
       }
@@ -167,35 +172,38 @@ describe('CP-02c resolveLeaf', () => {
       { selection: { provider: 'codex', model: 'gpt-6-luna', effort: 'high' }, profile: 'build-workspace' })
   })
 
-  test('sonnet, fable and haiku map through autobuild codexModel to gpt-6.1-sol, gpt-6-astra and gpt-6-luna', async () => {
+  test('D136: the selection follows the agent type\'s codex role, whatever model the workflow literal requests', async () => {
     const { resolveLeaf } = await loadSelection()
-    const { codexModel } = await loadConfig()
-    for (const [model, codex] of [['sonnet', 'gpt-6.1-sol'], ['fable', 'gpt-6-astra'], ['haiku', 'gpt-6-luna']]) {
-      assert.equal(codexModel(model), codex, 'codexModel itself')
-      assert.equal(resolveLeaf(context('reviewer', { requestedModel: model })).selection.model, codex)
-    }
-    // The claude- prefixed forms follow codexModel too.
-    for (const model of ['claude-sonnet-5-5', 'claude-haiku-5-5', 'opus']) {
-      assert.equal(resolveLeaf(context('reviewer', { requestedModel: model })).selection.model, codexModel(model))
+    const { readAgentConfig, codexRole } = await loadAgentConfig()
+    const config = readAgentConfig()
+    for (const agentType of ['reviewer', 'advisor', 'checker']) {
+      const role = codexRole(config, agentType)
+      for (const model of ['sonnet', 'fable', 'haiku', 'opus', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-7']) {
+        assert.deepEqual(resolveLeaf(context(agentType, { requestedModel: model })).selection,
+          { provider: 'codex', model: role.model, effort: role.effort }, `${agentType} asked for ${model}`)
+      }
     }
   })
 
-  test('an unmapped claude-* model is refused with no echo; an explicit OpenAI id passes unchanged', async () => {
+  test('D136: an unmapped claude-* or explicit OpenAI requestedModel changes nothing; codexModel still refuses an unmapped claude-*', async () => {
     const { resolveLeaf } = await loadSelection()
     const { codexModel } = await loadConfig()
-    for (const model of ['claude-unknown-9', 'claude-mystery', 'CLAUDE-other']) {
-      assert.throws(() => codexModel(model))
-      refused(() => resolveLeaf(context('reviewer', { requestedModel: model })), model)
+    const { readAgentConfig, codexRole } = await loadAgentConfig()
+    const model = codexRole(readAgentConfig(), 'reviewer').model
+    for (const requested of ['claude-unknown-9', 'claude-mystery', 'CLAUDE-other']) {
+      assert.throws(() => codexModel(requested))
+      assert.equal(resolveLeaf(context('reviewer', { requestedModel: requested })).selection.model, model)
     }
-    for (const model of ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-luna', 'o9-mini', 'gpt-7']) {
-      assert.equal(resolveLeaf(context('reviewer', { requestedModel: model })).selection.model, model)
+    for (const requested of ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-luna', 'o9-mini', 'gpt-7']) {
+      assert.equal(resolveLeaf(context('reviewer', { requestedModel: requested })).selection.model, model)
     }
   })
 
-  test('a model id the Codex launcher would reject is refused before reserve', async () => {
-    const { resolveLeaf } = await loadSelection()
+  test('a model id the Codex launcher would reject, in the codex block, is refused before reserve', async () => {
+    const { createCodexResolveLeaf } = await loadSelection()
     for (const model of ['has space', '-leading', 'semi;colon', 'quote"d', 'new\nline', '.dot']) {
-      refused(() => resolveLeaf(context('reviewer', { requestedModel: model })), model)
+      const resolveLeaf = createCodexResolveLeaf(await withCodex(c => { c.subagents.model = model }))
+      refused(() => resolveLeaf(context('reviewer')), model)
     }
   })
 
@@ -204,11 +212,16 @@ describe('CP-02c resolveLeaf', () => {
     const { resolveLeaf } = await loadSelection()
     assert.ok(Object.isFrozen(DOCTOR_EFFORTS))
     assert.deepEqual([...DOCTOR_EFFORTS], EFFORTS)
+    // D136: the effort is the codex role's; the requested effort is Claude's pin and is not read.
+    const { createCodexResolveLeaf } = await loadSelection()
     for (const effort of EFFORTS) {
-      assert.equal(resolveLeaf(context('fixer', { requestedEffort: effort })).selection.effort, effort)
+      const fromConfig = createCodexResolveLeaf(await withCodex(c => { c.subagents.effort = effort }))
+      assert.equal(fromConfig(context('fixer', { requestedEffort: 'high' })).selection.effort, effort)
     }
     for (const effort of ['HIGH', 'High', 'extreme', 'auto', ' high', 'high ', 'high\n', 'hi', 'mediumhigh', 'xhigh2']) {
-      refused(() => resolveLeaf(context('fixer', { requestedEffort: effort })), effort.trim())
+      const fromConfig = createCodexResolveLeaf(await withCodex(c => { c.subagents.effort = effort }))
+      refused(() => fromConfig(context('fixer')), effort.trim())
+      assert.ok(resolveLeaf(context('fixer', { requestedEffort: effort })).selection, 'a requested effort is not read')
     }
   })
 
