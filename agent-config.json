@@ -11,8 +11,10 @@
     }
   },
   "codex": {
+    "orchestrator": { "model": "gpt-6-astra" },
     "advisor": { "model": "gpt-6-astra", "effort": "high" },
     "subagents": { "model": "gpt-6.1-sol", "effort": "high" },
+    "probe": { "model": "gpt-6-luna" },
     "agentOverrides": {
       "checker": { "model": "gpt-6-luna" },
       "runner": { "model": "gpt-6-luna" },

@@ -1191,6 +1191,22 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   contract, p1-06 and run-followup.
   G5.1b moves autobuild, /build-app, the hunt and init off the alias table.
 
+- D137 (G5.1b, 2026-12-08): agent-config.json's codex block gains orchestrator and
+  probe (model only: autobuild's session effort stays the codex.reasoningEffort
+  launch setting, the probe's is fixed). On Codex, launch settings' default model,
+  subagent model and probe model come from the block (source `central`), and
+  /build-app and the hunt share codexProjectlessConfig for repositories with no
+  autobuild.json. A typed Claude name maps to a fixed codex role (opus orchestrator,
+  fable advisor, sonnet subagents, haiku probe), never through the claude block;
+  codex-models.mjs keeps only that mapping, with no model ids. `autobuild init
+  --backend codex` writes no model ids. A guard keeps Codex model ids out of code
+  files. Declared: the doctor and preflight label Codex default models `central`
+  (run records stay `runtime`); init output changes; a typed name follows the codex
+  block; validation refuses a Claude name as a codex model. The typed-name mapping is
+  the old table's exactly (fable only exact), checked on 23 inputs. Tests amended: cp-09b
+  (frozen; it mapped codexModel as a map callback), run-doctor (source label),
+  p1-06 (frozen), run-followup and G5.1a's test (the new roles).
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

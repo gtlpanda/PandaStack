@@ -30,7 +30,7 @@ async function fixture(work) {
 await test('doctor models match managed launch precedence and provenance without mutating inputs', async () => {
   await fixture(async ({ repo }) => {
     for (const backend of ['claude', 'codex']) for (const [project, env, overrides, source] of [
-      [{}, {}, {}, backend === 'codex' ? 'default' : 'central'],
+      [{}, {}, {}, 'central'], // D137: Codex's defaults come from the codex block too
       [{ model: 'haiku', subagentModel: 'opus' }, {}, {}, 'project'],
       [{ model: 'haiku' }, { MODEL: 'sonnet', SUBAGENT_MODEL: 'haiku' }, {}, 'env'],
       [{ model: 'haiku' }, { MODEL: 'haiku', AUTOBUILD_MODEL: 'sonnet', AUTOBUILD_SUBAGENT_MODEL: 'opus' }, { model: 'opus' }, 'cli'],

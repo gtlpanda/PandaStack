@@ -72,8 +72,8 @@ test('validation: the codex block is required, and checked like claude with the 
 // A config whose codex block differs in every field from the shipped one.
 const testConfig = () => {
   const c = shipped()
-  c.codex = { advisor: { model: 'model-adv', effort: 'low' }, subagents: { model: 'model-sub', effort: 'medium' },
-    agentOverrides: { checker: { model: 'model-chk', effort: 'max' }, reviewer: { effort: 'minimal' } } }
+  c.codex = { orchestrator: { model: 'model-orch' }, advisor: { model: 'model-adv', effort: 'low' }, subagents: { model: 'model-sub', effort: 'medium' },
+    probe: { model: 'model-probe' }, agentOverrides: { checker: { model: 'model-chk', effort: 'max' }, reviewer: { effort: 'minimal' } } }
   return c
 }
 

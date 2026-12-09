@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runNativeHunt, withNativeRepoLock } from './native-runner.mjs';
 import { prepareHunt } from './land.mjs';
-import { DEFAULTS, loadConfig, codexModel } from '../../../autobuild/tool/lib/config.mjs';
+import { loadConfig, codexProjectlessConfig } from '../../../autobuild/tool/lib/config.mjs';
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs';
 import { disposition } from '../../../../core/skills/findings/findings.mjs';
 
@@ -23,10 +23,7 @@ export async function main(argv) {
   return withNativeRepoLock(repo, async lockToken => {
   const mode = opts.mode || 'discover';
   if (!['discover', 'propose', 'fix'].includes(mode)) throw new Error('mode must be discover, propose or fix');
-  const config = existsSync(join(repo, 'autobuild.json'))
-    ? loadConfig(repo, process.env, { backend: 'codex' })
-    : { ...structuredClone(DEFAULTS), root: repo, backend: 'codex', codexBin: process.env.AUTOBUILD_CODEX_BIN || DEFAULTS.codexBin,
-      model: codexModel('opus'), subagentModel: codexModel('sonnet'), probeModel: codexModel(DEFAULTS.probeModel) };
+  const config = existsSync(join(repo, 'autobuild.json')) ? loadConfig(repo, process.env, { backend: 'codex' }) : codexProjectlessConfig(repo, process.env);
   if (opts['codex-bin']) config.codexBin = opts['codex-bin'];
   const base = opts.base || config.bughuntBase || defaultBase(repo);
   let stateDir, fixBranch;

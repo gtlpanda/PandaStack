@@ -11,7 +11,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULTS, loadConfig, codexModel } from '../../../../autobuild/tool/lib/config.mjs'
+import { loadConfig, codexProjectlessConfig } from '../../../../autobuild/tool/lib/config.mjs'
 import { runCodex, readCodexResult } from '../../../../autobuild/tool/lib/codex.mjs'
 import { gitControlDigest, gitControlChanges } from '../../../../autobuild/tool/lib/gate.mjs'
 import { sliceTask } from '../../../../../core/skills/backlog/backlog.mjs'
@@ -29,10 +29,7 @@ const MAX_NATIVE_TIMEOUT_MS = 86_400_000
 // The autobuild-style config runCodex needs. Same selection as the native hunt CLI: the repo's
 // autobuild.json when it has one, else the defaults with Codex models.
 export function codexRunConfig(repo, { bin, sessionTimeoutMs, env = process.env }) {
-  const config = existsSync(join(repo, 'autobuild.json'))
-    ? loadConfig(repo, env, { backend: 'codex' })
-    : { ...structuredClone(DEFAULTS), root: repo, backend: 'codex', codexBin: env.AUTOBUILD_CODEX_BIN || DEFAULTS.codexBin,
-      model: codexModel('opus'), subagentModel: codexModel('sonnet'), probeModel: codexModel(DEFAULTS.probeModel) }
+  const config = existsSync(join(repo, 'autobuild.json')) ? loadConfig(repo, env, { backend: 'codex' }) : codexProjectlessConfig(repo, env)
   if (bin) config.codexBin = bin
   config.codex = { ...config.codex, sessionTimeoutMinutes: Math.max(1, sessionTimeoutMs / 60_000) }
   return config

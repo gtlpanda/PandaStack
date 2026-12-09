@@ -63,7 +63,8 @@ test('core owns the Codex result reader and the model map; autobuild re-exports 
   assert.equal((await load('graphs/autobuild/tool/lib/codex.mjs')).readCodexResult, result.readCodexResult)
   assert.equal((await load('graphs/autobuild/tool/lib/config.mjs')).codexModel, models.codexModel)
   // Unchanged behaviour: the role equivalents, pass-through and refusal of an unmapped Claude id.
-  assert.deepEqual(['opus', 'fable', 'claude-sonnet-4-5', 'haiku', 'gpt-x'].map(models.codexModel), ['gpt-6-astra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-x'])
+  // D137: codexModel takes an optional config, so call it with one argument (map would pass the index).
+  assert.deepEqual(['opus', 'fable', 'claude-sonnet-4-5', 'haiku', 'gpt-x'].map(model => models.codexModel(model)), ['gpt-6-astra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-x'])
   assert.throws(() => models.codexModel('claude-unknown'), /No Codex equivalent/)
 })
 

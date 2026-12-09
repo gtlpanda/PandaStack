@@ -5120,3 +5120,45 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   - "every node pinned", when 10 nodes are refused and security-audit's resolver was not pinned;
   - a stale gap-analysis path;
   - an undercount of the frozen files edited.
+
+## 112. G5.1b: autobuild, /build-app and the hunt take Codex models from agent-config (2026-12-08)
+
+- **Change (D137).**
+  - **The block** gains `orchestrator` and `probe`, model only. Autobuild's session effort stays the
+    `codex.reasoningEffort` launch setting, and the probe's effort is fixed.
+  - **Launch settings** take Codex's default models from the block, labelled `central`.
+  - **No `autobuild.json`:** /build-app and the hunt share `codexProjectlessConfig` instead of two copies of inline
+    defaults.
+  - **`autobuild init --backend codex`** writes no model ids.
+  - **`codex-models.mjs`** keeps only a fixed family-to-role mapping (opus orchestrator, fable advisor, sonnet
+    subagents, haiku probe), reading the `codex` block, never the `claude` block.
+  - **One cached read** of `agent-config.json` per process (`cachedAgentConfig`) serves both the selection and the
+    mapping.
+  - **A guard** keeps Codex model ids out of code files.
+- **A choice made while building.** Wiring the orchestrator's effort would have moved the static `medium` default in
+  four places. G5's goal is model ids from config, so the two new roles carry a model only.
+- **A trap caught twice.** `codexModel` and `attemptFloorMs` gained an optional second parameter. Tests that passed
+  them to `map` handed in the array index. Both were caught by tests, and the contract now says to call
+  `codexModel` with one argument.
+- **Tests.** `acceptance/codex-parity/g5-codex-defaults.test.mjs`, 6 cases. The pins passed at G5.1a and still pass:
+  the launch defaults, 9 typed names, and /build-app's projectless config. Five more were red first: sources, the
+  block is read, validation, init, and the guard. Amended: cp-09b, run-doctor, p1-06, run-followup, and G5.1a's
+  test. Related suites (14 files, 99 tests): 0 failures.
+- **Sanity audit.**
+  - **One real behaviour change I had missed:** the old table matched `fable` only exactly, so my first regex
+    changed `Fable`, `fable-5` and `claude-fable-5-1`. It is fixed, and the old function at `main` was run
+    against the new one on 23 inputs, with 0 differences.
+  - **Config read:** `codexModel` read the config even for pass-through ids; it now reads it only on a family
+    match, and refuses a non-config second argument.
+  - **Projectless helper:** it ignored `central`'s concurrency; it is now built from getter-free defaults plus
+    `central`.
+  - **Validation:** it now refuses a Claude name as a `codex` model.
+  - **My own claims:** I claimed run records would show `central`, but they stay `runtime`; the doctor and preflight
+    show `central`. I also undercounted the frozen files again (listed now).
+  - **Docs:** three stale passages fixed.
+- **Bug hunt** (7e52e1c, range from G5.1a): one LOW finding, F1, confirmed by the skeptic.
+  - **The finding:** the new check that refuses Claude names in the `codex` block ran before the overrides' structure
+    was validated. So a missing or `null` `agentOverrides`, or a `null` override, crashed with a raw TypeError instead
+    of the old descriptive error.
+  - **The hunt's reproduction** could not run: its sandbox needs non-root isolation this machine lacks.
+  - **Fix:** the check moved after the structure checks; three red-first cases.

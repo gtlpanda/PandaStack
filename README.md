@@ -124,8 +124,9 @@ autobuild run --backend codex
 ```
 
 For a new project, use `autobuild init --backend codex`. Existing configuration
-and completed features are preserved. Model roles translate automatically:
-Opus/Fable → `gpt-6-astra`, Sonnet → `gpt-6.1-sol`, Haiku → `gpt-6-luna`.
+and completed features are preserved. Codex models come from the `codex` block of
+`agent-config.json` (shipped: Opus/Fable → `gpt-6-astra`, Sonnet → `gpt-6.1-sol`,
+Haiku → `gpt-6-luna`).
 Override the main model with `--model`; Claude remains the default backend.
 
 Codex runs with the workspace-write sandbox. The host independently checks the

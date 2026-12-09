@@ -6,7 +6,7 @@
 // are not read. createCodexResolveLeaf is pure; the exported resolveLeaf reads the
 // config once per process.
 import { types } from 'node:util'
-import { codexRole, readAgentConfig } from '../../../scripts/agent-config.mjs'
+import { cachedAgentConfig, codexRole } from '../../../scripts/agent-config.mjs'
 import { DOCTOR_EFFORTS } from './launch-settings.mjs'
 import { codexExecArgs } from './codex-exec.mjs'
 import { CODEX_PROVIDER, sandboxForProfile } from './codex-provider.mjs'
@@ -53,11 +53,7 @@ export function createCodexResolveLeaf(config) {
 
 // agent-config.json from the code tree, read once per process: a host that waits out a
 // usage limit (D135) keeps the config it started with, so no resume switches a model.
-let config = null
-export function codexConfig() {
-  config ??= readAgentConfig()
-  return config
-}
+export const codexConfig = cachedAgentConfig
 
 export function resolveLeaf(context) {
   let current
