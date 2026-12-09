@@ -88,6 +88,10 @@ test('validation: orchestrator and probe are required in the codex block and car
   assert.throws(edit(c => { c.probe.model = '-bad' }), /codex\.probe\.model/)
   for (const name of ['sonnet', 'claude-opus-5-5', 'fable', 'Haiku-x']) assert.throws(edit(c => { c.subagents.model = name }), /not a Claude name/, name)
   assert.doesNotThrow(edit(c => { c.subagents.model = 'anthropic/claude-sonnet-4.6' }), 'a provider-prefixed id is a model id')
+  // Hunt F1: a malformed block keeps its descriptive error; the Claude-name check runs on a well-formed block only.
+  assert.throws(edit(c => { delete c.agentOverrides }), /codex\.agentOverrides must be an object/)
+  assert.throws(edit(c => { c.agentOverrides = null }), /codex\.agentOverrides must be an object/)
+  assert.throws(edit(c => { c.agentOverrides.checker = null }), /codex\.agentOverrides\.checker: expected an object/)
 })
 
 test('autobuild init --backend codex writes no model ids; the project then takes the codex block', async t => {

@@ -40,14 +40,14 @@ export function validateAgentConfig(config) {
     validateRole(config.codex[name], `codex.${name}`, CODEX_EFFORTS, true)
     if (config.codex[name].model === undefined) throw new Error(`codex.${name}.model must be a nonempty model identifier`)
   }
-  // A Codex model is a model id, never a Claude name, which typed-name mapping would read back through this block.
+  validateOverrides(config.codex.agentOverrides, 'codex', CODEX_EFFORTS)
+  // After the structure checks (hunt F1), so a malformed block keeps its own error. A Codex model is a model id, never a Claude name, which typed-name mapping would read back through this block.
   const roles = [...['orchestrator', 'advisor', 'subagents', 'probe'].map(n => [n, config.codex[n]]), ...Object.entries(config.codex.agentOverrides)]
   for (const [name, role] of roles) {
     if (typeof role.model === 'string' && (/^claude-/i.test(role.model) || /^(?:opus|sonnet|haiku)(?:-|$)/i.test(role.model) || role.model === 'fable')) {
       throw new Error(`codex ${name} model must be a Codex model id, not a Claude name: ${role.model}`)
     }
   }
-  validateOverrides(config.codex.agentOverrides, 'codex', CODEX_EFFORTS)
   return config
 }
 export function validateConcurrency(value) {

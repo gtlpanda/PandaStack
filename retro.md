@@ -5156,3 +5156,9 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   - **My own claims:** I claimed run records would show `central`, but they stay `runtime`; the doctor and preflight
     show `central`. I also undercounted the frozen files again (listed now).
   - **Docs:** three stale passages fixed.
+- **Bug hunt** (7e52e1c, range from G5.1a): one LOW finding, F1, confirmed by the skeptic.
+  - **The finding:** the new check that refuses Claude names in the `codex` block ran before the overrides' structure
+    was validated. So a missing or `null` `agentOverrides`, or a `null` override, crashed with a raw TypeError instead
+    of the old descriptive error.
+  - **The hunt's reproduction** could not run: its sandbox needs non-root isolation this machine lacks.
+  - **Fix:** the check moved after the structure checks; three red-first cases.
