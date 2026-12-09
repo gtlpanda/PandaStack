@@ -75,6 +75,7 @@ before the catalog is read.
 | `timeoutMs` | safe integer from 1 to 86400000 |
 | `maxConcurrentSubagents` | safe integer from 1 to 64 |
 | `signal` | optional `AbortSignal`, passed to the runtime |
+| `limitWait` | optional `{everyMs, maxMs}` (D135, spec/contracts/g4-limit-pause.md Part 2): after a `USAGE_LIMIT_PAUSED` attempt the host closes the store, waits `everyMs` and runs the same invocation again, until another wait would pass `maxMs`. `everyMs` 1 to 86400000 (default 1800000), `maxMs` 0 to 604800000 (default 93600000; 0 never waits). `timeoutMs` then bounds working time across attempts. Any other shape is `INVALID_HOST_INPUT` |
 
 ### Steps, in order
 
@@ -241,6 +242,7 @@ are optional):
 | `env` | the leaf's whole environment, CP-02b's `env` rule. The host never adds or merges its own environment (for example its `PATH` or `HOME`); CP-02a removes only `CODEX_THREAD_ID`. |
 | `graceMs` | optional non-negative safe integer, default 500 (CP-02b's default). |
 | `skipGitRepoCheck` | optional boolean (CP-02b). |
+| `limitWait` | optional, the library rule (D135). |
 
 `timeoutMs` must also be greater than `graceMs + 500`, so a leaf can start
 (CP-02b's start rule). The CLI builds the provider with
@@ -258,6 +260,11 @@ The CLI handles SIGINT and SIGTERM by aborting the run's signal. The runtime abo
 (`RUNTIME_ABORTED`, exit 3), the CP-02b provider kills the leaf's process group, and
 the run lock is released. The handlers are removed before the CLI returns. The CLI
 sets `process.exitCode` and lets the event loop drain; it never calls `process.exit`.
+(Amended by D135: the CLI also checks its parent once a second, with an unref'd timer.
+Once the parent is gone, for example a QA loop killed alone, which cannot forward a
+signal through `spawnSync`, a usage-limit wait ends at once and no further attempt
+starts; the run ends `USAGE_LIMIT_PAUSED`. A running attempt is not aborted: it still
+holds the run lock.)
 
 ### Output
 
@@ -293,6 +300,14 @@ CP-02b's default `nowMs`).
 3. Host: returns when `run` settles and both closes resolve: about `D + 1000` ms at
    the latest, plus the store close.
 
+(Amended by D135: with a usage-limit wait there is one such deadline per attempt,
+`D = Date.now() + workLeft`, where `workLeft` is `timeoutMs` less the working time of
+the attempts before it. The waits are not counted, and a resumed attempt starts only
+with at least 10 s, and at least a quarter of `timeoutMs`, left, plus the leaf margin
+that step 1 takes off (`graceMs + 500`; the library, whose provider is the caller's, adds
+none). The sleep between attempts is
+the host's one timer, cleared on an abort.)
+
 So a leaf timeout settles before the runtime gives up, and the runtime gives up
 before the host returns. The 500 ms margin bounds when SIGKILL is sent, not process
 scheduling (CP-02b). That it is enough under heavy load is not guaranteed.
@@ -310,7 +325,8 @@ scheduling (CP-02b). That it is enough under heavy load is not guaranteed.
   readiness claim). Exit 0 is not readiness or certification.
 - No reconcile, unlock or rerun command, no budget or pause control, no Claude
   fallback and no retry of a refused or thrown leaf. (Amended by D133 (G4, spec/contracts/g4-limit-pause.md): the store's
-  usage-limit pause is reported as `USAGE_LIMIT_PAUSED`; the host does not wait.)
+  usage-limit pause is reported as `USAGE_LIMIT_PAUSED`. Amended again by D135: the host
+  waits for the reset and runs the same invocation again, by the `limitWait` option.)
 - No host contract text beyond the role instructions. No role-file hash in the
   checkpoint binding (see Resume).
 - No change to autobuild, hunt, runtime.mjs, registry.mjs or any other module.

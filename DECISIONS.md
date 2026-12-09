@@ -1147,6 +1147,29 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   part 2 (a stop during a multi-hour wait would make it common); reachable on main
   through any driver stop or timeout during the final QA. CP-05d is amended.
 
+- D135 (G4 usage-limit wait, part 2, 2026-12-08): The user chose the resumed run
+  as the probe (2A) over a one-turn Codex probe. After an attempt that ends
+  USAGE_LIMIT_PAUSED, runGraphHost closes the runtime and the store (releasing the
+  run lock), sleeps limitWait.everyMs, reopens the store and runs the same
+  invocation again: finished leaves replay, the deferred leaf is sent again on its
+  own model. It stops on any other outcome, when another wait would pass
+  limitWait.maxMs, when less working time is left than the floor (10 s, or a quarter
+  of timeoutMs if that is more, plus the CLI provider's own leaf margin, graceMs +
+  500 ms), or on an abort, which ends a wait at once and leaves
+  the run paused and resumable. The host CLI checks its parent once a second; once it
+  is gone (a QA loop killed alone cannot forward a signal through spawnSync), a wait
+  ends the same way and no further attempt starts, so an orphan never wakes to send
+  old fixes into a tree a newer QA owns. timeoutMs now bounds working time across attempts; waits
+  are not counted. Defaults: every 30 minutes, up to 26 hours (autobuild's).
+  limitWait is an optional library option and CLI args key; no caller passes it.
+  A reopen that finds the lock held ends exit 4 OWNER_BUSY. Declared: the four
+  CLIs can block silently for up to 26 hours (SIGTERM or Ctrl-C stops them
+  cleanly); /build-app's session timeout (6 h) still bounds its final QA, wait
+  included, and resume then starts it over (D134); a usage-limited land merger
+  waits, then the merge marker refuses it again (MERGE_ALREADY_ATTEMPTED). Untested
+  live: that a limited Codex request fails at once, and that limits are per model.
+  CP-02e is amended in place; spec/contracts/g4-limit-pause.md Part 2.
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

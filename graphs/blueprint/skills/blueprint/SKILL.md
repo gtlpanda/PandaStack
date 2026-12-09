@@ -66,7 +66,8 @@ node "$SKILL_DIR/blueprint-approve.mjs" <show|approve> --args-file <file>
   `overrides` is `[{"id": <assumption id>, "answer": <text>}]`. For `gate`,
   the ledger's questions are answered in order as `G1`, `G2`, ... with the
   same `{"id", "answer"}` shape. `edit` is the human's words (section 6.4).
-- `timeoutMs` bounds the stage (1001 to 86400000). Live runs took about a
+- `timeoutMs` bounds the stage's working time (1001 to 86400000); a usage-limit
+  wait is not counted. Live runs took about a
   minute (interview), 20 minutes (design) and 11 minutes (backlog); give each
   stage at least an hour.
 
@@ -93,9 +94,12 @@ commits the design and the backlog there; it never pushes. `Edit` runs
 Held leaves. A stage that exits 3 with `CHECKPOINT_UNCERTAIN` is never
 resumed. Running the stage again starts a new invocation.
 
-Usage limits. A stage that exits 3 with `USAGE_LIMIT_PAUSED` met the
-provider's usage limit. Tell the person; once the limit resets, run the stage
-again. It starts a new invocation, so the stage starts over.
+Usage limits. A stage that meets the provider's usage limit waits for it to
+reset and continues by itself: it tries again every 30 minutes for up to 26
+hours, printing nothing meanwhile, so the command can block that long.
+SIGTERM or Ctrl-C stops the wait cleanly. Exit 3 with `USAGE_LIMIT_PAUSED`
+means it stopped paused. Tell the person; once the limit resets, run the
+stage again. It starts a new invocation, so the stage starts over.
 
 ## When to ask
 
