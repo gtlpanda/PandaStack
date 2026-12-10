@@ -539,7 +539,7 @@ explicit path is used alone: no listing, warning or comparison.
 
 The skill source remains `graphs/autobuild/skills/autobuild`. Codex can discover
 it through `~/.agents/skills/autobuild` or `~/.codex/skills/autobuild`. Use the
-explicit Codex installation mode documented in the repository README; it does
+explicit Codex installation mode documented in `docs/install.md`; it does
 not copy Claude credentials, settings or hooks.
 
 ### Parity contract

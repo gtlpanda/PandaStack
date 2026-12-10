@@ -5238,3 +5238,58 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   - **Fix:** an origin is now written without its slash. Red-first cases cover two accepted origins and four
     refused spellings.
   - **The hunt's reproduction** could not run: its sandbox needs non-root isolation.
+
+## 114. The README says what PandaStack does today (2026-12-10)
+
+- **Change (owner's request, options 1A and 2A).**
+  - **The README** is now a front page of about 270 lines, down from 641. It covers:
+    - what each command does, and how it runs on Claude Code and on Codex;
+    - how work passes (evidence for build and review; the advisor's judgement for plans);
+    - the review gate;
+    - what has actually run, with its limits;
+    - what is not built.
+  - **Reference sections** moved to new pages: `docs/install.md`, `docs/configuration.md`,
+    `docs/development.md` and `docs/managed-runs.md`.
+  - **Three pointers** into the old README were repointed: the `--skip` error in `install.sh`, the
+    agent-teams line in `scripts/validate.sh`, and the Codex install line in `graphs/autobuild/tool/README.md`.
+  - **The GitHub description** was rewritten. It names both apps, drops "deployed", and says what
+    gates which step.
+- **Wrong or stale claims found before the fact-check.**
+  - **Concurrency:** `maxConcurrentSubagents` "defaults to 8"; it is required, and the shipped value is 16.
+  - **Roadmap:** "implementation has not started"; Phases 1 and 2 are complete.
+  - **`--codex`:** "links autobuild and bughunt"; it links all 47 catalog offerings (dry run into a scratch home).
+  - **`/dev`:** "you approve the plan"; the advisor approves it, and `--review` adds you.
+  - **Sales graphs:** listed as planned; DECIDED-2 keeps PandaStack engineering-only.
+  - **The description** promised a "deployed" change; PandaStack never deploys.
+  - **Evals:** EV-01..03 all pass on `main`, while the gap analysis still lists them as specified.
+- **Independent fact-check** (a general-purpose agent, about 160 claims, given no conclusions). Each finding was
+  re-checked at its source before it was fixed. The main ones:
+  - **A frozen test I had missed:** `audit-readme.test.mjs` needs the security-audit table row and the
+    graphs-and-state strings in the root README.
+    - **Why I missed it:** my search for tests reading the README filtered out every line mentioning
+      `graphs/<name>/README`, which is the test's own line.
+    - **Fix:** the README carries both strings again.
+  - **autobuild commits:** "the host commits" holds only on Codex. On Claude Code the session commits under the
+    Stop hook.
+  - **Backend precedence:** the five-step order holds only for `autobuild run`. `init` has no pin step, and the
+    driver and doctor use `--backend` or detection only.
+  - **The retro 24 run** had an agent standing in for the person, no GitHub remote, and no hunt (it predates
+    `/bughunt`).
+  - **Codex live runs:** not "once each". `/blueprint` and `/build-app` ran twice; the second build braked on
+    the frozen-test bug, so the brakes did run live. security-audit ran four times on three models.
+  - **"/loop on Codex"** does not exist. `qa-loop.mjs` is reached only through `/build-app`'s final QA.
+  - **Moved text, now correct:**
+    - Codex uninstall stops on a backup entry no longer in the plan.
+    - A non-object `settings.json` is replaced.
+    - Codex effort also takes `ultra`, `minimal` and `none`.
+    - The doctor CLI cannot exit 0.
+    - Only autobuild and `/build-app` write run records.
+    - Four test scripts end with counts, not PASS or FAIL.
+  - **Dropped as unverifiable here:** Claude Code running `/verify` before each commit. The "7x" agent-teams cost
+    is now marked unmeasured.
+- **Proof.**
+  - `scripts/validate.sh` exits 0.
+  - `check-refs` resolves every reference.
+  - The frozen README test passes 4 of 4.
+  - Every relative link and anchor in the six touched docs resolves.
+  - `autobuild check --phase full` printed `GATE: PASS`, with all 16 steps passing.

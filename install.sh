@@ -273,7 +273,7 @@ check_skips() {
     known=0
     for t in "${DIR_TARGETS[@]}"; do [ "$s" = "$t" ] && known=1; done
     if [ "$CODEX_MODE" -eq 0 ] && [ "$s" = local-bin ]; then known=1; fi
-    [ "$known" -eq 1 ] || grep -qxF -- "$s" <<< "$targets" || die "--skip: '$s' is not an install target (see the table in README.md)"
+    [ "$known" -eq 1 ] || grep -qxF -- "$s" <<< "$targets" || die "--skip: '$s' is not an install target (see the table in docs/install.md)"
   done
 }
 
