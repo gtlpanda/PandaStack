@@ -26,7 +26,9 @@ matching `^[a-z][a-z0-9-]{0,31}$`. Each value has exactly these keys:
   - https to any host, or plain http only to `127.0.0.1`, `localhost` or `[::1]`, so prompts never cross a
     network in clear;
   - exactly the WHATWG URL serialization of itself (`new URL(v).href === v`), so the text checked is the text
-    Codex gets;
+    Codex gets. An origin with no path is the one exception (hunt F1): it is written without the `/` URL adds,
+    since Codex appends `/responses` itself. A real Codex 0.173 then called `<origin>/models` and
+    `<origin>/responses`;
   - no user or password (they would land in argv and logs), no `?` or `#`, and no trailing slash;
   - printable ASCII with no `"` or `\`. URL allows `"` in a host, so this rule, and not URL alone, means no value
     needs escaping as a TOML string.
@@ -150,7 +152,7 @@ These match autobuild.json's `frozen` list:
 ## Acceptance
 
 `acceptance/codex-parity/g5-codex-endpoints.test.mjs`:
-- **config rules,** with 29 refused URL strings, 3 non-strings and the five accepted forms;
+- **config rules,** with 32 refused URL strings, 3 non-strings and seven accepted forms, two of them origins;
 - **argv,** both pinned and unchanged;
 - **the provider id and its lookups;**
 - **selection;**

@@ -43,7 +43,8 @@ function validateCodexRoles(block, label) {
 // G5.2 (D138): an endpoint name, and the base URLs an endpoint may use. https may reach any host; plain http only
 // loopback, so prompts never cross a network in clear. The value must be exactly URL's own form of itself, so the text
 // checked is the text Codex is given, and holds no credentials (they would land in argv and logs), query or fragment.
-// No trailing slash: Codex appends /responses to it.
+// No trailing slash: Codex appends /responses to it. So an origin with no path (hunt F1) is written without the slash
+// URL would add, and is otherwise exactly URL's form.
 export const ENDPOINT_NAME = /^[a-z][a-z0-9-]{0,31}$/
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '[::1]']
 export function endpointUrlOk(value) {
@@ -51,7 +52,8 @@ export function endpointUrlOk(value) {
   if (typeof value !== 'string' || !/^[\x21-\x7e]+$/.test(value) || /["\\?#]/.test(value) || value.endsWith('/')) return false
   let url
   try { url = new URL(value) } catch { return false }
-  if (url.href !== value || url.username !== '' || url.password !== '') return false
+  const exact = url.href === value || (url.pathname === '/' && url.href === `${value}/`)
+  if (!exact || url.username !== '' || url.password !== '') return false
   return url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK_HOSTS.includes(url.hostname))
 }
 export function validateAgentConfig(config) {
@@ -73,7 +75,7 @@ export function validateAgentConfig(config) {
       if (!ENDPOINT_NAME.test(name)) throw new Error(`invalid codex endpoint name: ${name}`)
       const label = `codex.endpoints.${name}`
       keys(endpoint, ['baseUrl', ...CODEX_ROLE_KEYS], label)
-      if (!endpointUrlOk(endpoint.baseUrl)) throw new Error(`${label}.baseUrl must be https, or http to 127.0.0.1, localhost or [::1], written as URL writes it, with no credentials, query, fragment or trailing slash`)
+      if (!endpointUrlOk(endpoint.baseUrl)) throw new Error(`${label}.baseUrl must be https, or http to 127.0.0.1, localhost or [::1], written as URL writes it, with no credentials, query, fragment or trailing slash (an origin is written without its slash)`)
       validateCodexRoles(endpoint, label)
     }
   }

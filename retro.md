@@ -5230,3 +5230,11 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Found by the same probe:** Codex sends every endpoint an `x-codex-turn-metadata` header. It holds the
   workspace's absolute path, its git remote URLs, the latest commit and a dirty flag, as well as installation and
   session ids. PandaStack cannot remove it, so the contract now declares what an endpoint receives.
+- **Bug hunt** (3766dc4, base main): all six lenses covered; disposition pass, with one LOW finding, F1, confirmed
+  by the skeptic.
+  - **The finding:** an origin-only base URL (`http://127.0.0.1:8080`) could not be configured. The "URL's own
+    form" rule adds a slash, and the "no trailing slash" rule refuses it, so neither spelling passed.
+  - **Checked first:** a real Codex 0.173 calls `<origin>/models` and `<origin>/responses` for such a URL.
+  - **Fix:** an origin is now written without its slash. Red-first cases cover two accepted origins and four
+    refused spellings.
+  - **The hunt's reproduction** could not run: its sandbox needs non-root isolation.

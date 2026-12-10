@@ -69,13 +69,15 @@ test('config: endpoints are optional; a name, a base URL and every role are chec
   await edit(c => { delete c.codex.agentOverrides }, /codex\.agentOverrides must be an object/)
   await edit(c => { c.codex.subagents.model = 'opus' }, /codex subagents model must be a Codex model id/)
 
-  for (const url of ['https://openrouter.ai/api/v1', LOCAL, 'http://localhost:1234/v1', 'http://[::1]:8080/v1', 'https://example.com:8443/openai/v1']) {
+  // An origin with no path is written without the slash URL would add (hunt F1): Codex then calls <origin>/responses.
+  for (const url of ['https://openrouter.ai/api/v1', LOCAL, 'http://localhost:1234/v1', 'http://[::1]:8080/v1', 'https://example.com:8443/openai/v1',
+    'http://127.0.0.1:8080', 'https://gateway.example.com']) {
     assert.equal(endpointUrlOk(url), true, url)
   }
   for (const url of ['http://10.0.0.1/v1', 'http://192.168.1.5:11434/v1', 'http://127.0.0.2/v1', 'http://0.0.0.0/v1', 'http://127.1/v1',
     'http://[::ffff:127.0.0.1]/v1', 'http://127.0.0.1@evil.example/v1', 'http://localhost.evil.example/v1', 'http://LOCALHOST/v1',
     'https://user:pw@example.com/v1', 'https://example.com/v1?x=1', 'https://example.com/v1?', 'https://example.com/v1#f',
-    'https://example.com/v1/', 'https://example.com', 'HTTPS://example.com/v1', 'https://example.com/v1"x', 'https://example.com/v\n1',
+    'https://example.com/v1/', 'https://example.com/', 'http://127.0.0.1:8080/', 'https://example.com:443', 'HTTPS://example.com', 'HTTPS://example.com/v1', 'https://example.com/v1"x', 'https://example.com/v\n1',
     'https://example.com/v1\\x', ' https://example.com/v1', 'ftp://example.com/v1', 'file:///etc/passwd', 'http://127.0.0.1.nip.io/v1',
     'http://2130706433/v1', 'http://0x7f000001/v1', 'http://localhost./v1', 'http://[0:0:0:0:0:0:0:1]/v1', 'https://example.com:443/v1',
     'https://h"x/v1', null, 1, {}]) {
