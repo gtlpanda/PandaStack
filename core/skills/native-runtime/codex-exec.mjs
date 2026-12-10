@@ -4,8 +4,8 @@
 import { readCodexResult } from './codex-result.mjs'
 import { TIMEOUT_EXIT, runSupervised } from './supervise.mjs'
 import { classifyOutcome } from './limits.mjs'
-import { codexConcurrencyArgs } from '../../../scripts/agent-config.mjs'
-import { fail, fields, record } from './boundary.mjs'
+import { ENDPOINT_NAME, codexConcurrencyArgs, endpointUrlOk } from '../../../scripts/agent-config.mjs'
+import { exact, fail, fields, record } from './boundary.mjs'
 
 const INPUT = 'INVALID_CODEX_EXEC_INPUT'
 const SANDBOXES = ['read-only', 'workspace-write']
@@ -30,7 +30,26 @@ const options = value => fields(value, INPUT)
 const optional = (value, ok) => value === undefined || ok(value)
 
 /**
- * The argv for `codex exec`, prompt on stdin. `--ignore-user-config` is on unless `ignoreUserConfig` is false:
+ * The `-c` overrides that point `codex exec` at one named endpoint `{name, baseUrl}` (G5.2, D138). Codex's provider
+ * id is prefixed so it can never name one of Codex's built-in providers. `requires_openai_auth=false` keeps the
+ * account's own credential off it: a real Codex 0.173, logged in and with OPENAI_API_KEY set, sent no Authorization
+ * header to such an endpoint (docs/evidence/codex-endpoint-probe-2026-12-09.md). Values are JSON-quoted, and the
+ * name and URL rules leave nothing in them that needs escaping.
+ */
+export function endpointProviderArgs(endpoint) {
+  const e = options(endpoint)
+  exact(e, ['name', 'baseUrl'], INPUT)
+  check(matches(e.name, ENDPOINT_NAME) && endpointUrlOk(e.baseUrl))
+  const id = `pandastack-${e.name}`
+  const key = `model_providers.${id}`
+  return ['-c', `model_provider=${JSON.stringify(id)}`, '-c', `${key}.name=${JSON.stringify(id)}`,
+    '-c', `${key}.base_url=${JSON.stringify(e.baseUrl)}`, '-c', `${key}.wire_api="responses"`,
+    '-c', `${key}.requires_openai_auth=false`]
+}
+
+/**
+ * The argv for `codex exec`, prompt on stdin, on the account's own provider or, with `endpoint`, on that endpoint.
+ * `--ignore-user-config` is on unless `ignoreUserConfig` is false:
  * autobuild, /build-app and the hunt turn it off because it stops user hooks, and the Codex review gate is one
  * (D128 decision 3, D129).
  */
@@ -46,11 +65,14 @@ export function codexExecArgs(input) {
   // Network access is a workspace-write setting only; it is never a way to widen read-only.
   check(optional(o.networkAccess, value => typeof value === 'boolean'))
   check(o.networkAccess !== true || o.sandbox === 'workspace-write')
+  // Built before any argv, so a bad endpoint rejects like every other bad input.
+  const endpoint = o.endpoint === undefined ? [] : endpointProviderArgs(o.endpoint)
   const args = ['exec', '--json', '--color', 'never', '--sandbox', o.sandbox]
   if (o.ignoreUserConfig !== false) args.push('--ignore-user-config')
   if (o.skipGitRepoCheck === true) args.push('--skip-git-repo-check')
   args.push('-c', 'approval_policy="never"', '--model', o.model,
     '-c', `model_reasoning_effort=${JSON.stringify(o.reasoningEffort)}`)
+  args.push(...endpoint)
   if (o.networkAccess === true) args.push('-c', 'sandbox_workspace_write.network_access=true')
   if (o.subagentModel !== undefined) args.push('-c', `agents.default_subagent_model=${JSON.stringify(o.subagentModel)}`)
   if (o.maxConcurrentSubagents !== undefined) args.push(...codexConcurrencyArgs(o.maxConcurrentSubagents))

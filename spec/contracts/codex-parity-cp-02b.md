@@ -35,6 +35,11 @@ Four exports. Their names and shapes are stable: CP-02c and CP-02e import them.
 The string `'codex'`. A selection is run only when `selection.provider` equals it.
 CP-02c's `resolveLeaf` sets `selection.provider` to this value.
 
+**Amended by G5.2a (D138, spec/contracts/g5-codex-endpoints.md).** A selection may also name a Codex
+endpoint as `codex@<name>:<digest>`. It is run only when the provider's agent config defines that endpoint
+now, with the same digest (`codexEndpointForProvider`). The leaf then gets that endpoint's `codexExecArgs`
+`endpoint` overrides, and its receipt carries the same provider string. Anything else is the request violation below.
+
 ### `sandboxForProfile(profile) -> 'read-only' | 'workspace-write' | null`
 
 Synchronous and pure. The profile-to-sandbox mapping. It lives here because the
@@ -82,6 +87,7 @@ bad value throws `INVALID_RUNTIME_INPUT`:
 | `graceMs` | optional non-negative safe integer, default 500. SIGTERM-to-SIGKILL grace. |
 | `skipGitRepoCheck` | optional boolean, default false, passed to `codexExecArgs`. |
 | `nowMs` | optional function returning epoch ms, default `Date.now`. It must use the same clock as the runtime's `deadlineMs`. |
+| `agentConfig` | optional validated agent config (G5.2a, D138), read for `codex@…` selections only. Default: the code tree's `agent-config.json`, read once per process, the same read CP-02c's resolver makes. |
 
 The default grace is 500 ms because the runtime waits only 1000 ms for a provider to
 settle after an abort. Whether 500 ms is enough for a real Codex to exit cleanly is an
@@ -100,7 +106,7 @@ runtime copies it with `fields()` and calls `runLeaf.call(provider, request)`.
 |---|---|
 | `callId` | string matching `^nr-[0-9a-f]{64}$` (it names files) |
 | `prompt` | string of at most 1048576 UTF-8 bytes |
-| `selection` | plain object with exactly `provider`, `model`, `effort`; `provider` equals `CODEX_PROVIDER`; `model` and `effort` pass `codexExecArgs` (`model` and `reasoningEffort`) |
+| `selection` | plain object with exactly `provider`, `model`, `effort`; `provider` equals `CODEX_PROVIDER`, or is a `codex@…` endpoint provider its agent config defines (G5.2a); `model` and `effort` pass `codexExecArgs` (`model` and `reasoningEffort`) |
 | `profile` | one of the runtime `PROFILES` |
 | `wireSchema` | canonically equal to the NR-01 `wireSchema` |
 | `deadlineMs` | finite number |

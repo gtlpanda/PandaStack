@@ -59,7 +59,7 @@ an `outcome`:
   value, a path or provider text.
 
 `options` is a plain object (`fields` rules: no proxy, getter or other prototype)
-with exactly these keys. `signal` is the only optional one. Any other key, a missing
+with exactly these keys. `signal`, `limitWait` and `codexEndpoint` are optional. Any other key, a missing
 key, or a value that breaks its rule gives `{ exitCode: 1, error: 'INVALID_HOST_INPUT' }`
 before the catalog is read.
 
@@ -76,6 +76,7 @@ before the catalog is read.
 | `maxConcurrentSubagents` | safe integer from 1 to 64 |
 | `signal` | optional `AbortSignal`, passed to the runtime |
 | `limitWait` | optional `{everyMs, maxMs}` (D135, spec/contracts/g4-limit-pause.md Part 2): after a `USAGE_LIMIT_PAUSED` attempt the host closes the store, waits `everyMs` and runs the same invocation again, until another wait would pass `maxMs`. `everyMs` 1 to 86400000 (default 1800000), `maxMs` 0 to 604800000 (default 93600000; 0 never waits). `timeoutMs` then bounds working time across attempts. Any other shape is `INVALID_HOST_INPUT` |
+| `codexEndpoint` | optional (G5.2a, D138, spec/contracts/g5-codex-endpoints.md): the name of an endpoint in agent-config's `codex.endpoints`, matching `^[a-z][a-z0-9-]{0,31}$`. When present it must be such a string (null or an empty string is `INVALID_HOST_INPUT`). Every leaf of the run then takes that endpoint's roles and its `codex@<name>:<digest>` provider, which the checkpoint binding keeps, so a rerun of the invocation under another endpoint, none, or a moved base URL stops with `CONFLICT` before sending anything. An endpoint the config does not define is exit 2 `ENDPOINT_UNKNOWN` |
 
 ### Steps, in order
 
@@ -114,6 +115,11 @@ creates nothing, reserves nothing and calls no provider.
    `assembleRoleInstructions({installationRoot, name})`, once per role. Its error code
    passes through unchanged (for example `ROLE_NOT_FOUND`), exit 2. So a broken role
    file is refused before the run, never held as an uncertain call.
+   **Endpoint (G5.2a, D138).** Then, with `codexEndpoint` only: `createCodexResolveLeaf(codexConfig(), codexEndpoint)`.
+   `ENDPOINT_UNKNOWN` keeps its code; any other failure (a missing, unreadable or invalid `agent-config.json`) is
+   `AGENT_CONFIG_INVALID`, exit 2. A library caller that names an endpoint must pass a provider built on the default
+   agent config (no `agentConfig` key), the config this step reads. A provider built on another config would reject
+   the leaf after its reserve, which the runtime holds as `DISPATCH_UNCERTAIN`.
 8. **Run directory.** `mkdirSync(runDir, {recursive: true, mode: 0o700})`. An
    existing directory keeps its mode. Failure is exit 3 `IO_ERROR`.
 9. **Run lock.** `createFileCheckpointStore({dir: <runDir>/checkpoints})`. Its lock
@@ -230,8 +236,8 @@ node core/skills/native-runtime/graph-host.mjs --args-file <absolute path>
 
 The file is the only input route. It is opened for reading; `fstat` must show a
 regular file of at most 1048576 bytes. Its bytes must decode as UTF-8 (fatal) and
-parse as one JSON object with exactly these keys (`graceMs` and `skipGitRepoCheck`
-are optional):
+parse as one JSON object with exactly these keys (`graceMs`, `skipGitRepoCheck`, `limitWait`
+and `codexEndpoint` are optional):
 
 | key | rule |
 |---|---|
@@ -243,6 +249,7 @@ are optional):
 | `graceMs` | optional non-negative safe integer, default 500 (CP-02b's default). |
 | `skipGitRepoCheck` | optional boolean (CP-02b). |
 | `limitWait` | optional, the library rule (D135). |
+| `codexEndpoint` | optional, the library rule (G5.2a, D138). |
 
 `timeoutMs` must also be greater than `graceMs + 500`, so a leaf can start
 (CP-02b's start rule). The CLI builds the provider with
@@ -280,7 +287,7 @@ holds the run lock.)
 |---|---|---|
 | 0 | the graph returned, any status, result.json written, and both closes succeeded | none |
 | 1 | bad input: argv, args file, library options | `INVALID_HOST_INPUT` |
-| 2 | refused before the run directory exists | catalog codes, `CATALOG_NO_PINS`, registry codes (`REGISTRY_MISMATCH`), `UNKNOWN_WORKFLOW`, `OFFERING_UNSUPPORTED`, CP-03c role codes |
+| 2 | refused before the run directory exists | catalog codes, `CATALOG_NO_PINS`, registry codes (`REGISTRY_MISMATCH`), `UNKNOWN_WORKFLOW`, `OFFERING_UNSUPPORTED`, CP-03c role codes; with `codexEndpoint`, `ENDPOINT_UNKNOWN` or `AGENT_CONFIG_INVALID` (G5.2a) |
 | 3 | the run started and failed, could not be recorded, or could not be closed (result.json may exist only in that last case) | runtime codes, store codes other than `OWNER_BUSY`, `IO_ERROR`, `INVALID_RESULT`, `WORKFLOW_ERROR`; `USAGE_LIMIT_PAUSED` (D133: a usage-limit pause, resumed by the same invocation) |
 | 4 | the run lock is held | `OWNER_BUSY` |
 

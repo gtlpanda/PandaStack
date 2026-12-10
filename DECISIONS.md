@@ -1207,6 +1207,35 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   (frozen; it mapped codexModel as a map callback), run-doctor (source label),
   p1-06 (frozen), run-followup and G5.1a's test (the new roles).
 
+- D138 (G5.2a, 2026-12-09): named Codex endpoints (owner decision 2A). agent-config's
+  codex block may define `endpoints.<name>`: a baseUrl (https, or http to loopback
+  only; URL's own form; printable ASCII with no quote or backslash; no credentials,
+  query, fragment or trailing slash) and the
+  same roles as the block. No key field until G5.3. A run names one explicitly, never
+  through the environment or a config default, so a nested launch cannot silently
+  drop it; this PR adds the graph host's `codexEndpoint` (library and args file), and
+  G5.2b and G5.2c add the wrappers and the other paths. The selection provider becomes
+  `codex@<name>:<digest of the -c overrides>`, which the runtime already keeps in
+  every binding and receipt, so a rerun under another endpoint, none or a moved URL
+  stops with CONFLICT and nothing is sent; no runtime change. Without an endpoint
+  every argv, selection and binding is unchanged. codexExecArgs adds
+  `-c model_provider="pandastack-<name>"` and its model_providers entry
+  (wire_api responses, requires_openai_auth=false). The provider takes an optional
+  agentConfig (cp-02b amended) and accepts a `codex@…` selection only when that config
+  still defines it, unchanged (a library caller naming an endpoint must not pass its
+  own agentConfig). Graph host: exit 2 ENDPOINT_UNKNOWN, or AGENT_CONFIG_INVALID for
+  a missing, unreadable or invalid config (cp-02e amended; cp-02c and G5.1 contracts
+  note the new optional parameters). Evidence: a real Codex 0.173, logged in and
+  with OPENAI_API_KEY set, ran a leaf on a loopback fake endpoint and sent no
+  Authorization header (docs/evidence/codex-endpoint-probe-2026-12-09.md); with
+  requires_openai_auth=true it sent a Bearer credential, so the probe detects one.
+  Declared: an endpoint also gets Codex's x-codex-turn-metadata header (installation
+  and session ids, the workspace's absolute path, git remote URLs, latest commit,
+  dirty flag), which PandaStack cannot remove. configure-agents now checks an
+  endpoint's override names. Frozen files edited: scripts/agent-config.mjs,
+  scripts/configure-agents.mjs, cp-02b, cp-02c, cp-02e, the G5.1 contract, the new
+  contract and test.
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure
