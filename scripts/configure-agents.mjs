@@ -45,7 +45,11 @@ export function renderAgentConfig(root, config) {
       files.set(file, output)
     }
   }
-  for (const name of [...Object.keys(config.claude.agentOverrides), ...Object.keys(config.codex.agentOverrides)]) if (!agents.has(name)) throw new Error(`unknown agent override: ${name}`)
+  // Every override must name a real agent, an endpoint's too (G5.2a): a misspelt one would quietly fall back to subagents.
+  const endpointOverrides = Object.values(config.codex.endpoints ?? {}).flatMap(endpoint => Object.keys(endpoint.agentOverrides))
+  for (const name of [...Object.keys(config.claude.agentOverrides), ...Object.keys(config.codex.agentOverrides), ...endpointOverrides]) {
+    if (!agents.has(name)) throw new Error(`unknown agent override: ${name}`)
+  }
   return files
 }
 export function syncAgentConfig(root = ROOT, check = false) {

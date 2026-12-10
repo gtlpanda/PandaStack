@@ -5217,3 +5217,16 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   provider dropping the overrides, and a digest without the URL. The related suites (72 files, 902 tests): 0
   failures, 11 skipped for Linux-only isolation. Code changed: 228 lines added and 38 removed in core and scripts,
   including the 80-line probe.
+- **Advisor review before the hunt.** Three gaps, all closed in a follow-up commit.
+  - **No positive control for "no credential sent":** the probe was rerun with `requires_openai_auth=true`, and
+    a Bearer credential arrived on all three requests. So the probe detects one, and `false` (or omitting it)
+    keeps it off. The child's own `codex login status` confirmed it sees the login.
+  - **Other config readers:**
+    - Most were untested on a config with `endpoints`. In a copied tree, the doctor, `loadConfig`,
+      `codexProjectlessConfig` and security-audit's model list all ignored them as intended.
+    - `configure-agents check` silently accepted a misspelt endpoint override, so endpoint override names are now
+      checked (red first).
+  - **Frozen files** were not declared; they are now listed in the contract and D138.
+- **Found by the same probe:** Codex sends every endpoint an `x-codex-turn-metadata` header. It holds the
+  workspace's absolute path, its git remote URLs, the latest commit and a dirty flag, as well as installation and
+  session ids. PandaStack cannot remove it, so the contract now declares what an endpoint receives.

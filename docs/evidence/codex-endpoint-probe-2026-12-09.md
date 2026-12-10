@@ -28,6 +28,29 @@ The fake server records header names, and only the scheme and length of any Auth
 - **No credential was sent:** no request carried an Authorization header. Neither the saved login nor
   `OPENAI_API_KEY` reached the custom endpoint (`requires_openai_auth=false`).
 
+**Positive control** (a scratch variant of the probe that builds the same overrides by hand, with
+`requires_openai_auth` set three ways; same child environment, whose own `codex login status` reports
+"Logged in using ChatGPT"):
+
+| `requires_openai_auth` | Authorization on the 3 requests |
+|---|---|
+| `false` (what PandaStack sends) | absent, absent, absent |
+| `true` | present, scheme Bearer, 1891 characters, on all three |
+| omitted | absent, absent, absent |
+
+So the probe detects a credential when Codex sends one, and the explicit `false` keeps it off.
+
+**Turn metadata.** A run of that variant inside a scratch git repository (remote `https://example.invalid/…`,
+one commit) decoded Codex's `x-codex-turn-metadata` request header. Keys:
+- `installation_id`, `session_id`, `thread_id`, `turn_id`, `window_id`, `context_window_id`;
+- `agent_name`, `request_kind`, `turn_trigger`, `sandbox`, `sandbox_mode`, `analytics_enabled`, `model`,
+  `reasoning_effort`;
+- `workspaces`, keyed by the working directory's absolute path, holding `associated_remote_urls` (the git
+  remotes), `latest_git_commit_hash` and `has_changes`.
+
+An endpoint therefore learns where the repository lives, where it is hosted and its commit. The contract
+declares this.
+
 **Not shown here:**
 - a real model behind an endpoint;
 - tool use by open-weight models;

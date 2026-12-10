@@ -101,15 +101,43 @@ code tree's config, read once.
 - **Source-only audit launchers** build their own argv on the account's provider. An endpoint leaf there
   fails `PROFILE_UNSUPPORTED`, and the security-audit resolver never makes one.
 
+## What an endpoint receives
+
+Pointing a run at an endpoint sends that endpoint more than the prompt. On Codex 0.173.0 (evidence below):
+- **The prompts and model turns,** including every file a leaf reads.
+- **`GET /v1/models` twice** before each `POST /v1/responses`.
+- **Codex's own `x-codex-turn-metadata` header on each request.** It carries:
+  - Codex's installation id and its session, thread and turn ids;
+  - the sandbox mode;
+  - for the working directory, its absolute local path (which on most machines contains the user name), its git
+    remote URLs, the latest commit hash and whether it has uncommitted changes.
+
+PandaStack cannot remove that header: it is Codex's. So name a hosted endpoint only for repositories you are
+willing to describe to it. No credential is sent: the provider overrides set `requires_openai_auth=false`, and
+nothing else in them carries a key.
+
 ## Evidence
 
 `scripts/codex-endpoint-probe.mjs` runs one leaf through the real resolver, provider and `codex` binary
-against a loopback fake Responses server. On Codex 0.173.0, logged in with ChatGPT and with a dummy
-`OPENAI_API_KEY` set (docs/evidence/codex-endpoint-probe-2026-12-09.md):
+against a loopback fake Responses server. On Codex 0.173.0, logged in with ChatGPT (the child's own environment
+reports the login) and with a dummy `OPENAI_API_KEY` set (docs/evidence/codex-endpoint-probe-2026-12-09.md):
 - the leaf returned;
 - the receipt named the endpoint;
 - the request carried the endpoint role's model and effort;
 - no request carried an Authorization header.
+
+**Positive control.** The same run with `requires_openai_auth=true` sent a Bearer credential on all three requests,
+so the probe does detect one. With the setting omitted, none was sent; the overrides still set it to `false`
+explicitly.
+
+## Frozen files edited
+
+These match autobuild.json's `frozen` list:
+- **Code:** `scripts/agent-config.mjs` (endpoint validation, `codexRole`'s endpoint argument);
+  `scripts/configure-agents.mjs` (an endpoint's override names must be real agents).
+- **Contracts:** `spec/contracts/codex-parity-cp-02b.md`, `codex-parity-cp-02c.md`, `codex-parity-cp-02e.md`,
+  `g5-codex-models.md`, and this contract.
+- **Tests:** `acceptance/codex-parity/g5-codex-endpoints.test.mjs` (new).
 
 ## Not in scope
 

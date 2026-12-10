@@ -1227,7 +1227,14 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   a missing, unreadable or invalid config (cp-02e amended; cp-02c and G5.1 contracts
   note the new optional parameters). Evidence: a real Codex 0.173, logged in and
   with OPENAI_API_KEY set, ran a leaf on a loopback fake endpoint and sent no
-  Authorization header (docs/evidence/codex-endpoint-probe-2026-12-09.md).
+  Authorization header (docs/evidence/codex-endpoint-probe-2026-12-09.md); with
+  requires_openai_auth=true it sent a Bearer credential, so the probe detects one.
+  Declared: an endpoint also gets Codex's x-codex-turn-metadata header (installation
+  and session ids, the workspace's absolute path, git remote URLs, latest commit,
+  dirty flag), which PandaStack cannot remove. configure-agents now checks an
+  endpoint's override names. Frozen files edited: scripts/agent-config.mjs,
+  scripts/configure-agents.mjs, cp-02b, cp-02c, cp-02e, the G5.1 contract, the new
+  contract and test.
 
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before

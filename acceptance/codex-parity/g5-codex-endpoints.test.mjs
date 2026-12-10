@@ -60,6 +60,11 @@ test('config: endpoints are optional; a name, a base URL and every role are chec
   await edit(c => { c.codex.endpoints.local.subagents.model = 'claude-sonnet-4-5' }, /codex\.endpoints\.local subagents model must be a Codex model id/)
   await edit(c => { c.codex.endpoints.local.agentOverrides = null }, /codex\.endpoints\.local\.agentOverrides must be an object/)
   await edit(c => { c.codex.endpoints.local.baseUrl = 'http://10.0.0.1/v1' }, /codex\.endpoints\.local\.baseUrl must be https/)
+  // configure-agents checks an endpoint's override names against the real agents, as it does the block's.
+  const { renderAgentConfig } = await load('scripts/configure-agents.mjs')
+  renderAgentConfig(ROOT, await testConfig())
+  const typo = await testConfig(c => { c.codex.endpoints.local.agentOverrides.chekcer = { model: 'local-typo' } })
+  assert.throws(() => renderAgentConfig(ROOT, typo), /unknown agent override: chekcer/)
   // The codex block's role errors are unchanged by the shared validator (its key-list message now names endpoints too).
   await edit(c => { delete c.codex.agentOverrides }, /codex\.agentOverrides must be an object/)
   await edit(c => { c.codex.subagents.model = 'opus' }, /codex subagents model must be a Codex model id/)
