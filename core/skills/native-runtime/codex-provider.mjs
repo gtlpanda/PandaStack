@@ -10,6 +10,8 @@ import { CODEX_EXEC_CODES, classifyCodexExec, codexExecArgs, runCodexExec } from
 import { PROFILES } from './runtime.mjs'
 import { copyJSON, encodeOutputContract, strictOutputSchema } from './schema.mjs'
 import { canonical, exact, fail, fields, record } from './boundary.mjs'
+import { codexEndpointForProvider } from './codex-endpoints.mjs'
+import { cachedAgentConfig } from '../../../scripts/agent-config.mjs'
 
 const INPUT = 'INVALID_RUNTIME_INPUT'
 const MIB = 1048576
@@ -18,7 +20,7 @@ const DEFAULT_GRACE_MS = 500
 // before the runtime's own deadline. Fixed by the contract; not an option.
 const SETTLE_MARGIN_MS = 500
 const CALL_ID = /^nr-[0-9a-f]{64}$/
-const FACTORY_KEYS = ['codexBin', 'cwd', 'env', 'runDir', 'graceMs', 'skipGitRepoCheck', 'nowMs']
+const FACTORY_KEYS = ['codexBin', 'cwd', 'env', 'runDir', 'graceMs', 'skipGitRepoCheck', 'nowMs', 'agentConfig']
 const REQUEST_KEYS = ['callId', 'workflowId', 'workflowPath', 'agentType', 'label', 'phase', 'requestedModel',
   'requestedEffort', 'invocationId', 'prompt', 'selection', 'profile', 'schema', 'wireSchema', 'deadlineMs', 'signal']
 const USAGE_KEYS = ['input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens']
@@ -84,9 +86,12 @@ function providerConfig(options, launchers) {
   check(optional(o.graceMs, nonNegativeInteger))
   check(optional(o.skipGitRepoCheck, value => typeof value === 'boolean'))
   check(optional(o.nowMs, value => typeof value === 'function'))
+  check(optional(o.agentConfig, record))
+  // Endpoints (G5.2) are read from the same once-per-process config the resolver chose them from; a test passes its own.
+  const agentConfig = o.agentConfig === undefined ? cachedAgentConfig : () => o.agentConfig
   return Object.freeze({ codexBin: o.codexBin, cwd: o.cwd, runDir: o.runDir, env: Object.freeze({ ...env }),
     graceMs: o.graceMs ?? DEFAULT_GRACE_MS, skipGitRepoCheck: o.skipGitRepoCheck ?? false, nowMs: o.nowMs ?? Date.now,
-    sourceOnlyLauncher: extra['audit-source-only'] ?? null })
+    sourceOnlyLauncher: extra['audit-source-only'] ?? null, agentConfig })
 }
 
 // Validates the runtime's request and reads the clock. Every rejection here is a
@@ -98,7 +103,11 @@ function leafRequest(config, request) {
   check(typeof r.prompt === 'string' && Buffer.byteLength(r.prompt, 'utf8') <= MIB)
   const selection = fields(r.selection)
   exact(selection, ['provider', 'model', 'effort'], INPUT)
-  check(selection.provider === CODEX_PROVIDER)
+  // Plain `codex` is the account's own provider; `codex@…` is a named endpoint this config still defines unchanged.
+  let endpoint = null
+  if (selection.provider !== CODEX_PROVIDER) {
+    try { endpoint = codexEndpointForProvider(config.agentConfig(), selection.provider) } catch { fail(INPUT) }
+  }
   // codexExecArgs owns the model and effort rules; any supported sandbox probes them.
   try { codexExecArgs({ sandbox: 'read-only', model: selection.model, reasoningEffort: selection.effort }) } catch { fail(INPUT) }
   check(PROFILES.has(r.profile))
@@ -116,6 +125,7 @@ function leafRequest(config, request) {
   try { now = nowMs() } catch { fail(INPUT) }
   check(typeof now === 'number' && Number.isFinite(now))
   return { callId: r.callId, prompt: r.prompt, profile: r.profile, schemaBytes, wireMode,
+    endpoint: endpoint === null ? undefined : { name: endpoint.name, baseUrl: endpoint.baseUrl },
     signal: r.signal, timeoutMs: Math.floor(r.deadlineMs - now - config.graceMs - SETTLE_MARGIN_MS),
     receipt: { provider: selection.provider, model: selection.model, effort: selection.effort, invocationId: r.callId } }
 }
@@ -135,6 +145,8 @@ async function runValidLeaf(config, leaf) {
   const sandbox = sandboxForProfile(leaf.profile)
   const launcher = leaf.profile === 'audit-source-only' ? config.sourceOnlyLauncher : null
   if (sandbox === null && launcher === null) return failed(CODES.PROFILE_UNSUPPORTED)
+  // A source-only launcher builds its own argv on the account's provider; it never takes an endpoint.
+  if (launcher !== null && leaf.endpoint !== undefined) return failed(CODES.PROFILE_UNSUPPORTED)
   if (leaf.schemaBytes === null) return failed(CODES.SCHEMA_UNSUPPORTED)
   if (leaf.timeoutMs < 1) return failed(CODES.TIMEOUT)
   const files = { schemaFile: join(config.runDir, `${leaf.callId}.schema.json`),
@@ -150,7 +162,7 @@ async function runValidLeaf(config, leaf) {
       launch = { cwd: config.cwd, env: config.env, release: null,
         args: codexExecArgs({ sandbox, networkAccess: NETWORK_PROFILES.includes(leaf.profile),
           model: leaf.receipt.model, reasoningEffort: leaf.receipt.effort, skipGitRepoCheck: config.skipGitRepoCheck,
-          schemaFile: files.schemaFile, outputFile: files.outputFile }) }
+          schemaFile: files.schemaFile, outputFile: files.outputFile, ...(leaf.endpoint ? { endpoint: leaf.endpoint } : {}) }) }
     } else {
       launch = await launcher({ callId: leaf.callId, model: leaf.receipt.model, effort: leaf.receipt.effort, files, signal: leaf.signal })
       if (typeof launch?.code === 'string' && CODES[launch.code] !== undefined) return failed(launch.code)

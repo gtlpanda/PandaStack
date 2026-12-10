@@ -5162,3 +5162,58 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
     of the old descriptive error.
   - **The hunt's reproduction** could not run: its sandbox needs non-root isolation this machine lacks.
   - **Fix:** the check moved after the structure checks; three red-first cases.
+
+## 113. G5.2a: named Codex endpoints, chosen per graph-host run and pinned in the checkpoint (2026-12-09)
+
+- **Change (D138, owner decision 2A).**
+  - **The config:** `agent-config.json`'s `codex` block may define `endpoints.<name>`, each a `baseUrl` with the
+    same roles as the block. The shipped config defines none.
+  - **The graph host** takes an optional `codexEndpoint`, as a library option or args-file key.
+  - **Its leaves** then take the endpoint's roles and the selection provider `codex@<name>:<digest>`.
+  - **Codex** gets `-c model_provider="pandastack-<name>"` plus that provider's `base_url`, with
+    `wire_api="responses"` and `requires_openai_auth=false`.
+  - **Without an endpoint,** every argv, selection and binding is unchanged.
+- **Choices made while building.**
+  - **The provider id carries the endpoint.** The runtime already keeps `selection.provider` in every checkpoint
+    binding, so "a resume can't switch it" needed no runtime change. The id's digest covers the exact `-c`
+    overrides, so a moved base URL under the same name also conflicts, the same way a model edit does.
+  - **The endpoint is an explicit run input.** It is never an environment variable or a config default. The advisor
+    pointed out that an ambient variable dropped by any nested launch would silently put a run back on the
+    account's provider.
+  - **G5.2 is split in three:** this pull request covers the config, core and the graph host. G5.2b adds the
+    wrappers and skills, and G5.2c autobuild, /build-app, the hunt and security-audit.
+- **Evidence.** `scripts/codex-endpoint-probe.mjs` ran a leaf through the real resolver, provider and Codex 0.173
+  against a loopback fake server:
+  - the leaf returned, with the endpoint's model and effort;
+  - no request carried an Authorization header, although Codex was logged in with ChatGPT and a dummy
+    `OPENAI_API_KEY` was set;
+  - Codex also makes two `GET /v1/models` calls before the Responses POST.
+- **Bugs caught before commit.**
+  - **Null endpoint:** the library test found that an explicit `codexEndpoint: null` quietly meant "no endpoint".
+    A present key must now be a valid name.
+  - **CLI re-check:** the CLI re-checks its own normalised values, so the absent key had to stay absent rather
+    than become `null`.
+- **Sanity audit** (Explore). Nothing critical. Fixed:
+  - **Config errors:** a missing config surfaced as a raw `ENOENT`; it is now `AGENT_CONFIG_INVALID`, with a CLI
+    test.
+  - **`codexRole`:** it threw a raw TypeError for an unknown endpoint.
+  - **URLs:** URL allows `"` in a host, so the URL rule now also refuses `"` and `\`.
+  - **Docs:** a miscounted URL list, the undocumented `ENDPOINT_CHANGED`, and the cp-02c and G5.1 contracts, which
+    were missing the new parameters.
+  - **A latent mismatch,** now documented in cp-02e: a library caller naming an endpoint with a provider built on
+    another config.
+- **My own slip:** a zsh glob matching nothing emptied a test file list, so `node --test` began running the whole
+  repo. It was stopped, and the list is now built with `find` plus a count check.
+- **Tests.** `acceptance/codex-parity/g5-codex-endpoints.test.mjs`, 8 cases, 310 lines:
+  - config;
+  - argv;
+  - the provider id;
+  - selection;
+  - the provider against a stub `codex`;
+  - resume refusals on the file store;
+  - the graph host, as a library and as a CLI in a copied tree.
+
+  Three deliberate bugs were each caught, with 1, 2 and 4 failures: the host ignoring the endpoint resolver, the
+  provider dropping the overrides, and a digest without the URL. The related suites (72 files, 902 tests): 0
+  failures, 11 skipped for Linux-only isolation. Code changed: 228 lines added and 38 removed in core and scripts,
+  including the 80-line probe.

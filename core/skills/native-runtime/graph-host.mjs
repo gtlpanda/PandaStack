@@ -14,13 +14,14 @@ import { fileURLToPath } from 'node:url'
 import { TextDecoder } from 'node:util'
 import { loadOfferingCatalog, providerImplementation } from './catalog.mjs'
 import { assembleRoleInstructions } from './role-files.mjs'
-import { resolveLeaf, CODEX_REFUSED_WORKFLOWS } from './codex-selection.mjs'
+import { codexConfig, createCodexResolveLeaf, resolveLeaf, CODEX_REFUSED_WORKFLOWS } from './codex-selection.mjs'
 import { createCodexProvider } from './codex-provider.mjs'
 import { createFileCheckpointStore, checkpointDirOf } from './checkpoint-store.mjs'
 import { failedCompletion } from './completion.mjs'
 import { createNativeRuntime } from './runtime.mjs'
 import { loadWorkflowRegistry, registryWorkflow } from './registry.mjs'
 import { fields, json, record, ownErrorCode } from './boundary.mjs'
+import { ENDPOINT_NAME } from '../../../scripts/agent-config.mjs'
 
 const INPUT = 'INVALID_HOST_INPUT'
 const SKILL_TRANSPORT = 'codex-skill'
@@ -81,9 +82,14 @@ function hostValues(input) {
   check(integerIn(input.maxConcurrentSubagents, 1, MAX_SUBAGENTS))
   const args = json(input.args, INPUT)
   const limitWait = Object.hasOwn(input, 'limitWait') ? limitWaitValue(input.limitWait) : LIMIT_WAIT_DEFAULTS
+  // G5.2 (D138): the named endpoint every leaf of this run uses; absent means the account's own provider. A key that is
+  // present must name one: null or an empty string is malformed input, never a quiet fallback to the default.
+  // The CLI feeds these values back through this check, so an absent key stays absent.
+  const named = Object.hasOwn(input, 'codexEndpoint')
+  check(!named || (typeof input.codexEndpoint === 'string' && ENDPOINT_NAME.test(input.codexEndpoint)))
   return { installationRoot: input.installationRoot, workflowId: input.workflowId, offeringId: input.offeringId,
     invocationId: input.invocationId, args, runDir: input.runDir, timeoutMs: input.timeoutMs,
-    maxConcurrentSubagents: input.maxConcurrentSubagents, limitWait }
+    maxConcurrentSubagents: input.maxConcurrentSubagents, limitWait, ...(named ? { codexEndpoint: input.codexEndpoint } : {}) }
 }
 
 // Exactly {everyMs, maxMs}: everyMs from 1 to 86400000, maxMs from 0 (never wait) to 604800000.
@@ -98,7 +104,7 @@ function limitWaitValue(value) {
 function hostInput(options) {
   const input = fields(options, INPUT)
   const keys = Object.keys(input)
-  check(keys.every(key => LIBRARY_KEYS.includes(key) || key === 'signal' || key === 'limitWait') && LIBRARY_KEYS.every(key => Object.hasOwn(input, key)))
+  check(keys.every(key => LIBRARY_KEYS.includes(key) || ['signal', 'limitWait', 'codexEndpoint'].includes(key)) && LIBRARY_KEYS.every(key => Object.hasOwn(input, key)))
   const values = hostValues(input)
   const provider = fields(input.provider, INPUT)
   // Read once here: the wrapped provider never looks the method up again.
@@ -175,7 +181,16 @@ function admit(input) {
   if (!supported) return outcomeError(2, 'OFFERING_UNSUPPORTED')
   let instructions
   try { instructions = roleInstructions(input.installationRoot, rows, reach) } catch (e) { return refusal(e, 'IO_ERROR') }
-  return { registry, instructions }
+  // A named endpoint resolves here, against the once-per-process config the provider reads too: ENDPOINT_UNKNOWN
+  // or an unreadable config refuses the run before anything exists (G5.2, D138).
+  let resolve = resolveLeaf
+  if (input.codexEndpoint !== undefined) {
+    // Only the endpoint's own refusal keeps its code; a missing, unreadable or invalid config (ENOENT, EACCES, a
+    // validation error) is AGENT_CONFIG_INVALID.
+    try { resolve = createCodexResolveLeaf(codexConfig(), input.codexEndpoint) }
+    catch (e) { return outcomeError(2, ownErrorCode(e) === 'ENDPOINT_UNKNOWN' ? 'ENDPOINT_UNKNOWN' : 'AGENT_CONFIG_INVALID') }
+  }
+  return { registry, instructions, resolveLeaf: resolve }
 }
 
 // ------------------------------------------------------------ the run (8 to 12)
@@ -207,10 +222,10 @@ function wrapProvider(input, instructions) {
 
 // A role outside step 7's set is refused here, which the runtime turns into
 // INVALID_SELECTION before any reserve.
-function wrapResolveLeaf(instructions) {
+function wrapResolveLeaf(instructions, resolve) {
   return context => {
     if (!instructions.has(context?.agentType)) throw Object.assign(new Error('Graph host: INVALID_SELECTION.'), { code: 'INVALID_SELECTION' })
-    return resolveLeaf(context)
+    return resolve(context)
   }
 }
 
@@ -269,7 +284,7 @@ async function execute(input, admitted, store, workLeftMs) {
   let runtime
   try {
     runtime = createNativeRuntime({ registry: admitted.registry, provider: wrapProvider(input, admitted.instructions),
-      resolveLeaf: wrapResolveLeaf(admitted.instructions), checkpoints: store,
+      resolveLeaf: wrapResolveLeaf(admitted.instructions, admitted.resolveLeaf), checkpoints: store,
       maxConcurrentSubagents: input.maxConcurrentSubagents, deadlineMs: Date.now() + workLeftMs,
       ...(input.signal === undefined ? {} : { signal: input.signal }) })
   } catch (e) { return { outcome: outcomeError(3, codeOf(e, 'WORKFLOW_ERROR')) } }
@@ -372,7 +387,7 @@ const PARENT_CHECK_MS = 1000
 const DEFAULT_GRACE_MS = 500 // CP-02b's default
 const LEAF_START_MS = 500 // CP-02b's settle margin: a leaf needs timeoutMs > graceMs + this
 const ARGS_KEYS = ['schemaVersion', ...VALUE_KEYS, 'codexBin', 'cwd', 'env']
-const OPTIONAL_ARGS_KEYS = ['graceMs', 'skipGitRepoCheck', 'limitWait']
+const OPTIONAL_ARGS_KEYS = ['graceMs', 'skipGitRepoCheck', 'limitWait', 'codexEndpoint']
 
 // Exactly `--args-file <absolute path>`.
 function argsFilePath(argv) {

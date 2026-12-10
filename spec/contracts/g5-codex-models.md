@@ -61,7 +61,8 @@ No config reaches a native leaf.
   `codex.advisor`, and anything else gives `codex.subagents` overlaid with any override.
 
 **Native leaves.**
-- `codex-selection.mjs` exports `createCodexResolveLeaf(config)`.
+- `codex-selection.mjs` exports `createCodexResolveLeaf(config)`. G5.2a (D138, spec/contracts/g5-codex-endpoints.md)
+  adds an optional `endpointName`, and `codexRole` an optional third argument, the endpoint whose roles to read.
   - The selection's model and effort come from `codexRole(config, agentType)`.
   - The context's `requestedModel` and `requestedEffort` are still required non-empty, as the
     runtime passes them, but are no longer read: they stay Claude's pins.

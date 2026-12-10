@@ -10,6 +10,7 @@ import { cachedAgentConfig, codexRole } from '../../../scripts/agent-config.mjs'
 import { DOCTOR_EFFORTS } from './launch-settings.mjs'
 import { codexExecArgs } from './codex-exec.mjs'
 import { CODEX_PROVIDER, sandboxForProfile } from './codex-provider.mjs'
+import { codexEndpoint } from './codex-endpoints.mjs'
 import { exact, fail, fields, nonempty } from './boundary.mjs'
 
 const CODE = 'INVALID_SELECTION'
@@ -41,12 +42,16 @@ export const CODEX_REFUSED_WORKFLOWS = Object.freeze(['security-audit-flow'])
 
 /**
  * The Codex `{selection, profile}` for one leaf context, or a throw of
- * INVALID_SELECTION with a fixed message that never echoes the context.
+ * INVALID_SELECTION with a fixed message that never echoes the context. With
+ * `endpointName` (G5.2, D138), every leaf takes that endpoint's roles and its
+ * `codex@…` provider. The endpoint is resolved here, once: an unknown one throws
+ * ENDPOINT_UNKNOWN before any leaf.
  */
-export function createCodexResolveLeaf(config) {
+export function createCodexResolveLeaf(config, endpointName) {
+  const endpoint = endpointName === undefined ? null : codexEndpoint(config, endpointName)
   return context => {
     // Every failure below is replaced by the one fixed refusal.
-    try { return select(config, context) }
+    try { return select(config, context, endpoint) }
     catch { fail(CODE) }
   }
 }
@@ -74,7 +79,7 @@ function stringList(value) {
   return list
 }
 
-function select(config, context) {
+function select(config, context, endpoint) {
   const c = fields(context, CODE)
   exact(c, CONTEXT_KEYS, CODE)
   check(['workflowId', 'agentType', 'label', 'phase', 'requestedModel', 'requestedEffort'].every(key => nonempty(c[key])))
@@ -91,10 +96,10 @@ function select(config, context) {
   const sandbox = sandboxForProfile(profile)
   check(sandbox !== null)
 
-  const { model, effort } = codexRole(config, c.agentType)
+  const { model, effort } = codexRole(config, c.agentType, endpoint?.name)
   check(DOCTOR_EFFORTS.includes(effort))
   // The launcher's own argument checks, run before any reserve rather than at dispatch.
   codexExecArgs({ sandbox, model, reasoningEffort: effort })
 
-  return { selection: { provider: CODEX_PROVIDER, model, effort }, profile }
+  return { selection: { provider: endpoint?.provider ?? CODEX_PROVIDER, model, effort }, profile }
 }

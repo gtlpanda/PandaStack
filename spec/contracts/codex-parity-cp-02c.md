@@ -44,7 +44,9 @@ CP-01b rule 3. That edge is already declared, so `checkCatalogDrift` stays clean
 
 Three exports from codex-selection.mjs and one from doctor.mjs. Names and shapes are
 stable: CP-02e imports them. (Amended by D136 (G5.1, spec/contracts/g5-codex-models.md): two more, `createCodexResolveLeaf(config)` and
-`codexConfig()`.)
+`codexConfig()`. Amended by D138 (G5.2a, spec/contracts/g5-codex-endpoints.md): `createCodexResolveLeaf(config, endpointName?)`
+resolves a named endpoint once, at creation, throwing `ENDPOINT_UNKNOWN` for one the config lacks. Its leaves then take
+that endpoint's roles, `codexRole(config, agentType, endpointName)`, and the provider `codex@<name>:<digest>` in step 7.)
 
 ### `DOCTOR_EFFORTS` (doctor.mjs)
 

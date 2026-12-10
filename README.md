@@ -56,6 +56,12 @@ advisor and checker pins; an existing explicit `true` still forces one model.
 Codex native hunts use the configured worker pool and Codex models/effort, separate
 from the generated Claude workflow pins.
 
+`codex.endpoints` is optional. It names other Responses API endpoints, such as a
+local Ollama server, each with a `baseUrl` and its own Codex roles. A graph-host
+run chooses one with `codexEndpoint`, and a resumed run cannot switch it. The other
+entry points follow in G5.2b and G5.2c; endpoints that need a key arrive with G5.3
+(`spec/contracts/g5-codex-endpoints.md`).
+
 For interactive sessions launched with the central settings explicitly applied:
 
 ```sh
