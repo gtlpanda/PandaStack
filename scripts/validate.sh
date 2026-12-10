@@ -37,7 +37,7 @@ case "$mode" in
 esac
 teams="$(jq -r '.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS // "missing"' settings.json)"
 case "$teams" in
-  0) ok "env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=\"0\" (off; see README to enable)" ;;
+  0) ok "env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=\"0\" (off; see docs/configuration.md to enable)" ;;
   1) ok "env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=\"1\" (ON: ~7x token cost)" ;;
   *) bad "settings.json: env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS must be \"0\" or \"1\" (got $teams)" ;;
 esac
