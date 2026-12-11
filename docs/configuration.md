@@ -54,12 +54,15 @@ leaves, security-audit, autobuild, `/build-app`, the hunt and `autobuild init`.
 `codex.endpoints` is optional. It names other Responses API endpoints, each with a
 `baseUrl` and its own Codex roles. One could be a local Ollama server, but none
 has been tried yet.
-- **Choosing one:** today only a direct graph-host run can choose one, with
-  `codexEndpoint` as a library option or args-file key.
-- **Resuming:** a resumed run cannot switch it.
+- **Choosing one:**
+  - **A direct graph-host run:** `codexEndpoint`, as a library option or args-file key.
+  - **`/dev` on Codex:** `--endpoint <name>` (args-file key `codexEndpoint`).
+- **Resuming:** a resumed run cannot switch it. In `/dev`, the task's first step
+  (`new`) records the endpoint. `plan` and `resume` must name the same one, or they
+  are refused before anything runs.
 - **What is not built yet:**
-  - the `/dev`, `/blueprint`, `/release-pr` and QA-loop wrappers, which call the
-    graph host but don't pass an endpoint yet, and their skills (G5.2b);
+  - the `/blueprint`, `/release-pr` and QA-loop wrappers, which call the graph host
+    but don't pass an endpoint yet, and their skills (the rest of G5.2b);
   - autobuild, `/build-app`, the hunt and security-audit (G5.2c);
   - endpoints that need an API key (G5.3);
   - a run with a real model behind an endpoint (G5.4).

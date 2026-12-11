@@ -78,7 +78,7 @@ await test('the section: before `## When to ask`, the three modes, the command, 
 // ---------------------------------------------------------------- the steps table
 
 const HOST = ['repo', 'mode', 'installationRoot', 'codexBin', 'env', 'timeoutMs']
-const OPTIONAL = ['base', 'maxFixRounds', 'knownStuckSigs', 'requiredCriteria', 'invocationId']
+const OPTIONAL = ['base', 'maxFixRounds', 'knownStuckSigs', 'requiredCriteria', 'invocationId', 'codexEndpoint']
 const CONTRACT = { new: [[...HOST, 'task', 'approval'], OPTIONAL], plan: [HOST, OPTIONAL] }
 // A key is a backticked name; one in [brackets] is optional. `(ROOT)` style notes are not keys.
 function keysOf(cell) {
@@ -109,7 +109,7 @@ await test('the steps table has new, plan and resume in order with exactly the C
 
 const VALUES = repo => ({ repo, mode: 'new', installationRoot: ROOT, codexBin: join(WORK, 'codex'), env: { PATH: '/usr/bin:/bin' }, timeoutMs: 3600000,
   task: 'A greeting', approval: 'advisor', base: 'main', maxFixRounds: 3, knownStuckSigs: [], requiredCriteria: [{ id: 'AC1', criterion: 'holds' }],
-  invocationId: 'dev-20261122T010203Z-0123abcd' })
+  invocationId: 'dev-20261122T010203Z-0123abcd', codexEndpoint: 'local' })
 function runCli(args) {
   const dir = ownedDir('args')
   const argsPath = join(dir, 'args.json')

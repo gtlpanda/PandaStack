@@ -9,7 +9,8 @@ import { ENDPOINT_NAME } from '../../../scripts/agent-config.mjs'
 import { endpointProviderArgs } from './codex-exec.mjs'
 
 const UNKNOWN = 'ENDPOINT_UNKNOWN'
-const PROVIDER = /^codex@([a-z][a-z0-9-]{0,31}):[0-9a-f]{12}$/
+/** An endpoint leaf's selection provider, `codex@<name>:<12 hex>`; group 1 is the name, under ENDPOINT_NAME's rule. */
+export const ENDPOINT_PROVIDER = new RegExp(`^codex@(${ENDPOINT_NAME.source.slice(1, -1)}):[0-9a-f]{12}$`)
 const refuse = code => { throw Object.assign(new Error(`Codex endpoint: ${code}.`), { code }) }
 
 /** The endpoint `name` of a validated agent config: a frozen `{name, baseUrl, provider}`, or a throw of ENDPOINT_UNKNOWN. */
@@ -23,7 +24,7 @@ export function codexEndpoint(config, name) {
 
 /** The endpoint a selection's `codex@…` provider names, or a throw when that config has no such endpoint now. */
 export function codexEndpointForProvider(config, provider) {
-  const match = typeof provider === 'string' ? PROVIDER.exec(provider) : null
+  const match = typeof provider === 'string' ? ENDPOINT_PROVIDER.exec(provider) : null
   if (match === null) refuse(UNKNOWN)
   const endpoint = codexEndpoint(config, match[1])
   if (endpoint.provider !== provider) refuse('ENDPOINT_CHANGED')

@@ -5,10 +5,12 @@ role models), chosen per run before it starts and passed to Codex as `-c model_p
 model_providers.<id>.…`, keeping --ignore-user-config. The endpoint joins the checkpoint binding, so a
 resume can't switch it. Tested offline against a fake local server."
 
-G5.2 ships in three pull requests:
-- **G5.2a (this one):** the config, core (argv, selection, provider) and the graph host.
+G5.2 ships in these pull requests:
+- **G5.2a:** the config, core (argv, selection, provider) and the graph host.
 - **G5.2b:** the graph wrappers (`dev-native`, `blueprint-native`, `release-native`, the QA loop) and their
-  skills take the run's endpoint and pass it to the host.
+  skills take the run's endpoint and pass it to the host, under "A run of several steps" below. It ships in
+  parts: **G5.2b-1** is the shared run record and `/dev`; the later parts are `/blueprint`, `/release-pr` and
+  the QA loop.
 - **G5.2c:** autobuild, /build-app, the hunt and security-audit.
 
 The key variable is G5.3 (3A). The live pilot is G5.4, which needs the owner's separate approval.
@@ -51,6 +53,42 @@ request adds the input to the graph host only, as library option and args-file k
 
 The host resolves the endpoint once at admission. It reads the same once-per-process config
 (`cachedAgentConfig`) that the provider reads, so a host waiting out a usage limit keeps its endpoint.
+
+## A run of several steps (G5.2b)
+
+**Owner decision 1A (2026-12-10): record and refuse.** A graph wrapper runs the host several times per run, each
+time as a fresh invocation, so the checkpoint binding (one run directory) never sees one step switch the
+endpoint another chose. For example, `/dev` runs `new`, then `plan` or `resume`.
+
+**The record.** `core/skills/native-runtime/run-endpoint.mjs` is the one implementation every wrapper calls:
+- **The first step** resolves the name its args give (`resolveRunEndpoint`, before it creates anything). Once
+  its own refusals are past, it makes that the run's record (`writeRunEndpoint`):
+  - the file `codex-endpoint.json` in the wrapper's state directory, holding exactly
+    `{"provider": "codex@<name>:<digest>"}` (0600, written to a temporary file, then renamed);
+  - none removes any earlier run's record.
+- **Every later step** must name the recorded endpoint (`checkRunEndpoint`) before it creates anything. Its
+  refusals are all exit 2:
+  - **`ENDPOINT_MISMATCH`:** the step leaves the name out while the run has one, names one while the run has
+    none, or names another;
+  - **`ENDPOINT_UNKNOWN`:** the config no longer defines the recorded endpoint;
+  - **`ENDPOINT_CHANGED`:** the endpoint's base URL moved since the first step, so the same name would send
+    elsewhere. A model edit keeps the digest; the checkpoint binding catches that one;
+  - **`ENDPOINT_RECORD_INVALID`:** the record is a symbolic link, a directory, oversized, or does not parse to
+    exactly the object above. JSON's whitespace, a byte-order mark and a repeated key (the last wins) still parse.
+    A damaged record never reads as none;
+  - **`AGENT_CONFIG_INVALID`:** a missing, unreadable or invalid config.
+- **No record is none.** That is also how every run started before G5.2b reads. A record is written only when
+  a run names an endpoint, so a run without one writes, sends and reports exactly what it did before.
+- **To change endpoint,** start a new run.
+
+**Each wrapper:**
+- **`/dev` (`dev-native.mjs`):** args-file key `codexEndpoint` (optional, a well-formed name or exit 1
+  `INVALID_ARGS`).
+  - `new` with no `invocationId` is the first step. It records after saving `task.txt`.
+  - `plan`, `resume`, and any rerun of a held invocation (`invocationId` set, `new` included) are later steps.
+    A rerun's checkpoints are bound to the run's endpoint, so it is checked against the record and never
+    rewrites it.
+  - The state directory is `harness-dev`. The host's args carry `codexEndpoint` only for an endpoint run.
 
 ## Selection and binding
 
@@ -141,10 +179,13 @@ These match autobuild.json's `frozen` list:
   `g5-codex-models.md`, and this contract.
 - **Tests:** `acceptance/codex-parity/g5-codex-endpoints.test.mjs` (new).
 
+G5.2b-1 edits this contract, `spec/offering-capabilities.json` (the `/dev` entry pin, since its SKILL.md changed),
+and adds `acceptance/codex-parity/g5-codex-endpoint-runs.test.mjs`.
+
 ## Not in scope
 
 - **Keys (G5.3):** any endpoint that needs a credential.
-- **Entry points (G5.2b, G5.2c):** every entry point other than the graph host.
+- **Entry points (the rest of G5.2b, and G5.2c):** every entry point other than the graph host and `/dev`.
 - **`wire_api` other than `responses`.**
 - **Query parameters and extra headers.**
 - **How well open-weight models use Codex's tools.** Untested until the G5.4 pilot.
@@ -160,3 +201,26 @@ These match autobuild.json's `frozen` list:
 - **resume refusals on the file store;**
 - **the graph host:** library refusals, and the CLI end to end in a copied tree whose config defines an
   endpoint, including a broken and a missing config.
+
+`acceptance/codex-parity/g5-codex-endpoint-runs.test.mjs` (G5.2b): the run record's rules.
+- **Names:** the args-file name rule, with lookalikes and non-strings.
+- **First and later steps:** each outcome of the first step, and the record's exact bytes and mode.
+- **Each refusal of a later step:** a dropped, added, other or unrecorded name, a removed endpoint, a moved URL,
+  a broken config. A model edit is not a refusal.
+- **Damaged records:** 18 malformed contents, invalid UTF-8, oversized, a directory and a symbolic link.
+- **File failures:** a missing directory, and a failed rename that leaves no temporary file; then the exit
+  table.
+
+`tests/dev-native.test.mjs` drives `/dev` end to end in a copied tree whose config defines two endpoints:
+- **Each leaf's argv:** the endpoint's provider overrides and role models.
+- **Later-step refusals,** each with zero spawns and no run directory:
+  - `ENDPOINT_MISMATCH` for a dropped, other or unrecorded name, checked before the invocation lookup;
+  - `ENDPOINT_CHANGED`, `ENDPOINT_UNKNOWN` and `AGENT_CONFIG_INVALID`;
+  - `ENDPOINT_RECORD_INVALID`.
+- **Reruns of the held `new`:** a different name is refused with the task, the plan and the record unchanged;
+  the same name replays with no spawn.
+- **A new task on none:** it clears the record, and the host gets no endpoint key.
+- **The production root:** naming an endpoint there is `ENDPOINT_UNKNOWN`, with nothing created.
+
+`tests/dev-codex-runner.test.mjs` keeps the Claude path byte-identical and checks that the steps table lists
+`codexEndpoint`.
