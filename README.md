@@ -162,10 +162,10 @@ Records are in [`docs/evidence/`](docs/evidence/).
 
 - **Other model providers** (G5). Open-weight models and OpenRouter, reached
   through Codex's `model_providers`.
-  - **Done:** named endpoints exist for direct graph-host runs, and for `/dev`
-    and `/blueprint` on Codex (`--endpoint`).
+  - **Done:** named endpoints exist for direct graph-host runs, and for `/dev`,
+    `/blueprint` and `/release-pr` on Codex (`--endpoint`).
   - **Still to come:**
-    - the `/release-pr` and QA-loop wrappers;
+    - the QA-loop wrapper;
     - autobuild, `/build-app`, the hunt and security-audit;
     - endpoints that need a key;
     - a first run with a real model behind an endpoint.

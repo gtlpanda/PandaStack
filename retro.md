@@ -5413,3 +5413,62 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   - the merge marker is never touched by a refusal.
 
   Then G5.2b-3, the QA loop.
+
+## 117. G5.2b-2b: /release-pr on a named Codex endpoint, fixed by a pull request's first stage (2026-12-11)
+
+- **What changed.** `release-native.mjs` takes the optional args key `codexEndpoint` on `docs`, `ready`, `land`
+  and `verify`; `approve` sends nothing and refuses it. A run is one pull request's release.
+- **The first stage** is the one that finds no `ledger.json`, no record and no run directory under
+  `native-runs`. A new shared probe, `hasRunEndpoint(dir)` in `run-endpoint.mjs`, counts anything at the record's
+  path (a dangling link, a directory), so a damaged record is checked and refused, never read as none.
+- **Order.** The stage decides first or later, and resolves or checks the name, before it creates anything, even
+  the state directory. So an endpoint refusal keeps a saved approval (`docs` and `ready` delete it only after the
+  check) and never reaches the merge marker. The record is written in `runStage` right before the host, so every
+  leaf starts with it in place; a stage refused before that (`NO_APPROVAL`, `NOT_MERGED`) records nothing, and a
+  host that fails after it leaves a record that binds the next stage.
+- **None is not written; the host's run directory fixes it.** The host makes a stage's run directory before any
+  leaf, so once a stage on none may have sent anything, later stages are on none, ledger or not. Writing none
+  would be the only way a stage could delete a record another stage wrote (advisor).
+- **A Claude-started release** has a ledger and no `native-runs`, so the ledger alone makes it a later stage on
+  none.
+- **Docs.**
+  - SKILL.md's Codex runner: the table rows, and an endpoint paragraph that says what is specific to release: the
+    endpoint receives what `gh` returns, and its model drives leaves with network access and `gh`'s login, one of
+    which merges. The Claude path is byte-identical (hash pinned from main).
+  - The G5 contract: the `/release-pr` rules; changing a pull request's endpoint as a person's action (remove
+    `ledger.json`, `approval.json` and the record, move `native-runs` aside, never touch the merge files); the
+    one-read claim now covers both in-process wrappers; a derived, unexercised limit for two stages at once.
+  - The cp-08 contract (a note), the catalog pin (old pin checked to be main's hash), docs/configuration.md and
+    the README.
+- **Frozen files (D138, matched against `autobuild.json`'s list):** the G5 contract, the cp-08 contract, the
+  catalog pin, the G5 run-record acceptance (`hasRunEndpoint`), and g4-limit-pause.md, whose
+  `release-native.mjs:185-188` reference the new lines moved; it now names `newInvocationId`.
+- **Bugs caught.**
+  - **The audit (read-only, given the code) found a MEDIUM gap, now closed.** First stages were told by "no ledger
+    and no record". A first stage on none whose host failed after its leaves ran (a timeout, a usage limit, a
+    kill) left neither, so the next stage could name an endpoint and be accepted as the first: one release split
+    across two providers, against decision 1A. My first plan was to document it (the advisor agreed); the
+    auditor's usage-limit trigger, and reading that `makeRunDir` precedes every leaf, made closing it a few
+    read-only lines. The audit's LOW findings (SKILL.md overstating the refusal; no test for that path; a
+    first-stage broken config; a changed name on `verify`) are fixed with it.
+  - **A surviving mutation that was a weak mutation.** M3 put the record write after the host but before its
+    failure throw, so end-state tests still saw a record. Split into M3a (after the host, always) and M3b (only
+    after a host that succeeded), and added a `codexBin` wrapper that logs what the record holds as each leaf
+    starts: every leaf, the first one included, saw it.
+  - **A new condition made an old one redundant for the states my tests built.** After the run-directory rule,
+    every Codex-made ledger comes with a run directory, so "first ignores the ledger" survived. The ledger half
+    only decides a Claude-written ledger; a test now builds exactly that.
+  - **An overclaim in my own contract text.** "The CLI's guards still hold whatever the model does" was wrong:
+    the CLI bounds what it dispatches, but a leaf with network and `gh`'s login can run `gh` itself.
+- **Proof.**
+  - `tests/release-native.test.mjs` (new): 7 ok, 0 FAIL. The runner table and prose, the key rule with 13
+    malformed names, a release on `local` from `docs` to `verify` with every later-stage refusal and the recipe
+    for changing endpoint, each part of the first-stage rule (a real stage killed mid-leaf with SIGKILL among
+    them), a dangling-link record, the production root.
+  - Unchanged and green: cp-08 17/17 before any test edit (the no-endpoint path), `tests/dev-native.test.mjs`
+    17/0, `tests/blueprint-native.test.mjs` 11/0, both runner tests 5/0. `g5-codex-endpoint-runs` 11/11 (was 10).
+  - Mutations: eleven on `release-native` and the probe, each caught; one more on the probe caught by the
+    acceptance case alone.
+  - `scripts/validate.sh`, `check-refs`, all Codex-parity acceptance, the full gate and the hunt: see the PR.
+- **Next.** G5.2b-3, the QA loop: `fresh` is the first step, or none of its files; check there too for an
+  iteration that ran leaves but saved no ledger.
