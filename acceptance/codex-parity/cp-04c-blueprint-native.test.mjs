@@ -332,6 +332,9 @@ const ALLOWED_IMPORTS = {
   './blueprint-decisions.mjs': ['applyInterviewAnswers', 'applyGateAnswers', 'applyApprovalEdit'],
   '../../../../core/skills/native-runtime/graph-host.mjs': ['runGraphHost'],
   '../../../../core/skills/native-runtime/codex-provider.mjs': ['createCodexProvider'],
+  // Amended by D138 (G5.2b, owner decision 1A): the run's Codex endpoint record, which every graph wrapper shares.
+  '../../../../core/skills/native-runtime/run-endpoint.mjs': ['checkRunEndpoint', 'isEndpointName', 'resolveRunEndpoint', 'runEndpointCall',
+    'writeRunEndpoint'],
 }
 // Runs fn over items, `limit` at a time.
 async function parallel(items, limit, fn) {

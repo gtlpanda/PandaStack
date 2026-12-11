@@ -56,13 +56,15 @@ leaves, security-audit, autobuild, `/build-app`, the hunt and `autobuild init`.
 has been tried yet.
 - **Choosing one:**
   - **A direct graph-host run:** `codexEndpoint`, as a library option or args-file key.
-  - **`/dev` on Codex:** `--endpoint <name>` (args-file key `codexEndpoint`).
-- **Resuming:** a resumed run cannot switch it. In `/dev`, the task's first step
-  (`new`) records the endpoint. `plan` and `resume` must name the same one, or they
-  are refused before anything runs.
+  - **`/dev` and `/blueprint` on Codex:** `--endpoint <name>` (args-file key
+    `codexEndpoint`).
+- **Resuming:** a resumed run cannot switch it. A wrapper's first step records the
+  endpoint (`new` in `/dev`, `start` in `/blueprint`). Every later step (`plan` and
+  `resume`; `interview`, `design` and `backlog`) must name the same one, or it is
+  refused before anything runs.
 - **What is not built yet:**
-  - the `/blueprint`, `/release-pr` and QA-loop wrappers, which call the graph host
-    but don't pass an endpoint yet, and their skills (the rest of G5.2b);
+  - the `/release-pr` and QA-loop wrappers, which call the graph host but don't
+    pass an endpoint yet, and their skills (the rest of G5.2b);
   - autobuild, `/build-app`, the hunt and security-audit (G5.2c);
   - endpoints that need an API key (G5.3);
   - a run with a real model behind an endpoint (G5.4).

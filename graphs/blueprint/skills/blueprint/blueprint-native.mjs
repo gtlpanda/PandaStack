@@ -7,7 +7,9 @@
 // request (CP-04a); `interview`, `design` and `backlog` each run one blueprint-design
 // stage on Codex leaves through the CP-02e graph host and store its ledger as run1,
 // run2 or run3; `answer`, `gate` and `edit` record the human's answers (CP-04b). The
-// session asks every question in chat (W2-6); this CLI does everything else.
+// session asks every question in chat (W2-6); this CLI does everything else. With
+// `codexEndpoint` (G5.2b), `start` records the run's Codex endpoint and each stage must
+// name the same one (spec/contracts/g5-codex-endpoints.md, "A run of several steps").
 //
 // Its only process of its own is `git -C <repo> rev-parse --show-toplevel` (argv
 // array, no shell); the host starts codex. It makes no git write. On success stdout is
@@ -25,16 +27,19 @@ import {
 import { applyApprovalEdit, applyGateAnswers, applyInterviewAnswers } from './blueprint-decisions.mjs'
 import { runGraphHost } from '../../../../core/skills/native-runtime/graph-host.mjs'
 import { createCodexProvider } from '../../../../core/skills/native-runtime/codex-provider.mjs'
+import { checkRunEndpoint, isEndpointName, resolveRunEndpoint, runEndpointCall, writeRunEndpoint }
+  from '../../../../core/skills/native-runtime/run-endpoint.mjs'
 
 const HOST_KEYS = ['installationRoot', 'codexBin', 'env', 'timeoutMs']
-// Per verb: the keys the args file may hold, and those it must hold.
+// Per verb: the keys the args file may hold, and those it must hold. `codexEndpoint` (G5.2b) goes only to `start`,
+// which records the run's endpoint, and to the stages, which send prompts; the other verbs send nothing.
 const VERBS = Object.freeze({
-  start: { allowed: ['repo', 'request', 'docs', 'restart'], required: ['repo'] },
-  interview: { allowed: ['repo', ...HOST_KEYS], required: ['repo', ...HOST_KEYS] },
+  start: { allowed: ['repo', 'request', 'docs', 'restart', 'codexEndpoint'], required: ['repo'] },
+  interview: { allowed: ['repo', ...HOST_KEYS, 'codexEndpoint'], required: ['repo', ...HOST_KEYS] },
   answer: { allowed: ['repo', 'answers', 'have', 'overrides'], required: ['repo', 'answers'] },
-  design: { allowed: ['repo', ...HOST_KEYS], required: ['repo', ...HOST_KEYS] },
+  design: { allowed: ['repo', ...HOST_KEYS, 'codexEndpoint'], required: ['repo', ...HOST_KEYS] },
   gate: { allowed: ['repo', 'answers'], required: ['repo', 'answers'] },
-  backlog: { allowed: ['repo', ...HOST_KEYS], required: ['repo', ...HOST_KEYS] },
+  backlog: { allowed: ['repo', ...HOST_KEYS, 'codexEndpoint'], required: ['repo', ...HOST_KEYS] },
   edit: { allowed: ['repo', 'edit'], required: ['repo', 'edit'] },
 })
 // The stage verbs: the run number each one writes.
@@ -92,6 +97,9 @@ function libraryRefusal(error) {
   return refuse(code, 2, ids)
 }
 
+// Runs fn, a call into run-endpoint.mjs; its refusal keeps its code (exit 2, or IO_ERROR at exit 3).
+const endpointCall = fn => runEndpointCall(fn, refuse)
+
 // Runs fn; a Refusal is kept, any other throw becomes libraryRefusal's.
 function library(fn) {
   try {
@@ -114,7 +122,9 @@ const isTimeout = value => Number.isSafeInteger(value) && value >= MIN_TIMEOUT_M
 
 // The rule for each key this CLI checks itself. The others (request, docs, restart,
 // answers, have, overrides, edit) are CP-04a's and CP-04b's to check.
-const KEY_RULES = Object.freeze({ repo: isPathValue, installationRoot: isPathValue, codexBin: isPathValue, env: isEnv, timeoutMs: isTimeout })
+const KEY_RULES = Object.freeze({
+  repo: isPathValue, installationRoot: isPathValue, codexBin: isPathValue, env: isEnv, timeoutMs: isTimeout, codexEndpoint: isEndpointName,
+})
 
 // argv is exactly: the verb, `--args-file`, the path. Returns { verb, args }. Runs
 // before any git call or file access in the repository.
@@ -160,8 +170,13 @@ function locate(repo) {
 
 // ---------------------------------------------------------------- start, answer, gate, edit
 
+// G5.2b: `start` is the run's first step. It resolves the endpoint its args name (or none) before anything is
+// created, and records it once CP-04a has taken the request. initState keeps files it does not own, so none also
+// removes an earlier run's record.
 function start(dir, args) {
+  const chosen = endpointCall(() => resolveRunEndpoint(args.codexEndpoint))
   const stored = library(() => initState(dir, present(args, ['request', 'docs', 'restart'])))
+  endpointCall(() => writeRunEndpoint(dir, chosen))
   // CP-04a stores the trimmed request, redacted, or null when there is none.
   const given = typeof args.request === 'string' ? args.request.trim() : ''
   const redacted = given !== '' && stored.request !== given
@@ -271,6 +286,8 @@ function storeRun(dir, n, result) {
 async function stage(verb, top, dir, args) {
   const n = STAGE_RUN[verb]
   const workflowArgs = stageArgs(verb, top, dir)
+  // G5.2b: a later step of the run `start` began. It must name the endpoint `start` recorded, before anything exists.
+  const endpoint = endpointCall(() => checkRunEndpoint(dir, args.codexEndpoint))
   const invocationId = newInvocationId(verb)
   const runDir = join(dir, NATIVE_RUNS, invocationId)
   // Built before native-runs exists: the factory touches no file and starts no process,
@@ -285,6 +302,8 @@ async function stage(verb, top, dir, args) {
   const outcome = await runHost({
     installationRoot: args.installationRoot, workflowId: WORKFLOW_ID, offeringId: OFFERING_ID, invocationId,
     args: workflowArgs, runDir, timeoutMs: args.timeoutMs, maxConcurrentSubagents: 1, provider,
+    // Only an endpoint run names one, so a run without one starts the host exactly as before.
+    ...(endpoint === undefined ? {} : { codexEndpoint: endpoint }),
   })
   if (outcome?.exitCode !== 0) throw hostRefusal(outcome)
   const stored = storeRun(dir, n, outcome.result)

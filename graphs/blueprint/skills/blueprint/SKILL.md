@@ -47,12 +47,12 @@ node "$SKILL_DIR/blueprint-approve.mjs" <show|approve> --args-file <file>
 
 | verb | replaces | args file keys (optional in brackets) |
 |---|---|---|
-| `start` | 1.3-1.4 | `repo`, [`request`], [`docs`], [`restart`] |
-| `interview` | 2 | `repo`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs` |
+| `start` | 1.3-1.4 | `repo`, [`request`], [`docs`], [`restart`], [`codexEndpoint`] |
+| `interview` | 2 | `repo`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, [`codexEndpoint`] |
 | `answer` | 3.4-3.5 | `repo`, `answers`, [`have`], [`overrides`] |
-| `design` | 4 | `repo`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs` |
+| `design` | 4 | `repo`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, [`codexEndpoint`] |
 | `gate` | 4 and 5 on `needs-human` | `repo`, `answers` |
-| `backlog` | 5 | `repo`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs` |
+| `backlog` | 5 | `repo`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, [`codexEndpoint`] |
 | `show` | 6.1 | `repo` |
 | `approve` | 6.3 | `repo`, `approvalSha256` |
 | `edit` | 6.4 | `repo`, `edit` |
@@ -74,6 +74,28 @@ node "$SKILL_DIR/blueprint-approve.mjs" <show|approve> --args-file <file>
 The leaf environment. `env` is the leaf's whole environment: `HOME`,
 `CODEX_HOME` when it is set, and `PATH`, copied from your session. Nothing
 else is added, and never a secret.
+
+The endpoint. On Codex, `/blueprint` also takes `--endpoint <name>`: run every
+leaf on the named endpoint from `agent-config.json`. Without it, leave
+`codexEndpoint` out: every leaf runs on the saved `codex login`. With it, put
+`"codexEndpoint": "<name>"` in the args file of `start` and of every
+`interview`, `design` and `backlog` after it; the other verbs send nothing
+and refuse the key. `start` records the run's endpoint, or none, in the state
+directory. A stage that leaves the key out or names another is refused with
+`ENDPOINT_MISMATCH` before anything runs. Never drop or change the key to get
+past it: changing endpoint means starting over (`start` with `restart: true`),
+which the human must choose. The other endpoint refusals, all exit 2: say so
+and stop.
+- `ENDPOINT_UNKNOWN`: `agent-config.json` does not define the name.
+- `ENDPOINT_CHANGED`: its base URL moved since `start`.
+- `ENDPOINT_RECORD_INVALID`: the record in the state directory is damaged.
+- `AGENT_CONFIG_INVALID`: `agent-config.json` cannot be read.
+
+An endpoint receives every prompt, every file a leaf reads, and Codex's own
+turn metadata, which includes the repository's local path, its remotes and
+its latest commit: name a hosted one only for a repository you are willing
+to describe to it (`"$ROOT/spec/contracts/g5-codex-endpoints.md"`, "What an
+endpoint receives").
 
 Outputs. A stage prints `{status, file, invocationId, redacted}`. Read the
 questions, design or backlog from `file` in the state directory (`stateDir`

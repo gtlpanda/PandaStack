@@ -25,6 +25,7 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from '../scripts/workflow-harness.mjs'
 import { devAnswer, pass, plan, review } from '../acceptance/native-runtime/nr-02-runtime-support.mjs'
+import { LOCAL_URL, assertEndpointCall, endpointTree, providerOverrides, writeEndpoints } from './endpoint-support.mjs'
 
 const ROOT = realpathSync(resolve(import.meta.dirname, '..'))
 const DEV_NATIVE = join(ROOT, 'graphs/dev/skills/dev/dev-native.mjs')
@@ -419,48 +420,23 @@ await test('a host refusal passes through: dev codex unavailable gives OFFERING_
 
 // =============================================================== G5.2b: the run's Codex endpoint
 
-// A copy of this checkout whose agent-config.json defines endpoints `local` and `other`. Its dev-native, host and
-// config are the copy's, so an endpoint reaches the leaves the way an installed tree sends it.
-const LOCAL_URL = 'http://127.0.0.1:11434/v1'
-const endpointConfig = (baseUrl, tag) => ({ baseUrl, orchestrator: { model: `${tag}-orchestrator` },
-  advisor: { model: `${tag}-advisor`, effort: 'high' }, subagents: { model: `${tag}-subagent`, effort: 'medium' },
-  probe: { model: `${tag}-probe` }, agentOverrides: { checker: { model: `${tag}-checker` } } })
-function writeEndpoints(tree, localUrl) {
-  const config = readJson(join(ROOT, 'agent-config.json'))
-  config.codex.endpoints = { local: endpointConfig(localUrl, 'local'), other: endpointConfig('https://models.example.com/v1', 'other') }
-  writeFileSync(join(tree, 'agent-config.json'), JSON.stringify(config, null, 2) + '\n')
-}
-function endpointTree(c) {
-  const tree = join(c.dir, 'tree')
-  for (const rel of ['core', 'scripts', 'kit', 'spec', 'graphs', 'agent-config.json']) {
-    const from = join(ROOT, rel)
-    if (!existsSync(from)) continue
-    cpSync(from, join(tree, rel), { recursive: true, filter: source => !/(^|\/)(tests|test-native)(\/|$)/.test(source.slice(ROOT.length)) })
-  }
-  writeEndpoints(tree, LOCAL_URL)
-  return tree
-}
 // Every leaf from call `from` on ran on endpoint `name`, or on the account's provider when `name` is null.
 function assertEndpointLeaves(c, from, name) {
   const seen = calls(c).slice(from)
   assert.ok(seen.length > 0, 'a leaf ran')
   for (const call of seen) {
-    const providers = call.argv.filter(arg => arg.startsWith('model_provider='))
-    if (name === null) {
-      assert.deepEqual(providers, [], `${call.role}: no provider override`)
-      assert.equal(call.model, MODEL[call.role] ?? 'gpt-6.1-sol', `${call.role} model`)
+    if (name !== null) {
+      assertEndpointCall(call, name)
       continue
     }
-    assert.deepEqual(providers, [`model_provider="pandastack-${name}"`], `${call.role} provider`)
-    const role = ['advisor', 'checker'].includes(call.role) ? call.role : 'subagent'
-    assert.equal(call.model, `${name}-${role}`, `${call.role} model`)
-    assert.ok(call.argv.includes('--ignore-user-config'))
+    assert.deepEqual(providerOverrides(call.argv), [], `${call.role}: no provider override`)
+    assert.equal(call.model, MODEL[call.role] ?? 'gpt-6.1-sol', `${call.role} model`)
   }
 }
 
 await test('G5.2b: `new` records the endpoint its args name; `plan` and `resume` must name the same one or are refused before anything is created', async () => {
   const c = makeCase()
-  const tree = endpointTree(c)
+  const tree = endpointTree(c.dir)
   setReplies(c, HAPPY, prefixesFor(tree))
   const entry = join(tree, 'graphs/dev/skills/dev/dev-native.mjs')
   const go = patch => cli(c, argsFile(c, { installationRoot: tree, ...patch }), entry)
