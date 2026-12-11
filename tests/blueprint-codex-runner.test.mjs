@@ -66,7 +66,7 @@ function stepsTable(body) {
 const VALUES = repo => ({
   repo, installationRoot: ROOT, codexBin: join(WORK, 'codex'), env: { PATH: '/usr/bin:/bin' }, timeoutMs: 3600000,
   request: 'A reading list', docs: [], restart: true, answers: [{ id: 'Q1', answer: 'yes' }], have: [], overrides: [],
-  edit: 'Use SQLite', approvalSha256: '0',
+  edit: 'Use SQLite', approvalSha256: '0', codexEndpoint: 'local',
 })
 function runCli(module, verb, args) {
   const dir = ownedDir('args')
@@ -86,10 +86,11 @@ const refused = code =>[code === 'INVALID_ARGS' ? 1 : 2, '', `${JSON.stringify({
 // The CP-04c and CP-04d key tables, so a key the section leaves out is caught too (the
 // CLI case below proves only that every listed key is accepted).
 const HOST = ['repo', 'installationRoot', 'codexBin', 'env', 'timeoutMs']
+// G5.2b: `codexEndpoint` is optional on `start`, which records the run's endpoint, and on the three stages.
 const CONTRACT_KEYS = {
-  start: [['repo'], ['request', 'docs', 'restart']], interview: [HOST, []], answer: [['repo', 'answers'], ['have', 'overrides']],
-  design: [HOST, []], gate: [['repo', 'answers'], []], backlog: [HOST, []], show: [['repo'], []], approve: [['repo', 'approvalSha256'], []],
-  edit: [['repo', 'edit'], []],
+  start: [['repo'], ['request', 'docs', 'restart', 'codexEndpoint']], interview: [HOST, ['codexEndpoint']],
+  answer: [['repo', 'answers'], ['have', 'overrides']], design: [HOST, ['codexEndpoint']], gate: [['repo', 'answers'], []],
+  backlog: [HOST, ['codexEndpoint']], show: [['repo'], []], approve: [['repo', 'approvalSha256'], []], edit: [['repo', 'edit'], []],
 }
 
 await test('the steps table has the nine verbs in order with exactly the contracts\' keys', () => {
@@ -147,7 +148,9 @@ await test('the prose states the leaf env, outputs, exit codes, approval and hel
   const { body } = readSection()
   for (const text of ['`HOME`', '`CODEX_HOME` when it is set', '`PATH`', 'never a secret', '{status, file, invocationId, redacted}', 'already redacted',
     'Exit 1 is bad input, 2 a refusal, 3 a failure', 'Exit 4', 'rollback step failed', '`{"error"}`', '`ids`', 'never retried', 'another provider',
-    'chose `Approve`', '`integration/<app>`', 'never pushes', '`CHECKPOINT_UNCERTAIN`', 'never\nresumed', 'new invocation', 'Workflow tool']) {
+    'chose `Approve`', '`integration/<app>`', 'never pushes', '`CHECKPOINT_UNCERTAIN`', 'never\nresumed', 'new invocation', 'Workflow tool',
+    '`--endpoint <name>`', '`ENDPOINT_MISMATCH`', '`ENDPOINT_UNKNOWN`', '`ENDPOINT_CHANGED`', '`ENDPOINT_RECORD_INVALID`', '`AGENT_CONFIG_INVALID`',
+    '`restart: true`', 'g5-codex-endpoints.md']) {
     assert.ok(body.includes(text), `the section says ${JSON.stringify(text)}`)
   }
   for (const text of ['.claude', 'CLAUDE_CONFIG_DIR', 'CLAUDE_SKILL_DIR', 'AskUserQuestion']) assert.ok(!body.includes(text), `the section holds no ${text}`)

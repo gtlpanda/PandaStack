@@ -1471,7 +1471,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "446db5f69521828b67d60f8d113b4d0c33b97af343fe7cec3f6e9631dae2e3ae",
+      "entrySha256": "d9e50c5825338478f8cbeb0ad87ddce7b5fdf5d472dd2548a5147a3b64c1c13d",
       "providers": {
         "claude": {
           "implementation": "partial",

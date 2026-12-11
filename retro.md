@@ -5350,3 +5350,66 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Size.** 10 files, about 540 lines: about 290 tests, about 170 code, the rest docs and contract.
 - **Next.** G5.2b-2 (`/blueprint`, first step `start`; `/release-pr`, first stage on a PR with no ledger), then
   G5.2b-3 (the QA loop, first step `fresh` or no ledger; no caller can pass a name until G5.2c).
+
+## 116. G5.2b-2a: /blueprint on a named Codex endpoint, recorded at `start` and checked at every stage (2026-12-11)
+
+- **Split (advisor).** G5.2b-2 was `/blueprint` and `/release-pr` together. `/release-pr` carries the merge-safety
+  surface and decides its first step with no start verb, so it ships alone as G5.2b-2b with its own hunt.
+- **Shared helpers (`run-endpoint.mjs`).**
+  - `runEndpointStep(dir, name, first)`: the first-or-later rule for a wrapper that decides it at run time (`/dev`
+    now; `/release-pr` and the QA loop next).
+  - `runEndpointCall(fn, refuse)`: turns the module's refusals into the wrapper's own, with their exits. Only own
+    keys count. `/dev`'s copy looked codes up with `TABLE[code]`, so a `toString` code would have passed a
+    function as the exit; a new adversarial test caught it.
+  - `/dev` moved onto both, with unchanged behavior (17 ok, 0 FAIL).
+- **/blueprint (`blueprint-native.mjs`).**
+  - The optional args key `codexEndpoint` is taken by `start` and the three stages. `answer`, `gate`, `edit`,
+    `show` and `approve` send nothing and refuse it.
+  - `start` resolves before `initState` and records after it; on none it removes an earlier run's record, since
+    `initState` keeps files it does not own.
+  - Each stage is checked after its own input refusals and before the provider or `native-runs` exists. The
+    in-process host gets `codexEndpoint` only for an endpoint run.
+  - SKILL.md's Codex runner gains the endpoint paragraph (mirroring `/dev`), and the catalog pin moved (the old
+    pin was main's hash). The Claude path is byte-identical.
+- **The check-to-host window is per wrapper.** `/blueprint`'s check, host and provider share one
+  `cachedAgentConfig` read, so it has no window; a probe test proves an edit after the check is unseen. `/dev`'s
+  host is a child process, so b-1's known limit stands for `/dev` only. It is labeled as derived from tested
+  parts, not exercised as a timed edit.
+- **Frozen files (D138, matched against `autobuild.json`'s list).**
+  - The cp-04c contract: keys, key rule and host call.
+  - The cp-04c acceptance import pin, which failed when the new import landed.
+  - The G5 run-record acceptance: the two helpers.
+  - The G5 contract, and the catalog pin.
+- **Bugs caught.**
+  - **The frozen import pin.** cp-04c pins exactly what `blueprint-native.mjs` imports. It was amended under D138
+    with a comment, following G5.1's D136 amendment of cp-02c.
+  - **`TABLE[code]` with an inherited name** (above).
+  - **My fake replies, not the code.** The design stage escalated after 3 rounds: a "type" knowledge item needs
+    two users. The test now prints the ledger's `reason` and `issues` when a stage misses its status.
+  - **A guessed refusal code.** I planned "a stage before start is `NO_STATE_DIR`"; the run says `MISSING`. The
+    test asserts the real code.
+  - **The independent audit (read-only, given the code) found three LOW items:**
+    - the cp-04c contract still listed the old keys: fixed;
+    - `tests/endpoint-support.mjs` was untracked: committed;
+    - a `start` whose record write fails (exit 3) leaves an earlier run's record. Both other orders are worse (a
+      refused `start` would change a run's record, or a failed write would read as none), so the contract says
+      to run `start` again before any stage.
+- **Proof.**
+  - `tests/blueprint-native.test.mjs`: 11 ok, 0 FAIL (was 8). The new cases:
+    - the whole flow on `local` in a copied tree;
+    - every later-step refusal, with no leaf, no run directory and an unchanged record;
+    - `restart` on an unknown name and on none;
+    - the production root;
+    - the one-read probe.
+  - `tests/dev-native.test.mjs` 17/0, `tests/blueprint-codex-runner.test.mjs` 5/0; cp-04c 27/27, cp-04e 5/5,
+    `g5-codex-endpoint-runs` 10/10 (was 8), `g5-codex-endpoints` 8/8.
+  - Mutations: five on `blueprint-native` and two on the helpers, each caught.
+  - `scripts/validate.sh`: `VALIDATE: PASS`. `check-refs`: 298 references resolve.
+  - The full gate and the hunt: see the PR.
+- **Size.** 15 files, about 420 lines added: about 250 tests, 110 docs and contract, 60 code.
+- **Next.** G5.2b-2b, `/release-pr`:
+  - its first step is the first stage with no ledger and no record, behind a shared `hasRunEndpoint` probe;
+  - the record is written right before the host;
+  - the merge marker is never touched by a refusal.
+
+  Then G5.2b-3, the QA loop.

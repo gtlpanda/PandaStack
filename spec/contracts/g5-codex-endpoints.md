@@ -9,8 +9,8 @@ G5.2 ships in these pull requests:
 - **G5.2a:** the config, core (argv, selection, provider) and the graph host.
 - **G5.2b:** the graph wrappers (`dev-native`, `blueprint-native`, `release-native`, the QA loop) and their
   skills take the run's endpoint and pass it to the host, under "A run of several steps" below. It ships in
-  parts: **G5.2b-1** is the shared run record and `/dev`; the later parts are `/blueprint`, `/release-pr` and
-  the QA loop.
+  parts: **G5.2b-1** is the shared run record and `/dev`; **G5.2b-2a** is `/blueprint` and the two helpers
+  every wrapper shares; the later parts are `/release-pr` and the QA loop.
 - **G5.2c:** autobuild, /build-app, the hunt and security-audit.
 
 The key variable is G5.3 (3A). The live pilot is G5.4, which needs the owner's separate approval.
@@ -80,6 +80,13 @@ endpoint another chose. For example, `/dev` runs `new`, then `plan` or `resume`.
 - **No record is none.** That is also how every run started before G5.2b reads. A record is written only when
   a run names an endpoint, so a run without one writes, sends and reports exactly what it did before.
 - **To change endpoint,** start a new run.
+- **Two helpers every wrapper shares (G5.2b-2a):**
+  - `runEndpointStep(dir, name, first)` is the first-or-later rule, for a wrapper that decides at run time which
+    step it is: it resolves on a first step and checks on a later one, and returns the name for the host and,
+    on a first step only, the endpoint to record;
+  - `runEndpointCall(fn, refuse)` runs one of these calls and turns its refusal into the wrapper's own, with the
+    exit above. Only the module's own codes count: any other throw, or an inherited name such as `toString`, is
+    `IO_ERROR` (exit 3).
 
 **Each wrapper:**
 - **`/dev` (`dev-native.mjs`):** args-file key `codexEndpoint` (optional, a well-formed name or exit 1
@@ -89,6 +96,33 @@ endpoint another chose. For example, `/dev` runs `new`, then `plan` or `resume`.
     A rerun's checkpoints are bound to the run's endpoint, so it is checked against the record and never
     rewrites it.
   - The state directory is `harness-dev`. The host's args carry `codexEndpoint` only for an endpoint run.
+- **`/blueprint` (`blueprint-native.mjs`):** args-file key `codexEndpoint`, optional on `start`, `interview`,
+  `design` and `backlog` (a well-formed name or exit 1 `INVALID_ARGS`). `answer`, `gate`, `edit`, `show` and
+  `approve` send nothing, and refuse the key.
+  - `start` is the first step. It resolves the name before anything is created, and records once CP-04a's
+    `initState` has taken the request. `initState` keeps files it does not own, so `start` on none removes an
+    earlier run's record. `start` with `restart: true` is a new run.
+  - A `start` that fails to write the record (exit 3 `IO_ERROR`) has already saved the request, so an earlier
+    run's record may remain. Run `start` again before any stage: until `answer` writes `state.json`, `start`
+    needs no `restart`. Recording before `initState` instead would let a refused `start` change a run's record.
+  - `interview`, `design` and `backlog` are later steps. Each is checked after the stage's own input refusals
+    (so a stage before `start` is still that stage's refusal, not a mismatch) and before the provider or
+    `native-runs` exists. Each stage is a fresh invocation, so there is no held invocation to rerun.
+  - The state directory is `harness-blueprint`. The host gets `codexEndpoint` only for an endpoint run.
+
+**Known limit: an edit between a step's check and its host.** The host never reads the record; it resolves the
+name it is given against the config it reads.
+- **`/blueprint`** checks, starts the host and builds the provider in one process, and all three use one config
+  read (`cachedAgentConfig`, which `codexConfig` and the provider's default also are). An edit after the check
+  is not seen by that step; the next step reads it and refuses `ENDPOINT_CHANGED`.
+- **`/dev`** runs the host as a child process, which reads the config again. A base-URL edit that lands between
+  `/dev`'s check and that read sends that one step to the new URL. The record keeps the old digest, so the next
+  step refuses with `ENDPOINT_CHANGED`. A removed endpoint is refused there (`ENDPOINT_UNKNOWN`).
+- Only someone editing their own config during a step can hit the `/dev` window. Closing it means the host
+  checking an expected digest, a change to the frozen CP-02e host input.
+- The `/dev` window is derived, not exercised as a timed edit. Its parts are tested: the host CLI runs an
+  endpoint on the config it reads (G5.2a), the host never imports the record module, and a moved URL is
+  `ENDPOINT_CHANGED` at the next step. The `/blueprint` claim is tested: one process, one read.
 
 ## Selection and binding
 
@@ -182,10 +216,20 @@ These match autobuild.json's `frozen` list:
 G5.2b-1 edits this contract, `spec/offering-capabilities.json` (the `/dev` entry pin, since its SKILL.md changed),
 and adds `acceptance/codex-parity/g5-codex-endpoint-runs.test.mjs`.
 
+G5.2b-2a edits:
+- this contract;
+- `spec/offering-capabilities.json`: the `/blueprint` entry pin, since its SKILL.md changed;
+- `spec/contracts/codex-parity-cp-04c.md`: the `codexEndpoint` key on `start` and the three stages, its key
+  rule, the host call, and the pinned imports;
+- `acceptance/codex-parity/cp-04c-blueprint-native.test.mjs`: `blueprint-native.mjs`'s pinned imports gain the
+  run record's five names;
+- `acceptance/codex-parity/g5-codex-endpoint-runs.test.mjs`: the two shared helpers.
+
 ## Not in scope
 
 - **Keys (G5.3):** any endpoint that needs a credential.
-- **Entry points (the rest of G5.2b, and G5.2c):** every entry point other than the graph host and `/dev`.
+- **Entry points (the rest of G5.2b, and G5.2c):** every entry point other than the graph host, `/dev` and
+  `/blueprint`.
 - **`wire_api` other than `responses`.**
 - **Query parameters and extra headers.**
 - **How well open-weight models use Codex's tools.** Untested until the G5.4 pilot.
@@ -210,6 +254,8 @@ and adds `acceptance/codex-parity/g5-codex-endpoint-runs.test.mjs`.
 - **Damaged records:** 18 malformed contents, invalid UTF-8, oversized, a directory and a symbolic link.
 - **File failures:** a missing directory, and a failed rename that leaves no temporary file; then the exit
   table.
+- **The shared helpers (G5.2b-2a):** `runEndpointStep`'s first and later steps, and `runEndpointCall` on each
+  code, on other throws and on an inherited name.
 
 `tests/dev-native.test.mjs` drives `/dev` end to end in a copied tree whose config defines two endpoints:
 - **Each leaf's argv:** the endpoint's provider overrides and role models.
@@ -224,3 +270,20 @@ and adds `acceptance/codex-parity/g5-codex-endpoint-runs.test.mjs`.
 
 `tests/dev-codex-runner.test.mjs` keeps the Claude path byte-identical and checks that the steps table lists
 `codexEndpoint`.
+
+`tests/blueprint-native.test.mjs` drives `/blueprint` end to end in the same copied tree
+(`tests/endpoint-support.mjs`):
+- **`start`:** an unknown name is refused with no state directory; `local` writes the exact 0600 record.
+- **Every leaf of `interview`, `design` and `backlog`:** the endpoint's provider override and role models.
+- **Later-step refusals,** each with no leaf, no run directory and the record unchanged: a dropped, other or
+  unrecorded name (`ENDPOINT_MISMATCH`), `ENDPOINT_CHANGED`, `ENDPOINT_UNKNOWN`, `AGENT_CONFIG_INVALID` and
+  `ENDPOINT_RECORD_INVALID`.
+- **`answer`** refuses the key.
+- **`restart`:** an unknown name changes neither the request nor the record; on none, the record is removed and
+  the leaves run on the account's own provider.
+- **The production root:** `ENDPOINT_UNKNOWN`, with nothing created.
+- **One config read:** in one process, the check's read and the host's are the same object, so an edit after
+  the check is not seen.
+
+`tests/blueprint-codex-runner.test.mjs` checks that the steps table lists `codexEndpoint` on exactly `start`
+and the three stages, and that the runner section states the endpoint rules.

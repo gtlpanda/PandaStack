@@ -38,8 +38,9 @@ their rules.
 | ./blueprint-decisions.mjs | `applyInterviewAnswers`, `applyGateAnswers`, `applyApprovalEdit` | CP-04b |
 | ../../../../core/skills/native-runtime/graph-host.mjs | `runGraphHost` | CP-02e |
 | ../../../../core/skills/native-runtime/codex-provider.mjs | `createCodexProvider` | CP-02b |
+| ../../../../core/skills/native-runtime/run-endpoint.mjs | `checkRunEndpoint`, `isEndpointName`, `resolveRunEndpoint`, `runEndpointCall`, `writeRunEndpoint` | G5.2b (D138) |
 
-- The two core imports are static. They resolve to `core/skills/native-runtime/`, so
+- The core imports are static. They resolve to `core/skills/native-runtime/`, so
   CP-01b's rule 3 derives the edge blueprint -> native-runtime, and the catalog edit
   above declares it. With the module and without the edit, `checkCatalogDrift` reports
   `DEPENDENCY_UNDECLARED`. This is the precedent security-audit set: its skill imports
@@ -63,12 +64,12 @@ All of this happens before any git call or file access in the repository.
 
 | verb | SKILL.md | keys (optional in brackets) | does |
 |---|---|---|---|
-| `start` | 1.3-1.4 | `repo`, [`request`], [`docs`], [`restart`] | `initState` |
-| `interview` | 2 | `repo` + the host keys | stage `interview`, writes run1.json |
+| `start` | 1.3-1.4 | `repo`, [`request`], [`docs`], [`restart`], [`codexEndpoint`] | `initState`, then the run's endpoint record |
+| `interview` | 2 | `repo` + the host keys, [`codexEndpoint`] | stage `interview`, writes run1.json |
 | `answer` | 3.4-3.5 | `repo`, `answers`, [`have`], [`overrides`] | `applyInterviewAnswers` |
-| `design` | 4 | `repo` + the host keys | stage `design`, writes run2.json |
+| `design` | 4 | `repo` + the host keys, [`codexEndpoint`] | stage `design`, writes run2.json |
 | `gate` | 4.2, 5.2 `needs-human` | `repo`, `answers` | `applyGateAnswers` |
-| `backlog` | 5 | `repo` + the host keys | stage `backlog`, writes run3.json |
+| `backlog` | 5 | `repo` + the host keys, [`codexEndpoint`] | stage `backlog`, writes run3.json |
 | `edit` | 6.4 | `repo`, `edit` | `applyApprovalEdit` |
 
 ### Key rules
@@ -82,6 +83,7 @@ All of this happens before any git call or file access in the repository.
 | `request`, `docs`, `restart` | passed to `initState` only when present. CP-04a checks their values |
 | `answers`, `have`, `overrides` | passed to the CP-04b call only when present. CP-04b checks them |
 | `edit` | passed to `applyApprovalEdit` as `{edit}`. CP-04b checks it |
+| `codexEndpoint` | amended by D138 (G5.2b): an endpoint name (`isEndpointName`). `start` records the run's endpoint, and each stage must name the same one, under `spec/contracts/g5-codex-endpoints.md` ("A run of several steps") |
 
 "The host keys" are `installationRoot`, `codexBin`, `env` and `timeoutMs`, all required.
 
@@ -158,6 +160,7 @@ is the object of the verb's own keys from the args file, without `repo`.
      invocationId, args, runDir, timeoutMs, maxConcurrentSubagents: 1, signal,
      provider: createCodexProvider({codexBin, cwd: <top>, env, runDir: <runDir>/provider})})
    ```
+   - Amended by D138 (G5.2b): the call also carries `codexEndpoint` for an endpoint run only.
    - `createCodexProvider` throwing is `INVALID_ARGS`.
    - `signal` comes from an `AbortController` that SIGINT and SIGTERM abort while the
      host runs. The handlers are removed afterwards, as in CP-02e's CLI.
@@ -252,8 +255,8 @@ Cases:
      `checkCatalogDrift` reports no problem.
    - Blueprint's codex row is still `unavailable`.
    - blueprint-native.mjs statically imports `runGraphHost` from the graph host and
-     `createCodexProvider` from the provider, imports from no other core file, and has
-     no dynamic `import()`.
+     `createCodexProvider` from the provider, imports from no other core file except the
+     run's endpoint record (G5.2b, D138), and has no dynamic `import()`.
 2. **The whole path.** `start` -> `interview` (extractor, questioner; `needs-human`) ->
    `answer` -> `design` (architect, advisor approve; `design-ready`) -> `backlog`
    (slicer, advisor approve; `backlog-ready`). Each step exits 0 with the exact report.

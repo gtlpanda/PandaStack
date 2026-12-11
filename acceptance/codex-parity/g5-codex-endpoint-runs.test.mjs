@@ -174,3 +174,35 @@ test('RUN_ENDPOINT_EXITS: every refusal this module throws has an exit, 2 except
     AGENT_CONFIG_INVALID: 2, IO_ERROR: 3 })
   assert.equal(Object.isFrozen(RUN_ENDPOINT_EXITS), true)
 })
+
+// G5.2b-2: the two helpers every wrapper shares, so the first-or-later rule and the exit map live in one place.
+test('runEndpointStep: a first step resolves (null is none, nothing read for none), a later one checks the record and has nothing to record', async t => {
+  const { runEndpointStep, writeRunEndpoint } = await runApi()
+  const config = await configWith()
+  const dir = tempDir(t)
+  assert.deepEqual(runEndpointStep(dir, undefined, true, () => { throw new Error('read') }), { name: undefined, chosen: null })
+  const first = runEndpointStep(dir, 'local', true, reader(config))
+  assert.equal(first.name, 'local')
+  assert.match(first.chosen.provider, /^codex@local:[0-9a-f]{12}$/)
+  assert.equal(existsSync(join(dir, RECORD)), false, 'resolving writes nothing')
+  assert.throws(() => runEndpointStep(dir, 'ghost', true, reader(config)), coded('ENDPOINT_UNKNOWN'))
+  // A later step with no record is none; then against the record the first step's caller writes.
+  assert.deepEqual(runEndpointStep(dir, undefined, false, reader(config)), { name: undefined, chosen: undefined })
+  assert.throws(() => runEndpointStep(dir, 'local', false, reader(config)), coded('ENDPOINT_MISMATCH'))
+  writeRunEndpoint(dir, first.chosen)
+  assert.deepEqual(runEndpointStep(dir, 'local', false, reader(config)), { name: 'local', chosen: undefined })
+  for (const name of [undefined, 'other']) assert.throws(() => runEndpointStep(dir, name, false, reader(config)), coded('ENDPOINT_MISMATCH'))
+})
+
+test('runEndpointCall: the value passes through; each refusal becomes the wrapper\'s own with its exit; any other throw is IO_ERROR 3', async () => {
+  const { RUN_ENDPOINT_EXITS, runEndpointCall } = await runApi()
+  const refuse = (code, exit) => Object.assign(new Error('refused'), { wrapped: [code, exit] })
+  const caught = fn => { try { runEndpointCall(fn, refuse) } catch (error) { return error.wrapped } return 'no throw' }
+  assert.equal(runEndpointCall(() => 'value', refuse), 'value')
+  for (const [code, exit] of Object.entries(RUN_ENDPOINT_EXITS)) {
+    assert.deepEqual(caught(() => { throw Object.assign(new Error(code), { code }) }), [code, exit], code)
+  }
+  for (const thrown of [new Error('plain'), Object.assign(new Error('fs'), { code: 'ENOENT' }), Object.assign(new Error('x'), { code: 'toString' }), null, 'text']) {
+    assert.deepEqual(caught(() => { throw thrown }), ['IO_ERROR', 3], String(thrown?.code ?? thrown))
+  }
+})

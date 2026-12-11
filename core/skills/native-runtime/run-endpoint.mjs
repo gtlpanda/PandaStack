@@ -82,6 +82,33 @@ export function checkRunEndpoint(dir, name, readConfig = cachedAgentConfig) {
   return name
 }
 
+/**
+ * One step of a run, before the step creates anything. Returns `{name, chosen}`: `name` is the endpoint to pass the
+ * host (undefined for none).
+ * - The first step (`first` true) resolves `name`. `chosen` is the endpoint, or null for none, which the step records
+ *   with writeRunEndpoint once its own refusals are past.
+ * - A later step checks `name` against the record. `chosen` is undefined: there is nothing to record.
+ * Throws as resolveRunEndpoint and checkRunEndpoint do.
+ */
+export function runEndpointStep(dir, name, first, readConfig = cachedAgentConfig) {
+  if (first) return { name, chosen: resolveRunEndpoint(name, readConfig) }
+  return { name: checkRunEndpoint(dir, name, readConfig), chosen: undefined }
+}
+
+/**
+ * Runs `fn`, a call into this module, for a wrapper. A throw becomes `refuse(code, exit)`, the wrapper's own refusal,
+ * with the exit RUN_ENDPOINT_EXITS gives the code. Any other throw is `refuse('IO_ERROR', 3)`.
+ */
+export function runEndpointCall(fn, refuse) {
+  try {
+    return fn()
+  } catch (error) {
+    // Own keys only: an inherited name such as `toString` is not one of this module's codes.
+    const code = error?.code
+    throw typeof code === 'string' && Object.hasOwn(RUN_ENDPOINT_EXITS, code) ? refuse(code, RUN_ENDPOINT_EXITS[code]) : refuse('IO_ERROR', 3)
+  }
+}
+
 // The recorded provider, or null when there is no record. A symbolic link, a directory, an oversized file, or
 // content that does not parse to exactly {"provider": "<codex@name:digest>"} is ENDPOINT_RECORD_INVALID. (JSON
 // parsing still allows whitespace, a byte-order mark, and a repeated key whose last value wins.)

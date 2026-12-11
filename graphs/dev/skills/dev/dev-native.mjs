@@ -17,7 +17,7 @@ import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openS
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TextDecoder } from 'node:util'
-import { RUN_ENDPOINT_EXITS, checkRunEndpoint, isEndpointName, resolveRunEndpoint, writeRunEndpoint }
+import { isEndpointName, runEndpointCall, runEndpointStep, writeRunEndpoint }
   from '../../../../core/skills/native-runtime/run-endpoint.mjs'
 
 const STATE_GIT_PATH = 'harness-dev'
@@ -225,19 +225,12 @@ function chooseInvocation(args, stateDir) {
 // Returns `{ name, chosen }`: `name` goes to the host; `chosen` is set only when this step starts the run, and
 // is what it records. Every refusal comes before anything is created.
 function runEndpoint(args, stateDir) {
-  try {
-    const starts = args.mode === 'new' && args.invocationId === undefined
-    if (!starts) return { name: checkRunEndpoint(stateDir, args.codexEndpoint) }
-    const chosen = resolveRunEndpoint(args.codexEndpoint)
-    return { name: chosen?.name, chosen }
-  } catch (e) {
-    const exitCode = RUN_ENDPOINT_EXITS[e?.code]
-    throw exitCode === undefined ? refuse('IO_ERROR', 3) : refuse(e.code, exitCode)
-  }
+  const starts = args.mode === 'new' && args.invocationId === undefined
+  return runEndpointCall(() => runEndpointStep(stateDir, args.codexEndpoint, starts), refuse)
 }
 
 function recordEndpoint(stateDir, chosen) {
-  try { writeRunEndpoint(stateDir, chosen) } catch { throw refuse('IO_ERROR', 3) }
+  runEndpointCall(() => writeRunEndpoint(stateDir, chosen), refuse)
 }
 
 // The endpoint key is present only for an endpoint run, so a run without one sends the host what it always did.
