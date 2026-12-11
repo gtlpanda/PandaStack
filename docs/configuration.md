@@ -56,20 +56,23 @@ leaves, security-audit, autobuild, `/build-app`, the hunt and `autobuild init`.
 has been tried yet.
 - **Choosing one:**
   - **A direct graph-host run:** `codexEndpoint`, as a library option or args-file key.
-  - **`/dev` and `/blueprint` on Codex:** `--endpoint <name>` (args-file key
-    `codexEndpoint`).
+  - **`/dev`, `/blueprint` and `/release-pr` on Codex:** `--endpoint <name>`
+    (args-file key `codexEndpoint`).
 - **Resuming:** a resumed run cannot switch it. A wrapper's first step records the
-  endpoint (`new` in `/dev`, `start` in `/blueprint`). Every later step (`plan` and
-  `resume`; `interview`, `design` and `backlog`) must name the same one, or it is
+  endpoint (`new` in `/dev`, `start` in `/blueprint`, a pull request's first stage
+  in `/release-pr`). Every later step (`plan` and `resume`; `interview`, `design`
+  and `backlog`; the later release stages) must name the same one, or it is
   refused before anything runs.
 - **What is not built yet:**
-  - the `/release-pr` and QA-loop wrappers, which call the graph host but don't
-    pass an endpoint yet, and their skills (the rest of G5.2b);
+  - the QA-loop wrapper, which calls the graph host but doesn't pass an endpoint
+    yet (the rest of G5.2b);
   - autobuild, `/build-app`, the hunt and security-audit (G5.2c);
   - endpoints that need an API key (G5.3);
   - a run with a real model behind an endpoint (G5.4).
 - **What an endpoint receives:** Codex sends every endpoint a metadata header with
-  the repository's local path, its git remotes and its latest commit.
+  the repository's local path, its git remotes and its latest commit. Under
+  `/release-pr`, the endpoint's model also drives leaves that have network access
+  and your `gh` login, one of which merges.
 
 The contract is `spec/contracts/g5-codex-endpoints.md`.
 

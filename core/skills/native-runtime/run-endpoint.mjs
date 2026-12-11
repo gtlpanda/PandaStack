@@ -8,7 +8,7 @@
 // The record is the file `codex-endpoint.json` in the wrapper's state directory, written only when the run names an
 // endpoint. No record means none, which is also how every run started before G5.2b reads.
 import { randomBytes } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TextDecoder } from 'node:util'
 import { ENDPOINT_NAME, cachedAgentConfig } from '../../../scripts/agent-config.mjs'
@@ -80,6 +80,21 @@ export function checkRunEndpoint(dir, name, readConfig = cachedAgentConfig) {
   if (name === undefined || ENDPOINT_PROVIDER.exec(recorded)[1] !== name) throw refusal('ENDPOINT_MISMATCH')
   codexEndpointForProvider(config(readConfig), recorded)
   return name
+}
+
+/**
+ * Whether `dir` holds a run record, for a wrapper that tells its first step by the files it finds. Anything at the
+ * record's path counts, a symbolic link or a directory included, so a damaged record is checked (and refused as
+ * ENDPOINT_RECORD_INVALID) rather than read as none. A missing `dir` holds none. Throws IO_ERROR.
+ */
+export function hasRunEndpoint(dir) {
+  try {
+    lstatSync(join(dir, ENDPOINT_RECORD))
+    return true
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false
+    throw refusal('IO_ERROR')
+  }
 }
 
 /**

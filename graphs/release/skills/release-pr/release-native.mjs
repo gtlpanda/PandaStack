@@ -18,30 +18,40 @@
 //     `land` only reads the state back: an already merged pull request is reported, not merged);
 //   - no provider fallback: a refused or failed leaf is an `escalate` ledger.
 //
+// A named Codex endpoint (G5.2b, D138, spec/contracts/g5-codex-endpoints.md "A run of several steps"):
+// `codexEndpoint` is optional on every verb but `approve`. The first stage for a pull request (no ledger.json, no
+// record and no run directory) resolves it and records it right before its host runs; every later stage must name
+// the same one, or none, or it is refused before anything is created or sent. Without the key, nothing changes.
+//
 // stdout on exit 0 is one JSON line, the report. On failure stdout is empty and stderr
 // is one JSON line, {"error":"<CODE>"}: never a path, a prompt, a completion, the leaf
 // environment or the args file. Wiring proof, not runtime certification.
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
-  chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync,
+  chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync,
+  writeSync,
 } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runGraphHost } from '../../../../core/skills/native-runtime/graph-host.mjs'
 import { createCodexProvider } from '../../../../core/skills/native-runtime/codex-provider.mjs'
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
+import { hasRunEndpoint, isEndpointName, runEndpointCall, runEndpointStep, writeRunEndpoint }
+  from '../../../../core/skills/native-runtime/run-endpoint.mjs'
 
 const WORKFLOW_ID = 'release-flow'
 const OFFERING_ID = 'release-pr'
 const MERGER_ROLE = 'merger'
 const HOST_KEYS = ['installationRoot', 'codexBin', 'env', 'timeoutMs']
+// A stage verb runs the host and may name an endpoint; `approve` sends nothing and refuses the key.
+const STAGE_KEYS = ['repo', 'pr', ...HOST_KEYS, 'codexEndpoint']
 const VERBS = Object.freeze({
-  docs: { allowed: ['repo', 'pr', ...HOST_KEYS], required: ['repo', 'pr', ...HOST_KEYS] },
-  ready: { allowed: ['repo', 'pr', ...HOST_KEYS], required: ['repo', 'pr', ...HOST_KEYS] },
+  docs: { allowed: STAGE_KEYS, required: ['repo', 'pr', ...HOST_KEYS] },
+  ready: { allowed: STAGE_KEYS, required: ['repo', 'pr', ...HOST_KEYS] },
   approve: { allowed: ['repo', 'pr', 'head', 'base'], required: ['repo', 'pr', 'head', 'base'] },
-  land: { allowed: ['repo', 'pr', ...HOST_KEYS], required: ['repo', 'pr', ...HOST_KEYS] },
-  verify: { allowed: ['repo', 'pr', ...HOST_KEYS, 'verifyRound', 'prior'], required: ['repo', 'pr', ...HOST_KEYS] },
+  land: { allowed: STAGE_KEYS, required: ['repo', 'pr', ...HOST_KEYS] },
+  verify: { allowed: [...STAGE_KEYS, 'verifyRound', 'prior'], required: ['repo', 'pr', ...HOST_KEYS] },
 })
 const FILES = Object.freeze({ ledger: 'ledger.json', approval: 'approval.json', attempt: 'merge-attempt.json',
   merged: 'merge.json', runs: 'native-runs' })
@@ -82,6 +92,7 @@ const KEY_RULES = Object.freeze({
   base: value => typeof value === 'string' && REF_NAME.test(value),
   verifyRound: value => Number.isSafeInteger(value) && value > 0,
   prior: value => Array.isArray(value) && value.every(isPlainObject),
+  codexEndpoint: isEndpointName,
 })
 
 function readArgsFile(path) {
@@ -180,6 +191,43 @@ function removeState(dir, name) {
   try { unlinkSync(join(dir, name)) } catch (error) { if (!isAbsent(error)) throw refuse('IO_ERROR', 3) }
 }
 
+// Whether anything is at a state file's path (a symbolic link counts). Anything unreadable is IO_ERROR.
+function hasState(dir, name) {
+  try {
+    lstatSync(join(dir, name))
+    return true
+  } catch (error) {
+    if (isAbsent(error)) return false
+    throw refuse('IO_ERROR', 3)
+  }
+}
+
+// ---------------------------------------------------------------- the endpoint (G5.2b, D138)
+
+// Whether a stage of this release has reached its host's run. The host makes the stage's run directory under
+// native-runs before it runs any leaf (graph-host.mjs, runAdmitted), so an entry there means a leaf may have run,
+// on the endpoint that stage named or on none, even if the host then failed and saved no ledger. A host refused at
+// admission makes none. Anything at native-runs that is not a plain directory counts too. Unreadable: IO_ERROR.
+function hasRuns(dir) {
+  let stat
+  try { stat = lstatSync(join(dir, FILES.runs)) } catch (error) {
+    if (isAbsent(error)) return false
+    throw refuse('IO_ERROR', 3)
+  }
+  if (!stat.isDirectory()) return true
+  try { return readdirSync(join(dir, FILES.runs)).length > 0 } catch { throw refuse('IO_ERROR', 3) }
+}
+
+// The stage's endpoint, `{name, chosen}` (run-endpoint.mjs's runEndpointStep): `name` goes to the host, and
+// `chosen`, set only on the first stage, is what runStage records. The first stage for a pull request is the one
+// that finds no ledger, no record and no run directory. So a release whose stage ran on none is a later stage on
+// none from then on, ledger or not; one a Claude session started has a ledger. Read-only, so a refusal here creates
+// nothing, not even the state directory, and keeps a saved approval.
+function endpointStep(dir, name) {
+  const first = !hasState(dir, FILES.ledger) && !runEndpointCall(() => hasRunEndpoint(dir), refuse) && !hasRuns(dir)
+  return runEndpointCall(() => runEndpointStep(dir, name, first), refuse)
+}
+
 // ---------------------------------------------------------------- the host
 
 function newInvocationId(verb) {
@@ -232,8 +280,8 @@ function hostRefusal(outcome) {
   return valid ? refuse(outcome.error, outcome.exitCode) : refuse('IO_ERROR', 3)
 }
 
-// One release-flow stage. Returns the host's result (the ledger).
-async function runStage(verb, top, dir, args, workflowArgs, attempt) {
+// One release-flow stage on `endpoint` (endpointStep's result). Returns the host's result (the ledger).
+async function runStage(verb, top, dir, args, workflowArgs, attempt, endpoint) {
   const invocationId = newInvocationId(verb)
   const runDir = join(dir, FILES.runs, invocationId)
   let inner
@@ -241,10 +289,15 @@ async function runStage(verb, top, dir, args, workflowArgs, attempt) {
     inner = createCodexProvider({ codexBin: args.codexBin, cwd: top, env: args.env, runDir: join(runDir, 'provider') })
   } catch { throw refuse('INVALID_ARGS', 1) }
   ensureDir(join(dir, FILES.runs))
+  // The first stage records a named endpoint right before its host, so whatever a leaf sends is already covered by
+  // the record, even if the host then fails. A refusal before this line records nothing: the next stage is still the
+  // first. None is not written (the host's run directory fixes it, hasRuns): there is no record to remove, and only
+  // a write here could change one.
+  if (endpoint.chosen !== undefined && endpoint.chosen !== null) runEndpointCall(() => writeRunEndpoint(dir, endpoint.chosen), refuse)
   const provider = attempt === null ? inner : mergeGuardedProvider(inner, dir, attempt)
   const outcome = await runHost({ installationRoot: args.installationRoot, workflowId: WORKFLOW_ID, offeringId: OFFERING_ID,
     invocationId, args: { repo: top, pr: args.pr, stage: verb, ...workflowArgs }, runDir, timeoutMs: args.timeoutMs,
-    maxConcurrentSubagents: 1, provider })
+    maxConcurrentSubagents: 1, provider, ...(endpoint.name === undefined ? {} : { codexEndpoint: endpoint.name }) })
   if (outcome?.exitCode !== 0) throw hostRefusal(outcome)
   if (!isPlainObject(outcome.result) || typeof outcome.result.status !== 'string') throw refuse('INVALID_RESULT', 3)
   return { ledger: outcome.result, invocationId }
@@ -253,9 +306,9 @@ async function runStage(verb, top, dir, args, workflowArgs, attempt) {
 // ---------------------------------------------------------------- the verbs
 
 // A stage that reads the pull request. A new reading makes any earlier approval stale, so it is removed.
-async function readStage(verb, top, dir, args) {
+async function readStage(verb, top, dir, args, endpoint) {
   removeState(dir, FILES.approval)
-  return runStage(verb, top, dir, args, {}, null)
+  return runStage(verb, top, dir, args, {}, null, endpoint)
 }
 
 // Saves the approval for one exact head. Only for the head and base the last `ready` stage reported.
@@ -273,11 +326,12 @@ function approve(dir, args) {
 // The merge. Needs the saved approval. It may be run again after a merge attempt only to read the
 // state back: the graph reports a pull request that is already MERGED without calling the merger,
 // and mergeGuardedProvider refuses every later merger dispatch, so a second merge cannot start.
-async function land(top, dir, args) {
+async function land(top, dir, args, endpoint) {
   const approval = readState(dir, FILES.approval)
   if (approval === null || approval.pr !== args.pr) throw refuse('NO_APPROVAL', 2)
   const attempt = { pr: args.pr, head: approval.head, base: approval.base, at: new Date().toISOString() }
-  const result = await runStage('land', top, dir, args, { approval: { pr: approval.pr, head: approval.head, base: approval.base } }, attempt)
+  const result = await runStage('land', top, dir, args, { approval: { pr: approval.pr, head: approval.head, base: approval.base } }, attempt,
+    endpoint)
   const { ledger } = result
   if (ledger.status === 'stale') removeState(dir, FILES.approval) // the old approval never carries over
   if (ledger.status === 'merged' && ledger.merge?.merge_sha) {
@@ -286,13 +340,13 @@ async function land(top, dir, args) {
   return result
 }
 
-async function verify(top, dir, args) {
+async function verify(top, dir, args, endpoint) {
   const merged = readState(dir, FILES.merged)
   if (merged === null) throw refuse('NOT_MERGED', 2)
   const extra = { mergeSha: merged.mergeSha, targets: merged.targets }
   if (args.verifyRound !== undefined) extra.verifyRound = args.verifyRound
   if (args.prior !== undefined) extra.prior = args.prior
-  return runStage('verify', top, dir, args, extra, null)
+  return runStage('verify', top, dir, args, extra, null, endpoint)
 }
 
 // ---------------------------------------------------------------- CLI
@@ -302,12 +356,14 @@ async function run(argv) {
   try {
     const { verb, args } = parseInput(argv)
     const { top, dir } = locate(args.repo, args.pr)
+    // Before the state directory exists: an endpoint refusal creates nothing.
+    const endpoint = verb === 'approve' ? null : endpointStep(dir, args.codexEndpoint)
     ensureDir(dir)
     let report
     if (verb === 'approve') report = approve(dir, args)
     else {
-      const result = verb === 'land' ? await land(top, dir, args)
-        : verb === 'verify' ? await verify(top, dir, args) : await readStage(verb, top, dir, args)
+      const result = verb === 'land' ? await land(top, dir, args, endpoint)
+        : verb === 'verify' ? await verify(top, dir, args, endpoint) : await readStage(verb, top, dir, args, endpoint)
       writeState(dir, FILES.ledger, result.ledger)
       report = { status: result.ledger.status, file: FILES.ledger, stateDir: dir, invocationId: result.invocationId }
     }

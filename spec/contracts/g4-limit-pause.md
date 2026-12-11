@@ -90,7 +90,7 @@ They already pass a host exit 3 and its code through unchanged. The QA loop
 | `/dev` | prints the `invocationId` | after the reset, the same args file with that `invocationId` |
 | QA loop | drops its in-flight invocation (new rule; it keeps one only to protect a held call, and a pause holds none) | none: the next QA loop run starts the QA over |
 | /build-app | brakes on the QA loop's exit 3, naming the code | `/build-app resume` runs the final QA over |
-| `/blueprint`, `/release-pr` | stops | none: each run mints a new invocation (`blueprint-native.mjs` and `release-native.mjs:185-188`; blueprint's SKILL.md says a stage is never resumed), so the stage starts over |
+| `/blueprint`, `/release-pr` | stops | none: each run mints a new invocation (`blueprint-native.mjs` and `release-native.mjs`'s `newInvocationId`; blueprint's SKILL.md says a stage is never resumed), so the stage starts over |
 
 Each SKILL.md names the code and the step (/dev, /blueprint, /release-pr, /build-app; the QA loop has none).
 

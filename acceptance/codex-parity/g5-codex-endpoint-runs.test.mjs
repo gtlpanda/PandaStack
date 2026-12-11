@@ -206,3 +206,27 @@ test('runEndpointCall: the value passes through; each refusal becomes the wrappe
     assert.deepEqual(caught(() => { throw thrown }), ['IO_ERROR', 3], String(thrown?.code ?? thrown))
   }
 })
+
+// G5.2b-2b: for a wrapper that tells its first step by the files it finds (/release-pr, then the QA loop).
+test('hasRunEndpoint: anything at the record\'s path is a record (a dangling link, a directory), so a damaged one is checked, never none', async t => {
+  const { hasRunEndpoint, resolveRunEndpoint, writeRunEndpoint } = await runApi()
+  const dir = tempDir(t)
+  assert.equal(hasRunEndpoint(join(dir, 'absent')), false, 'a missing state directory holds none')
+  writeFileSync(join(dir, 'file'), '')
+  assert.equal(hasRunEndpoint(join(dir, 'file')), false, 'nor does a file where the directory would be')
+  const run = join(dir, 'run')
+  mkdirSync(run)
+  assert.equal(hasRunEndpoint(run), false)
+  writeRunEndpoint(run, resolveRunEndpoint('local', reader(await configWith())))
+  assert.equal(hasRunEndpoint(run), true)
+  rmSync(join(run, RECORD))
+  symlinkSync(join(dir, 'nowhere'), join(run, RECORD))
+  assert.equal(hasRunEndpoint(run), true, 'a dangling link counts')
+  rmSync(join(run, RECORD))
+  mkdirSync(join(run, RECORD))
+  assert.equal(hasRunEndpoint(run), true, 'so does a directory')
+  if (process.getuid?.() !== 0) {
+    chmodSync(run, 0o000)
+    try { assert.throws(() => hasRunEndpoint(run), coded('IO_ERROR'), 'a directory it cannot search') } finally { chmodSync(run, 0o700) }
+  }
+})

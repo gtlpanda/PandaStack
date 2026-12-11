@@ -45,11 +45,11 @@ node "$SKILL_DIR/release-native.mjs" <docs|ready|approve|land|verify> --args-fil
 
 | verb | replaces | args file keys (optional in brackets) |
 |---|---|---|
-| `docs` | stage `docs` (1) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs` |
-| `ready` | stage `ready` (2) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs` |
+| `docs` | stage `docs` (1) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, [`codexEndpoint`] |
+| `ready` | stage `ready` (2) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, [`codexEndpoint`] |
 | `approve` | the approval (4) | `repo`, `pr`, `head`, `base` |
-| `land` | stage `land` (5) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs` |
-| `verify` | stage `verify` (3, 6) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, [`verifyRound`], [`prior`] |
+| `land` | stage `land` (5) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, [`codexEndpoint`] |
+| `verify` | stage `verify` (3, 6) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, [`verifyRound`], [`prior`], [`codexEndpoint`] |
 
 - `repo` is the absolute `REPO` and `pr` the PR number from Setup. The CLI
   keeps the state in the same `harness-release/<pr>` directory Setup names
@@ -81,6 +81,32 @@ works only through such a variable, stop and tell the user. The checker,
 merger and deploy-watcher leaves run in Codex's workspace-write sandbox with
 network access, because they run `gh` and the health checks; the scribe and
 advisor leaves get no network.
+
+The endpoint. On Codex, `/release-pr` also takes `--endpoint <name>`: run every
+leaf on the named endpoint from `agent-config.json`. Without it, leave
+`codexEndpoint` out: every leaf runs on the saved `codex login`. With it, put
+`"codexEndpoint": "<name>"` in the args file of every `docs`, `ready`, `land`
+and `verify` for that pull request; `approve` sends nothing and refuses the
+key. The first stage that runs for a pull request fixes its endpoint, or none,
+for every later stage (a named one is recorded in the state directory). A
+later stage that leaves the key out, adds it, or names another is refused with
+`ENDPOINT_MISMATCH` before anything runs, and a saved approval is kept. Never
+drop, add or change the key to get past it: say so and stop; changing a pull
+request's endpoint is the human's call. The other endpoint refusals, all exit
+2: say so and stop.
+- `ENDPOINT_UNKNOWN`: `agent-config.json` does not define the name.
+- `ENDPOINT_CHANGED`: its base URL moved since the first stage.
+- `ENDPOINT_RECORD_INVALID`: the record in the state directory is damaged.
+- `AGENT_CONFIG_INVALID`: `agent-config.json` cannot be read.
+
+An endpoint receives every prompt, every file a leaf reads, what `gh` returns
+about the pull request, and Codex's own turn metadata, which includes the
+repository's local path, its remotes and its latest commit. Its model also
+decides what the checker, merger and deploy-watcher leaves run, with network
+access and `gh`'s stored login, and the merger is the leaf that merges. Name
+only an endpoint you trust with that, for a repository you are willing to
+describe to it (`"$ROOT/spec/contracts/g5-codex-endpoints.md"`, "What an
+endpoint receives").
 
 Outputs. A command prints `{status, file, stateDir, invocationId}` (`approve`
 prints `{approved, head}`); act on `status` as sections 1 to 6 say. Exit 1 is

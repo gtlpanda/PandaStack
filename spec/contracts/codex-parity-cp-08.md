@@ -45,6 +45,11 @@ ledger to `<git-dir>/harness-release/<pr>/ledger.json` (the SKILL.md Setup direc
 prints `{status, file, stateDir, invocationId}` (`approve` prints `{approved, head}`). Exit 0
 done (any ledger status), 1 bad input, 2 refusal, 3 failure, 4 busy run directory.
 
+Since G5.2b (D138), `docs`, `ready`, `land` and `verify` also take an optional `codexEndpoint`
+(a named Codex endpoint, recorded by the pull request's first stage and required of every later
+one); `approve` refuses it. Without it, everything below is unchanged. The rules are in
+spec/contracts/g5-codex-endpoints.md, "A run of several steps".
+
 Safety boundaries held by the CLI (the same as on Claude, where the session holds them):
 
 1. `approve` saves `approval.json` only when the last ledger is stage `ready`, status
