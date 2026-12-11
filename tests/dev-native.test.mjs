@@ -42,7 +42,9 @@ const REAL_GIT = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' })
 
 const { assembleRoleInstructions } = await import(pathToFileURL(join(ROOT, 'core/skills/native-runtime/role-files.mjs')).href)
 const ROLES = ['planner', 'advisor', 'scout', 'implementer', 'checker', 'acceptance-auditor', 'reviewer', 'qa-auditor', 'fixer']
-const PREFIXES = ROLES.map(role => ({ role, prefix: assembleRoleInstructions({ installationRoot: ROOT, name: role }).instructions + '\n\n' }))
+// The fake codex names a leaf's role by its instructions prefix, which is assembled from the installation root.
+const prefixesFor = root => ROLES.map(role => ({ role, prefix: assembleRoleInstructions({ installationRoot: root, name: role }).instructions + '\n\n' }))
+const PREFIXES = prefixesFor(ROOT)
 
 const wire = value => ({ json: JSON.stringify(value) })
 const GATE_APPROVE = { verdict: 'approve', issues: [], questions: [] }
@@ -83,7 +85,7 @@ function makeCase(replies = HAPPY) {
   setReplies(c, replies)
   return c
 }
-const setReplies = (c, replies) => writeFileSync(join(c.fake, 'script.json'), JSON.stringify({ roles: PREFIXES, replies }))
+const setReplies = (c, replies, roles = PREFIXES) => writeFileSync(join(c.fake, 'script.json'), JSON.stringify({ roles, replies }))
 const leafEnv = c => ({ PATH: c.bin, FAKE_CODEX_DIR: c.fake })
 const cliEnv = c => ({ PATH: c.bin, DEV_NATIVE_HOST_ONLY: 'host-marker' })
 const NEW = { mode: 'new', task: 'Add a greeting function', approval: 'advisor' }
@@ -328,6 +330,10 @@ await test('bad argv and args files are exit 1 INVALID_ARGS with zero spawns and
     'env value that is not a string': () => argsFile(c, { ...NEW, env: { PATH: 1 } }),
     'env that is an array': () => argsFile(c, { ...NEW, env: ['PATH'] }),
     'timeout below the minimum': () => argsFile(c, { ...NEW, timeoutMs: 1000 }),
+    'malformed endpoint name': () => argsFile(c, { ...NEW, codexEndpoint: 'Local' }),
+    'empty endpoint name': () => argsFile(c, { ...NEW, codexEndpoint: '' }),
+    'null endpoint': () => argsFile(c, { ...NEW, codexEndpoint: null }),
+    'endpoint that is not a string': () => argsFile(c, { ...NEW, codexEndpoint: ['local'] }),
     'timeout above the maximum': () => argsFile(c, { ...NEW, timeoutMs: 86400001 }),
     'timeout that is a string': () => argsFile(c, { ...NEW, timeoutMs: '60000' }),
     'new without a task': () => argsFile(c, NEW, { drop: ['task'] }),
@@ -409,6 +415,136 @@ await test('a host refusal passes through: dev codex unavailable gives OFFERING_
   assertLeaves(c, [])
   assert.equal(existsSync(join(c.state, 'ledger.json')), false)
   assert.equal(existsSync(join(c.state, 'native-runs', err.invocationId)), false, 'the host made no run directory')
+})
+
+// =============================================================== G5.2b: the run's Codex endpoint
+
+// A copy of this checkout whose agent-config.json defines endpoints `local` and `other`. Its dev-native, host and
+// config are the copy's, so an endpoint reaches the leaves the way an installed tree sends it.
+const LOCAL_URL = 'http://127.0.0.1:11434/v1'
+const endpointConfig = (baseUrl, tag) => ({ baseUrl, orchestrator: { model: `${tag}-orchestrator` },
+  advisor: { model: `${tag}-advisor`, effort: 'high' }, subagents: { model: `${tag}-subagent`, effort: 'medium' },
+  probe: { model: `${tag}-probe` }, agentOverrides: { checker: { model: `${tag}-checker` } } })
+function writeEndpoints(tree, localUrl) {
+  const config = readJson(join(ROOT, 'agent-config.json'))
+  config.codex.endpoints = { local: endpointConfig(localUrl, 'local'), other: endpointConfig('https://models.example.com/v1', 'other') }
+  writeFileSync(join(tree, 'agent-config.json'), JSON.stringify(config, null, 2) + '\n')
+}
+function endpointTree(c) {
+  const tree = join(c.dir, 'tree')
+  for (const rel of ['core', 'scripts', 'kit', 'spec', 'graphs', 'agent-config.json']) {
+    const from = join(ROOT, rel)
+    if (!existsSync(from)) continue
+    cpSync(from, join(tree, rel), { recursive: true, filter: source => !/(^|\/)(tests|test-native)(\/|$)/.test(source.slice(ROOT.length)) })
+  }
+  writeEndpoints(tree, LOCAL_URL)
+  return tree
+}
+// Every leaf from call `from` on ran on endpoint `name`, or on the account's provider when `name` is null.
+function assertEndpointLeaves(c, from, name) {
+  const seen = calls(c).slice(from)
+  assert.ok(seen.length > 0, 'a leaf ran')
+  for (const call of seen) {
+    const providers = call.argv.filter(arg => arg.startsWith('model_provider='))
+    if (name === null) {
+      assert.deepEqual(providers, [], `${call.role}: no provider override`)
+      assert.equal(call.model, MODEL[call.role] ?? 'gpt-6.1-sol', `${call.role} model`)
+      continue
+    }
+    assert.deepEqual(providers, [`model_provider="pandastack-${name}"`], `${call.role} provider`)
+    const role = ['advisor', 'checker'].includes(call.role) ? call.role : 'subagent'
+    assert.equal(call.model, `${name}-${role}`, `${call.role} model`)
+    assert.ok(call.argv.includes('--ignore-user-config'))
+  }
+}
+
+await test('G5.2b: `new` records the endpoint its args name; `plan` and `resume` must name the same one or are refused before anything is created', async () => {
+  const c = makeCase()
+  const tree = endpointTree(c)
+  setReplies(c, HAPPY, prefixesFor(tree))
+  const entry = join(tree, 'graphs/dev/skills/dev/dev-native.mjs')
+  const go = patch => cli(c, argsFile(c, { installationRoot: tree, ...patch }), entry)
+  const record = join(c.state, 'codex-endpoint.json')
+  const hostArgsOf = report => readJson(join(c.state, 'native-runs', `${report.invocationId}.host-args.json`))
+  const runs = () => readdirSync(join(c.state, 'native-runs')).sort()
+
+  // `new` on `local`, for the human to approve: every leaf runs there, and the run records it.
+  const first = assertReport(c, await go({ ...NEW, approval: 'human', codexEndpoint: 'local' }), 'plan-ready')
+  assert.deepEqual(order(c), ['planner', 'advisor'])
+  assertEndpointLeaves(c, 0, 'local')
+  assert.equal(hostArgsOf(first).codexEndpoint, 'local')
+  assert.match(readJson(record).provider, /^codex@local:[0-9a-f]{12}$/)
+  assert.equal(statSync(record).mode & 0o777, 0o600)
+
+  // A later step that drops the name, names another, or names one the run never recorded: refused, nothing created.
+  const before = runs()
+  assertError(await go({ mode: 'plan' }), 2, 'ENDPOINT_MISMATCH')
+  assertError(await go({ mode: 'resume' }), 2, 'ENDPOINT_MISMATCH')
+  assertError(await go({ mode: 'plan', codexEndpoint: 'other' }), 2, 'ENDPOINT_MISMATCH')
+  assertError(await go({ mode: 'plan', codexEndpoint: 'ghost' }), 2, 'ENDPOINT_MISMATCH')
+  // The endpoint check comes before the invocation lookup.
+  assertError(await go({ mode: 'plan', invocationId: 'dev-20261122T010203Z-0123abcd' }), 2, 'ENDPOINT_MISMATCH')
+  // A rerun of the held `new` continues its run: it must name the recorded endpoint, and a refusal leaves the
+  // task, the plan and the record as they were.
+  const untouched = ["task.txt", "plan.json", "codex-endpoint.json"].map(name => readFileSync(join(c.state, name)))
+  assertError(await go({ ...NEW, approval: 'human', invocationId: first.invocationId }), 2, 'ENDPOINT_MISMATCH')
+  assertError(await go({ ...NEW, approval: 'human', invocationId: first.invocationId, codexEndpoint: 'other' }), 2, 'ENDPOINT_MISMATCH')
+  assert.deepEqual(['task.txt', 'plan.json', 'codex-endpoint.json'].map(name => readFileSync(join(c.state, name))), untouched)
+  // The same name after its base URL moved would send the run somewhere else.
+  writeEndpoints(tree, 'http://127.0.0.1:8080/v1')
+  assertError(await go({ mode: 'plan', codexEndpoint: 'local' }), 2, 'ENDPOINT_CHANGED')
+  // A config that no longer defines it, or that cannot be read.
+  const shipped = readFileSync(join(ROOT, 'agent-config.json'))
+  writeFileSync(join(tree, 'agent-config.json'), shipped)
+  assertError(await go({ mode: 'plan', codexEndpoint: 'local' }), 2, 'ENDPOINT_UNKNOWN')
+  writeFileSync(join(tree, 'agent-config.json'), 'not json')
+  assertError(await go({ mode: 'plan', codexEndpoint: 'local' }), 2, 'AGENT_CONFIG_INVALID')
+  writeEndpoints(tree, LOCAL_URL)
+  // A damaged record never reads as "no endpoint".
+  const saved = readFileSync(record)
+  writeFileSync(record, '{}')
+  assertError(await go({ mode: 'plan' }), 2, 'ENDPOINT_RECORD_INVALID')
+  writeFileSync(record, saved)
+  assert.equal(calls(c).length, 2, 'no refusal spawned a leaf')
+  assert.deepEqual(runs(), before, 'no refusal created a run')
+
+  // The held `new` rerun on the same name replays its finished leaves with no new spawn.
+  assert.equal(assertReport(c, await go({ ...NEW, approval: 'human', invocationId: first.invocationId, codexEndpoint: 'local' }),
+    'plan-ready').invocationId, first.invocationId)
+  assert.equal(calls(c).length, 2, 'the rerun replayed')
+
+  // The same name builds the saved plan, and resumes, on `local`.
+  assertReport(c, await go({ mode: 'plan', codexEndpoint: 'local' }), 'done')
+  assert.deepEqual(order(c), ['planner', 'advisor', ...BUILD, ...QA])
+  assertEndpointLeaves(c, 2, 'local')
+  const built = calls(c).length
+  assertReport(c, await go({ mode: 'resume', codexEndpoint: 'local' }), 'done')
+  assertEndpointLeaves(c, built, 'local')
+
+  // A new task with no endpoint clears the record: its leaves run on the account's provider, the host gets no
+  // endpoint key, and a later step cannot add one.
+  const plain = calls(c).length
+  const none = assertReport(c, await go({ ...NEW, approval: 'human' }), 'plan-ready')
+  assert.equal(existsSync(record), false)
+  assertEndpointLeaves(c, plain, null)
+  assert.equal(Object.hasOwn(hostArgsOf(none), 'codexEndpoint'), false)
+  assertError(await go({ mode: 'plan', codexEndpoint: 'local' }), 2, 'ENDPOINT_MISMATCH')
+
+  // `new` on an endpoint the config does not define is refused before the task is saved.
+  const task = readFileSync(join(c.state, 'task.txt'), 'utf8')
+  assertError(await go({ ...NEW, task: 'Another task', codexEndpoint: 'ghost' }), 2, 'ENDPOINT_UNKNOWN')
+  assert.equal(readFileSync(join(c.state, 'task.txt'), 'utf8'), task)
+  assert.equal(existsSync(record), false)
+  const kept = calls(c).length
+  assertReport(c, await go({ mode: 'plan' }), 'done')
+  assertEndpointLeaves(c, kept, null)
+})
+
+await test('G5.2b: on the production root, whose config defines no endpoint, naming one is ENDPOINT_UNKNOWN with nothing created', async () => {
+  const c = makeCase()
+  assertError(await run(c, { ...NEW, codexEndpoint: 'local' }), 2, 'ENDPOINT_UNKNOWN')
+  assertLeaves(c, [])
+  assert.equal(state(c), null, 'no state directory was made')
 })
 
 // =============================================================== no git write

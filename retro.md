@@ -5293,3 +5293,60 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   - The frozen README test passes 4 of 4.
   - Every relative link and anchor in the six touched docs resolves.
   - `autobuild check --phase full` printed `GATE: PASS`, with all 16 steps passing.
+
+## 115. G5.2b-1: /dev on a named Codex endpoint, recorded at `new` and checked at every later step (2026-12-10)
+
+- **Owner decision 1A (record and refuse).** A wrapper runs the graph host several times per run, each a fresh
+  invocation, so the checkpoint binding (one run directory) never sees a later step drop or switch the endpoint
+  an earlier one chose. `/dev --resume`, for example, mints a new invocation. Under pass-through, a session that
+  forgot the name would quietly send that step's prompts to the account's own provider, the failure the G5.2
+  contract names. Pass-through was offered and declined.
+- **Shared record (`core/skills/native-runtime/run-endpoint.mjs`, new).**
+  - The first step resolves the name, then records `{"provider": "codex@<name>:<digest>"}` in the wrapper's
+    state directory: `codex-endpoint.json`, 0600, written to a temporary file and renamed.
+  - Every later step must name the same endpoint. Refusals, all exit 2: `ENDPOINT_MISMATCH`,
+    `ENDPOINT_UNKNOWN`, `ENDPOINT_CHANGED` (base URL moved), `ENDPOINT_RECORD_INVALID` (a damaged record never
+    reads as none), `AGENT_CONFIG_INVALID`.
+  - The record is the binding's provider id, so the digest check is `codexEndpointForProvider`, reused. That
+    module now exports its provider regex (`ENDPOINT_PROVIDER`) rather than this one copying it.
+  - The record is written only when a run names an endpoint. Runs from before G5.2b, and every run without one,
+    write and send exactly what they did; the frozen key assertions (cp-05d:449, the report keys) still hold.
+- **/dev (`dev-native.mjs`).**
+  - Optional args key `codexEndpoint`; a malformed name is exit 1 `INVALID_ARGS`.
+  - `new` resolves before creating anything, and records after saving `task.txt`. `plan` and `resume` check.
+  - The host gets `codexEndpoint` only for an endpoint run.
+  - SKILL.md gains `--endpoint <name>`, the record rule, each refusal and the "what an endpoint receives"
+    warning; the catalog pin is moved, after checking the old pin was main's hash.
+- **Docs.** The G5 contract gains "A run of several steps". `docs/configuration.md` and the README's "Not built
+  yet" now say `/dev` takes an endpoint.
+- **Bugs caught.**
+  - **My test, not the code.** The fake codex names a role by its instructions prefix, which is assembled from
+    the installation root. Built from ROOT, it left the copied tree's advisor unmatched, so the run escalated.
+    Printing the calls showed the argv was already right.
+  - **A recurring tooling trap.** `node --test` reported "pass 1, fail 0" over a FAIL line, because
+    workflow-harness tests only count. The lesson already existed (2026-12-07) and is now sharpened; papercut
+    54708eb23be9014b.
+  - **The independent audit (read-only, given the code and not my conclusions) found two real failures.** I
+    re-ran both before fixing them.
+    - **The Claude path changed.** My `--endpoint` bullet sat in the shared Arguments list, outside the Codex
+      runner, so `tests/dev-codex-runner.test.mjs`'s Claude-only hash failed. Its steps table also lacked
+      `codexEndpoint`: 2 FAIL. The flag now lives in the runner section, and the test lists the key.
+    - **Rerunning a held `new` re-recorded the endpoint.** It rewrote the record (and `task.txt`) before the
+      host's `CONFLICT` refused the switch. It now counts as a later step: checked, never rewritten. A mutation
+      that restores the old rule fails the test.
+  - **Gaps the audit named, now closed.** The failed-rename cleanup is tested. A later-step `ENDPOINT_UNKNOWN`
+    and `AGENT_CONFIG_INVALID` are driven end to end. The endpoint check is proven to come before the
+    invocation lookup. "Exactly" is worded as "parses to exactly". `ENDPOINT_PROVIDER` now derives its name
+    part from `ENDPOINT_NAME`, and is identical to the old literal.
+- **Proof.**
+  - `acceptance/codex-parity/g5-codex-endpoint-runs.test.mjs` (new): 8/8.
+  - `tests/dev-native.test.mjs`: 17 ok, 0 FAIL, was 15 tests. The new cases are the end-to-end endpoint run in
+    a copied tree, the production-root refusal and four bad-args cases.
+  - G5.2a's `g5-codex-endpoints.test.mjs`: 8/8, unchanged.
+  - `tests/dev-codex-runner.test.mjs`: 5 ok, 0 FAIL (2 FAIL before the audit's fix).
+  - Mutations: three on the record module and four on `dev-native`'s wiring, each caught.
+  - `scripts/validate.sh` exit 0; `check-refs`: 296 references resolve.
+  - The full gate and the hunt: see the PR.
+- **Size.** 10 files, about 540 lines: about 290 tests, about 170 code, the rest docs and contract.
+- **Next.** G5.2b-2 (`/blueprint`, first step `start`; `/release-pr`, first stage on a PR with no ledger), then
+  G5.2b-3 (the QA loop, first step `fresh` or no ledger; no caller can pass a name until G5.2c).

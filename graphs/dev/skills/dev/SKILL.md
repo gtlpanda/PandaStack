@@ -56,8 +56,8 @@ node "$SKILL_DIR/dev-native.mjs" run --args-file <file>
 
 | mode | replaces | args file keys (optional in brackets) |
 |---|---|---|
-| `new` | 2, new task (and 4, after the answers) | `repo`, `mode`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, `task`, `approval`, [`base`], [`maxFixRounds`], [`knownStuckSigs`], [`requiredCriteria`], [`invocationId`] |
-| `plan` | 2, the approved plan (3, Approve) | `repo`, `mode`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, [`base`], [`maxFixRounds`], [`knownStuckSigs`], [`requiredCriteria`], [`invocationId`] |
+| `new` | 2, new task (and 4, after the answers) | `repo`, `mode`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, `task`, `approval`, [`base`], [`maxFixRounds`], [`knownStuckSigs`], [`requiredCriteria`], [`invocationId`], [`codexEndpoint`] |
+| `plan` | 2, the approved plan (3, Approve) | `repo`, `mode`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, [`base`], [`maxFixRounds`], [`knownStuckSigs`], [`requiredCriteria`], [`invocationId`], [`codexEndpoint`] |
 | `resume` | 2, `--resume` | the same keys as `plan` |
 
 - Sections 1.1 to 1.4 and 1.6 run as written; `repo` is the absolute `REPO`.
@@ -83,6 +83,26 @@ node "$SKILL_DIR/dev-native.mjs" run --args-file <file>
 The leaf environment. `env` is the leaf's whole environment: `HOME`,
 `CODEX_HOME` when it is set, and `PATH`, copied from your session. Nothing
 else is added, and never a secret.
+
+The endpoint. On Codex, `/dev` also takes `--endpoint <name>`: run every leaf
+on the named endpoint from `agent-config.json`. Without it, leave
+`codexEndpoint` out: every leaf runs on the saved `codex login`. With it, put
+`"codexEndpoint": "<name>"` in the args file of `new` and of every later
+`plan` or `resume` for that task, and of any rerun with `invocationId`. `new`
+records the run's endpoint, or none, in `$D`. A later step that leaves the key
+out or names another is refused with `ENDPOINT_MISMATCH` before anything runs.
+Never drop or change the key to get past it: to change endpoint, start a new
+task. The other endpoint refusals, all exit 2: say so and stop.
+- `ENDPOINT_UNKNOWN`: `agent-config.json` does not define the name.
+- `ENDPOINT_CHANGED`: its base URL moved since `new`.
+- `ENDPOINT_RECORD_INVALID`: the record in `$D` is damaged.
+- `AGENT_CONFIG_INVALID`: `agent-config.json` cannot be read.
+
+An endpoint receives every prompt, every file a leaf reads, and Codex's own
+turn metadata, which includes the repository's local path, its remotes and
+its latest commit: name a hosted one only for a repository you are willing
+to describe to it (`"$ROOT/spec/contracts/g5-codex-endpoints.md"`, "What an
+endpoint receives").
 
 Outputs. The command prints `{status, invocationId, stateDir}` and has
 already written `ledger.json` (every run), and `plan.json` when the plan is

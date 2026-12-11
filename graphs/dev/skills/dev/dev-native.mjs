@@ -6,8 +6,9 @@
 // saved-plan rules say to). Preflight, /verify, the touched-files check, commits and
 // every question to the human stay with the session.
 //   node dev-native.mjs run --args-file <absolute path>
-// It starts only `git` (rev-parse) and the host CLI; it imports no repository module,
-// so the host's leaf rules (roles, sandboxes, models, refusals) are never copied here.
+// It starts only `git` (rev-parse) and the host CLI. Its one repository import is the run's
+// endpoint record (G5.2b), so the host's leaf rules (roles, sandboxes, models, refusals) are
+// never copied here.
 // Wiring proof only (tests use the fake codex): not runtime certification.
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -16,6 +17,8 @@ import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openS
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TextDecoder } from 'node:util'
+import { RUN_ENDPOINT_EXITS, checkRunEndpoint, isEndpointName, resolveRunEndpoint, writeRunEndpoint }
+  from '../../../../core/skills/native-runtime/run-endpoint.mjs'
 
 const STATE_GIT_PATH = 'harness-dev'
 const MAX_ARGS_BYTES = 1048576
@@ -28,7 +31,8 @@ const INVOCATION_ID = /^dev-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/
 const MODES = ['new', 'plan', 'resume']
 const APPROVALS = ['advisor', 'human']
 const REQUIRED_KEYS = ['repo', 'mode', 'installationRoot', 'codexBin', 'env', 'timeoutMs']
-const OPTIONAL_KEYS = ['task', 'base', 'approval', 'maxFixRounds', 'knownStuckSigs', 'requiredCriteria', 'invocationId']
+const OPTIONAL_KEYS = ['task', 'base', 'approval', 'maxFixRounds', 'knownStuckSigs', 'requiredCriteria', 'invocationId',
+  'codexEndpoint']
 const DEFAULT_FIX_ROUNDS = 3
 
 // An error with a fixed code and the exit status it maps to.
@@ -59,6 +63,7 @@ const KEY_RULES = Object.freeze({
   knownStuckSigs: value => Array.isArray(value) && value.every(item => typeof item === 'string'),
   requiredCriteria: value => Array.isArray(value) && value.every(isCriterion),
   invocationId: value => typeof value === 'string' && INVOCATION_ID.test(value),
+  codexEndpoint: isEndpointName,
 })
 
 // A regular file of at most MAX_ARGS_BYTES, opened non-blocking so a FIFO cannot hang.
@@ -214,10 +219,33 @@ function chooseInvocation(args, stateDir) {
   return { invocationId: args.invocationId, runsDir, runDir }
 }
 
-function hostArgs(args, top, invocation, workflow) {
+// G5.2b: the run's Codex endpoint. A `new` with no invocationId starts a run, so it resolves the endpoint its
+// args name (or none) for the record. Every other step continues one and must name the endpoint that `new`
+// recorded: `plan`, `resume`, and a rerun of a held invocation (its checkpoints are bound to that endpoint).
+// Returns `{ name, chosen }`: `name` goes to the host; `chosen` is set only when this step starts the run, and
+// is what it records. Every refusal comes before anything is created.
+function runEndpoint(args, stateDir) {
+  try {
+    const starts = args.mode === 'new' && args.invocationId === undefined
+    if (!starts) return { name: checkRunEndpoint(stateDir, args.codexEndpoint) }
+    const chosen = resolveRunEndpoint(args.codexEndpoint)
+    return { name: chosen?.name, chosen }
+  } catch (e) {
+    const exitCode = RUN_ENDPOINT_EXITS[e?.code]
+    throw exitCode === undefined ? refuse('IO_ERROR', 3) : refuse(e.code, exitCode)
+  }
+}
+
+function recordEndpoint(stateDir, chosen) {
+  try { writeRunEndpoint(stateDir, chosen) } catch { throw refuse('IO_ERROR', 3) }
+}
+
+// The endpoint key is present only for an endpoint run, so a run without one sends the host what it always did.
+function hostArgs(args, top, invocation, workflow, endpointName) {
   return { schemaVersion: 1, installationRoot: args.installationRoot, workflowId: 'dev-build', offeringId: 'dev',
     invocationId: invocation.invocationId, args: workflow, runDir: invocation.runDir, codexBin: args.codexBin,
-    cwd: top, env: args.env, timeoutMs: args.timeoutMs, maxConcurrentSubagents: 1 }
+    cwd: top, env: args.env, timeoutMs: args.timeoutMs, maxConcurrentSubagents: 1,
+    ...(endpointName === undefined ? {} : { codexEndpoint: endpointName }) }
 }
 
 // The host's result.json for this invocation; its `result` is the workflow's ledger.
@@ -241,13 +269,16 @@ function saveResult(stateDir, ledger) {
 
 async function run(args) {
   const { top, stateDir } = locate(args.repo)
-  // Every refusal (a missing saved plan, an unknown invocation) comes before anything is created.
+  // Every refusal (a missing saved plan, an endpoint the run did not record, an unknown invocation) comes before
+  // anything is created.
   const workflow = workflowArgs(args, top, stateDir)
+  const endpoint = runEndpoint(args, stateDir)
   const invocation = chooseInvocation(args, stateDir)
   if (args.mode === 'new') saveNewTask(stateDir, args.task)
+  if (endpoint.chosen !== undefined) recordEndpoint(stateDir, endpoint.chosen)
   const file = join(invocation.runsDir, `${invocation.invocationId}.host-args.json`)
   // It holds the leaf environment the caller chose: 0600 in a 0700 directory, never printed.
-  writeFileAtomic(file, JSON.stringify(hostArgs(args, top, invocation, workflow)), 0o600)
+  writeFileAtomic(file, JSON.stringify(hostArgs(args, top, invocation, workflow, endpoint.name)), 0o600)
   const host = await runHost(file)
   if (host.status !== 0) {
     const code = host.status === null ? null : hostErrorCode(host.stderr)
