@@ -242,6 +242,8 @@ async function runLoopWork(config, options, decisionTrace) {
       const caps = config.codexUnenforcedCaps ?? [];
       if (caps.length) log(`Not enforced on Codex: ${caps.map(({ key, value, source }) => `${key}=${value} (${source})`).join(", ")}. Bound the run with maxIterations and codex.sessionTimeoutMinutes.`);
     }
+    else if (limits.maxBudgetUsd === undefined)
+      log(`loop ${runId}: subscription mode, no autobuild dollar caps. Model ${config.model}, up to ${limits.maxIterations} iterations and ${limits.maxTurns} turns per builder.`);
     else log(`loop ${runId}: up to ${limits.maxIterations} iterations; ${limits.maxTurns} turns and $${limits.maxBudgetUsd} (estimated) per session; review every ${limits.reviewEvery} features (${limits.reviewMaxTurns} turns, $${limits.reviewBudgetUsd}); model ${config.model} (subagents ${config.subagentModel}${config.subagentModelForce === false ? " by default" : ""})`);
     await ciOptimizerStart(config, log);
 

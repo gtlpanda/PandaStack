@@ -1,3 +1,4 @@
+import { applyBilling } from "./config.mjs";
 import { overlap } from "./overlap.mjs";
 // autobuild: an autonomous, test-gated build loop for Claude Code or Codex projects.
 // Usage: autobuild <command> [args]   (run from anywhere inside a project with autobuild.json)
@@ -128,6 +129,7 @@ export async function main(argv = process.argv.slice(2)) {
         }
         throw claudeLoads ? withHostBackendHint(error, hostBackend) : error;
       }
+      applyBilling(config);
       const max = value(args, "--max-iterations");
       if (max) config.limits.maxIterations = Number(max);
       if (config.services !== undefined && !(Array.isArray(config.services) && !config.services.length)) return sandbox(config, args, branch(config.root));

@@ -648,3 +648,22 @@ tracked progress file during mark-passed or a successful Codex edit before
 the gate. Late warnings stay in the run journal so a verified checkout stays
 clean. Missing ancestry, oversized reports or an unavailable peer can
 prevent detection. Warnings never order, rebase or merge branches.
+
+### Subscription accounts
+
+For an account with a weekly usage allowance, set this in the environment
+that launches autobuild, for example in your shell profile.
+
+```sh
+export AUTOBUILD_BILLING=subscription
+```
+
+This opts Claude builders, reviews and the final hunt out of autobuild
+dollar caps for every model, including project-configured dollar caps.
+Estimates may still appear in logs. It does not change the provider's
+billing, extra usage settings or weekly allowance. Use only with a saved
+subscription login. API and cloud overrides or conflicting dollar budget
+environment settings cause a launch error. Turn, iteration, timeout and
+usage-wait limits remain active. Provider billing failures still stop.
+Unset the variable to restore metered defaults. Codex already omits dollar
+flags and still rejects an unsupported total dollar cap.
