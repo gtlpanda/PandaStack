@@ -19,4 +19,4 @@ if (process.env.AUTOBUILD_BUGHUNT === "1" && deliveryMode !== "pr-first" && !iso
   console.error("preflight: nested hunt isolation unavailable in runner");
   process.exit(5);
 }
-process.exit(await runLoop(config, { feature: id => request({ feature: id }) }));
+process.exit(await runLoop(config, { budget: request, feature: id => request({ feature: id }) }));

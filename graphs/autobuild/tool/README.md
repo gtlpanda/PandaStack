@@ -625,3 +625,14 @@ HTTPS to registry.npmjs.org for the connectivity check. The suite uses
 simulated provider CLIs and a real Postgres service. It checks the Cherry
 service settings directly, including the mounted /dev/shm size. It does
 not load-test hundreds of databases or certify a production runner image.
+
+### Shared provider waits
+
+Sandbox loops share one budget per provider and OS user by default. Set
+`AUTOBUILD_ACCOUNT_ID` to a stable, non-secret alias when using multiple
+accounts. Only a digest is stored. A usage reset pauses new sessions, leaving
+already-running sessions intact. For login failures and unknown resets, one
+loop probes while peers wait. Inspect `status --all` for affected IDs.
+Refresh credentials on the host. If the login tool replaces a file by rename,
+restart the waiting sandbox to remount it. Refusals are terminal. Legacy
+host runs keep their original independent waits.

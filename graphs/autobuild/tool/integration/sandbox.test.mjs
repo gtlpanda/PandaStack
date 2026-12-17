@@ -234,3 +234,37 @@ print(pod)
   assert.throws(() => execFileSync("podman", ["pod", "exists", pod]), { status: 1 });
   assert.deepEqual(list(), []);
 });
+
+for (const kind of ["auth", "usage_limit"]) test("one account pauses both loops and only one session probes for " + kind, async t => {
+  const runs = [41, 42].map(id => {
+    const root = fixture(id);
+    const file = root + "/autobuild.json";
+    const config = JSON.parse(readFileSync(file));
+    config.limits.probeEveryMinutes = 0.06;
+    writeFileSync(file, JSON.stringify(config));
+    const script = root + "/tests/session";
+    writeFileSync(script, readFileSync(script, "utf8").replace("set -eu", `set -eu
+if [[ " $* " == *" --tools "* ]]; then
+  echo probe >>logs/probes
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"OK"}'
+  exit 0
+fi
+if ! test -f logs/auth; then
+  touch logs/auth
+  until test -f logs/release; do sleep .1; done
+  echo '{"type":"result","subtype":"success","is_error":true,"result":"${kind === "auth" ? "Failed to authenticate" : "Usage limit reached"}"}'
+  exit 1
+fi`));
+    execFileSync("git", ["-C", root, "commit", "-qam", "simulated login"]);
+    return launch(root);
+  });
+  t.after(() => runs.forEach(r => r.child.kill()));
+  await until(() => runs.every(r => existsSync(r.root + "/logs/auth")));
+  runs.forEach(r => writeFileSync(r.root + "/logs/release", ""));
+  await until(() => list().filter(r => r.waiting === kind).length === 2);
+  await Promise.all(runs.map(ready));
+  const probes = runs.flatMap(r => existsSync(r.root + "/logs/probes") ? readFileSync(r.root + "/logs/probes", "utf8").trim().split("\n") : []);
+  assert.deepEqual(probes, ["probe"]);
+  runs.forEach(r => r.go());
+  assert.deepEqual(await Promise.all(runs.map(r => r.done)), [0, 0]);
+});

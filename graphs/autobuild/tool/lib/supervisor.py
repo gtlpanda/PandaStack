@@ -1,4 +1,5 @@
 """Rootless Linux supervisor. The registry and engine stay outside the runner."""
+import hashlib
 import fcntl
 import json
 import os
@@ -74,6 +75,9 @@ def cleanup(db, row):
     if channel.is_socket():
         channel.unlink()
     with db:
+        db.execute("DELETE FROM members WHERE id=?", (token,))
+        db.execute("UPDATE budgets SET leader=NULL WHERE leader=?", (token,))
+        db.execute("DELETE FROM budgets WHERE kind='refused' AND account NOT IN (SELECT account FROM members)")
         db.execute("DELETE FROM loops WHERE id=?", (token,))
         db.execute("DELETE FROM runs WHERE id=?", (token,))
 
@@ -240,19 +244,64 @@ def registry(db, action, request):
         print("Stop requested for", request["id"])
         return 0
     rows = request["rows"] + [dict(r) for r in db.execute(
-        "SELECT id,root,branch,pid,started,feature,status FROM runs JOIN loops USING(id) ORDER BY started")]
+        "SELECT id,root,branch,pid,started,feature,status,kind AS waiting FROM runs JOIN loops USING(id) LEFT JOIN members USING(id) LEFT JOIN budgets USING(account) ORDER BY started")]
     if request["json"]:
         print(json.dumps(rows))
     elif not rows:
         print("No running loops.")
     else:
         for r in rows:
-            print(r["id"], r["status"], r["root"], r["branch"], r["feature"] or "-", r["pid"],
+            print(r["id"], r.get("waiting") or r["status"], r["root"], r["branch"], r["feature"] or "-", r["pid"],
                   time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["started"] / 1000)))
     return 0
 
 
+def budget(db, token, payload):
+    action = payload["action"]
+    now = int(time.time() * 1000)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        account = db.execute("SELECT account FROM members WHERE id=?", (token,)).fetchone()[0]
+        row = db.execute("SELECT * FROM budgets WHERE account=?", (account,)).fetchone()
+        leader = row and row["leader"] == token
+        if action in ("clear", "release", "refused"):
+            require(leader, "not probe owner")
+            if action == "clear":
+                db.execute("DELETE FROM budgets WHERE account=?", (account,))
+                return {}
+            if action == "refused":
+                db.execute("UPDATE budgets SET kind='refused',leader=NULL WHERE account=?", (account,))
+                return {"kind": "refused"}
+            db.execute("UPDATE budgets SET leader=NULL WHERE account=?", (account,))
+            return {}
+        if row and row["kind"] == "refused":
+            return {"kind": "refused"}
+        if action == "pause":
+            kind, until, known = payload["kind"], payload["until"], payload["known"]
+            require(kind in ("auth", "usage_limit") and type(until) is int and type(known) is bool
+                    and 0 < until < 2**63, "invalid pause")
+            if not row or leader or (not row["leader"] and (
+                    (kind == "auth" and row["kind"] != kind) or
+                    (known and kind == row["kind"] and (not row["known"] or until > row["until"])))):
+                if not row or kind != row["kind"]:
+                    ids = [r[0] for r in db.execute("SELECT id FROM members WHERE account=?", (account,))]
+                    print("Login required" if kind == "auth" else "Usage limit", "waiting:", *ids, flush=True)
+                db.execute("REPLACE INTO budgets VALUES(?,?,?,?,NULL)", (account, kind, until, known))
+                row = db.execute("SELECT * FROM budgets WHERE account=?", (account,)).fetchone()
+        if not row:
+            return {}
+        if row["until"] <= now and row["known"]:
+            db.execute("DELETE FROM budgets WHERE account=?", (account,))
+            return {}
+        claim = row["until"] <= now and not row["leader"]
+        if claim:
+            db.execute("UPDATE budgets SET leader=? WHERE account=?", (token, account))
+        return {"kind": row["kind"], "until": max(now + 500, row["until"]), "probe": claim}
+
+
 def message(db, token, payload):
+    if "action" in payload:
+        return budget(db, token, payload)
     feature = payload["feature"]
     require(feature is None or isinstance(feature, str) and len(feature) < 1024, "invalid feature")
     with db:
@@ -284,6 +333,8 @@ def run(db, data, owner):
         return not stopping and parent and identity(owner) == parent and os.getppid() == owner and not db.execute("SELECT stop FROM loops WHERE id=?", (token,)).fetchone()[0]
     with db:
         try:
+            account = data["backend"] + ":" + os.getenv("AUTOBUILD_ACCOUNT_ID", "default")
+            db.execute("INSERT INTO members VALUES(?,?)", (token, hashlib.sha256(account.encode()).hexdigest()))
             if not db.in_transaction:
                 db.execute("BEGIN IMMEDIATE")
             for (other,) in db.execute("SELECT root FROM runs"):
@@ -295,6 +346,7 @@ def run(db, data, owner):
             db.execute("INSERT INTO loops(id,branch,pid,started,status) VALUES(?,?,?,?,?)",
                        (token, data["branch"], owner, int(time.time() * 1000), "queued"))
         except sqlite3.IntegrityError:
+            db.rollback()
             return 11
     server = socket.socket(socket.AF_UNIX)
     try:
@@ -338,6 +390,8 @@ def main():
     db.execute("CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, root TEXT UNIQUE, supervisor INTEGER, birth TEXT, pod TEXT)")
     db.execute("""CREATE TABLE IF NOT EXISTS loops(id TEXT PRIMARY KEY,branch TEXT,pid INTEGER,started INTEGER,
                 status TEXT,feature TEXT,cpu INTEGER,memory INTEGER,stop INTEGER DEFAULT 0)""")
+    db.execute("CREATE TABLE IF NOT EXISTS members(id TEXT PRIMARY KEY,account TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS budgets(account TEXT PRIMARY KEY,kind TEXT,until INTEGER,known INTEGER,leader TEXT)")
     reap(db)
     if sys.argv[1] in ("status", "stop"):
         return registry(db, sys.argv[1], json.load(sys.stdin))

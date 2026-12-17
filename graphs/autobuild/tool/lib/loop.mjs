@@ -35,6 +35,7 @@ import { frozenChanges, gateHasPaths, gateLine, gitControlChanges, gitControlDig
 import { cacheDigest, dropCache, treeDigest } from "./gate-cache.mjs";
 import { appendTiming, gateTotals, readTimings, timingLine } from "./gate-timings.mjs";
 import { huntEnabled, runBughunt, stopHunt } from "./bughunt.mjs";
+import { sharedWait } from "./budget.mjs";
 import { classifyOutcome, errorResult, parseResetTime, planLimitWait, waitUntilAvailable } from "./limits.mjs";
 import { buildEnv, evidencePromptLine, sessionConfigEnv, git, sh, quote } from "./proc.mjs";
 import { evidenceDirProblem } from "./evidence.mjs";
@@ -259,6 +260,8 @@ async function runLoopWork(config, options, decisionTrace) {
     const codexTokens = { sessions: 0, reported: 0, input: 0, output: 0 };
     let transientStreak = 0;
     let limitWaitedMs = 0;
+    const shared = (spent, verdict) => sharedWait(options.budget, limits, () => runProbe(config),
+      limits.maxLimitWaitHours - spent / 3_600_000, verdict);
 
     // Reviews start from the last review commit, so neither a failed review nor a restart skips work.
     // With no review yet, the build starts where the feature list was added, so features a run
@@ -277,6 +280,11 @@ async function runLoopWork(config, options, decisionTrace) {
       let waitedMs = 0;
       let transientRetries = 0;
       for (;;) {
+        if (options.budget) {
+          const pause = await shared(waitedMs);
+          if (!pause.retry) return pause.code;
+          waitedMs += pause.ms;
+        }
         const control = gitControlDigest(config);
         const cacheBefore = cacheDigest(config);
         const review = await runReview(config, { since: lastReviewSha, iteration, runId, log, cacheBefore });
@@ -289,6 +297,8 @@ async function runLoopWork(config, options, decisionTrace) {
         if (verdict.kind !== "normal") {
           const committed = lastReviewCommit(config);
           if (committed && committed !== lastReviewSha) {
+            if (options.budget && ["auth", "usage_limit"].includes(verdict.kind))
+              await shared(limits.maxLimitWaitHours * 3_600_000, verdict);
             log(`review: committed before the provider error (${verdict.message || verdict.kind}); not run again`);
             break;
           }
@@ -301,8 +311,8 @@ async function runLoopWork(config, options, decisionTrace) {
           continue;
         }
         if (!WAITABLE.has(verdict.kind)) break;
-        if (verdict.kind !== "billing") log(`review: ${PROBLEM[verdict.kind]} (${verdict.message || "no message"}); not counted as a review attempt`);
-        const waited = await waitOutProvider(config, { verdict, who: "review", retrying: "the review", log, limits, sleepMs, budgetHours: limits.maxLimitWaitHours - waitedMs / 3_600_000 });
+        if (!options.budget && verdict.kind !== "billing") log(`review: ${PROBLEM[verdict.kind]} (${verdict.message || "no message"}); not counted as a review attempt`);
+        const waited = options.budget && verdict.kind !== "billing" ? await shared(waitedMs, verdict) : await waitOutProvider(config, { verdict, who: "review", retrying: "the review", log, limits, sleepMs, budgetHours: limits.maxLimitWaitHours - waitedMs / 3_600_000 });
         waitedMs += waited.ms;
         if (interrupted) return 0;
         if (!waited.retry) return waited.code;
@@ -367,9 +377,15 @@ async function runLoopWork(config, options, decisionTrace) {
             if (interrupted) return 130;
           }
           if (huntEnabled(config)) {
+            if (options.budget) {
+              const pause = await shared(0);
+              if (!pause.retry) return pause.code;
+            }
             const hunted = await runBughunt(config, { log, runId, stopped: () => interrupted });
             if (interrupted) return 130;
             if (hunted !== 0) {
+              if (options.budget && [8, 10].includes(hunted))
+                await shared(limits.maxLimitWaitHours * 3_600_000, { kind: hunted === 8 ? "usage_limit" : "auth", message: "" });
               log(`every feature passes, but the bug hunt needs attention (exit ${hunted}); see the bug hunt lines above and ${config.progressFile}.`);
               return hunted;
             }
@@ -396,6 +412,11 @@ async function runLoopWork(config, options, decisionTrace) {
         return 3;
       }
 
+      if (options.budget) {
+        const pause = await shared(limitWaitedMs);
+        if (!pause.retry) return pause.code;
+        limitWaitedMs += pause.ms;
+      }
       let decisionGate;
       try {
         waitingForDecision = true;
@@ -532,10 +553,10 @@ async function runLoopWork(config, options, decisionTrace) {
         // Only error channels are read: the transcript itself may discuss "limits" (product code, tests).
         const verdict = errorChannelVerdict({ result, stopFailure: readStopFailure(config), stderrFile: `${iterLog}.stderr` });
         if (WAITABLE.has(verdict.kind)) {
-          if (verdict.kind !== "billing") log(`iteration ${iteration + 1}: ${PROBLEM[verdict.kind]} (${verdict.message || "no message"}); ${summary}; not counted`);
+          if (!options.budget && verdict.kind !== "billing") log(`iteration ${iteration + 1}: ${PROBLEM[verdict.kind]} (${verdict.message || "no message"}); ${summary}; not counted`);
           // The cap covers every wait for this feature, so a probe that succeeds while the real
           // session keeps failing cannot retry forever.
-          const waited = await waitOutProvider(config, { verdict, who: `iteration ${iteration + 1}`, retrying: feature.id, log, limits, sleepMs, budgetHours: limits.maxLimitWaitHours - limitWaitedMs / 3_600_000 });
+          const waited = options.budget && verdict.kind !== "billing" ? await shared(limitWaitedMs, verdict) : await waitOutProvider(config, { verdict, who: `iteration ${iteration + 1}`, retrying: feature.id, log, limits, sleepMs, budgetHours: limits.maxLimitWaitHours - limitWaitedMs / 3_600_000 });
           limitWaitedMs += waited.ms;
           if (interrupted) return 130;
           if (!waited.retry) return waited.code;
