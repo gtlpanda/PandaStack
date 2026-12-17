@@ -7,7 +7,7 @@ import { loadConfig } from "./config.mjs";
 import { runLoop } from "./loop.mjs";
 import { isolation } from "../../../hunt/skills/bughunt/evidence.mjs";
 
-const [backend, model, deliveryMode, iterations] = process.argv.slice(2);
+const [backend, model, deliveryMode, limits, expectedBranch] = process.argv.slice(2);
 if (existsSync("/run/autobuild-login")) {
   const codex = backend === "codex";
   const dir = codex ? "/home/build/.codex" : "/home/build/.claude";
@@ -15,7 +15,8 @@ if (existsSync("/run/autobuild-login")) {
   symlinkSync("/run/autobuild-login", dir + (codex ? "/auth.json" : "/.credentials.json"));
 }
 const config = loadConfig(undefined, process.env, { backend, model, deliveryMode });
-config.limits.maxIterations = Number(iterations);
+config.limits = JSON.parse(limits);
+if (expectedBranch) config.branch = expectedBranch;
 if (process.env.AUTOBUILD_BUGHUNT === "1" && deliveryMode !== "pr-first" && !isolation().pidns) {
   console.error("preflight: nested hunt isolation unavailable in runner");
   process.exit(5);

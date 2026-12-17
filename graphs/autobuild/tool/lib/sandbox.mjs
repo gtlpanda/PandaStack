@@ -38,7 +38,7 @@ export function sandbox(config, args, branch) {
   }
   return supervise("run", {
     branch, wait: !args.includes("--no-wait"), root: config.root, backend: config.backend, model: config.model, deliveryMode: config.deliveryMode,
-    maxIterations: config.limits.maxIterations, hunt: huntEnabled(config),
+    limits: config.limits, expectedBranch: config.branch, hunt: huntEnabled(config),
     services: config.services, sandbox: config.sandbox ?? {},
   });
 }

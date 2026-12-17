@@ -184,7 +184,7 @@ def runner(data, root, token):
             engine("secret", "create", "--label", LABEL + "=" + token, "--env", secret, key)
             args.extend(["--secret", secret + ",type=env,target=" + key])
     args.extend(["--entrypoint", "node", opts.get("runnerImage", "localhost/autobuild-node24:1"),
-                 INNER + "/runner.mjs", data["backend"], data["model"], data["deliveryMode"], str(data["maxIterations"])])
+                 INNER + "/runner.mjs", data["backend"], data["model"], data["deliveryMode"], json.dumps(data["limits"]), data["expectedBranch"] or ""])
     return engine(*args).stdout.strip()
 
 

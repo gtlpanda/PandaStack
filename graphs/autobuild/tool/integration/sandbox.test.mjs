@@ -304,3 +304,16 @@ test("Claude and Codex clones report shared and frozen paths without changing de
   }
   assert.equal(JSON.parse(readFileSync(right + "/.harness/delivery-status.json")).mergeReady, false);
 });
+
+test("resolved Claude session and total spending caps survive sandbox launch", async t => {
+  const root = fixture(93);
+  const script = root + "/tests/session";
+  writeFileSync(script, readFileSync(script, "utf8").replace("set -eu", `set -eu
+[[ " $* " == *" --max-budget-usd 2 "* ]] || exit 91`));
+  execFileSync("git", ["-C", root, "commit", "-qam", "assert session cap"]);
+  const run = launch(root, [], "claude", { AUTOBUILD_TOTAL_BUDGET_USD: "0.01", AUTOBUILD_MAX_BUDGET_USD: "2" });
+  t.after(() => run.child.kill());
+  await ready(run);
+  run.go();
+  assert.equal(await run.done, 6);
+});
