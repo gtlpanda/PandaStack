@@ -268,3 +268,39 @@ fi`));
   runs.forEach(r => r.go());
   assert.deepEqual(await Promise.all(runs.map(r => r.done)), [0, 0]);
 });
+
+test("Claude and Codex clones report shared and frozen paths without changing delivery", async t => {
+  const left = fixture(53), right = left + "-codex";
+  const git = (root, ...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  git(left, "clone", "--no-local", "-q", left, right);
+  git(right, "config", "user.name", "Test");
+  git(right, "config", "user.email", "test@example.com");
+  git(right, "checkout", "-qb", "codex-side");
+  writeFileSync(right + "/.harness-script.json", '[{"build":"F-1"}]');
+  const config = JSON.parse(readFileSync(right + "/autobuild.json"));
+  Object.assign(config, { branch: "codex-side", codexBin: "/project/tests/session", deliveryMode: "pr-first", commitGate: config.gate });
+  writeFileSync(right + "/autobuild.json", JSON.stringify(config));
+  const session = right + "/tests/session";
+  writeFileSync(session, readFileSync(session, "utf8").replace("fake-claude.mjs", "fake-codex.mjs"));
+  for (const root of [left, right]) {
+    writeFileSync(root + "/shared.txt", root);
+    writeFileSync(root + "/tests/F-1.test", "frozen " + root);
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "independent changes");
+  }
+  const runs = [launch(left), launch(right, [], "codex")];
+  t.after(() => runs.forEach(r => r.child.kill()));
+  await Promise.all(runs.map(ready));
+  await until(() => list().filter(r => r.overlaps?.some(w => w.file === "tests/F-1.test" && w.protectedPath)
+    && r.overlaps.some(w => w.file === "shared.txt" && !w.protectedPath)).length === 2);
+  const status = execFileSync(process.execPath, [CLI, "status", "--all"], { encoding: "utf8" });
+  assert.match(status, /FROZEN "tests\/F-1.test"/);
+  assert.match(status, /SHARED "shared.txt"/);
+  runs.forEach(r => r.go());
+  assert.deepEqual(await Promise.all(runs.map(r => r.done)), [0, 0]);
+  for (const root of [left, right]) {
+    assert.match(readFileSync(root + "/PROGRESS.md", "utf8"), /Merge overlap.*frozen.*F-1.test/);
+    assert.equal(git(root, "status", "--porcelain"), "");
+  }
+  assert.equal(JSON.parse(readFileSync(right + "/.harness/delivery-status.json")).mergeReady, false);
+});

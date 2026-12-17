@@ -75,6 +75,9 @@ def cleanup(db, row):
     if channel.is_socket():
         channel.unlink()
     with db:
+        db.execute("DELETE FROM histories WHERE id=?", (token,))
+        db.execute("DELETE FROM paths WHERE id=?", (token,))
+        db.execute("DELETE FROM warnings WHERE id=?", (token,))
         db.execute("DELETE FROM members WHERE id=?", (token,))
         db.execute("UPDATE budgets SET leader=NULL WHERE leader=?", (token,))
         db.execute("DELETE FROM budgets WHERE kind='refused' AND account NOT IN (SELECT account FROM members)")
@@ -245,6 +248,8 @@ def registry(db, action, request):
         return 0
     rows = request["rows"] + [dict(r) for r in db.execute(
         "SELECT id,root,branch,pid,started,feature,status,kind AS waiting FROM runs JOIN loops USING(id) LEFT JOIN members USING(id) LEFT JOIN budgets USING(account) ORDER BY started")]
+    for r in rows:
+        r["overlaps"] = warnings(db, r["id"])
     if request["json"]:
         print(json.dumps(rows))
     elif not rows:
@@ -253,6 +258,8 @@ def registry(db, action, request):
         for r in rows:
             print(r["id"], r.get("waiting") or r["status"], r["root"], r["branch"], r["feature"] or "-", r["pid"],
                   time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["started"] / 1000)))
+            for warning in r["overlaps"]:
+                print("  FROZEN" if warning["protectedPath"] else "  SHARED", json.dumps(warning["file"]), warning["peer"])
     return 0
 
 
@@ -299,7 +306,42 @@ def budget(db, token, payload):
         return {"kind": row["kind"], "until": max(now + 500, row["until"]), "probe": claim}
 
 
+def overlaps(db, token, payload):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if "history" in payload:
+            history = payload["history"]
+            require(isinstance(history, list) and len(history) <= 8192 and all(
+                isinstance(h, str) and re.fullmatch("[0-9a-f]{40,64}", h) for h in history), "invalid history")
+            db.execute("REPLACE INTO histories VALUES(?,?)", (token, json.dumps(history)))
+            bases = []
+            for peer, commits in db.execute("SELECT * FROM histories WHERE id!=?", (token,)):
+                other = set(json.loads(commits))
+                base = next((h for h in history if h in other), None)
+                if base:
+                    bases.append(base)
+            return {"id": token, "bases": bases}
+        db.execute("DELETE FROM paths WHERE id=?", (token,))
+        for base, files in payload["changes"].items():
+            require(isinstance(files, dict) and re.fullmatch("[0-9a-f]{40,64}", base), "invalid paths")
+            db.executemany("INSERT INTO paths VALUES(?,?,?,?)",
+                           ((token, base, name, flag) for name, flag in files.items() if type(flag) is bool))
+        pairs = db.execute("""SELECT a.id,b.id,a.name,a.frozen OR b.frozen
+            FROM paths a JOIN paths b USING(base,name)
+            WHERE a.id=? AND b.id!=a.id""", (token,)).fetchall()
+        for a, b, name, flag in pairs:
+            db.executemany("REPLACE INTO warnings VALUES(?,?,?,?)", [(a,b,name,flag), (b,a,name,flag)])
+        return {"warnings": warnings(db, token)}
+
+
+def warnings(db, token):
+    return [{"peer": peer, "file": file, "protectedPath": bool(flag)}
+            for peer, file, flag in db.execute("SELECT peer,name,frozen FROM warnings WHERE id=? ORDER BY name", (token,))]
+
+
 def message(db, token, payload):
+    if "history" in payload or "changes" in payload:
+        return overlaps(db, token, payload)
     if "action" in payload:
         return budget(db, token, payload)
     feature = payload["feature"]
@@ -316,9 +358,9 @@ def handle(server, db, token):
     with client:
         client.settimeout(1)
         try:
-            payload = json.loads(client.makefile("rb").readline(8192))
+            payload = json.loads(client.makefile("rb").readline(4 * 1024 * 1024))
             client.sendall(json.dumps(message(db, token, payload)).encode())
-        except (ValueError, KeyError, TypeError, OSError):
+        except (ValueError, KeyError, TypeError, OSError, AttributeError, sqlite3.Error):
             pass
 
 
@@ -392,6 +434,9 @@ def main():
                 status TEXT,feature TEXT,cpu INTEGER,memory INTEGER,stop INTEGER DEFAULT 0)""")
     db.execute("CREATE TABLE IF NOT EXISTS members(id TEXT PRIMARY KEY,account TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS budgets(account TEXT PRIMARY KEY,kind TEXT,until INTEGER,known INTEGER,leader TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS histories(id TEXT PRIMARY KEY,history TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS paths(id TEXT,base TEXT,name TEXT,frozen INTEGER,PRIMARY KEY(id,base,name))")
+    db.execute("CREATE TABLE IF NOT EXISTS warnings(id TEXT,peer TEXT,name TEXT,frozen INTEGER,PRIMARY KEY(id,peer,name))")
     reap(db)
     if sys.argv[1] in ("status", "stop"):
         return registry(db, sys.argv[1], json.load(sys.stdin))

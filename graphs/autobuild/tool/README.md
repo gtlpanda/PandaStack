@@ -636,3 +636,15 @@ loop probes while peers wait. Inspect `status --all` for affected IDs.
 Refresh credentials on the host. If the login tool replaces a file by rename,
 restart the waiting sandbox to remount it. Refusals are terminal. Legacy
 host runs keep their original independent waits.
+
+### Ordering merges
+
+Sandbox runners exchange commit identifiers and changed path names over
+private sockets. A common ancestor in the most recent 8192 commits lets
+the coordinator compare branch changes, working files and untracked files.
+`status --all` shows FROZEN or SHARED warnings. The runner records them
+in `<stateDir>/progress-<run>.md` and includes pending warnings in the
+tracked progress file during mark-passed or a successful Codex edit before
+the gate. Late warnings stay in the run journal so a verified checkout stays
+clean. Missing ancestry, oversized reports or an unavailable peer can
+prevent detection. Warnings never order, rebase or merge branches.

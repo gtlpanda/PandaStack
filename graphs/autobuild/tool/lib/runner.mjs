@@ -1,3 +1,4 @@
+import { monitor } from "./overlap.mjs";
 // Executed only as the container's entrypoint. Never dispatch via a project
 // environment flag that would let an ordinary host run bypass isolation.
 import { request } from "./channel.mjs";
@@ -19,4 +20,5 @@ if (process.env.AUTOBUILD_BUGHUNT === "1" && deliveryMode !== "pr-first" && !iso
   console.error("preflight: nested hunt isolation unavailable in runner");
   process.exit(5);
 }
+monitor(config);
 process.exit(await runLoop(config, { budget: request, feature: id => request({ feature: id }) }));

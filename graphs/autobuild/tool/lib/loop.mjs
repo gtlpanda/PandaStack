@@ -1,3 +1,4 @@
+import { overlap } from "./overlap.mjs";
 import { withTrackedRun, currentRunId } from '../../../../core/skills/run-records/tracking.mjs';
 import { autobuildTracking } from '../../../../core/skills/native-runtime/adapters.mjs';
 import { createDecisionTrace } from '../../../../core/skills/decisions/observations.mjs';
@@ -476,6 +477,7 @@ async function runLoopWork(config, options, decisionTrace) {
       let hostGate = null; // the gate summary when the host ran one for this feature
       if (config.backend === "codex") {
         keepOwnGateMemory(config, cacheBefore, `iteration ${iteration + 1}`, log);
+        if (options.budget && exitCode === 0 && result?.subtype === "success") await overlap(config, true);
         const finished = finishCodexBuilder(config, { feature, base, docBefore: doc, exitCode, result, log, scope: gateScope });
         if (finished === 4) return 4;
         if (finished && typeof finished === "object") hostGate = finished;

@@ -172,3 +172,7 @@ wait in FIFO order. Use `--no-wait` for exit 17 when busy. Use
 Set the same non-secret AUTOBUILD_ACCOUNT_ID for sandboxes sharing a
 provider account. Check status --all for login and usage waits. Let the
 elected loop probe. Never change providers to bypass a refusal.
+
+Check FROZEN and SHARED paths in status --all and the run progress file
+before choosing a merge order. Inspect late warnings in the state directory.
+Overlaps are advisory. Do not auto-rebase or auto-merge.

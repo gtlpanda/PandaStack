@@ -1,3 +1,4 @@
+import { overlap } from "./overlap.mjs";
 // autobuild: an autonomous, test-gated build loop for Claude Code or Codex projects.
 // Usage: autobuild <command> [args]   (run from anywhere inside a project with autobuild.json)
 
@@ -229,6 +230,7 @@ export async function main(argv = process.argv.slice(2)) {
           return 1;
         }
       }
+      await overlap(config, true);
       feature.passes = true;
       writeFeatures(config, doc);
       console.log(`${id}: acceptance test passed; ${config.featuresFile} now has passes: true. Commit it with the code (feat(${id}): …).`);
