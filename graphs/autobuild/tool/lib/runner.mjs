@@ -7,14 +7,17 @@ import { loadConfig } from "./config.mjs";
 import { runLoop } from "./loop.mjs";
 import { isolation } from "../../../hunt/skills/bughunt/evidence.mjs";
 
-const [backend, model, deliveryMode, limits, expectedBranch, action] = process.argv.slice(2);
+const [selection, limits, expectedBranch, action] = process.argv.slice(2);
+// Restore the same allowlisted selections used for child config reloads.
+const launch = JSON.parse(selection);
+const config = loadConfig(undefined, { ...process.env, ...launch });
+const { backend, deliveryMode } = config;
 if (existsSync("/run/autobuild-login")) {
   const codex = backend === "codex";
   const dir = codex ? "/home/build/.codex" : "/home/build/.claude";
   mkdirSync(dir, { mode: 0o700, recursive: true });
   symlinkSync("/run/autobuild-login", dir + (codex ? "/auth.json" : "/.credentials.json"));
 }
-const config = loadConfig(undefined, process.env, { backend, model, deliveryMode });
 config.limits = JSON.parse(limits);
 if (expectedBranch) config.branch = expectedBranch;
 if (process.env.AUTOBUILD_BUGHUNT === "1" && deliveryMode !== "pr-first" && !isolation().pidns) {

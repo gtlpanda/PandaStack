@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { huntEnabled } from "./bughunt.mjs";
+import { sessionConfigEnv } from "./proc.mjs";
 
 const supervisor = path.join(import.meta.dirname, "supervisor.py");
 const state = path.join(homedir(), ".local/state/pandastack/autobuild");
@@ -37,7 +38,7 @@ export function sandbox(config, args, branch, doctor) {
     return 5;
   }
   return supervise("run", {
-    doctor, branch, wait: !args.includes("--no-wait"), root: config.root, backend: config.backend, model: config.model, deliveryMode: config.deliveryMode,
+    doctor, branch, wait: !args.includes("--no-wait"), root: config.root, launch: sessionConfigEnv(config),
     limits: config.limits, expectedBranch: config.branch, hunt: huntEnabled(config),
     services: config.services, sandbox: config.sandbox ?? {},
   });

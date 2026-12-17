@@ -241,14 +241,18 @@ for (const kind of ["auth", "usage_limit"]) test("one account pauses both loops 
     const file = root + "/autobuild.json";
     const config = JSON.parse(readFileSync(file));
     config.limits.probeEveryMinutes = 0.06;
+    config.claudeBin = "/missing/use-launch-override";
     writeFileSync(file, JSON.stringify(config));
     const script = root + "/tests/session";
     writeFileSync(script, readFileSync(script, "utf8").replace("set -eu", `set -eu
 if [[ " $* " == *" --tools "* ]]; then
-  echo probe >>logs/probes
+  echo "$*" >>logs/probes
   echo '{"type":"result","subtype":"success","is_error":false,"result":"OK"}'
   exit 0
 fi
+test "$AUTOBUILD_SUBAGENT_MODEL" = fixture-worker
+node -e 'require("node:assert/strict").equal(require("./.harness/session-settings.json").env.CLAUDE_CODE_SUBAGENT_MODEL, "fixture-worker")'
+[[ " $* " != *" --max-budget-usd "* ]]
 if ! test -f logs/auth; then
   touch logs/auth
   until test -f logs/release; do sleep .1; done
@@ -256,7 +260,10 @@ if ! test -f logs/auth; then
   exit 1
 fi`));
     execFileSync("git", ["-C", root, "commit", "-qam", "simulated login"]);
-    return launch(root);
+    return launch(root, [], "claude", {
+      AUTOBUILD_CLAUDE_BIN: "/project/tests/session", AUTOBUILD_PROBE_MODEL: "fixture-probe",
+      AUTOBUILD_SUBAGENT_MODEL: "fixture-worker", AUTOBUILD_BILLING: "subscription",
+    });
   });
   t.after(() => runs.forEach(r => r.child.kill()));
   await until(() => runs.every(r => existsSync(r.root + "/logs/auth")));
@@ -264,7 +271,8 @@ fi`));
   await until(() => list().filter(r => r.waiting === kind).length === 2);
   await Promise.all(runs.map(ready));
   const probes = runs.flatMap(r => existsSync(r.root + "/logs/probes") ? readFileSync(r.root + "/logs/probes", "utf8").trim().split("\n") : []);
-  assert.deepEqual(probes, ["probe"]);
+  assert.equal(probes.length, 1);
+  assert.match(probes[0], /--model fixture-probe /);
   runs.forEach(r => r.go());
   assert.deepEqual(await Promise.all(runs.map(r => r.done)), [0, 0]);
 });
@@ -278,7 +286,7 @@ test("Claude and Codex clones report shared and frozen paths without changing de
   git(right, "checkout", "-qb", "codex-side");
   writeFileSync(right + "/.harness-script.json", '[{"build":"F-1"}]');
   const config = JSON.parse(readFileSync(right + "/autobuild.json"));
-  Object.assign(config, { branch: "codex-side", codexBin: "/project/tests/session", deliveryMode: "pr-first", commitGate: config.gate });
+  Object.assign(config, { branch: "codex-side", codexBin: "/missing/use-launch-override", deliveryMode: "pr-first", commitGate: config.gate });
   writeFileSync(right + "/autobuild.json", JSON.stringify(config));
   const session = right + "/tests/session";
   writeFileSync(session, readFileSync(session, "utf8").replace("fake-claude.mjs", "fake-codex.mjs"));
@@ -288,7 +296,7 @@ test("Claude and Codex clones report shared and frozen paths without changing de
     git(root, "add", "-A");
     git(root, "commit", "-qm", "independent changes");
   }
-  const runs = [launch(left), launch(right, [], "codex")];
+  const runs = [launch(left), launch(right, [], "codex", { AUTOBUILD_CODEX_BIN: "/project/tests/session" })];
   t.after(() => runs.forEach(r => r.child.kill()));
   await Promise.all(runs.map(ready));
   await until(() => list().filter(r => r.overlaps?.some(w => w.file === "tests/F-1.test" && w.protectedPath)

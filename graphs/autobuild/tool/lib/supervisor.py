@@ -171,6 +171,7 @@ def start_service(token, s, alive):
 
 def runner(data, root, token):
     opts = data["sandbox"]
+    launch = data["launch"]
     uid = str(os.getuid())
     access = "ro" if data.get("doctor") else "rw"
     args = ["create", *container(token, "runner"), "--user", uid + ":" + str(os.getgid()),
@@ -182,11 +183,11 @@ def runner(data, root, token):
     # Nested unshare --mount-proc needs a complete proc mount. No host PID
     # namespace, extra capabilities, privileged mode, or seccomp bypass.
     args.extend(["--cap-drop=ALL", "--security-opt=no-new-privileges"])
-    if data["hunt"] and data["deliveryMode"] != "pr-first":
+    if data["hunt"] and launch["AUTOBUILD_DELIVERY_MODE"] != "pr-first":
         args.append("--security-opt=unmask=/proc/*")
     for item in ("graphs", "core", "scripts", "agent-config.json"):
         args.extend(["--volume", f"{KIT / item}:/kit/{item}:ro"])
-    codex = data["backend"] == "codex"
+    codex = launch["AUTOBUILD_BACKEND"] == "codex"
     auth = Path(os.getenv("CODEX_HOME" if codex else "CLAUDE_CONFIG_DIR",
                           Path.home() / (".codex" if codex else ".claude")))
     credential = "auth.json" if codex else ".credentials.json"
@@ -198,7 +199,8 @@ def runner(data, root, token):
             engine("secret", "create", "--label", LABEL + "=" + token, "--env", secret, key)
             args.extend(["--secret", secret + ",type=env,target=" + key])
     args.extend(["--entrypoint", "node", opts.get("runnerImage", "localhost/autobuild-node24:1"),
-                 INNER + "/runner.mjs", data["backend"], data["model"], data["deliveryMode"], json.dumps(data["limits"]), data["expectedBranch"] or "", "doctor" if data.get("doctor") else "run"])
+                 INNER + "/runner.mjs", json.dumps(launch), json.dumps(data["limits"]),
+                 data["expectedBranch"] or "", "doctor" if data.get("doctor") else "run"])
     return engine(*args).stdout.strip()
 
 
@@ -462,7 +464,7 @@ def run(db, data, owner):
     with db:
         try:
             db.execute("BEGIN IMMEDIATE")
-            account = data["backend"] + ":" + os.getenv("AUTOBUILD_ACCOUNT_ID", "default")
+            account = data["launch"]["AUTOBUILD_BACKEND"] + ":" + os.getenv("AUTOBUILD_ACCOUNT_ID", "default")
             if data.get("doctor"):
                 account = "diagnostic:" + data["doctor"]
                 db.execute("INSERT INTO diagnostics VALUES(?,?,0,0)", (token, data["doctor"]))
