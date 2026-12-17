@@ -67,6 +67,18 @@ acceptance steps.
 - **The required check:** `main` requires the `test` check, which passes only when
   all three shards pass. The branch must be up to date, and admins are included.
 
+## Concurrent autobuild tests
+
+The per-user loop registry lives under `~/.local/state/pandastack/autobuild/`.
+Use `autobuild status --all --json` to inspect it. A sandbox's loop.pid is
+local to the container. Use the run ID with `autobuild stop` from the host.
+
+The [Linux integration suite](../graphs/autobuild/tool/README.md#concurrent-sandbox-runs)
+uses real rootless Podman pods and simulated provider CLIs. Run it in a
+disposable Linux account after preparing the images. It changes the test
+account's admission limit and exercises process death. The standard
+three-shard gate runs separately.
+
 ## Repo checks
 
 ```bash

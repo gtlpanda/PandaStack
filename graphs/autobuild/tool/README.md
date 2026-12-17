@@ -431,7 +431,7 @@ sleeping steps.
 - **The guard resolves paths from the project root.** So it denies `cd` (or `pushd`) into a frozen directory, out of the project (temp dirs excepted), or to a computed path: run commands with paths from the root instead.
 - **The guard is a tripwire, not a sandbox.** It reads commands with patterns, and permission rules can be bypassed, so a determined session can find a gap; every /bughunt round on the import found new ones. What backs it up, and what does not:
   - **Tracked frozen files:** the frozen-file check after every session (exit 4).
-  - **Git's control files** (`.git/config`, `hooks/`, `info/`): a digest before and after every builder, review and hunt session; any change stops the loop for a human (exit 4). The loop's own git runs with hooks and fsmonitor off, so it never runs what a session planted there.
+  - **Git's control files** (`.git/config`, `hooks/`, `info/`): a digest before and after every builder, review and hunt session; changes stop the loop for a human (exit 4), except regeneration of regular non-executable `info/refs`. Custom hook directories are covered. The loop's own git runs with automatic GC, maintenance, hooks and fsmonitor off, so it never runs what a session planted there.
   - **Files outside the project** (`~/.bashrc`, other repos): **no backstop.** The guard is the only line, so run unattended builds only on a machine or account you are willing to expose to the project's code, or in a container. An OS sandbox is the fix; the security-audit plan names the same gap.
 - **Stopping relies on Claude Code ending its own tool processes.** The loop stops the session; whether `claude` also ends a test run it started in its own process group is untested.
 - **The machine must stay awake.** If the host sleeps, the loop sleeps. On WSL, keep Windows from sleeping.
@@ -557,3 +557,127 @@ not copy Claude credentials, settings or hooks.
 This is workflow parity, not a claim that the two CLIs implement identical
 permission hooks, pricing or model capability. Browser QA beyond configured
 gates and repository-specific documentation/publication rules still apply.
+
+## Concurrent sandbox runs
+
+Run `autobuild doctor --peer /path/to/second-clone` before starting two
+loops. See [Linux and WSL2 operations](WSL.md) for initial setup, moving
+unfinished work safely, installing dependencies and diagnosing clock drift.
+Doctor uses two slots, runs configured commands with read-only checkouts
+and reads the CLI login status without a model call. It requires the
+`sandbox.checks.dependencies` and `sandbox.checks.browser` argument arrays.
+Monitor the machine's actual disk use even after the free-space check.
+
+A nonempty `services` array opts a run into rootless Podman on Linux or WSL2.
+macOS retains the original host workflow. Unsupported service configurations
+fail preflight (5). Omit services for the original execution path. Use a
+dedicated independent clone per sandbox (`git clone --no-local` for local
+sources), with project dependencies installed for Linux. Linked worktrees
+and clones with attached worktrees are rejected to avoid exposing shared Git
+controls. Keep the harness installation outside the checkout.
+
+One-time setup on Debian 13 with systemd, delegated cgroup v2, subordinate
+UID/GID ranges and unprivileged user namespaces enabled:
+
+```sh
+sudo apt-get install podman uidmap slirp4netns python3 dbus-user-session
+podman info --format '{{.Host.Security.Rootless}}'
+podman pull docker.io/pgvector/pgvector:pg17
+podman build -t localhost/autobuild-node24:1 -f integration/Containerfile integration
+podman build -t localhost/autobuild-browser:1 -f integration/Containerfile.browser integration
+mkdir -p "$HOME/fixtures"
+TMPDIR="$HOME/fixtures" node --test integration/sandbox.test.mjs
+```
+
+Use trusted, preloaded images and configure Git identity in each clone.
+The browser image contains Claude and Chromium. Install any other required
+CLI in your runner image. Provider binary overrides must resolve inside it.
+The runner uses the host's resolved model, subagent and probe selections.
+
+Choose services and checks for your own project before freezing inputs.
+The [Postgres 17 example](integration/cherry-crm.json) shows one project's
+fixed test port, connection settings and secret mapping. Adapt the database
+names and supply the referenced scratch password in the launch environment.
+See [the setup guide](WSL.md) for the matching image and npm checks. Measure
+shared memory and per-loop disk and memory reservations under your own load.
+
+`sandbox` defaults to localhost/autobuild-node24:1, one CPU and 2g memory.
+Each service has a unique name and listen port, image, optional string env,
+secret filename to host variable mapping, argv args, shmSize (m or g),
+a required readiness argv and optional readyTimeoutSeconds (60 by default).
+Configure the service itself to bind the declared port. No ports are published.
+The pod shares networking only. Each runner has private temporary files and
+home, a writable project, and read-only kit and selected provider credentials.
+Use provider-native login files or the selected API key. Refresh logins on
+the host. Service storage is ephemeral. The supervisor verifies ownership
+before removal and later commands reconcile dead supervisors.
+
+Full hunts require the existing nested isolation probe. To mount a nested
+procfs the rootless runner exposes its own proc mount without Podman's usual
+proc masks, with all capabilities dropped and no new privileges. A failed
+probe blocks the run. Reproductions retain their separate offline loopback.
+
+Leave existing /tmp flock commands in place during migration. Once isolation
+passes, remove only locks that serialized independent loops. Keep locks for
+resources shared by concurrent steps inside one run. Host-wide locks outside
+the mounted project are no longer shared.
+
+### Admission and supervision
+
+`autobuild status --all [--json]` lists this OS user's host and sandbox
+runs. Use `autobuild stop <full-run-id>` for an exact cooperative stop.
+Never use a sandbox's loop.pid as a host PID. Legacy host runs remain
+observational and keep the original project lock and exit codes.
+
+Sandbox reservations are FIFO by default (`--wait`). Use `--no-wait` to
+exit 17 if busy. Set `{"maxLoops": 2}` in
+`~/.local/state/pandastack/autobuild/capacity.json` to lower the maximum.
+CPU affinity, memory, cgroup ceilings and active reservations also apply.
+Run the integration suite in a fresh disposable VM with 4 CPUs, 5 GiB RAM, 25 GiB of disk
+and no other loops or preexisting capacity configuration. Allow outbound
+HTTPS to registry.npmjs.org for the connectivity check. The suite uses
+simulated provider CLIs and a real Postgres service. It checks the Cherry
+service settings directly, including the mounted /dev/shm size. It does
+not load-test hundreds of databases or certify a production runner image.
+
+### Shared provider waits
+
+Sandbox loops share one budget per provider and OS user by default. Set
+`AUTOBUILD_ACCOUNT_ID` to a stable, non-secret alias when using multiple
+accounts. Only a digest is stored. A usage reset pauses new sessions, leaving
+already-running sessions intact. For login failures and unknown resets, one
+loop probes while peers wait. Inspect `status --all` for affected IDs.
+Refresh credentials on the host. If the login tool replaces a file by rename,
+restart the waiting sandbox to remount it. Refusals are terminal. Legacy
+host runs keep their original independent waits.
+
+### Ordering merges
+
+Sandbox runners exchange commit identifiers and changed path names over
+private sockets. A common ancestor in the most recent 8192 commits lets
+the coordinator compare branch changes, working files and untracked files.
+`status --all` shows FROZEN or SHARED warnings. The runner records them
+in `<stateDir>/progress-<run>.md` and includes pending warnings in the
+tracked progress file during mark-passed or a successful Codex edit before
+the gate. Late warnings stay in the run journal so a verified checkout stays
+clean. Missing ancestry, oversized reports or an unavailable peer can
+prevent detection. Warnings never order, rebase or merge branches.
+
+### Subscription accounts
+
+For an account with a weekly usage allowance, set this in the environment
+that launches autobuild, for example in your shell profile.
+
+```sh
+export AUTOBUILD_BILLING=subscription
+```
+
+This opts Claude builders, reviews and the final hunt out of autobuild
+dollar caps for every model, including project-configured dollar caps.
+Estimates may still appear in logs. It does not change the provider's
+billing, extra usage settings or weekly allowance. Use only with a saved
+subscription login. API and cloud overrides or conflicting dollar budget
+environment settings cause a launch error. Turn, iteration, timeout and
+usage-wait limits remain active. Provider billing failures still stop.
+Unset the variable to restore metered defaults. Codex already omits dollar
+flags and still rejects an unsupported total dollar cap.

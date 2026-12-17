@@ -66,6 +66,22 @@ export function gitControlDigest(config) {
   const common = dir("--git-common-dir");
   const own = dir("--git-dir");
   const roots = [path.join(common, "config"), path.join(common, "hooks"), path.join(common, "info"), path.join(own, "config.worktree")];
+  // SAFE_GIT deliberately overrides hooksPath. Read the actual setting separately.
+  const hooks = spawnSync("git", ["-c", "core.fsmonitor=false", "config", "--path", "--get", "core.hooksPath"],
+    { cwd: config.root, env: buildEnv(config), encoding: "utf8" });
+  if (hooks.status === 0) {
+    // A custom hooksPath can be the repository root or a shared directory.
+    // Inspect Git hook entrypoints only, never traverse arbitrary directories.
+    const dir = path.resolve(config.root, hooks.stdout.replace(/\n$/, ""));
+    for (const name of ["applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit",
+      "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase",
+      "post-checkout", "post-merge", "pre-push", "pre-auto-gc", "post-rewrite",
+      "reference-transaction", "post-index-change", "sendemail-validate", "fsmonitor-watchman",
+      "pre-receive", "update", "proc-receive", "post-receive", "post-update", "push-to-checkout"])
+      roots.push(path.join(dir, name));
+  }
+  else if (hooks.status !== 1) throw new Error("Cannot resolve Git hooks path");
+  const generated = path.join(common, "info", "refs");
   const digest = {};
   const walk = (file) => {
     let stat;
@@ -74,11 +90,14 @@ export function gitControlDigest(config) {
     } catch {
       return;
     }
+    // update-server-info atomically regenerates this regular file. Keep
+    // detecting links, executable replacements and every other info entry.
+    if (file === generated && stat.isFile() && !(stat.mode & 0o111)) return;
     if (stat.isDirectory()) {
       for (const entry of readdirSync(file)) walk(path.join(file, entry));
       return;
     }
-    const content = stat.isSymbolicLink() ? `link:${readlinkSync(file)}` : readFileSync(file);
+    const content = stat.isSymbolicLink() ? `link:${readlinkSync(file)}` : stat.isFile() ? readFileSync(file) : "special";
     digest[file] = `${stat.mode.toString(8)}:${createHash("sha1").update(content).digest("hex")}`;
   };
   for (const root of [...new Set(roots)]) walk(root);

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { overlap } from "./overlap.mjs";
 // autobuild: an autonomous, test-gated build loop for Claude Code or Codex projects.
 // Usage: autobuild <command> [args]   (run from anywhere inside a project with autobuild.json)
 
@@ -6,10 +8,12 @@ import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIG_FILE, findProjectRoot, loadConfig, statePath } from "./config.mjs";
+import { applyBilling, CONFIG_FILE, findProjectRoot, loadConfig, statePath } from "./config.mjs";
 import { defaultBackendFor, withHostBackendHint } from "./host-backend.mjs";
 import { blockedClosure, countPassing, featureById, nextFeature, readBlockers, readFeatures, readProgress, writeFeatures } from "./features.mjs";
 import { failureExcerpt, gateStepLines, parseShard, runGate } from "./gate.mjs";
+import { observe, registry, branch } from "./registry.mjs";
+import { reap, sandbox } from "./sandbox.mjs";
 import { runLoop } from "./loop.mjs";
 import { huntStatus } from "./bughunt.mjs";
 import { readSession } from "./session.mjs";
@@ -25,8 +29,11 @@ const HOME = path.resolve(import.meta.dirname, "..");
 
 const HELP = `autobuild — autonomous, test-gated build loop for Claude Code or Codex
 
-  autobuild run [--backend claude|codex] [--model MODEL] [--max-iterations N] [--delivery-mode full|pr-first]   run the loop (one headless session per feature); no backend flag: autobuild.json, AUTOBUILD_BACKEND, else the app you are in (Codex CLI or Claude Code)
+  autobuild run [--backend claude|codex] [--model MODEL] [--max-iterations N] [--delivery-mode full|pr-first] [--wait|--no-wait]   run the loop (one headless session per feature); no backend flag: autobuild.json, AUTOBUILD_BACKEND, else the app you are in (Codex CLI or Claude Code)
+  autobuild doctor --peer PATH [--backend claude|codex]   test two independent sandbox clones without starting builds
   autobuild next                       print the feature the next session builds
+  autobuild status --all [--json]      list host and sandbox loops for this OS user
+  autobuild stop <run>                request a stop by exact registry ID
   autobuild status                     passing count, next feature, blockers, last log lines
   autobuild test <ID> [ID...]          run features' frozen acceptance tests
   autobuild check [--phase full|commit] [--feature ID] [--base SHA] [--fail-fast] [--json] [--skip-browser] [--scope full|affected] [--shard i/n]
@@ -51,7 +58,7 @@ const HELP = `autobuild — autonomous, test-gated build loop for Claude Code or
 Exit codes of \`run\`: 0 verified completion or PR-first handoff, 2 no progress, 3 blocked, 4 frozen files changed, 5 preflight,
 6 total budget, 7 max iterations, 8 usage limit resets too far away, 9 billing, 10 auth,
 11 another loop running, 12 the bug hunt needs a human, 13 the final review did not finish,
-14 managed decision stopped, 15 provider refusal (nonretryable), 16 final full gate failed, 130 interrupted.
+14 managed decision stopped, 15 provider refusal (nonretryable), 16 final full gate failed, 17 capacity unavailable (--no-wait), 130 interrupted.
 Docs: ${path.join(HOME, "README.md")}`;
 
 /** "yes (pid N)" only while that pid is a live autobuild loop; a leftover pid file says so. */
@@ -106,7 +113,41 @@ function sessionBuilder(config, session) {
 
 export async function main(argv = process.argv.slice(2)) {
   const [command, ...args] = argv;
+  if (command === "status" && args.includes("--all")) return registry(undefined, args.includes("--json"));
+  if (command === "stop") return registry(args[0] ?? "");
+  await reap();
   switch (command) {
+    case "doctor": {
+      if (process.platform !== "linux") {
+        console.error("FAIL concurrent sandboxes require Linux/WSL2 and rootless Podman. Host runs remain available.");
+        return 5;
+      }
+      const peer = value(args, "--peer");
+      if (!peer) {
+        console.error("FAIL specify a second independent clone with autobuild doctor --peer PATH");
+        return 5;
+      }
+      const backend = value(args, "--backend");
+      const configs = [findProjectRoot(), findProjectRoot(path.resolve(peer))].map(root => {
+        const config = loadConfig(root, process.env, { backend, defaultBackend: defaultBackendFor({ flag: backend }) });
+        applyBilling(config);
+        return config;
+      });
+      if (configs[0].root === configs[1].root || configs[0].backend !== configs[1].backend ||
+          configs.some(config => !Array.isArray(config.services) || !config.services.length) ||
+          configs[0].services.map(s => s.listen).sort().join() !== configs[1].services.map(s => s.listen).sort().join()) {
+        console.error("FAIL use two independent service clones with the same backend and ports");
+        return 5;
+      }
+      const pair = randomUUID();
+      const codes = await Promise.all(configs.map(config => sandbox(config, ["--no-wait"], branch(config.root), pair)));
+      if (codes.some(code => code !== 0)) {
+        console.error("FAIL sandbox preflight. Any checks that did not run remain unverified.");
+        return 5;
+      }
+      console.log("PASS both sandbox probes finished and cleaned up");
+      return 0;
+    }
     case "run": {
       const backendFlag = value(args, "--backend");
       const hostBackend = defaultBackendFor({ flag: backendFlag });
@@ -120,9 +161,11 @@ export async function main(argv = process.argv.slice(2)) {
         }
         throw claudeLoads ? withHostBackendHint(error, hostBackend) : error;
       }
+      applyBilling(config);
       const max = value(args, "--max-iterations");
       if (max) config.limits.maxIterations = Number(max);
-      return runLoop(config);
+      if (config.services !== undefined && !(Array.isArray(config.services) && !config.services.length)) return sandbox(config, args, branch(config.root));
+      return observe(config, runLoop);
     }
     case "next": {
       const config = loadConfig();
@@ -221,6 +264,7 @@ export async function main(argv = process.argv.slice(2)) {
           return 1;
         }
       }
+      await overlap(config, true);
       feature.passes = true;
       writeFeatures(config, doc);
       console.log(`${id}: acceptance test passed; ${config.featuresFile} now has passes: true. Commit it with the code (feat(${id}): …).`);

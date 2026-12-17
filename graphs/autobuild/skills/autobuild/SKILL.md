@@ -154,3 +154,31 @@ Run `autobuild status` in the project.
 | `10` (login) | A login kept failing for `maxLimitWaitHours` (the loop probes and resumes on its own before that), or failed during the final hunt. Log in again (`claude`, then `/login`), then run `autobuild run`. |
 | `12` (the hunt needs the user) | Read the `BUGHUNT` line in PROGRESS.md and the hunt report it names: open findings, a lens not covered, or a hunt that could not run or land. The loop log says which; the hunt's branch is kept as `attempt/bughunt-<stamp>`. |
 | `13` (final review uncommitted) | The final review ended twice without its commit; run `autobuild run` to start that review again. |
+
+## Concurrent builds
+
+Use one independent Linux clone per loop and the tool README's sandbox
+setup. Declare the project's services before freezing inputs. Verify
+rootless Podman, images, project bootstrap and nested hunt isolation. Never
+fall back to a host database. Keep /tmp flock until the concurrent fixture
+passes and retain locks needed by steps within a loop. On macOS use one
+host loop. A regenerated regular info/refs is housekeeping. A control-file
+stop still needs human review.
+
+Inspect `autobuild status --all` before starting more work. Sandboxes
+wait in FIFO order. Use `--no-wait` for exit 17 when busy. Use
+`autobuild stop <full-run-id>`, never a container-local PID.
+
+Set the same non-secret AUTOBUILD_ACCOUNT_ID for sandboxes sharing a
+provider account. Check status --all for login and usage waits. Let the
+elected loop probe. Never change providers to bypass a refusal.
+
+Check FROZEN and SHARED paths in status --all and the run progress file
+before choosing a merge order. Inspect late warnings in the state directory.
+Overlaps are advisory. Do not auto-rebase or auto-merge.
+
+Use `autobuild doctor --peer /path/to/second-clone` on the build machine
+before concurrency. Follow the tool's WSL.md for disk, clock, browser,
+dependency and login checks. A Mac can inspect its own host runs. It
+cannot launch the Linux sandboxes. A subscription operator may opt into
+`AUTOBUILD_BILLING=subscription`. Never infer that choice from a model.

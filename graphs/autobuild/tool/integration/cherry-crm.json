@@ -1,0 +1,25 @@
+{
+  "sandbox": {
+    "runnerImage": "localhost/autobuild-browser:1",
+    "cpus": 4, "memory": "8g", "diskGiB": 8,
+    "checks": {
+      "dependencies": ["node", "/opt/tools/npm-clone.mjs", "check", ".", "server", "client"],
+      "browser": ["node", "/opt/tools/browser-smoke.cjs"]
+    }
+  },
+  "services": [{
+    "name": "postgres",
+    "image": "docker.io/pgvector/pgvector:pg17",
+    "env": {
+      "POSTGRES_USER": "secfix",
+      "POSTGRES_DB": "secfix_template",
+      "POSTGRES_PASSWORD_FILE": "/run/secrets/EXAMPLE_PG"
+    },
+    "secrets": { "EXAMPLE_PG": "CHERRY_SCRATCH_PG_PASSWORD" },
+    "args": ["postgres", "-p", "55462", "-c", "max_connections=400", "-c", "max_locks_per_transaction=1024"],
+    "listen": 55462,
+    "shmSize": "1g",
+    "ready": ["pg_isready", "-h", "127.0.0.1", "-p", "55462", "-U", "secfix", "-d", "secfix_template"],
+    "readyTimeoutSeconds": 90
+  }]
+}

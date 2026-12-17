@@ -70,6 +70,10 @@ async function fixture(backend, patch = {}) {
       return head + '\n'
     }
     childProcess.spawnSync = (binary, args) => {
+      if (binary === 'git') {
+        assert.deepEqual(args, ['-c', 'core.fsmonitor=false', 'config', '--path', '--get', 'core.hooksPath'])
+        return { status: 1, stdout: '', stderr: '' }
+      }
       assert.equal(binary, 'bash'); assert.equal(args[0], '-c')
       const command = args[1]; commands.push(command)
       let stdout = ''
@@ -80,8 +84,8 @@ async function fixture(backend, patch = {}) {
       else if (command === 'node --version') stdout = 'v24.0.0-mock\n'
       else if (command.startsWith('true ')) stdout = '' // the no-op feature runner of the final full gate
       else {
-        assert.ok(command.startsWith('git -c core.hooksPath=/dev/null -c core.fsmonitor=false '), command)
-        const git = command.slice('git -c core.hooksPath=/dev/null -c core.fsmonitor=false '.length)
+        assert.ok(command.startsWith('git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false '), command)
+        const git = command.slice('git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false '.length)
         if (/^rev-parse (?:--verify )?HEAD$/.test(git)) stdout = head + '\n'
         else if (git === 'rev-parse --short HEAD') stdout = head.slice(0, 8) + '\n'
         else if (git.startsWith('rev-parse --path-format=absolute ')) stdout = join(root, 'synthetic-metadata') + '\n'

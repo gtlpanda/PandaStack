@@ -1,0 +1,9 @@
+FROM localhost/autobuild-node24:1
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
+RUN npm install -g @anthropic-ai/claude-code@2.1.352 \
+ && npm install --prefix /opt/tools playwright@1.64.0 \
+ && /opt/tools/node_modules/.bin/playwright install --with-deps chromium \
+ && chmod -R a+rX /opt/browsers \
+ && npm cache clean --force
+COPY browser-smoke.cjs /opt/tools/browser-smoke.cjs
+COPY npm-clone.mjs /opt/tools/npm-clone.mjs

@@ -69,6 +69,18 @@ state in each target repo's git directory, and it is never committed. Examples:
 autobuild keeps `autobuild.json`, `features.json` and `PROGRESS.md` in the
 project. See [`docs/development.md`](docs/development.md#where-state-lives).
 
+### Running builds in parallel
+
+On Linux or WSL2, a project can declare `services` in `autobuild.json` to run
+each loop and its databases in a rootless Podman pod. Use an independent
+clone per loop. Each pod can use the same loopback ports.
+[Check the machine first](graphs/autobuild/tool/WSL.md) with
+`autobuild doctor --peer /path/to/second-clone`. Check
+`autobuild status --all` for active builds, capacity waits and overlapping
+changes. See the [setup and migration guide](graphs/autobuild/tool/README.md#concurrent-sandbox-runs).
+Projects without services keep their host workflow. On macOS, keep shared
+test resources to one loop at a time.
+
 ## How it decides
 
 - **Code routes, and agents are leaves.** Each graph reads every agent's

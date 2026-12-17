@@ -93,7 +93,7 @@ export function quote(arg) {
 
 // The loop's own git never runs repo hooks or an fsmonitor: a session could have planted either,
 // and the loop must not run what a session wrote.
-export const SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+export const SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 
 export function git(config, args) {
   return sh(config, ["git", ...SAFE_GIT, ...args].map(quote).join(" "));

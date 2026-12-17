@@ -378,3 +378,18 @@ export function codexProjectlessConfig(root, env = process.env, central = readAg
 
 // Moved to core (launch-settings.mjs, G8); re-exported so existing imports of this path resolve.
 export { resolveManagedModels };
+
+// Only the operator's launch environment may opt out of dollar accounting.
+// Never infer billing from a model name or an absent key.
+export function applyBilling(config, env = process.env) {
+  if (!env.AUTOBUILD_BILLING || env.AUTOBUILD_BILLING === "metered") return;
+  if (env.AUTOBUILD_BILLING !== "subscription") throw new Error("AUTOBUILD_BILLING must be metered or subscription");
+  if (config.backend !== "claude") return;
+  const metered = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+  if (metered.some(key => env[key] || config.env.vars?.[key]))
+    throw new Error("Subscription mode requires a Claude subscription login without API or cloud overrides");
+  if ([...LEGACY_ENV.maxBudgetUsd, ...LEGACY_ENV.totalBudgetUsd].some(key => env[key]))
+    throw new Error("Remove dollar budget environment overrides before selecting subscription mode");
+  for (const key of ["maxBudgetUsd", "reviewBudgetUsd", "bughuntBudgetUsd", "totalBudgetUsd"]) delete config.limits[key];
+}
