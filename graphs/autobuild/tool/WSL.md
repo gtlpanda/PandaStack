@@ -100,9 +100,15 @@ copy_build() (
     mkdir -p "$dst/$d"
     rsync -a --exclude=/loop.pid "$src/$d/" "$dst/$d/"
   done
-  diff <(git -C "$src" status --porcelain=v1 -uall) <(git -C "$dst" status --porcelain=v1 -uall)
+  # Untracked dependency symlinks may appear in status despite node_modules/ ignores.
+  compare=(status --porcelain=v1 -uall -- . ':(exclude,glob)**/node_modules' ':(exclude,glob)**/node_modules/**')
+  diff <(git -C "$src" "${compare[@]}") <(git -C "$dst" "${compare[@]}")
+  diff <(git -C "$src" diff --cached --binary) <(git -C "$dst" diff --cached --binary)
+  diff <(git -C "$src" diff --binary) <(git -C "$dst" diff --binary)
+  git -C "$dst" branch --unset-upstream
   git -C "$dst" remote rename origin source
-  if url=$(git -C "$src" remote get-url origin); then
+  git -C "$dst" remote set-url --push source DISABLED
+  if url=$(git -C "$src" remote get-url origin 2>/dev/null); then
     git -C "$dst" remote add origin "$url"
     git -C "$dst" fetch origin
   fi
