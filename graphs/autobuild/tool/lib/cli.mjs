@@ -1,4 +1,4 @@
-import { applyBilling } from "./config.mjs";
+import { randomUUID } from "node:crypto";
 import { overlap } from "./overlap.mjs";
 // autobuild: an autonomous, test-gated build loop for Claude Code or Codex projects.
 // Usage: autobuild <command> [args]   (run from anywhere inside a project with autobuild.json)
@@ -8,7 +8,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIG_FILE, findProjectRoot, loadConfig, statePath } from "./config.mjs";
+import { applyBilling, CONFIG_FILE, findProjectRoot, loadConfig, statePath } from "./config.mjs";
 import { defaultBackendFor, withHostBackendHint } from "./host-backend.mjs";
 import { blockedClosure, countPassing, featureById, nextFeature, readBlockers, readFeatures, readProgress, writeFeatures } from "./features.mjs";
 import { failureExcerpt, gateStepLines, parseShard, runGate } from "./gate.mjs";
@@ -30,6 +30,7 @@ const HOME = path.resolve(import.meta.dirname, "..");
 const HELP = `autobuild — autonomous, test-gated build loop for Claude Code or Codex
 
   autobuild run [--backend claude|codex] [--model MODEL] [--max-iterations N] [--delivery-mode full|pr-first] [--wait|--no-wait]   run the loop (one headless session per feature); no backend flag: autobuild.json, AUTOBUILD_BACKEND, else the app you are in (Codex CLI or Claude Code)
+  autobuild doctor --peer PATH [--backend claude|codex]   test two independent sandbox clones without starting builds
   autobuild next                       print the feature the next session builds
   autobuild status --all [--json]      list host and sandbox loops for this OS user
   autobuild stop <run>                request a stop by exact registry ID
@@ -116,6 +117,37 @@ export async function main(argv = process.argv.slice(2)) {
   if (command === "stop") return registry(args[0] ?? "");
   await reap();
   switch (command) {
+    case "doctor": {
+      if (process.platform !== "linux") {
+        console.error("FAIL concurrent sandboxes require Linux/WSL2 and rootless Podman. Host runs remain available.");
+        return 5;
+      }
+      const peer = value(args, "--peer");
+      if (!peer) {
+        console.error("FAIL specify a second independent clone with autobuild doctor --peer PATH");
+        return 5;
+      }
+      const backend = value(args, "--backend");
+      const configs = [findProjectRoot(), findProjectRoot(path.resolve(peer))].map(root => {
+        const config = loadConfig(root, process.env, { backend, defaultBackend: defaultBackendFor({ flag: backend }) });
+        applyBilling(config);
+        return config;
+      });
+      if (configs[0].root === configs[1].root || configs[0].backend !== configs[1].backend ||
+          configs.some(config => !Array.isArray(config.services) || !config.services.length) ||
+          configs[0].services.map(s => s.listen).sort().join() !== configs[1].services.map(s => s.listen).sort().join()) {
+        console.error("FAIL use two independent service clones with the same backend and ports");
+        return 5;
+      }
+      const pair = randomUUID();
+      const codes = await Promise.all(configs.map(config => sandbox(config, ["--no-wait"], branch(config.root), pair)));
+      if (codes.some(code => code !== 0)) {
+        console.error("FAIL sandbox preflight. Any checks that did not run remain unverified.");
+        return 5;
+      }
+      console.log("PASS both sandbox probes finished and cleaned up");
+      return 0;
+    }
     case "run": {
       const backendFlag = value(args, "--backend");
       const hostBackend = defaultBackendFor({ flag: backendFlag });

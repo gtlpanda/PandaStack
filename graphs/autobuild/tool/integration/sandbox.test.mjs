@@ -12,7 +12,7 @@ function fixture(id) {
   const sql = "psql -XqAt -h 127.0.0.1 -p 55462 -U postgres -d postgres -v ON_ERROR_STOP=1";
   const config = JSON.parse(readFileSync(file));
   Object.assign(config, {
-    claudeBin: "/project/tests/session", bughunt: false,
+    claudeBin: "/project/tests/session", bughunt: false, sandbox: { diskGiB: 1 },
     services: [{ name: "postgres", image: "docker.io/pgvector/pgvector:pg17",
       env: { POSTGRES_PASSWORD_FILE: "/run/secrets/EXAMPLE_DB" }, secrets: { EXAMPLE_DB: "AB_TESTPW" },
       args: ["postgres", "-p", "55462"], listen: 55462, shmSize: "1g",
@@ -145,7 +145,7 @@ test("status lists three live sessions and stop targets only one running pod", a
     const root = fixture(id);
     const file = root + "/autobuild.json";
     const config = JSON.parse(readFileSync(file));
-    config.sandbox = { memory: "1g" };
+    config.sandbox = { memory: "1g", diskGiB: 1 };
     writeFileSync(file, JSON.stringify(config));
     execFileSync("git", ["-C", root, "commit", "-qam", "smaller reservation"]);
     return launch(root);
@@ -316,4 +316,46 @@ test("resolved Claude session and total spending caps survive sandbox launch", a
   await ready(run);
   run.go();
   assert.equal(await run.done, 6);
+});
+
+test("disk admission refuses oversized reservations before creating a pod", async () => {
+  const root = fixture(101);
+  const file = root + "/autobuild.json";
+  const config = JSON.parse(readFileSync(file));
+  config.sandbox = { diskGiB: 9999999 };
+  writeFileSync(file, JSON.stringify(config));
+  const run = launch(root, ["--no-wait"]);
+  assert.equal(await run.done, 5);
+  assert.deepEqual(list(), []);
+});
+
+test("doctor checks two clones, real browser and database with a simulated saved login", { timeout: 155000 }, async () => {
+  const roots = [102, 103].map(id => {
+    const root = fixture(id);
+    const file = root + "/autobuild.json";
+    const config = JSON.parse(readFileSync(file));
+    config.sandbox = { runnerImage: "localhost/autobuild-browser:1", diskGiB: 1, checks: {
+      browser: ["node", "/opt/tools/browser-smoke.cjs"],
+      dependencies: ["test", "-f", "/project/tests/F-1.test"],
+    }};
+    config.bughunt = true;
+    writeFileSync(file, JSON.stringify(config));
+    writeFileSync(root + "/tests/session", '#!/bin/sh\ntest "$*" = "auth status" && test -r "$HOME/.claude/.credentials.json"\n');
+    execFileSync("git", ["-C", root, "commit", "-qam", "probe project"]);
+    return root;
+  });
+  const login = roots[0] + "-login";
+  execFileSync("mkdir", [login]);
+  writeFileSync(login + "/.credentials.json", "doctor-fixture");
+  const output = execFileSync(process.execPath, [CLI, "doctor", "--backend", "claude", "--peer", roots[1]], {
+    cwd: roots[0], env: { HOME: homedir(), PATH: process.env.PATH, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS, CLAUDE_CONFIG_DIR: login, AB_TESTPW: "fixture" },
+    encoding: "utf8", timeout: 150000,
+  });
+  assert.doesNotMatch(output, /FAIL|doctor-fixture/);
+  for (const name of ["browser", "dependencies", "loopback 55462", "wall/monotonic", "saved login", "one simulated account probe", "flock"]) {
+    assert.equal(output.split(name).length, 3, output);
+  }
+  for (const root of roots) assert.equal(existsSync(root + "/.harness-script.json.calls"), false);
+  assert.deepEqual(list(), []);
 });

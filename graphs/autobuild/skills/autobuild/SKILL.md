@@ -176,3 +176,9 @@ elected loop probe. Never change providers to bypass a refusal.
 Check FROZEN and SHARED paths in status --all and the run progress file
 before choosing a merge order. Inspect late warnings in the state directory.
 Overlaps are advisory. Do not auto-rebase or auto-merge.
+
+Use `autobuild doctor --peer /path/to/second-clone` on the build machine
+before concurrency. Follow the tool's WSL.md for disk, clock, browser,
+dependency and login checks. A Mac can inspect its own host runs. It
+cannot launch the Linux sandboxes. A subscription operator may opt into
+`AUTOBUILD_BILLING=subscription`. Never infer that choice from a model.

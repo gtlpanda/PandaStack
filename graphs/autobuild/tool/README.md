@@ -560,6 +560,14 @@ gates and repository-specific documentation/publication rules still apply.
 
 ## Concurrent sandbox runs
 
+Run `autobuild doctor --peer /path/to/second-clone` before starting two
+loops. See [Linux and WSL2 operations](WSL.md) for initial setup, moving
+unfinished work safely, installing dependencies and diagnosing clock drift.
+Doctor uses two slots, runs configured commands with read-only checkouts
+and reads the CLI login status without a model call. It requires the
+`sandbox.checks.dependencies` and `sandbox.checks.browser` argument arrays.
+Monitor the machine's actual disk use even after the free-space check.
+
 A nonempty `services` array opts a run into rootless Podman on Linux or WSL2.
 macOS retains the original host workflow. Unsupported service configurations
 fail preflight (5). Omit services for the original execution path. Use a
@@ -572,11 +580,13 @@ One-time setup on Debian 13 with systemd, delegated cgroup v2, subordinate
 UID/GID ranges and unprivileged user namespaces enabled:
 
 ```sh
-sudo apt-get install podman uidmap slirp4netns python3
+sudo apt-get install podman uidmap slirp4netns python3 dbus-user-session
 podman info --format '{{.Host.Security.Rootless}}'
 podman pull docker.io/pgvector/pgvector:pg17
 podman build -t localhost/autobuild-node24:1 -f integration/Containerfile integration
-node --test integration/sandbox.test.mjs
+podman build -t localhost/autobuild-browser:1 -f integration/Containerfile.browser integration
+mkdir -p "$HOME/fixtures"
+TMPDIR="$HOME/fixtures" node --test integration/sandbox.test.mjs
 ```
 
 Extend this test image with the selected provider CLI, browser and project
@@ -619,7 +629,7 @@ Sandbox reservations are FIFO by default (`--wait`). Use `--no-wait` to
 exit 17 if busy. Set `{"maxLoops": 2}` in
 `~/.local/state/pandastack/autobuild/capacity.json` to lower the maximum.
 CPU affinity, memory, cgroup ceilings and active reservations also apply.
-Run the integration suite in a fresh disposable VM with 4 CPUs, 5 GiB RAM
+Run the integration suite in a fresh disposable VM with 4 CPUs, 5 GiB RAM, 25 GiB of disk
 and no other loops or preexisting capacity configuration. Allow outbound
 HTTPS to registry.npmjs.org for the connectivity check. The suite uses
 simulated provider CLIs and a real Postgres service. It checks the Cherry

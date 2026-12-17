@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import signal
 import socket
 import sqlite3
@@ -75,6 +76,8 @@ def cleanup(db, row):
     if channel.is_socket():
         channel.unlink()
     with db:
+        db.execute("DELETE FROM reservations WHERE id=?", (token,))
+        db.execute("DELETE FROM diagnostics WHERE id=?", (token,))
         db.execute("DELETE FROM histories WHERE id=?", (token,))
         db.execute("DELETE FROM paths WHERE id=?", (token,))
         db.execute("DELETE FROM warnings WHERE id=?", (token,))
@@ -100,12 +103,17 @@ def validate(data):
     require(not STATE.is_relative_to(root) and not KIT.is_relative_to(root) and ":" not in str(root),
             "sandbox checkout must be separate from the supervisor and kit")
     opts = data["sandbox"]
-    require(isinstance(opts, dict) and not (opts.keys() - {"runnerImage", "cpus", "memory"}), "invalid sandbox settings")
+    require(isinstance(opts, dict) and not (opts.keys() - {"runnerImage", "cpus", "memory", "diskGiB", "checks"}), "invalid sandbox settings")
     image = r"[a-zA-Z0-9][a-zA-Z0-9./_:@-]*"
     require(re.fullmatch(image, opts.get("runnerImage", "localhost/autobuild-node24:1")), "invalid runner image")
     require(type(opts.get("cpus", 1)) is int and opts.get("cpus", 1) > 0, "invalid CPU count")
     size = r"[1-9][0-9]*[mg]"
     require(re.fullmatch(size, opts.get("memory", "2g")), "invalid memory size")
+    require(type(opts.get("diskGiB", 2)) is int and 0 < opts.get("diskGiB", 2) < 2**30, "invalid diskGiB")
+    checks = opts.get("checks", {})
+    require(isinstance(checks, dict) and not (checks.keys() - {"browser", "dependencies"}), "invalid diagnostic checks")
+    for argv in checks.values():
+        require(isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv), "expected check argv")
     ports, names = set(), {"runner"}
     require(isinstance(data["services"], list) and data["services"], "missing services")
     for s in data["services"]:
@@ -149,8 +157,13 @@ def start_service(token, s, alive):
     cid = engine(*args, s["image"], *s.get("args", [])).stdout.strip()
     end = time.monotonic() + s.get("readyTimeoutSeconds", 60)
     while alive() and time.monotonic() < end:
-        if engine("exec", cid, *s["ready"], check=False, timeout=min(10, max(1, end-time.monotonic()))).returncode == 0:
-            return
+        try:
+            ready = engine("exec", cid, *s["ready"], check=False, timeout=min(10, max(1, end-time.monotonic())))
+            if ready.returncode == 0:
+                return cid
+        except sp.TimeoutExpired:
+            # The first rootless exec can be slow on cold storage.
+            continue
         require(engine("inspect", "--format", "{{.State.Running}}", cid).stdout.strip() == "true", "service exited: " + s["name"])
         time.sleep(.4)
     raise ValueError("service did not become ready: " + s["name"])
@@ -159,9 +172,10 @@ def start_service(token, s, alive):
 def runner(data, root, token):
     opts = data["sandbox"]
     uid = str(os.getuid())
+    access = "ro" if data.get("doctor") else "rw"
     args = ["create", *container(token, "runner"), "--user", uid + ":" + str(os.getgid()),
             "--volume", f"{STATE}/{token}.sock:/run/autobuild.sock:ro",
-            "--workdir", "/project", "--volume", f"{root}:/project:rw",
+            "--workdir", "/project", "--volume", f"{root}:/project:{access}",
             "--tmpfs", "/tmp:rw,exec", "--tmpfs", "/home/build:rw,mode=1777",
             "--env", "HOME=/home/build", "--env", "AUTOBUILD_BUGHUNT=" + str(int(data["hunt"])),
             "--env", "AUTOBUILD_CLI=" + INNER + "/cli.mjs"]
@@ -184,8 +198,50 @@ def runner(data, root, token):
             engine("secret", "create", "--label", LABEL + "=" + token, "--env", secret, key)
             args.extend(["--secret", secret + ",type=env,target=" + key])
     args.extend(["--entrypoint", "node", opts.get("runnerImage", "localhost/autobuild-node24:1"),
-                 INNER + "/runner.mjs", data["backend"], data["model"], data["deliveryMode"], json.dumps(data["limits"]), data["expectedBranch"] or ""])
+                 INNER + "/runner.mjs", data["backend"], data["model"], data["deliveryMode"], json.dumps(data["limits"]), data["expectedBranch"] or "", "doctor" if data.get("doctor") else "run"])
     return engine(*args).stdout.strip()
+
+
+def is_wsl():
+    return "microsoft" in os.uname().release.lower()
+
+
+def disk_check(root, store, required):
+    # A WSL filesystem's virtual capacity is independent of free space
+    # on the Windows volume that backs its VHDX.
+    for directory in {root, store}:
+        require(shutil.disk_usage(directory).free >= required,
+                f"insufficient Linux storage, need {required // 2**30} GiB including reservations")
+    if is_wsl():
+        try:
+            result = sp.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                             "[System.IO.DriveInfo]::new('C:').AvailableFreeSpace"],
+                            capture_output=True, text=True, timeout=10, check=True)
+            windows = int(result.stdout.strip())
+        except (ValueError, OSError, sp.SubprocessError):
+            raise ValueError("cannot verify Windows C: free space, check WSL interop and powershell.exe")
+        require(windows >= required, f"insufficient Windows C: space, need {required // 2**30} GiB including reservations")
+
+
+def check_database(cid, service):
+    # pg_isready identifies a Postgres service without relying on image tags.
+    if Path(service["ready"][0]).name != "pg_isready":
+        return
+    env = service.get("env", {})
+    user = env.get("POSTGRES_USER", "postgres")
+    dbname = env.get("POSTGRES_DB", user)
+    size = service.get("shmSize", "64m")
+    expected = int(size[:-1]) * (2**30 if size.endswith("g") else 2**20)
+    actual = int(engine("exec", cid, "df", "-B1", "--output=size", "/dev/shm").stdout.split()[-1])
+    require(actual >= expected, "PostgreSQL /dev/shm smaller than configured")
+    values = engine("exec", cid, "psql", "-XqAt", "-U", user, "-d", dbname, "-p", str(service["listen"]),
+                    "-c", "SHOW max_connections; SHOW max_locks_per_transaction;").stdout.splitlines()
+    require(len(values) == 2, "PostgreSQL settings unavailable")
+    for key, value in zip(("max_connections", "max_locks_per_transaction"), values):
+        for option in service.get("args", []):
+            if option.startswith(key + "="):
+                require(option.split("=", 1)[1] == value, "PostgreSQL setting mismatch: " + key)
+    print(f"PASS PostgreSQL {service['listen']} shm={actual} max_connections={values[0]} max_locks_per_transaction={values[1]}", flush=True)
 
 
 def capacity():
@@ -216,6 +272,8 @@ def admit(db, token, data, alive):
     cpu = opts.get("cpus", 1)
     size = opts.get("memory", "2g")
     memory = int(size[:-1]) * (1024 if size.endswith("g") else 1)
+    disk = opts.get("diskGiB", 2)
+    store = Path(engine("info", "--format", "{{.Store.GraphRoot}}").stdout.strip())
     announced = False
     while alive():
         maximum, cpus, mem = capacity()
@@ -226,8 +284,20 @@ def admit(db, token, data, alive):
             active, used, reserved = db.execute(
                 "SELECT COUNT(*),TOTAL(cpu),TOTAL(memory) FROM loops WHERE status='running'").fetchone()
             if first and first[0] == token and active < maximum and used + cpu <= cpus and reserved + memory <= mem:
+                held = db.execute("SELECT COALESCE(SUM(gib),0) FROM reservations").fetchone()[0]
+                disk_check(data["root"], store, (held + disk + 2) * 2**30)
+                db.execute("INSERT INTO reservations VALUES(?,?)", (token, disk))
+                if data.get("doctor"):
+                    print("PASS admission CPU, memory, disk and Windows C:" if is_wsl() else "PASS admission CPU, memory and Linux disk", flush=True)
                 db.execute("UPDATE loops SET status='running',cpu=?,memory=? WHERE id=?", (cpu, memory, token))
                 return 0
+        # Two probes start together. Let the same pair's first transaction
+        # settle before deciding the second cannot fit.
+        if data.get("doctor") and first and first[0] != token and db.execute(
+                "SELECT 1 FROM diagnostics WHERE id=? AND pair=?", (first[0], data["doctor"])).fetchone():
+            time.sleep(.1)
+            reap(db)
+            continue
         if not data["wait"]:
             print("autobuild capacity unavailable (--no-wait)", file=sys.stderr)
             return 17
@@ -290,7 +360,7 @@ def budget(db, token, payload):
             if not row or leader or (not row["leader"] and (
                     (kind == "auth" and row["kind"] != kind) or
                     (known and kind == row["kind"] and (not row["known"] or until > row["until"])))):
-                if not row or kind != row["kind"]:
+                if (not row or kind != row["kind"]) and not db.execute("SELECT 1 FROM diagnostics WHERE id=?", (token,)).fetchone():
                     ids = [r[0] for r in db.execute("SELECT id FROM members WHERE account=?", (account,))]
                     print("Login required" if kind == "auth" else "Usage limit", "waiting:", *ids, flush=True)
                 db.execute("REPLACE INTO budgets VALUES(?,?,?,?,NULL)", (account, kind, until, known))
@@ -302,6 +372,7 @@ def budget(db, token, payload):
             return {}
         claim = row["until"] <= now and not row["leader"]
         if claim:
+            db.execute("UPDATE diagnostics SET probes=probes+1 WHERE id=?", (token,))
             db.execute("UPDATE budgets SET leader=? WHERE account=?", (token, account))
         return {"kind": row["kind"], "until": max(now + 500, row["until"]), "probe": claim}
 
@@ -340,6 +411,17 @@ def warnings(db, token):
 
 
 def message(db, token, payload):
+    if "barrier" in payload:
+        stage = payload["barrier"]
+        require(stage in (1, 2), "invalid diagnostic stage")
+        with db:
+            db.execute("UPDATE diagnostics SET stage=MAX(stage,?) WHERE id=?", (stage, token))
+            row = db.execute("""SELECT COUNT(*) AS peers, SUM(probes) AS probes FROM diagnostics
+                WHERE pair=(SELECT pair FROM diagnostics WHERE id=?) AND stage>=?""", (token, stage)).fetchone()
+            if stage == 1 and row["peers"] == 2 and not row["probes"]:
+                db.execute("""INSERT OR IGNORE INTO budgets SELECT account,'auth',0,0,NULL
+                           FROM members WHERE id=?""", (token,))
+            return dict(row)
     if "history" in payload or "changes" in payload:
         return overlaps(db, token, payload)
     if "action" in payload:
@@ -368,6 +450,10 @@ def run(db, data, owner):
     root = validate(data)
     require(os.getuid() and engine("info", "--format", "{{.Host.Security.Rootless}}").stdout.strip() == "true",
             "rootless Podman required")
+    if data.get("doctor"):
+        controllers = engine("info", "--format", "{{.Host.CgroupControllers}}").stdout.strip("[] \n").split()
+        require({"cpu", "memory"}.issubset(controllers), "missing cgroup CPU or memory delegation")
+        print("PASS CPU and memory controllers", flush=True)
     token = uuid.uuid4().hex
     parent = identity(owner)
 
@@ -375,10 +461,12 @@ def run(db, data, owner):
         return not stopping and parent and identity(owner) == parent and os.getppid() == owner and not db.execute("SELECT stop FROM loops WHERE id=?", (token,)).fetchone()[0]
     with db:
         try:
+            db.execute("BEGIN IMMEDIATE")
             account = data["backend"] + ":" + os.getenv("AUTOBUILD_ACCOUNT_ID", "default")
+            if data.get("doctor"):
+                account = "diagnostic:" + data["doctor"]
+                db.execute("INSERT INTO diagnostics VALUES(?,?,0,0)", (token, data["doctor"]))
             db.execute("INSERT INTO members VALUES(?,?)", (token, hashlib.sha256(account.encode()).hexdigest()))
-            if not db.in_transaction:
-                db.execute("BEGIN IMMEDIATE")
             for (other,) in db.execute("SELECT root FROM runs"):
                 if root.is_relative_to(other) or Path(other).is_relative_to(root):
                     db.rollback()
@@ -397,6 +485,8 @@ def run(db, data, owner):
             return code
         server.bind(str(STATE / (token + ".sock")))
         server.listen()
+        if data.get("doctor"):
+            print("PASS independent clone and rootless Podman", flush=True)
         opts = data["sandbox"]
         pod = engine("pod", "create", "--name", "ab-" + token, "--label", LABEL + "=" + token,
                      "--share=net", "--userns=keep-id", "--network=slirp4netns:allow_host_loopback=false",
@@ -406,7 +496,9 @@ def run(db, data, owner):
         for service in data["services"]:
             if not alive():
                 return 130
-            start_service(token, service, alive)
+            service_id = start_service(token, service, alive)
+            if data.get("doctor"):
+                check_database(service_id, service)
         if not alive():
             return 130
         cid = runner(data, root, token)
@@ -437,6 +529,8 @@ def main():
     db.execute("CREATE TABLE IF NOT EXISTS histories(id TEXT PRIMARY KEY,history TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS paths(id TEXT,base TEXT,name TEXT,frozen INTEGER,PRIMARY KEY(id,base,name))")
     db.execute("CREATE TABLE IF NOT EXISTS warnings(id TEXT,peer TEXT,name TEXT,frozen INTEGER,PRIMARY KEY(id,peer,name))")
+    db.execute("CREATE TABLE IF NOT EXISTS reservations(id TEXT PRIMARY KEY,gib INTEGER)")
+    db.execute("CREATE TABLE IF NOT EXISTS diagnostics(id TEXT PRIMARY KEY,pair TEXT,stage INTEGER,probes INTEGER)")
     reap(db)
     if sys.argv[1] in ("status", "stop"):
         return registry(db, sys.argv[1], json.load(sys.stdin))
@@ -449,5 +543,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error, sp.TimeoutExpired) as error:
-        print("autobuild supervisor:", error if type(error) is ValueError else type(error).__name__, file=sys.stderr)
+        print("FAIL autobuild supervisor:", error if type(error) is ValueError else type(error).__name__, file=sys.stderr)
         sys.exit(5)

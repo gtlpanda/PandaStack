@@ -7,7 +7,7 @@ import { loadConfig } from "./config.mjs";
 import { runLoop } from "./loop.mjs";
 import { isolation } from "../../../hunt/skills/bughunt/evidence.mjs";
 
-const [backend, model, deliveryMode, limits, expectedBranch] = process.argv.slice(2);
+const [backend, model, deliveryMode, limits, expectedBranch, action] = process.argv.slice(2);
 if (existsSync("/run/autobuild-login")) {
   const codex = backend === "codex";
   const dir = codex ? "/home/build/.codex" : "/home/build/.claude";
@@ -20,6 +20,10 @@ if (expectedBranch) config.branch = expectedBranch;
 if (process.env.AUTOBUILD_BUGHUNT === "1" && deliveryMode !== "pr-first" && !isolation().pidns) {
   console.error("preflight: nested hunt isolation unavailable in runner");
   process.exit(5);
+}
+if (action === "doctor") {
+  const { diagnose } = await import("./diagnose.mjs");
+  process.exit(await diagnose(config));
 }
 monitor(config);
 process.exit(await runLoop(config, { budget: request, feature: id => request({ feature: id }) }));
