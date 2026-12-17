@@ -30,13 +30,14 @@ export function supervise(action, request = {}) {
 export async function reap() {
   if (process.platform === "linux" && existsSync(path.join(state, "runs.db"))) await supervise("reap");
 }
-export function sandbox(config, args) {
+export function sandbox(config, args, branch) {
+  if (args.includes("--wait") && args.includes("--no-wait")) throw new Error("Choose --wait or --no-wait");
   if (process.platform !== "linux" || !Array.isArray(config.services)) {
     console.error("services require an array and Linux/WSL2 with rootless Podman");
     return 5;
   }
   return supervise("run", {
-    root: config.root, backend: config.backend, model: config.model, deliveryMode: config.deliveryMode,
+    branch, wait: !args.includes("--no-wait"), root: config.root, backend: config.backend, model: config.model, deliveryMode: config.deliveryMode,
     maxIterations: config.limits.maxIterations, hunt: huntEnabled(config),
     services: config.services, sandbox: config.sandbox ?? {},
   });

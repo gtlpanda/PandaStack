@@ -1,5 +1,6 @@
 // Executed only as the container's entrypoint. Never dispatch via a project
 // environment flag that would let an ordinary host run bypass isolation.
+import { request } from "./channel.mjs";
 import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { loadConfig } from "./config.mjs";
 import { runLoop } from "./loop.mjs";
@@ -18,4 +19,4 @@ if (process.env.AUTOBUILD_BUGHUNT === "1" && deliveryMode !== "pr-first" && !iso
   console.error("preflight: nested hunt isolation unavailable in runner");
   process.exit(5);
 }
-process.exit(await runLoop(config));
+process.exit(await runLoop(config, { feature: id => request({ feature: id }) }));

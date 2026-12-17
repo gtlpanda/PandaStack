@@ -35,11 +35,11 @@ exec node /kit/graphs/autobuild/tool/test-fixtures/fake-claude.mjs "$@"
   return root;
 }
 
-function launch(root, flags = []) {
-  const child = spawn(process.execPath, [CLI, "run", "--backend", "claude", ...flags], {
+function launch(root, flags = [], backend = "claude", extra = {}) {
+  const child = spawn(process.execPath, [CLI, "run", "--backend", backend, ...flags], {
     cwd: root, stdio: "inherit", env: { PATH: process.env.PATH, HOME: process.env.HOME,
       XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
-      AB_TESTPW: "fixture" },
+      AB_TESTPW: "fixture", ...extra },
   });
   const done = new Promise(resolve => child.once("exit", resolve));
   return { child, done, root, go: () => writeFileSync(root + "/logs/go", "") };
@@ -83,4 +83,154 @@ print(json.dumps(db.execute("select pod from runs where root=?", (sys.argv[1],))
   const resumed = launch(killed.root);
   runs.push(resumed);
   assert.deepEqual(await Promise.all([sibling.done, resumed.done]), [0, 0]);
+});
+
+import { homedir } from "node:os";
+import { unlinkSync } from "node:fs";
+const list = () => JSON.parse(execFileSync(process.execPath, [CLI, "status", "--all", "--json"]));
+async function until(predicate) {
+  for (let i = 0; i < 100; i++) {
+    if (predicate()) return;
+    await delay(150);
+  }
+  assert.fail("condition timed out");
+}
+test("machine cap, queue, exact stop and stale records in an isolated VM", async t => {
+  assert.deepEqual(list(), []);
+  const cap = homedir() + "/.local/state/pandastack/autobuild/capacity.json";
+  writeFileSync(cap, '{"maxLoops":1}', { flag: "wx" });
+  const runs = [];
+  t.after(() => {
+    runs.forEach(r => r.child.kill());
+    unlinkSync(cap);
+  });
+  const first = launch(fixture(1));
+  runs.push(first);
+  await ready(first);
+  assert.equal(list().length, 1);
+  assert.equal(list()[0].feature, "F-1");
+  assert.equal(await launch(fixture(2), ["--no-wait"]).done, 17);
+  const second = launch(fixture(3), ["--wait"]);
+  runs.push(second);
+  await until(() => list().length === 2);
+  const third = launch(fixture(4));
+  runs.push(third);
+  await until(() => list().length === 3);
+  const rows = list();
+  assert.equal(rows.filter(r => r.status === "queued").length, 2);
+  const id = rows.find(r => r.pid === third.child.pid).id;
+  execFileSync(process.execPath, [CLI, "stop", id]);
+  assert.equal(await third.done, 130);
+  first.go();
+  assert.equal(await first.done, 0);
+  await ready(second);
+  second.go();
+  assert.equal(await second.done, 0);
+  execFileSync("python3", ["-c", `
+import sqlite3,pathlib,uuid
+db=sqlite3.connect(pathlib.Path.home()/".local/state/pandastack/autobuild/runs.db")
+with db:
+    db.execute("insert into runs(id,root,supervisor,birth) values(?,?,1,'old-boot')",(uuid.uuid4().hex,'stale'))
+`]);
+  assert.deepEqual(list(), []);
+  execFileSync("python3", ["-c", `
+import sqlite3,pathlib
+db=sqlite3.connect(pathlib.Path.home()/".local/state/pandastack/autobuild/runs.db")
+assert db.execute("select count(*) from runs").fetchone()[0]==0
+`]);
+});
+
+test("status lists three live sessions and stop targets only one running pod", async t => {
+  const runs = [71, 72, 73].map(id => {
+    const root = fixture(id);
+    const file = root + "/autobuild.json";
+    const config = JSON.parse(readFileSync(file));
+    config.sandbox = { memory: "1g" };
+    writeFileSync(file, JSON.stringify(config));
+    execFileSync("git", ["-C", root, "commit", "-qam", "smaller reservation"]);
+    return launch(root);
+  });
+  t.after(() => runs.forEach(r => r.child.kill()));
+  await Promise.all(runs.map(ready));
+  const rows = list();
+  assert.equal(rows.filter(r => r.status === "running" && r.feature === "F-1").length, 3);
+  execFileSync(process.execPath, [CLI, "stop", rows.find(r => r.pid === runs[1].child.pid).id]);
+  assert.equal(await runs[1].done, 130);
+  assert.equal(list().length, 2);
+  runs[0].go();
+  runs[2].go();
+  assert.deepEqual(await Promise.all([runs[0].done, runs[2].done]), [0, 0]);
+});
+
+test("nested hunt preflight, outbound HTTPS, private login and sanitized registry", async t => {
+  const root = fixture(81);
+  const file = root + "/autobuild.json";
+  const config = JSON.parse(readFileSync(file));
+  config.bughunt = true;
+  // Stop in a simulated billing error after preflight, before any hunt session.
+  config.preflight = [{ name: "verify boundary", command: [
+    'test "$(cat "$HOME/.claude/.credentials.json")" = mock-private-login',
+    'test ! -w "$HOME/.claude/.credentials.json"',
+    'test "$ANTHROPIC_API_KEY" = mock-private-EXAMPLE',
+    'test ! -e /run/podman/podman.sock',
+    'curl -fsS --max-time 20 -o /dev/null https://registry.npmjs.org/',
+  ].join(" && ") }];
+  writeFileSync(file, JSON.stringify(config));
+  writeFileSync(root + "/.harness-script.json", '[{"billing":true}]');
+  execFileSync("git", ["-C", root, "commit", "-qam", "ordinary isolation preflight"]);
+  const auth = root + "-login";
+  execFileSync("mkdir", [auth]);
+  writeFileSync(auth + "/.credentials.json", "mock-private-login");
+  const run = launch(root, [], "claude", { CLAUDE_CONFIG_DIR: auth, ANTHROPIC_API_KEY: "mock-private-EXAMPLE" });
+  t.after(() => run.child.kill());
+  await ready(run);
+  assert.doesNotMatch(JSON.stringify(list()), /mock-private/);
+  assert.doesNotMatch(readFileSync(homedir() + "/.local/state/pandastack/autobuild/runs.db", "latin1"), /mock-private/);
+  run.go();
+  assert.equal(await run.done, 9);
+  assert.equal(readFileSync(auth + "/.credentials.json", "utf8"), "mock-private-login");
+});
+
+test("the Cherry service initializes with the declared connection, lock and shared memory settings", async t => {
+  const root = fixture(91);
+  const file = root + "/autobuild.json";
+  const config = JSON.parse(readFileSync(file));
+  const example = JSON.parse(readFileSync(new URL("./cherry-crm.json", import.meta.url)));
+  // Use the fixture runner and VM reservation, with the example service unchanged.
+  config.services = example.services;
+  config.preflight = [{ name: "Cherry settings", command: `test "$(PGPASSWORD=fixture psql -h 127.0.0.1 -p 55462 -U secfix -d secfix_template -XqAt -c "show max_connections; show max_locks_per_transaction;")" = "$(printf '400\\n1024')" ` }];
+  config.gate = config.preflight;
+  writeFileSync(file, JSON.stringify(config));
+  const session = root + "/tests/session";
+  writeFileSync(session, readFileSync(session, "utf8").replace("-U postgres -d postgres", "-U secfix -d secfix_template"));
+  execFileSync("git", ["-C", root, "commit", "-qam", "Cherry configuration"]);
+  const run = launch(root, [], "claude", { CHERRY_SCRATCH_PG_PASSWORD: "fixture" });
+  t.after(() => run.child.kill());
+  await ready(run);
+  const id = list().find(row => row.pid === run.child.pid).id;
+  const bytes = execFileSync("podman", ["exec", "ab-" + id + "-postgres", "df", "-B1", "--output=size", "/dev/shm"], { encoding: "utf8" }).trim().split("\n").at(-1);
+  assert.equal(Number(bytes), 1024 ** 3);
+  run.go();
+  assert.equal(await run.done, 0);
+});
+
+test("next unrelated command reaps a pod abandoned by a dead supervisor", async t => {
+  const run = launch(fixture(92));
+  t.after(() => run.child.kill());
+  await ready(run);
+  const pod = execFileSync("python3", ["-c", `
+import sqlite3,pathlib,sys,signal,os
+db=sqlite3.connect(pathlib.Path.home()/".local/state/pandastack/autobuild/runs.db")
+pid,pod,birth=db.execute("select supervisor,pod,birth from runs where root=?", (sys.argv[1],)).fetchone()
+fd=os.pidfd_open(pid)
+fields=pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()
+assert fields[1]==sys.argv[2] and birth.endswith(":"+fields[19])
+signal.pidfd_send_signal(fd,signal.SIGKILL)
+print(pod)
+`, run.root, String(run.child.pid)], { encoding: "utf8" }).trim();
+  await run.done;
+  execFileSync("podman", ["pod", "exists", pod]);
+  execFileSync(process.execPath, [CLI, "next"], { cwd: run.root });
+  assert.throws(() => execFileSync("podman", ["pod", "exists", pod]), { status: 1 });
+  assert.deepEqual(list(), []);
 });

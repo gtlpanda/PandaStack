@@ -319,6 +319,7 @@ async function runLoopWork(config, options, decisionTrace) {
       const doc = readFeatures(config);
       const blockers = readBlockers(readProgress(config));
       const feature = nextFeature(doc, blockers);
+      await options.feature?.(feature?.id ?? null);
       if (!feature) {
         if (doc.features.every((candidate) => candidate.passes)) {
           if (config.deliveryMode === "pr-first") {

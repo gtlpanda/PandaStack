@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
+import socket
 import sqlite3
 import subprocess as sp
 import sys
@@ -68,7 +70,11 @@ def cleanup(db, row):
         secret = json.loads(engine("secret", "inspect", sid).stdout)[0]
         if secret["Spec"]["Name"].startswith("ab-" + token + "-") and secret["Spec"].get("Labels", {}).get(LABEL) == token:
             engine("secret", "rm", secret["ID"])
+    channel = STATE / (token + ".sock")
+    if channel.is_socket():
+        channel.unlink()
     with db:
+        db.execute("DELETE FROM loops WHERE id=?", (token,))
         db.execute("DELETE FROM runs WHERE id=?", (token,))
 
 
@@ -147,6 +153,7 @@ def runner(data, root, token):
     opts = data["sandbox"]
     uid = str(os.getuid())
     args = ["create", *container(token, "runner"), "--user", uid + ":" + str(os.getgid()),
+            "--volume", f"{STATE}/{token}.sock:/run/autobuild.sock:ro",
             "--workdir", "/project", "--volume", f"{root}:/project:rw",
             "--tmpfs", "/tmp:rw,exec", "--tmpfs", "/home/build:rw,mode=1777",
             "--env", "HOME=/home/build", "--env", "AUTOBUILD_BUGHUNT=" + str(int(data["hunt"])),
@@ -174,6 +181,98 @@ def runner(data, root, token):
     return engine(*args).stdout.strip()
 
 
+def capacity():
+    cpus = len(os.sched_getaffinity(0))
+    mem = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2**20
+    for line in Path("/proc/self/cgroup").read_text().splitlines():
+        if line.startswith("0::"):
+            group = Path("/sys/fs/cgroup") / line[3:].lstrip("/")
+            for p in (group, *group.parents):
+                if not p.is_relative_to("/sys/fs/cgroup"):
+                    break
+                if (p / "cpu.max").exists():
+                    quota, period = (p / "cpu.max").read_text().split()
+                    if quota != "max":
+                        cpus = min(cpus, max(1, int(quota) // int(period)))
+                if (p / "memory.max").exists():
+                    limit = (p / "memory.max").read_text().strip()
+                    if limit != "max":
+                        mem = min(mem, int(limit) // 2**20)
+    settings = STATE / "capacity.json"
+    maximum = json.loads(settings.read_text())["maxLoops"] if settings.exists() else cpus
+    require(type(maximum) is int and maximum > 0, "invalid maxLoops")
+    return maximum, cpus, mem
+
+
+def admit(db, token, data, alive):
+    opts = data["sandbox"]
+    cpu = opts.get("cpus", 1)
+    size = opts.get("memory", "2g")
+    memory = int(size[:-1]) * (1024 if size.endswith("g") else 1)
+    announced = False
+    while alive():
+        maximum, cpus, mem = capacity()
+        require(cpu <= cpus and memory <= mem, "request exceeds machine capacity")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            first = db.execute("SELECT id FROM loops WHERE status='queued' ORDER BY rowid LIMIT 1").fetchone()
+            active, used, reserved = db.execute(
+                "SELECT COUNT(*),TOTAL(cpu),TOTAL(memory) FROM loops WHERE status='running'").fetchone()
+            if first and first[0] == token and active < maximum and used + cpu <= cpus and reserved + memory <= mem:
+                db.execute("UPDATE loops SET status='running',cpu=?,memory=? WHERE id=?", (cpu, memory, token))
+                return 0
+        if not data["wait"]:
+            print("autobuild capacity unavailable (--no-wait)", file=sys.stderr)
+            return 17
+        if not announced:
+            print("Queued", token, flush=True)
+            announced = True
+        time.sleep(.4)
+        reap(db)
+    return 130
+
+
+def registry(db, action, request):
+    if action == "stop":
+        with db:
+            result = db.execute("UPDATE loops SET stop=1 WHERE id=?", (request["id"],))
+            require(result.rowcount == 1, "No such active run")
+        print("Stop requested for", request["id"])
+        return 0
+    rows = request["rows"] + [dict(r) for r in db.execute(
+        "SELECT id,root,branch,pid,started,feature,status FROM runs JOIN loops USING(id) ORDER BY started")]
+    if request["json"]:
+        print(json.dumps(rows))
+    elif not rows:
+        print("No running loops.")
+    else:
+        for r in rows:
+            print(r["id"], r["status"], r["root"], r["branch"], r["feature"] or "-", r["pid"],
+                  time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["started"] / 1000)))
+    return 0
+
+
+def message(db, token, payload):
+    feature = payload["feature"]
+    require(feature is None or isinstance(feature, str) and len(feature) < 1024, "invalid feature")
+    with db:
+        db.execute("UPDATE loops SET feature=? WHERE id=?", (feature, token))
+    return {}
+
+
+def handle(server, db, token):
+    if not select.select([server], [], [], .2)[0]:
+        return
+    client, _ = server.accept()
+    with client:
+        client.settimeout(1)
+        try:
+            payload = json.loads(client.makefile("rb").readline(8192))
+            client.sendall(json.dumps(message(db, token, payload)).encode())
+        except (ValueError, KeyError, TypeError, OSError):
+            pass
+
+
 def run(db, data, owner):
     root = validate(data)
     require(os.getuid() and engine("info", "--format", "{{.Host.Security.Rootless}}").stdout.strip() == "true",
@@ -182,7 +281,7 @@ def run(db, data, owner):
     parent = identity(owner)
 
     def alive():
-        return not stopping and parent and identity(owner) == parent and os.getppid() == owner
+        return not stopping and parent and identity(owner) == parent and os.getppid() == owner and not db.execute("SELECT stop FROM loops WHERE id=?", (token,)).fetchone()[0]
     with db:
         try:
             if not db.in_transaction:
@@ -193,9 +292,17 @@ def run(db, data, owner):
                     return 11
             db.execute("INSERT INTO runs(id,root,supervisor,birth) VALUES (?,?,?,?)",
                        (token, str(root), os.getpid(), identity(os.getpid())))
+            db.execute("INSERT INTO loops(id,branch,pid,started,status) VALUES(?,?,?,?,?)",
+                       (token, data["branch"], owner, int(time.time() * 1000), "queued"))
         except sqlite3.IntegrityError:
             return 11
+    server = socket.socket(socket.AF_UNIX)
     try:
+        code = admit(db, token, data, alive)
+        if code:
+            return code
+        server.bind(str(STATE / (token + ".sock")))
+        server.listen()
         opts = data["sandbox"]
         pod = engine("pod", "create", "--name", "ab-" + token, "--label", LABEL + "=" + token,
                      "--share=net", "--userns=keep-id", "--network=slirp4netns:allow_host_loopback=false",
@@ -214,9 +321,10 @@ def run(db, data, owner):
                 if not alive():
                     engine("stop", "-t", "10", cid, check=False)
                     return 130
-                time.sleep(.2)
+                handle(server, db, token)
             return child.returncode if child.returncode >= 0 else 130
     finally:
+        server.close()
         cleanup(db, db.execute("SELECT * FROM runs WHERE id=?", (token,)).fetchone())
 
 
@@ -228,7 +336,11 @@ def main():
     db = sqlite3.connect(STATE / "runs.db", timeout=15)
     db.row_factory = sqlite3.Row
     db.execute("CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, root TEXT UNIQUE, supervisor INTEGER, birth TEXT, pod TEXT)")
+    db.execute("""CREATE TABLE IF NOT EXISTS loops(id TEXT PRIMARY KEY,branch TEXT,pid INTEGER,started INTEGER,
+                status TEXT,feature TEXT,cpu INTEGER,memory INTEGER,stop INTEGER DEFAULT 0)""")
     reap(db)
+    if sys.argv[1] in ("status", "stop"):
+        return registry(db, sys.argv[1], json.load(sys.stdin))
     if sys.argv[1] == "run":
         return run(db, json.load(sys.stdin), int(sys.argv[2]))
     return 0

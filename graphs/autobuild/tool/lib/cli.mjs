@@ -10,6 +10,7 @@ import { CONFIG_FILE, findProjectRoot, loadConfig, statePath } from "./config.mj
 import { defaultBackendFor, withHostBackendHint } from "./host-backend.mjs";
 import { blockedClosure, countPassing, featureById, nextFeature, readBlockers, readFeatures, readProgress, writeFeatures } from "./features.mjs";
 import { failureExcerpt, gateStepLines, parseShard, runGate } from "./gate.mjs";
+import { observe, registry, branch } from "./registry.mjs";
 import { reap, sandbox } from "./sandbox.mjs";
 import { runLoop } from "./loop.mjs";
 import { huntStatus } from "./bughunt.mjs";
@@ -26,8 +27,10 @@ const HOME = path.resolve(import.meta.dirname, "..");
 
 const HELP = `autobuild — autonomous, test-gated build loop for Claude Code or Codex
 
-  autobuild run [--backend claude|codex] [--model MODEL] [--max-iterations N] [--delivery-mode full|pr-first]   run the loop (one headless session per feature); no backend flag: autobuild.json, AUTOBUILD_BACKEND, else the app you are in (Codex CLI or Claude Code)
+  autobuild run [--backend claude|codex] [--model MODEL] [--max-iterations N] [--delivery-mode full|pr-first] [--wait|--no-wait]   run the loop (one headless session per feature); no backend flag: autobuild.json, AUTOBUILD_BACKEND, else the app you are in (Codex CLI or Claude Code)
   autobuild next                       print the feature the next session builds
+  autobuild status --all [--json]      list host and sandbox loops for this OS user
+  autobuild stop <run>                request a stop by exact registry ID
   autobuild status                     passing count, next feature, blockers, last log lines
   autobuild test <ID> [ID...]          run features' frozen acceptance tests
   autobuild check [--phase full|commit] [--feature ID] [--base SHA] [--fail-fast] [--json] [--skip-browser] [--scope full|affected] [--shard i/n]
@@ -52,7 +55,7 @@ const HELP = `autobuild — autonomous, test-gated build loop for Claude Code or
 Exit codes of \`run\`: 0 verified completion or PR-first handoff, 2 no progress, 3 blocked, 4 frozen files changed, 5 preflight,
 6 total budget, 7 max iterations, 8 usage limit resets too far away, 9 billing, 10 auth,
 11 another loop running, 12 the bug hunt needs a human, 13 the final review did not finish,
-14 managed decision stopped, 15 provider refusal (nonretryable), 16 final full gate failed, 130 interrupted.
+14 managed decision stopped, 15 provider refusal (nonretryable), 16 final full gate failed, 17 capacity unavailable (--no-wait), 130 interrupted.
 Docs: ${path.join(HOME, "README.md")}`;
 
 /** "yes (pid N)" only while that pid is a live autobuild loop; a leftover pid file says so. */
@@ -107,6 +110,8 @@ function sessionBuilder(config, session) {
 
 export async function main(argv = process.argv.slice(2)) {
   const [command, ...args] = argv;
+  if (command === "status" && args.includes("--all")) return registry(undefined, args.includes("--json"));
+  if (command === "stop") return registry(args[0] ?? "");
   await reap();
   switch (command) {
     case "run": {
@@ -124,8 +129,8 @@ export async function main(argv = process.argv.slice(2)) {
       }
       const max = value(args, "--max-iterations");
       if (max) config.limits.maxIterations = Number(max);
-      if (config.services !== undefined && !(Array.isArray(config.services) && !config.services.length)) return sandbox(config, args);
-      return runLoop(config);
+      if (config.services !== undefined && !(Array.isArray(config.services) && !config.services.length)) return sandbox(config, args, branch(config.root));
+      return observe(config, runLoop);
     }
     case "next": {
       const config = loadConfig();

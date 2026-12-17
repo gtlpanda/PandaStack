@@ -607,3 +607,21 @@ Leave existing /tmp flock commands in place during migration. Once isolation
 passes, remove only locks that serialized independent loops. Keep locks for
 resources shared by concurrent steps inside one run. Host-wide locks outside
 the mounted project are no longer shared.
+
+### Admission and supervision
+
+`autobuild status --all [--json]` lists this OS user's host and sandbox
+runs. Use `autobuild stop <full-run-id>` for an exact cooperative stop.
+Never use a sandbox's loop.pid as a host PID. Legacy host runs remain
+observational and keep the original project lock and exit codes.
+
+Sandbox reservations are FIFO by default (`--wait`). Use `--no-wait` to
+exit 17 if busy. Set `{"maxLoops": 2}` in
+`~/.local/state/pandastack/autobuild/capacity.json` to lower the maximum.
+CPU affinity, memory, cgroup ceilings and active reservations also apply.
+Run the integration suite in a fresh disposable VM with 4 CPUs, 5 GiB RAM
+and no other loops or preexisting capacity configuration. Allow outbound
+HTTPS to registry.npmjs.org for the connectivity check. The suite uses
+simulated provider CLIs and a real Postgres service. It checks the Cherry
+service settings directly, including the mounted /dev/shm size. It does
+not load-test hundreds of databases or certify a production runner image.

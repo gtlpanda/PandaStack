@@ -164,3 +164,7 @@ fall back to a host database. Keep /tmp flock until the concurrent fixture
 passes and retain locks needed by steps within a loop. On macOS use one
 host loop. A regenerated regular info/refs is housekeeping. A control-file
 stop still needs human review.
+
+Inspect `autobuild status --all` before starting more work. Sandboxes
+wait in FIFO order. Use `--no-wait` for exit 17 when busy. Use
+`autobuild stop <full-run-id>`, never a container-local PID.
