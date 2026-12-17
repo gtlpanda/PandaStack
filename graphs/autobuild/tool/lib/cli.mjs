@@ -10,6 +10,7 @@ import { CONFIG_FILE, findProjectRoot, loadConfig, statePath } from "./config.mj
 import { defaultBackendFor, withHostBackendHint } from "./host-backend.mjs";
 import { blockedClosure, countPassing, featureById, nextFeature, readBlockers, readFeatures, readProgress, writeFeatures } from "./features.mjs";
 import { failureExcerpt, gateStepLines, parseShard, runGate } from "./gate.mjs";
+import { reap, sandbox } from "./sandbox.mjs";
 import { runLoop } from "./loop.mjs";
 import { huntStatus } from "./bughunt.mjs";
 import { readSession } from "./session.mjs";
@@ -106,6 +107,7 @@ function sessionBuilder(config, session) {
 
 export async function main(argv = process.argv.slice(2)) {
   const [command, ...args] = argv;
+  await reap();
   switch (command) {
     case "run": {
       const backendFlag = value(args, "--backend");
@@ -122,6 +124,7 @@ export async function main(argv = process.argv.slice(2)) {
       }
       const max = value(args, "--max-iterations");
       if (max) config.limits.maxIterations = Number(max);
+      if (config.services !== undefined && !(Array.isArray(config.services) && !config.services.length)) return sandbox(config, args);
       return runLoop(config);
     }
     case "next": {

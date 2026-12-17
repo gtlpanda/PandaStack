@@ -154,3 +154,13 @@ Run `autobuild status` in the project.
 | `10` (login) | A login kept failing for `maxLimitWaitHours` (the loop probes and resumes on its own before that), or failed during the final hunt. Log in again (`claude`, then `/login`), then run `autobuild run`. |
 | `12` (the hunt needs the user) | Read the `BUGHUNT` line in PROGRESS.md and the hunt report it names: open findings, a lens not covered, or a hunt that could not run or land. The loop log says which; the hunt's branch is kept as `attempt/bughunt-<stamp>`. |
 | `13` (final review uncommitted) | The final review ended twice without its commit; run `autobuild run` to start that review again. |
+
+## Concurrent builds
+
+Use one independent Linux clone per loop and the tool README's sandbox
+setup and Cherry example. Declare services before freezing inputs. Verify
+rootless Podman, images, project bootstrap and nested hunt isolation. Never
+fall back to a host database. Keep /tmp flock until the concurrent fixture
+passes and retain locks needed by steps within a loop. On macOS use one
+host loop. A regenerated regular info/refs is housekeeping. A control-file
+stop still needs human review.

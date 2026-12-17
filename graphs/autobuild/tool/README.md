@@ -557,3 +557,53 @@ not copy Claude credentials, settings or hooks.
 This is workflow parity, not a claim that the two CLIs implement identical
 permission hooks, pricing or model capability. Browser QA beyond configured
 gates and repository-specific documentation/publication rules still apply.
+
+## Concurrent sandbox runs
+
+A nonempty `services` array opts a run into rootless Podman on Linux or WSL2.
+macOS retains the original host workflow. Unsupported service configurations
+fail preflight (5). Omit services for the original execution path. Use a
+dedicated independent clone per sandbox (`git clone --no-local` for local
+sources), with project dependencies installed for Linux. Linked worktrees
+and clones with attached worktrees are rejected to avoid exposing shared Git
+controls. Keep the harness installation outside the checkout.
+
+One-time setup on Debian 13 with systemd, delegated cgroup v2, subordinate
+UID/GID ranges and unprivileged user namespaces enabled:
+
+```sh
+sudo apt-get install podman uidmap slirp4netns python3
+podman info --format '{{.Host.Security.Rootless}}'
+podman pull docker.io/pgvector/pgvector:pg17
+podman build -t localhost/autobuild-node24:1 -f integration/Containerfile integration
+node --test integration/sandbox.test.mjs
+```
+
+Extend this test image with the selected provider CLI, browser and project
+dependencies. Use trusted, preloaded images. Configure Git identity locally.
+Merge [the Cherry example](integration/cherry-crm.json) into autobuild.json
+before freezing. Set CHERRY_SCRATCH_PG_PASSWORD to the existing scratch
+password in the launching environment. Supply any project-specific database
+bootstrap in the image. The 1 GiB shared memory and 12 GiB total reservation
+are starting values to measure under load.
+
+`sandbox` defaults to localhost/autobuild-node24:1, one CPU and 2g memory.
+Each service has a unique name and listen port, image, optional string env,
+secret filename to host variable mapping, argv args, shmSize (m or g),
+a required readiness argv and optional readyTimeoutSeconds (60 by default).
+Configure the service itself to bind the declared port. No ports are published.
+The pod shares networking only. Each runner has private temporary files and
+home, a writable project, and read-only kit and selected provider credentials.
+Use provider-native login files or the selected API key. Refresh logins on
+the host. Service storage is ephemeral. The supervisor verifies ownership
+before removal and later commands reconcile dead supervisors.
+
+Full hunts require the existing nested isolation probe. To mount a nested
+procfs the rootless runner exposes its own proc mount without Podman's usual
+proc masks, with all capabilities dropped and no new privileges. A failed
+probe blocks the run. Reproductions retain their separate offline loopback.
+
+Leave existing /tmp flock commands in place during migration. Once isolation
+passes, remove only locks that serialized independent loops. Keep locks for
+resources shared by concurrent steps inside one run. Host-wide locks outside
+the mounted project are no longer shared.
