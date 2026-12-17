@@ -589,13 +589,17 @@ mkdir -p "$HOME/fixtures"
 TMPDIR="$HOME/fixtures" node --test integration/sandbox.test.mjs
 ```
 
-Extend this test image with the selected provider CLI, browser and project
-dependencies. Use trusted, preloaded images. Configure Git identity locally.
-Merge [the Cherry example](integration/cherry-crm.json) into autobuild.json
-before freezing. Set CHERRY_SCRATCH_PG_PASSWORD to the existing scratch
-password in the launching environment. Supply any project-specific database
-bootstrap in the image. The 1 GiB shared memory and 12 GiB total reservation
-are starting values to measure under load.
+Use trusted, preloaded images and configure Git identity in each clone.
+The browser image contains Claude and Chromium. Install any other required
+CLI in your runner image. Provider binary overrides must resolve inside it.
+The runner uses the host's resolved model, subagent and probe selections.
+
+Choose services and checks for your own project before freezing inputs.
+The [Postgres 17 example](integration/cherry-crm.json) shows one project's
+fixed test port, connection settings and secret mapping. Adapt the database
+names and supply the referenced scratch password in the launch environment.
+See [the setup guide](WSL.md) for the matching image and npm checks. Measure
+shared memory and per-loop disk and memory reservations under your own load.
 
 `sandbox` defaults to localhost/autobuild-node24:1, one CPU and 2g memory.
 Each service has a unique name and listen port, image, optional string env,

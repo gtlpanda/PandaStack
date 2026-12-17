@@ -1,5 +1,12 @@
 {
-  "sandbox": { "runnerImage": "localhost/cherry-autobuild:1", "cpus": 4, "memory": "12g" },
+  "sandbox": {
+    "runnerImage": "localhost/autobuild-browser:1",
+    "cpus": 4, "memory": "8g", "diskGiB": 8,
+    "checks": {
+      "dependencies": ["node", "/opt/tools/npm-clone.mjs", "check", ".", "server", "client"],
+      "browser": ["node", "/opt/tools/browser-smoke.cjs"]
+    }
+  },
   "services": [{
     "name": "postgres",
     "image": "docker.io/pgvector/pgvector:pg17",

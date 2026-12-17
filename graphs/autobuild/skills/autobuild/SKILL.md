@@ -158,7 +158,7 @@ Run `autobuild status` in the project.
 ## Concurrent builds
 
 Use one independent Linux clone per loop and the tool README's sandbox
-setup and Cherry example. Declare services before freezing inputs. Verify
+setup. Declare the project's services before freezing inputs. Verify
 rootless Podman, images, project bootstrap and nested hunt isolation. Never
 fall back to a host database. Keep /tmp flock until the concurrent fixture
 passes and retain locks needed by steps within a loop. On macOS use one
