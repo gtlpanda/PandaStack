@@ -9,7 +9,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  containerName, ensureHostServices, hasServices, runArgs, specHash, validateServices,
+  containerName, ensureHostServices, findEngine, hasServices, runArgs, specHash, validateServices,
 } from "../lib/host-services.mjs";
 
 const CLI = path.resolve(import.meta.dirname, "../lib/cli.mjs");
@@ -35,7 +35,8 @@ const postgres = (port = 55462) => ({
   readyTimeoutSeconds: 5,
 });
 
-const ENGINE = `#!/usr/bin/env node
+// An absolute interpreter path, so a test can give the fake a PATH that holds nothing else.
+const ENGINE = `#!${process.execPath}
 const fs = require("node:fs");
 const stateFile = process.env.FAKE_ENGINE_STATE;
 const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
@@ -51,21 +52,33 @@ if (command === "inspect") {
   process.exit(0);
 }
 if (command === "run") {
-  if (state.failRun) { console.error("engine refused"); process.exit(125); }
   const name = args[args.indexOf("--name") + 1];
   const spec = args.find((a) => a.startsWith("pandastack.autobuild.host-service.spec=")).split("=")[1];
-  state.containers[name] = { running: true, spec };
+  if (state.raceOnRun) {
+    // Another run created the container a moment earlier.
+    state.containers[name] = { running: true, spec: state.raceOnRun === "same" ? spec : "another-spec" };
+    save();
+    console.error("the container name is already in use");
+    process.exit(125);
+  }
+  if (state.failRun) { console.error("engine refused"); process.exit(125); }
+  state.containers[name] = { running: !state.dieOnRun, spec };
   save();
   console.log("cid-" + name);
   process.exit(0);
 }
-if (command === "start") { state.containers[args[1]].running = true; save(); process.exit(0); }
+if (command === "start") {
+  if (state.failStart) { console.error("cannot start"); process.exit(125); }
+  state.containers[args[1]].running = true;
+  save();
+  process.exit(0);
+}
 if (command === "exec") {
   const c = state.containers[args[1]];
   if (!c || !c.running) process.exit(1);
   if (args[2] === "df") { console.log("1B-blocks\\n" + (state.shm ?? 1073741824)); process.exit(0); }
   if (args[2] === "psql") { console.log(state.psql ?? "400\\n1024"); process.exit(0); }
-  process.exit(0);
+  process.exit(state.neverReady ? 1 : 0);
 }
 process.exit(2);
 `;
@@ -257,4 +270,62 @@ test("off Linux, `autobuild run` on a config with services goes to host services
   assert.doesNotMatch(output, /services require an array and Linux/);
   assert.match(output, new RegExp(`cannot start autobuild-postgres-${port}: engine refused`));
   assert.ok(existsSync(path.join(engine.dir, `.local/state/pandastack/autobuild/host-services/autobuild-postgres-${port}/SCRATCH_PG`)));
+});
+
+test("a service that never becomes ready fails preflight after its timeout", async () => {
+  const port = await freePort();
+  const engine = fakeEngine({ neverReady: true });
+  const io = capture();
+  const started = Date.now();
+  assert.equal(ensureHostServices({ services: [{ ...postgres(port), readyTimeoutSeconds: 1 }] }, { env: engine.env, ...io }), 5);
+  assert.match(io.err.join("\n"), /was not ready within 1s/);
+  assert.ok(Date.now() - started >= 1000, "it waited for the configured timeout");
+});
+
+test("a service that exits before it is ready fails preflight and names the logs command", async () => {
+  const port = await freePort();
+  const engine = fakeEngine({ dieOnRun: true });
+  const io = capture();
+  assert.equal(ensureHostServices({ services: [postgres(port)] }, { env: engine.env, ...io }), 5);
+  assert.match(io.err.join("\n"), new RegExp(`exited before it was ready \\(see: .+ logs autobuild-postgres-${port}\\)`));
+});
+
+test("a stopped container that cannot be started fails preflight", () => {
+  const engine = fakeEngine({ failStart: true, containers: { "autobuild-postgres-55462": { running: false, spec: specHash(postgres()) } } });
+  const io = capture();
+  assert.equal(ensureHostServices({ services: [postgres()] }, { env: engine.env, ...io }), 5);
+  assert.match(io.err.join("\n"), /cannot start autobuild-postgres-55462: cannot start/);
+});
+
+test("two runs starting at once: the one that loses the create reuses the other's container", async () => {
+  const port = await freePort();
+  const engine = fakeEngine({ raceOnRun: "same" });
+  const io = capture();
+  assert.equal(ensureHostServices({ services: [postgres(port)] }, { env: engine.env, ...io }), 0, io.err.join("\n"));
+  assert.ok(io.out.some((line) => line.includes("started by another run at the same time")));
+  assert.ok(engine.calls().some((c) => c[0] === "exec" && c[2] === "psql"), "the reused container is still checked");
+});
+
+test("a create that fails because a different container took the name is refused", async () => {
+  const port = await freePort();
+  const engine = fakeEngine({ raceOnRun: "other" });
+  const io = capture();
+  assert.equal(ensureHostServices({ services: [postgres(port)] }, { env: engine.env, ...io }), 5);
+  assert.match(io.err.join("\n"), /cannot start autobuild-postgres-\d+: the container name is already in use/);
+});
+
+test("findEngine prefers podman, falls back to docker, and honors AUTOBUILD_CONTAINER_ENGINE", () => {
+  const engine = fakeEngine();
+  const only = (names) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "ab-engines-"));
+    for (const name of names) {
+      writeFileSync(path.join(dir, name), ENGINE);
+      chmodSync(path.join(dir, name), 0o755);
+    }
+    return { ...engine.env, AUTOBUILD_CONTAINER_ENGINE: undefined, PATH: dir };
+  };
+  assert.equal(findEngine(only(["podman", "docker"])), "podman");
+  assert.equal(findEngine(only(["docker"])), "docker");
+  assert.equal(findEngine(only([])), null);
+  assert.equal(findEngine({ ...only(["podman", "docker"]), AUTOBUILD_CONTAINER_ENGINE: engine.env.AUTOBUILD_CONTAINER_ENGINE }), engine.env.AUTOBUILD_CONTAINER_ENGINE);
 });

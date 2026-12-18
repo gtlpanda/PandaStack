@@ -1254,10 +1254,14 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   /run/secrets/<name>, and the spec label hashes secret names, never values; the
   supervisor's readiness wait and PostgreSQL /dev/shm and settings check run the same
   way. Not ported: sandbox isolation, per-run resource admission and the private-socket
-  overlap warnings (a host run never had them); `doctor --peer` still needs Linux.
-  Verified: test/host-services.test.mjs (fake engine, executes every branch) and a real
-  Docker Desktop run of the cherry-crm PostgreSQL service (start, secret login, settings,
-  loopback-only binding, reuse).
+  overlap warnings (a host run never had them); `doctor --peer` still needs Linux. Two
+  runs starting at once: the one whose create fails reuses the container if the other
+  made it from the same spec. Verified: test/host-services.test.mjs (21 tests, a fake
+  engine: validation, fresh start, reuse, restart, failed start, foreign spec, foreign
+  port, readiness timeout, exit before ready, PostgreSQL settings and /dev/shm, the start
+  race, engine selection, and the CLI route off Linux; not covered: an unreadable
+  /dev/shm or settings query) and a real Docker Desktop run of the cherry-crm PostgreSQL
+  service (start, secret login, settings, loopback-only binding, reuse).
 
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before

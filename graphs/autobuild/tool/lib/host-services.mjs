@@ -197,8 +197,14 @@ export function ensureService(engine, service, { env = process.env, stateRoot, l
       throw new Error(`port ${service.listen} on 127.0.0.1 is already in use by something autobuild did not start; stop it so autobuild can start ${service.name}`);
     }
     const created = run(engine, runArgs(service, writeSecrets(service, env, stateRoot)), { env, timeout: 600_000 });
-    if (!created.ok) throw new Error(`cannot start ${name}: ${created.stderr.trim() || created.status}`);
-    log(`service ${service.name}: started ${name} on 127.0.0.1:${service.listen}`);
+    if (created.ok) {
+      log(`service ${service.name}: started ${name} on 127.0.0.1:${service.listen}`);
+    } else {
+      // Two runs starting at once: the other one created the container first. Use it if it is ours.
+      const raced = inspect(engine, name, env);
+      if (raced?.spec !== specHash(service)) throw new Error(`cannot start ${name}: ${created.stderr.trim() || created.status}`);
+      log(`service ${service.name}: reusing ${name}, started by another run at the same time`);
+    }
   }
   waitReady(engine, service, env);
   checkDatabase(engine, service, { env, log });
