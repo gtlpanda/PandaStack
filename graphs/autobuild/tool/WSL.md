@@ -1,9 +1,11 @@
 # Operating concurrent autobuild loops on Linux and WSL2
 
 Run these steps inside the Linux distribution, with projects on its native
-filesystem. On macOS, use ordinary host runs and `status --all`. A service
-run or sandbox doctor exits 5 there. Keep a single host loop when resources
-are shared. The registry is local to one OS user and machine.
+filesystem. On macOS, runs are host runs: `autobuild run` starts a
+configuration's `services` with Podman or Docker on 127.0.0.1 (README,
+"Concurrent sandbox runs"), and a sandbox doctor exits 5 there. Keep a single
+host loop when resources are shared. The registry is local to one OS user and
+machine.
 
 ## Install and size the machine
 

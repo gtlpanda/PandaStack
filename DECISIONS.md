@@ -1236,6 +1236,29 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   scripts/configure-agents.mjs, cp-02b, cp-02c, cp-02e, the G5.1 contract, the new
   contract and test.
 
+- D139 (host services off Linux, 2026-12-18): a run that declares `services` now runs on
+  macOS. Before, `autobuild run` refused it there (exit 5) because the sandbox supervisor
+  needs Linux host facilities (/proc identity and boot id, sched_getaffinity, cgroup v2
+  delegation, rootless Podman with keep-id and slirp4netns), so a project configured on a
+  Linux or WSL2 machine could only move to a Mac by deleting its services from a frozen
+  autobuild.json. Now, off Linux, `run` starts each service on the host with Podman or
+  Docker (whichever answers `info`; AUTOBUILD_CONTAINER_ENGINE picks one) and then runs
+  the ordinary host loop; Linux keeps the sandbox unchanged. Rules, all in
+  lib/host-services.mjs: the supervisor's service validation, ported unchanged; one
+  container per service named autobuild-<name>-<listen>, published only on
+  127.0.0.1:<listen>, so independent clones of one project share it (their gate
+  commands already serialize database work with flock); it is reused only when its
+  spec label matches the service, never replaced, and a port answered by anything
+  autobuild did not start is refused; secrets are 0600 files (directory 0700) under
+  ~/.local/state/pandastack/autobuild/host-services mounted read-only at
+  /run/secrets/<name>, and the spec label hashes secret names, never values; the
+  supervisor's readiness wait and PostgreSQL /dev/shm and settings check run the same
+  way. Not ported: sandbox isolation, per-run resource admission and the private-socket
+  overlap warnings (a host run never had them); `doctor --peer` still needs Linux.
+  Verified: test/host-services.test.mjs (fake engine, executes every branch) and a real
+  Docker Desktop run of the cherry-crm PostgreSQL service (start, secret login, settings,
+  loopback-only binding, reuse).
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

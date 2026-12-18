@@ -569,8 +569,19 @@ and reads the CLI login status without a model call. It requires the
 Monitor the machine's actual disk use even after the free-space check.
 
 A nonempty `services` array opts a run into rootless Podman on Linux or WSL2.
-macOS retains the original host workflow. Unsupported service configurations
-fail preflight (5). Omit services for the original execution path. Use a
+On macOS the same configuration runs on the host: `autobuild run` starts each
+service with Podman or Docker (whichever is running; set
+`AUTOBUILD_CONTAINER_ENGINE` to choose), published only on
+`127.0.0.1:<listen>` as `autobuild-<name>-<listen>`, waits for its `ready`
+probe and checks PostgreSQL's `/dev/shm` and settings, then runs the ordinary
+host loop. Independent clones of a project share that container. A container
+from another specification, or a port held by anything autobuild did not
+start, fails preflight (5) and is left alone. Secrets are read from the named
+environment variables into 0600 files under
+`~/.local/state/pandastack/autobuild/host-services`. There is no sandbox
+isolation or per-run admission on the host, and `doctor --peer` still needs
+Linux. Invalid service configurations fail preflight (5). Omit services for
+the original execution path. Use a
 dedicated independent clone per sandbox (`git clone --no-local` for local
 sources), with project dependencies installed for Linux. Linked worktrees
 and clones with attached worktrees are rejected to avoid exposing shared Git

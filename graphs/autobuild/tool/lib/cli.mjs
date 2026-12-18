@@ -14,6 +14,7 @@ import { blockedClosure, countPassing, featureById, nextFeature, readBlockers, r
 import { failureExcerpt, gateStepLines, parseShard, runGate } from "./gate.mjs";
 import { observe, registry, branch } from "./registry.mjs";
 import { reap, sandbox } from "./sandbox.mjs";
+import { ensureHostServices, hasServices } from "./host-services.mjs";
 import { runLoop } from "./loop.mjs";
 import { huntStatus } from "./bughunt.mjs";
 import { readSession } from "./session.mjs";
@@ -164,7 +165,13 @@ export async function main(argv = process.argv.slice(2)) {
       applyBilling(config);
       const max = value(args, "--max-iterations");
       if (max) config.limits.maxIterations = Number(max);
-      if (config.services !== undefined && !(Array.isArray(config.services) && !config.services.length)) return sandbox(config, args, branch(config.root));
+      if (hasServices(config)) {
+        // Linux: the rootless Podman sandbox. Elsewhere (macOS): the host loop, with each service started
+        // on 127.0.0.1 by Podman or Docker (host-services.mjs); the config is the same on both.
+        if (process.platform === "linux") return sandbox(config, args, branch(config.root));
+        const ready = ensureHostServices(config);
+        if (ready !== 0) return ready;
+      }
       return observe(config, runLoop);
     }
     case "next": {

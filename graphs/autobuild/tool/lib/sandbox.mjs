@@ -34,7 +34,9 @@ export async function reap() {
 export function sandbox(config, args, branch, doctor) {
   if (args.includes("--wait") && args.includes("--no-wait")) throw new Error("Choose --wait or --no-wait");
   if (process.platform !== "linux" || !Array.isArray(config.services)) {
-    console.error("services require an array and Linux/WSL2 with rootless Podman");
+    console.error(process.platform === "linux"
+      ? "services must be an array"
+      : "the sandbox (doctor --peer) needs Linux or WSL2 with rootless Podman; on this OS `autobuild run` starts services on the host");
     return 5;
   }
   return supervise("run", {
