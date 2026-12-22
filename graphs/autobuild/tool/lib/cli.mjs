@@ -15,7 +15,7 @@ import { failureExcerpt, gateStepLines, parseShard, runGate } from "./gate.mjs";
 import { observe, registry, branch } from "./registry.mjs";
 import { reap, sandbox } from "./sandbox.mjs";
 import { runLoop } from "./loop.mjs";
-import { huntStatus } from "./bughunt.mjs";
+import { huntEnabled, huntStatus } from "./bughunt.mjs";
 import { readSession } from "./session.mjs";
 import { runFeatureTests } from "./tests.mjs";
 import { tail } from "./proc.mjs";
@@ -30,7 +30,7 @@ const HOME = path.resolve(import.meta.dirname, "..");
 const HELP = `autobuild — autonomous, test-gated build loop for Claude Code or Codex
 
   autobuild mac <command>           manage isolated loops in the dedicated Lima guest (see MAC.md)
-  autobuild run [--backend claude|codex] [--model MODEL] [--max-iterations N] [--delivery-mode full|pr-first] [--wait|--no-wait]   run the loop (one headless session per feature); no backend flag: autobuild.json, AUTOBUILD_BACKEND, else the app you are in (Codex CLI or Claude Code)
+  autobuild run [--backend claude|codex] [--model MODEL] [--max-iterations N] [--delivery-mode full|pr-first] [--wait|--no-wait] [--site-qa-browser]   run the loop (one headless session per feature); no backend flag: autobuild.json, AUTOBUILD_BACKEND, else the app you are in (Codex CLI or Claude Code)
   autobuild doctor --peer PATH [--backend claude|codex]   test two independent sandbox clones without starting builds
   autobuild next                       print the feature the next session builds
   autobuild status --all [--json]      list host and sandbox loops for this OS user
@@ -124,6 +124,10 @@ export async function main(argv = process.argv.slice(2)) {
   await reap();
   switch (command) {
     case "doctor": {
+      if (args.includes("--site-qa-browser")) {
+        console.error("FAIL --site-qa-browser is only available for sandbox runs.");
+        return 5;
+      }
       if (process.platform !== "linux") {
         console.error("FAIL concurrent sandboxes require Linux/WSL2 and rootless Podman. On macOS use autobuild mac doctor in a prepared Lima guest. Host runs remain available.");
         return 5;
@@ -168,10 +172,14 @@ export async function main(argv = process.argv.slice(2)) {
         throw claudeLoads ? withHostBackendHint(error, hostBackend) : error;
       }
       applyBilling(config);
+      if (args.includes("--site-qa-browser") && (!huntEnabled(config) || config.deliveryMode !== "full")) {
+        console.error("FAIL --site-qa-browser needs hunts enabled and delivery mode full");
+        return 5;
+      }
       const max = value(args, "--max-iterations");
       if (max) config.limits.maxIterations = Number(max);
       if (config.services !== undefined && !(Array.isArray(config.services) && !config.services.length)) return sandbox(config, args, branch(config.root));
-      if (args.includes("--require-sandbox")) {
+      if (args.includes("--require-sandbox") || args.includes("--site-qa-browser")) {
         console.error("FAIL isolated runs require nonempty services. No host fallback.");
         return 5;
       }

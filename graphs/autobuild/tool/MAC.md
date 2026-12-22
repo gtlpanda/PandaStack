@@ -63,6 +63,30 @@ Use export statements for the non-secret AUTOBUILD_ACCOUNT_ID and service variab
 declared in the project. Protect the file with mode 600. Keep one guest per trust
 boundary. Shared login and usage waits apply within the guest only.
 
+## Security when running site QA
+
+Only for a run that uses the site QA Chromium browser, opt in at launch
+with a guest kit that supports the flag.
+
+```sh
+autobuild mac run first --backend codex --site-qa-browser
+```
+
+**This widens permissions for the whole runner for that run, including the
+builder and project commands.** After dropping all capabilities, the supervisor
+adds back only `SYS_CHROOT`. Services and doctor receive no additional
+capability. The runner keeps no-new-privileges, default seccomp and the
+existing hunt-specific /proc policy. Privileged mode stays off.
+
+The flag requires a sandbox, enabled hunts and full delivery mode. Site QA
+evidence needs the nested /proc mount available in that configuration.
+The launcher refuses hunt-off and PR-first requests and leaves the /proc
+rule unchanged. The flag does not start site QA. Omit it for ordinary
+builds and browser tests. Project settings and browser probes cannot enable it.
+In the measured Lima guest, sandboxed Chromium launched with this one capability.
+The explanation that Podman’s seccomp profile gates chroot on SYS_CHROOT
+is an untested hypothesis.
+
 ## Operate from the Mac
 
 Choose the same explicit backend in both projects. Doctor needs both slots and
