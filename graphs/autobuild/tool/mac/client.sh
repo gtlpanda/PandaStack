@@ -17,12 +17,13 @@ command -v limactl >/dev/null || fail "install Lima first (brew install lima). S
 case "${1:-}" in
   init)
     [[ $# == 1 ]] || fail "$usage"
-    # Only the Mac bridge and its CLI may be newer than the pinned kit.
+    # Keep the VM manifest, launcher and guest kit on the same revision.
     revision=$(git -C "$root" rev-parse --verify HEAD)
+    git -C "$root" cat-file -e "$revision:graphs/autobuild/tool/mac/prepare.sh" || fail "commit the Mac kit before setup"
+    git -C "$root" diff --quiet "$revision" -- graphs/autobuild/tool/mac graphs/autobuild/tool/lib/cli.mjs || fail "use a clean Mac launcher"
     limactl create --tty=false "$here/pandastack.yaml"
     limactl start --tty=false pandastack
     git -C "$root" archive "$revision" graphs core scripts agent-config.json | guest install
-    COPYFILE_DISABLE=1 tar -C "$here/.." -cf - lib/cli.mjs mac/{prepare.sh,guest.sh,client.sh,pandastack.yaml} | guest bridge
     guest prepare ;;
   start) [[ $# == 1 ]] || fail "$usage"; exec limactl start --tty=false pandastack ;;
   prepare) [[ $# == 1 ]] || fail "$usage"; guest prepare ;;
@@ -30,10 +31,11 @@ case "${1:-}" in
   import)
     [[ $# == 2 ]] || fail "$usage"
     name "$2"
-    branch=$(git symbolic-ref --short HEAD) || fail "checkout must have a branch"
-    changes=$(git status --porcelain)
+    branch=$(git symbolic-ref HEAD) || fail "checkout must have a branch"
+    changes=$(git status --porcelain --untracked-files=normal)
     [[ -z $changes ]] || fail "import copies committed history only, use a clean clone"
-    git bundle create - "refs/heads/$branch" | guest import "$2" "$branch" ;;
+    git cat-file -e "$branch:autobuild.json" || fail "missing committed autobuild.json at project root"
+    git bundle create - "$branch" | guest import "$2" "${branch#refs/heads/}" ;;
   export)
     [[ $# == 3 ]] || fail "$usage"
     name "$2"

@@ -10,15 +10,16 @@ case "$1" in
     mkdir kit
     tar -xf - -C kit
     exit ;;
-  bridge) exec tar -xf - -C "$kit" ;;
   import)
     dest="$HOME/projects/$2"
-    mkdir "$dest"
-    file=$(mktemp "$HOME/projects/.import.XXXXXXXX")
-    trap 'rm -f "$file"' EXIT
-    cat > "$file"
-    git clone -q --branch "$3" "$file" "$dest"
-    git -C "$dest" remote remove origin
+    [[ ! -e $dest && ! -L $dest ]] || { echo "Guest project already exists" >&2; exit 5; }
+    scratch=$(mktemp -d "$HOME/projects/.import.XXXXXXXX")
+    trap 'rm -rf -- "$scratch"' EXIT
+    cat > "$scratch/source.bundle"
+    git clone -q --branch "$3" "$scratch/source.bundle" "$scratch/clone"
+    git -C "$scratch/clone" remote remove origin
+    mv -n "$scratch/clone" "$dest"
+    [[ ! -e "$scratch/clone" ]]
     git -C "$dest" rev-parse HEAD
     exit ;;
   export)

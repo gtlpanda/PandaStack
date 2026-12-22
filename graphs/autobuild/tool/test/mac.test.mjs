@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { project, CLI } from '../test-fixtures/project.mjs';
@@ -40,4 +40,20 @@ test('Mac help is available without starting a VM', () => {
   const result = mac('--help');
   assert.equal(result.status, 0);
   assert.match(result.stdout, /doctor NAME --peer NAME/);
+});
+
+test('failed guest import leaves the name available and successful import preserves history', () => {
+  const root = project(['F-1']);
+  const home = mkdtempSync(join(tmpdir(), 'mac-import-'));
+  mkdirSync(join(home, 'projects'));
+  const run = input => spawnSync('bash', [join(import.meta.dirname, '../mac/guest.sh'), 'import', 'first', 'autobuild'],
+    { input, env: { ...process.env, HOME: home }, encoding: 'utf8' });
+  const bundle = execFileSync('git', ['bundle', 'create', '-', 'refs/heads/autobuild'], { cwd: root });
+  assert.notEqual(run('incomplete').status, 0);
+  assert.deepEqual(readdirSync(join(home, 'projects')), []);
+  const result = run(bundle);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, execFileSync('git', ['rev-parse','HEAD'], { cwd: root, encoding: 'utf8' }));
+  assert.equal(run(bundle).status, 5);
+  assert.deepEqual(readdirSync(join(home, 'projects')), ['first']);
 });

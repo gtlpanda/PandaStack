@@ -24,8 +24,7 @@ autobuild mac status --all
 ```
 
 Init creates a new instance named pandastack. It copies graphs, core, scripts and
-agent-config.json from the current PandaStack commit plus the working Mac bridge
-and CLI. Review local CLI changes first. It installs Debian packages and pulls
+agent-config.json from one PandaStack commit. Use a clean launcher and VM manifest. It installs Debian packages and pulls
 pgvector PG17, then builds the Node and browser images from the kit. It starts
 with two slots. Use `autobuild mac start` after a shutdown. If package or image
 installation fails after the kit is copied, retry `autobuild mac prepare` when idle.
@@ -37,7 +36,7 @@ From each clean local project branch with committed autobuild.json and nonempty
 services, import one name per clone. Use two imports of the same branch for a
 preflight if needed. No working changes, remotes, ignored dependencies, submodule
 checkouts, LFS object cache or uncommitted progress are transferred. The whole
-selected branch history enters the guest. Use trusted code and a dedicated account.
+selected branch history enters the guest. An existing project name is never reused. Use trusted code and a dedicated account.
 
 ```sh
 autobuild mac import first
@@ -45,7 +44,7 @@ autobuild mac import second
 autobuild mac shell first
 ```
 
-In the guest, set the Git author **in each clone** with `git config user.name`
+Repeat the shell step for the second clone. In the guest, set the Git author **in each clone** with `git config user.name`
 and `git config user.email` and their values. Install Linux project dependencies.
 The kit lives in ~/kit and clones in ~/projects. Use the [Linux setup](WSL.md)
 for runner images, login, resource sizing, service secrets and the two required
