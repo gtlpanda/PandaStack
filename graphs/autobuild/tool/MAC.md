@@ -30,6 +30,9 @@ with two slots. Use `autobuild mac start` after a shutdown. If the archive trans
 package install or image build fails, retry `autobuild mac prepare` when idle
 with the guest running. It restores a missing kit and preserves an installed kit.
 The guest kit is a snapshot. Export work before replacing a guest or upgrading its kit.
+To upgrade an idle guest, move its `~/kit` directory aside as a backup,
+then run `autobuild mac prepare` on the Mac from a clean, updated PandaStack
+checkout to install the kit from that commit.
 
 ## Prepare independent projects
 

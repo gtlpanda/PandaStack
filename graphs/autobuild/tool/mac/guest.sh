@@ -55,6 +55,13 @@ grep -qF -- 'args.includes("--require-sandbox")' "$kit/lib/cli.mjs" || {
   echo "Guest kit does not support required sandbox mode" >&2
   exit 5
 }
+# Older sandbox-capable kits silently ignore unknown run flags.
+for arg in "$@"; do
+  if [[ $arg == --site-qa-browser ]] && ! grep -qF -- 'args.includes("--site-qa-browser")' "$kit/lib/cli.mjs"; then
+    echo "Guest kit does not support --site-qa-browser; update the guest kit (see MAC.md)" >&2
+    exit 5
+  fi
+done
 op=$1
 cd "projects/$2"
 shift 2
