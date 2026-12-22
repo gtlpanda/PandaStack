@@ -8,6 +8,7 @@ import { agentGate, runNativeHunt, runNativeProcess, nativeLeafArgs, schemaProbl
 import { prepareHunt } from '../skills/bughunt/land.mjs';
 import { reviewStatus } from '../skills/bughunt/review-status.mjs';
 import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs';
+import { codexRole, readAgentConfig } from '../../../scripts/agent-config.mjs';
 const tokens = { logic: 'logic-q4m7', contract: 'contract-r8v2', concurrency: 'concurrency-t3x9', security: 'security-w6h1', errors: 'errors-b5n4', regression: 'regression-k2c8' };
 function repoFixture() {
   const repo = mkdtempSync(join(tmpdir(), 'native-hunt-test-'));
@@ -76,7 +77,7 @@ test('writing leaves get workspace-write and correct model, never full access', 
   const args = nativeLeafArgs(config, { agentType: 'repairer', model: 'sonnet', effort: 'high' }, { schema: '/tmp/s', output: '/tmp/o' });
   assert.equal(args[args.indexOf('--sandbox') + 1], 'workspace-write'); assert.ok(!args.includes('--dangerously-bypass-approvals-and-sandbox'));
   const referee = nativeLeafArgs(config, { agentType: 'advisor', model: 'fable', effort: 'high' }, { schema: '/tmp/s', output: '/tmp/o' });
-  assert.equal(referee[referee.indexOf('--model') + 1], 'gpt-6-astra');
+  assert.equal(referee[referee.indexOf('--model') + 1], codexRole(readAgentConfig(), 'advisor').model);
 });
 
 for (const stop of [false, true]) test(`process ${stop ? 'stop' : 'timeout'} terminates a live leaf`, async () => {
@@ -205,7 +206,7 @@ test('Claude role customization does not change native Codex role models or effo
   const config = { model: 'gpt-6-astra', subagentModel: 'gpt-6.1-sol', codex: { reasoningEffort: 'medium' } };
   for (const agentType of ['advisor', 'hunter']) {
     const args = nativeLeafArgs(config, { agentType, model: 'claude-custom', effort: 'max' }, { schema: '/tmp/s', output: '/tmp/o' });
-    assert.equal(args[args.indexOf('--model') + 1], agentType === 'advisor' ? config.model : config.subagentModel);
+    assert.equal(args[args.indexOf('--model') + 1], agentType === 'advisor' ? codexRole(readAgentConfig(), 'advisor').model : config.subagentModel);
     assert.ok(args.includes('model_reasoning_effort="medium"'));
   }
 });
