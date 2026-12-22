@@ -161,8 +161,13 @@ Use one independent Linux clone per loop and the tool README's sandbox
 setup. Declare the project's services before freezing inputs. Verify
 rootless Podman, images, project bootstrap and nested hunt isolation. Never
 fall back to a host database. Keep /tmp flock until the concurrent fixture
-passes and retain locks needed by steps within a loop. On macOS use one
-host loop. A regenerated regular info/refs is housekeeping. A control-file
+passes and retain locks needed by steps within a loop. On macOS keep shared host work to one loop.
+For concurrent Mac runs use the dedicated Lima guest in tool/MAC.md. Check
+both registries with autobuild status --all and autobuild mac status --all.
+Use separate imported clones and run autobuild mac doctor NAME --peer PEER
+--backend codex (or claude in Claude Code) before autobuild mac run NAME
+with that backend. Use autobuild mac stop with the full guest run ID.
+An unavailable guest or failed doctor never permits shared-service fallback. A regenerated regular info/refs is housekeeping. A control-file
 stop still needs human review.
 
 Inspect `autobuild status --all` before starting more work. Sandboxes

@@ -29,6 +29,7 @@ const HOME = path.resolve(import.meta.dirname, "..");
 
 const HELP = `autobuild — autonomous, test-gated build loop for Claude Code or Codex
 
+  autobuild mac <command>           manage isolated loops in the dedicated Lima guest (see MAC.md)
   autobuild run [--backend claude|codex] [--model MODEL] [--max-iterations N] [--delivery-mode full|pr-first] [--wait|--no-wait]   run the loop (one headless session per feature); no backend flag: autobuild.json, AUTOBUILD_BACKEND, else the app you are in (Codex CLI or Claude Code)
   autobuild doctor --peer PATH [--backend claude|codex]   test two independent sandbox clones without starting builds
   autobuild next                       print the feature the next session builds
@@ -113,13 +114,18 @@ function sessionBuilder(config, session) {
 
 export async function main(argv = process.argv.slice(2)) {
   const [command, ...args] = argv;
+  if (command === "mac") {
+    const child = spawnSync("bash", [path.join(HOME, "mac/client.sh"), ...args], { stdio: "inherit" });
+    if (child.error) console.error(child.error.message);
+    return child.status ?? 5;
+  }
   if (command === "status" && args.includes("--all")) return registry(undefined, args.includes("--json"));
   if (command === "stop") return registry(args[0] ?? "");
   await reap();
   switch (command) {
     case "doctor": {
       if (process.platform !== "linux") {
-        console.error("FAIL concurrent sandboxes require Linux/WSL2 and rootless Podman. Host runs remain available.");
+        console.error("FAIL concurrent sandboxes require Linux/WSL2 and rootless Podman. On macOS use autobuild mac doctor in a prepared Lima guest. Host runs remain available.");
         return 5;
       }
       const peer = value(args, "--peer");
@@ -165,6 +171,10 @@ export async function main(argv = process.argv.slice(2)) {
       const max = value(args, "--max-iterations");
       if (max) config.limits.maxIterations = Number(max);
       if (config.services !== undefined && !(Array.isArray(config.services) && !config.services.length)) return sandbox(config, args, branch(config.root));
+      if (args.includes("--require-sandbox")) {
+        console.error("FAIL isolated runs require nonempty services. No host fallback.");
+        return 5;
+      }
       return observe(config, runLoop);
     }
     case "next": {

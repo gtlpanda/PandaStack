@@ -71,15 +71,20 @@ project. See [`docs/development.md`](docs/development.md#where-state-lives).
 
 ### Running builds in parallel
 
-On Linux or WSL2, a project can declare `services` in `autobuild.json` to run
-each loop and its databases in a rootless Podman pod. Use an independent
-clone per loop. Each pod can use the same loopback ports.
-[Check the machine first](graphs/autobuild/tool/WSL.md) with
-`autobuild doctor --peer /path/to/second-clone`. Check
-`autobuild status --all` for active builds, capacity waits and overlapping
-changes. See the [setup and migration guide](graphs/autobuild/tool/README.md#concurrent-sandbox-runs).
-Projects without services keep their host workflow. On macOS, keep shared
-test resources to one loop at a time.
+For concurrent builds, declare `services` in `autobuild.json` and give each
+loop an independent clone. Rootless Podman gives each build private services,
+so two databases can listen on the same loopback port.
+
+| Platform | Check two clones before running | Monitor builds |
+| --- | --- | --- |
+| [Linux and WSL2](graphs/autobuild/tool/WSL.md) | `autobuild doctor --peer /path/to/second-clone` | `autobuild status --all` |
+| [macOS with Lima](graphs/autobuild/tool/MAC.md) | `autobuild mac doctor first --peer second --backend codex` | `autobuild mac status --all` |
+
+On macOS, follow the [setup and import guide](graphs/autobuild/tool/MAC.md)
+before running `autobuild mac run first --backend codex`. The guest has its own
+queue, credentials and Git history. Export committed work with
+`autobuild mac export first ../first.bundle`. Ordinary host builds still use
+`autobuild run` and a separate registry. Keep shared host resources to one loop.
 
 ## How it decides
 
