@@ -9,6 +9,12 @@ import { join, resolve } from 'node:path'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { failureKey, runVerification } from '../graphs/dev/skills/dev/host-verify.mjs'
 
+await test('pnpm banners with a bare checkout path stay stable outside system temp', () => {
+  const key = (repo, name) => failureKey('> fixture@ test ' + repo + '\nFAIL ' + repo + '/' + name, repo)
+  assert.equal(key('/work/a', 'cart'), key('/work/b', 'cart'))
+  assert.notEqual(key('/work/a', 'cart'), key('/work/b', 'tax'))
+})
+
 const REPO = '/project'
 const goTestLog = (name, file, line, message, time) => [
   `--- FAIL: ${name} (${time})`,

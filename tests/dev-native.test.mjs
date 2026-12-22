@@ -20,7 +20,8 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync,
   rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import os, { tmpdir } from 'node:os'
+import { syncBuiltinESMExports } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from '../scripts/workflow-harness.mjs'
@@ -230,6 +231,43 @@ await test('real verifier redacts both subprojects and returns ordinary project 
   assert.equal(result.verify_block, '  [0] verify subproject\n  [0] verify subproject\nVERIFY: PASS')
 })
 
+await test('a run inside .git keeps verifier scratch outside every Git ancestor', async () => {
+  const c = makeCase()
+  const runDir = join(c.repo, '.git/harness-dev/native-runs/example')
+  mkdirSync(runDir, { recursive: true })
+  const kit = await import(pathToFileURL(join(ROOT, 'graphs/dev/skills/dev/host-verify.mjs')))
+  await kit.runVerification({ root: ROOT, repo: c.repo, runDir, callId: 'scratch', deadlineMs: Date.now() + 10000 })
+  const [{ env, modes }] = checks(c)
+  assert.equal(dirname(env.VERIFY_EVIDENCE_DIR), runDir)
+  assert.ok(existsSync(env.VERIFY_EVIDENCE_DIR))
+  assert.deepEqual(modes, [0o700, 0o700])
+  const scratch = dirname(env.HOME)
+  assert.equal(scratch, dirname(env.TMPDIR))
+  assert.ok(!scratch.split('/').includes('.git'), 'scratch under Git metadata: ' + scratch)
+  assert.equal(dirname(scratch), realpathSync(os.userInfo().homedir))
+  assert.match(scratch, /\/\.pandastack-dev-scratch-[^/]+$/)
+  assert.ok(!existsSync(scratch))
+})
+
+await test('a versioned account home refuses scratch before launch', async () => {
+  const c = makeCase()
+  const home = join(c.repo, 'home')
+  mkdirSync(home)
+  const original = os.userInfo
+  try {
+    os.userInfo = () => ({ ...original(), homedir: home })
+    syncBuiltinESMExports()
+    const kit = await import(pathToFileURL(join(ROOT, 'graphs/dev/skills/dev/host-verify.mjs')))
+    await assert.rejects(kit.runVerification({ root: ROOT, repo: c.repo, runDir: c.dir,
+      callId: 'unsafe', deadlineMs: Date.now() + 10000 }), /account home has Git ancestry/)
+    assert.deepEqual(readdirSync(home), [])
+    assert.equal(checks(c).length, 0)
+  } finally {
+    os.userInfo = original
+    syncBuiltinESMExports()
+  }
+})
+
 await test('scratch cleanup preserves success and the original uncertain rejection', async () => {
   for (const uncertain of [false, true]) {
     const error = Object.assign(Error('synthetic rejection'), { uncertain: true })
@@ -367,7 +405,8 @@ await test('a new task: planner, advisor gate, scout, implementer, checker, acce
       for (const temp of ['/tmp', '/private/tmp', realpathSync(tmpdir()), cliEnv(c).TMPDIR]) {
         assert.ok(!path.startsWith(temp + '/'), 'verifier scratch inside temp root ' + temp)
       }
-      assert.equal(dirname(dirname(path)), dirname(env.VERIFY_EVIDENCE_DIR))
+      assert.equal(dirname(path), dirname(env.HOME))
+      assert.ok(!path.split('/').includes('.git'))
       assert.ok(!existsSync(dirname(path)), 'scratch removed after verification')
     }
     for (const key of ['FAKE_CODEX_DIR','DEV_NATIVE_HOST_ONLY','CODEX_HOME','VERIFY_ALLOW_NO_TESTS']) assert.ok(!(key in env))

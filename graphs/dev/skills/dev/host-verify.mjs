@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, readdirSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { tmpdir, userInfo } from 'node:os'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 // Reviewed executable files at b28532e. Validate before loading retention or launching Bash.
@@ -116,6 +116,7 @@ export function failureKey(text, repo, roots = {}) {
       .replace(/<evidence>(?:\/run[.-][\w-]+)+/g, '<evidence>')
       .replace(/<tmp>\/[^\s:),]+/g, '<tmp>')
       .replaceAll(repo + '/', '')
+      .replaceAll(repo, '<repo>') // pnpm prints the checkout itself in its banner
       .replace(/(?<![\w./-])(?:\/private)?\/(?:tmp|var\/tmp|var\/folders)\/[^\s:),]+/g, '<tmp>')
       .replace(/\b(?:\d{4}-\d\d-\d\d[T ])?\d\d?:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/g, '<time>')
       // Node spec and TAP report totals and individual timings without a unit suffix.
@@ -223,8 +224,24 @@ function makeWritable(path) {
   }
 }
 
+// Resolve the OS account independently of the caller's HOME and the project.
+function scratchParent(root, repo) {
+  const home = realpathSync(userInfo().homedir)
+  for (let dir = home; ; dir = dirname(dir)) {
+    if (basename(dir) === '.git' || lstatSync(join(dir, '.git'), { throwIfNoEntry: false })) {
+      throw Object.assign(Error('Verifier scratch refused: account home has Git ancestry'),
+        { code: 'HOST_ACCOUNT_HOME_HAS_GIT_ANCESTRY' })
+    }
+    if (dirname(dir) === dir) break
+  }
+  const st = statSync(home)
+  requireValid(st.isDirectory() && st.uid === process.getuid() && !(st.mode & 0o022) &&
+    home !== '/' && !inside(home, root) && !inside(home, repo))
+  return home
+}
+
 export async function withScratch(parent, action) {
-  const scratch = mkdtempSync(join(parent, 'dev-scratch-'))
+  const scratch = mkdtempSync(join(parent, '.pandastack-dev-scratch-'))
   try {
     return await action(scratch)
   } finally {
@@ -233,7 +250,7 @@ export async function withScratch(parent, action) {
     try { rmSync(scratch, { recursive: true, force: true }) } catch {
       try {
         writeFileSync(scratch + '.warning', JSON.stringify({ leftover: scratch }), { flag: 'wx', mode: 0o600 })
-      } catch { /* the run directory may itself be unwritable */ }
+      } catch { /* the scratch parent may itself be unwritable */ }
     }
   }
 }
@@ -248,9 +265,10 @@ export async function runVerification({ root, repo, runDir, callId, signal, dead
   requireValid(isAbsolute(tmpdir()))
   // A HOME under a system temp root would give guard checks the wrong
   // writable-path policy. HOME and TMPDIR must also be siblings.
-  const parent = realpathSync(runDir)
+  const run = realpathSync(runDir)
+  const parent = scratchParent(root, repo)
   for (const temp of ['/tmp', '/private/tmp', realpathSync('/tmp'), realpathSync(tmpdir())]) {
-    requireValid(!inside(parent, temp))
+    requireValid(!inside(run, temp) && !inside(parent, temp))
   }
   const PATH = toolPath(repo)
   const evidence = mkdtempSync(join(runDir, 'dev-evidence-'))
@@ -259,7 +277,7 @@ export async function runVerification({ root, repo, runDir, callId, signal, dead
       // A fresh HOME can make npm append an intermittent upgrade banner to the same failure.
       npm_config_update_notifier: 'false', VERIFY_EVIDENCE_DIR: evidence }
     const output = await launch(join(dir, 'verify.sh'), repo, env, deadline, signal)
-    const roots = { evidence, home: env.HOME, tmp: env.TMPDIR, run: runDir }
+    const roots = { evidence, scratch, home: env.HOME, tmp: env.TMPDIR, run: runDir }
     const { ref, result } = decode(output, repo, roots, verifyManifest, packageDirs)
     requireValid(Date.now() < deadline && !signal?.aborted)
     writeFileSync(join(runDir, 'verify-' + callId + '.json'), JSON.stringify({ kit, evidence, ref, result }),

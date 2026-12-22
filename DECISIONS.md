@@ -1317,6 +1317,13 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   independent gate. Claude and the generic CLI retain the default instructions.
   This grants uncommitted project code host account access before review.
   Use a trusted separate kit and project on a dedicated clean account.
+  SQA-HV2 (2026-12-22) keeps evidence with the invocation but moves private
+  HOME and TMPDIR to disposable siblings under the OS account home. Suite
+  exports reject temporary paths under .git. A versioned account home
+  refuses verification instead of placing scratch in another checkout.
+  Bare checkout normalization also replaces the shared prefix in sibling
+  paths such as repo-2 when the checkout is repo. This is acceptable for
+  failure keys because the original evidence and verdict stay unchanged.
   See spec/contracts/dev-host-verification.md for evidence and replay limits.
   Repeat runs preserve failure keys for the tested Node spec/TAP, npm,
   pnpm, Bun, Go test, gofmt, go vet and Terraform fmt/validate fixtures.
