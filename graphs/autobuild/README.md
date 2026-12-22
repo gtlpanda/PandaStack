@@ -11,7 +11,8 @@ to the host, which independently verifies the selected gate and protected files 
 - **The skill:** `/autobuild` (`skills/autobuild/`), the playbook: close planning in one batch,
   write the spec and contracts, freeze the tests, configure, dry-run, run, check on it.
 
-For concurrent builds, see [rootless Podman setup](tool/README.md#concurrent-sandbox-runs)
+For concurrent builds on macOS see [Lima guest setup](tool/MAC.md).
+For Linux and WSL2 see [rootless Podman setup](tool/README.md#concurrent-sandbox-runs)
 and the [Postgres 17 example](tool/integration/cherry-crm.json). Use
 `autobuild status --all` and `autobuild stop <run-id>` from the host.
 Sandboxed hunts still require the nested network and process isolation probe.
