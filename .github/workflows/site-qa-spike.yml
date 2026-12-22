@@ -1,0 +1,21 @@
+name: Site QA Chromium spike
+on: [pull_request]
+permissions: { contents: read }
+jobs:
+  chromium-spike:
+    if: ${{ github.head_ref == 'spike/site-qa-chromium' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - { uses: actions/checkout@v4, with: { persist-credentials: false } }
+      - { uses: actions/setup-node@v4, with: { node-version: 24 } }
+      - run: env -u SITE_QA_CHROMIUM_SPIKE node --test graphs/site-qa/integration/chromium-spike.test.mjs
+      - run: |
+          missing=()
+          for tool in git ip:iproute2 unshare:util-linux setpriv:util-linux timeout:coreutils; do
+            command -v "${tool%%:*}" >/dev/null || missing+=("${tool%%:*} (${tool##*:})")
+          done
+          ((${#missing[@]} == 0)) || { echo "::error::Missing required Linux tools: ${missing[*]}" >&2; exit 1; }
+      - run: npm ci --prefix graphs/site-qa/optional/site-qa --ignore-scripts --no-audit --no-fund
+      - run: node graphs/site-qa/optional/site-qa/node_modules/playwright/cli.js install chromium
+      - run: SITE_QA_CHROMIUM_SPIKE=1 node --test graphs/site-qa/integration/chromium-spike.test.mjs
