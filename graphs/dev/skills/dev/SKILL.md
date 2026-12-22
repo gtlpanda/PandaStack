@@ -81,8 +81,10 @@ node "$SKILL_DIR/dev-native.mjs" run --args-file <file>
   least three hours.
 
 The leaf environment. `env` is the leaf's whole environment: `HOME`,
-`CODEX_HOME` when it is set, and `PATH`, copied from your session. Nothing
-else is added, and never a secret.
+`CODEX_HOME` and `TMPDIR` when they are set, and `PATH`, copied from your
+session. Nothing else is added, and never a secret. `TMPDIR` matters on macOS:
+without it a sandboxed leaf's temp files go to /tmp, and the checker fails
+tests that pass everywhere else (D139).
 
 The endpoint. On Codex, `/dev` also takes `--endpoint <name>`: run every leaf
 on the named endpoint from `agent-config.json`. Without it, leave

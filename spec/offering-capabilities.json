@@ -1471,7 +1471,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "d9e50c5825338478f8cbeb0ad87ddce7b5fdf5d472dd2548a5147a3b64c1c13d",
+      "entrySha256": "9aa2812bb83ada4a41a6e73f14adb7b9b29cb3f52c23806d29c383564ebc37eb",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1561,7 +1561,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "1d5962ad7096cd14ca70c440cb02cf9324c1cd69eb0cb4e2bd1b1ae8f1e3ae7c",
+      "entrySha256": "470dfbb2cf1d297b55c0fe8a41b9d8bee1326d10634517215eef03d06dc063bd",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1654,7 +1654,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "db2d1d20fa7df3eb1f1af46de3f3e6b148e382fd17a2b8eadbd0643da8799d61",
+      "entrySha256": "8f79f4c42a0fa00198eb2dab9d8983b68511807aba9a4c49f46fffce2e20aecd",
       "providers": {
         "claude": {
           "implementation": "partial",

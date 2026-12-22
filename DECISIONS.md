@@ -1236,6 +1236,18 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   scripts/configure-agents.mjs, cp-02b, cp-02c, cp-02e, the G5.1 contract, the new
   contract and test.
 
+- D139 (2026-12-21): a Codex leaf's environment keeps `TMPDIR` (owner decision 1A). The native
+  /dev, /blueprint and /release-pr args files, and /build-app's QA-loop args (`leafEnv`), gave a leaf
+  only HOME, CODEX_HOME and PATH. On macOS that drops TMPDIR, so a leaf's temp files go to /tmp. Measured
+  on a clean main (037fee0), autobuild suite: 459/0 normally; 455/4 inside `codex sandbox -P :workspace`
+  (the 4 pid-inspection tests); 459/0 with env -i HOME CODEX_HOME PATH; 371/88 with both, the result a
+  native /dev checker reported; 455/4 with both plus TMPDIR. So a native /dev on Codex on macOS could not
+  pass this repo's own suite. Now the rule is `HOME`, `CODEX_HOME` and `TMPDIR` when they are set, and
+  `PATH` (release-pr keeps its GH_CONFIG_DIR and GH_HOST). TMPDIR is a path, never a secret; TMP and TEMP
+  stay out. Why /tmp fails inside the sandbox was not isolated further (untested). Frozen files edited:
+  spec/contracts/codex-parity-cp-04e.md. Also the three SKILL.md files and their entrySha256 pins in
+  spec/offering-capabilities.json, codex-session.mjs and its test, and the two runner-prose tests.
+
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

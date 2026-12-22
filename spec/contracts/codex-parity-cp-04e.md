@@ -80,8 +80,8 @@ before `## When to ask` (the bughunt SKILL.md has the same section). It says:
    rows name `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env` and `timeoutMs`.
    The `approve` row names `approvalSha256`.
 5. **The leaf environment.** `env` is the leaf's whole environment: `HOME`,
-   `CODEX_HOME` when it is set, and `PATH`, copied from the session's. Nothing else is
-   added, and never a secret.
+   `CODEX_HOME` and `TMPDIR` when they are set, and `PATH`, copied from the session's.
+   Nothing else is added, and never a secret. (`TMPDIR` amended by D139.)
 6. **Outputs.** A stage prints `{status, file, invocationId, redacted}`; the session
    reads the questions, design or backlog from that file in the state directory, already
    redacted. Exit 1 is bad input, 2 a refusal, 3 a failure; exit 4 is a busy run

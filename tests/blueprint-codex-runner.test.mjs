@@ -146,7 +146,7 @@ await test('the roots block resolves through two symlinks with spaces, prints no
 
 await test('the prose states the leaf env, outputs, exit codes, approval and held-leaf rules with no Claude-only path', () => {
   const { body } = readSection()
-  for (const text of ['`HOME`', '`CODEX_HOME` when it is set', '`PATH`', 'never a secret', '{status, file, invocationId, redacted}', 'already redacted',
+  for (const text of ['`HOME`', '`CODEX_HOME` and `TMPDIR` when they are set', '`PATH`', 'never a secret', '{status, file, invocationId, redacted}', 'already redacted',
     'Exit 1 is bad input, 2 a refusal, 3 a failure', 'Exit 4', 'rollback step failed', '`{"error"}`', '`ids`', 'never retried', 'another provider',
     'chose `Approve`', '`integration/<app>`', 'never pushes', '`CHECKPOINT_UNCERTAIN`', 'never\nresumed', 'new invocation', 'Workflow tool',
     '`--endpoint <name>`', '`ENDPOINT_MISMATCH`', '`ENDPOINT_UNKNOWN`', '`ENDPOINT_CHANGED`', '`ENDPOINT_RECORD_INVALID`', '`AGENT_CONFIG_INVALID`',

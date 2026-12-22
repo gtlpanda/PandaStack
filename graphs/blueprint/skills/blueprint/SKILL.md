@@ -72,8 +72,8 @@ node "$SKILL_DIR/blueprint-approve.mjs" <show|approve> --args-file <file>
   stage at least an hour.
 
 The leaf environment. `env` is the leaf's whole environment: `HOME`,
-`CODEX_HOME` when it is set, and `PATH`, copied from your session. Nothing
-else is added, and never a secret.
+`CODEX_HOME` and `TMPDIR` when they are set, and `PATH`, copied from your
+session. Nothing else is added, and never a secret (D139).
 
 The endpoint. On Codex, `/blueprint` also takes `--endpoint <name>`: run every
 leaf on the named endpoint from `agent-config.json`. Without it, leave

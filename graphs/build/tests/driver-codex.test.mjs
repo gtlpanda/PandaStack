@@ -117,7 +117,7 @@ await test('a two-slice backlog builds on Codex: one codex exec per slice, host 
   const { code, out } = drive(b, root, {
     flags: ['--backend', 'codex'],
     env: {
-      HARNESS_BUILD_BUGHUNT: '1', HARNESS_BUILD_GH: FAKE_GH, FAKE_GH_LOG: b.ghLog,
+      HARNESS_BUILD_BUGHUNT: '1', HARNESS_BUILD_GH: FAKE_GH, FAKE_GH_LOG: b.ghLog, TMPDIR: tmpdir(),
       FAKE_QA_STEP: JSON.stringify({ status: 'done', writes: { 'src/qa-fix.js': 'export const qa = 1\n' } }),
       // Open findings make the real CLI exit 12 even when the hunt finished; the driver judges the ledger, not the code.
       FAKE_HUNT_STEP: JSON.stringify({ commits: [fix], findings: [{ status: 'reproduced', fix: 'verified' }, { status: 'confirmed', fix: 'unresolved', severity: 'MEDIUM' }], exit: 12 }),
@@ -159,7 +159,9 @@ await test('a two-slice backlog builds on Codex: one codex exec per slice, host 
   assert.equal(qa.args.repo, gitOut(root, 'rev-parse', '--show-toplevel'))
   assert.equal(qa.args.installationRoot, INSTALL_ROOT)
   assert.equal(qa.args.codexBin, b.codex)
-  assert.deepEqual(Object.keys(qa.args.env).sort(), ['HOME', 'PATH'])
+  // D139: the session's TMPDIR reaches the leaf; nothing else from the driver's env does.
+  assert.deepEqual(Object.keys(qa.args.env).sort(), ['HOME', 'PATH', 'TMPDIR'])
+  assert.equal(qa.args.env.TMPDIR, tmpdir())
   assert.equal(qa.args.base, 'main')
   assert.equal(qa.args.maxFixRounds, 3)
   assert.equal(qa.mode, 0o600, 'the args file is private')
@@ -588,6 +590,13 @@ await test('tokenUsage sums every turn and ignores everything else; QA, hunt and
   assert.deepEqual(leafEnv({ HOME: '/h', PATH: '/p', CODEX_HOME: '/c', SECRET_TOKEN: 'x', CLAUDE_CONFIG_DIR: '/d' }), { HOME: '/h', CODEX_HOME: '/c', PATH: '/p' })
   assert.deepEqual(leafEnv({ HOME: '', PATH: '/p' }), { PATH: '/p' })
   assert.match(sliceRules({ sliceId: 'S9', frozen: ['tests/a.test.js'] }), /commits your work as "S9: \.\.\."[\s\S]*\["tests\/a\.test\.js"\]/)
+})
+
+await test('leafEnv keeps TMPDIR when the session has one, so a sandboxed leaf writes temp files where the sandbox allows (D139)', () => {
+  assert.deepEqual(leafEnv({ HOME: '/h', PATH: '/p', TMPDIR: '/var/folders/x/T/', SECRET_TOKEN: 'x' }),
+    { HOME: '/h', PATH: '/p', TMPDIR: '/var/folders/x/T/' })
+  assert.deepEqual(leafEnv({ HOME: '/h', PATH: '/p', TMPDIR: '' }), { HOME: '/h', PATH: '/p' })
+  assert.deepEqual(leafEnv({ HOME: '/h', PATH: '/p', TMP: '/t', TEMP: '/t' }), { HOME: '/h', PATH: '/p' })
 })
 
 await test('hostCommit commits only what is there, only the named paths when given, with a fallback identity when git has none', () => {

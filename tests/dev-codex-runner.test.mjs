@@ -64,7 +64,7 @@ await test('the section: before `## When to ask`, the three modes, the command, 
   const { body: raw, after } = readSection()
   const body = raw.replace(/\s+/g, ' ') // the prose wraps lines
   for (const text of ['`new`', '`plan`', '`resume`', 'node "$SKILL_DIR/dev-native.mjs" run --args-file <file>', '`installationRoot` (`ROOT`)', '`codexBin` (`CODEX`)',
-    '`HOME`', '`CODEX_HOME` when it is set', '`PATH`', 'never a secret', '{status, invocationId, stateDir}', '`ledger.json`', '`plan.json`',
+    '`HOME`', '`CODEX_HOME` and `TMPDIR` when they are set', '`PATH`', 'never a secret', '{status, invocationId, stateDir}', '`ledger.json`', '`plan.json`',
     'Exit 1 is bad input, 2 a refusal, 3 a failure', '`{"error"}`', 'never retried with another provider', '`CHECKPOINT_UNCERTAIN`',
     'graph-reconcile.mjs', '`invocationId`', 'replays every finished leaf', '`NO_SAVED_PLAN`', '`NO_SAVED_LEDGER`', '`--review`', 'Workflow tool',
     'core/skills/verify/verify.sh', 'core/skills/backlog/backlog.mjs']) {

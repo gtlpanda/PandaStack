@@ -73,8 +73,8 @@ node "$SKILL_DIR/release-native.mjs" <docs|ready|approve|land|verify> --args-fil
   is not counted); give each at least an hour.
 
 The leaf environment. `env` is the leaf's whole environment: `HOME`,
-`CODEX_HOME` when it is set, `PATH`, and `GH_CONFIG_DIR` and `GH_HOST` when
-they are set, copied from your session. The release leaves read `gh`'s stored
+`CODEX_HOME` and `TMPDIR` when they are set, `PATH`, and `GH_CONFIG_DIR` and
+`GH_HOST` when they are set, copied from your session (D139). The release leaves read `gh`'s stored
 login through `HOME`. Nothing else is added, and never a secret: do not put a
 token variable (`GH_TOKEN`, `GITHUB_TOKEN`) in an args file. If `gh` here
 works only through such a variable, stop and tell the user. The checker,
