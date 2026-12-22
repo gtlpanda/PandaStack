@@ -257,6 +257,22 @@ await test('pytest, Jest and Vitest failure keys track the set of tests across t
   }
 })
 
+await test('gofmt, terraform fmt and ruff keys retain files and rule IDs across reruns', () => {
+  const key = text => host.failureKey(text, '/tmp/project')
+  for (const [header, suffix] of [['unformatted:\n', '.go'], ['', '.tf'], ['', '.py:2:4: F401 unused import']]) {
+    const footer = suffix.includes('F401') ? '\nFound 2 errors.' : ''
+    const files = names => key(header + names.map(name => name + suffix).join('\n') + footer)
+    assert.notEqual(files(['a1', 'a2']), files(['a2']))
+    assert.notEqual(files(['a1']), files(['a2']))
+    assert.notEqual(files(['src/tmp/a']), files(['src/tmp/b']))
+    assert.equal(files(['a1', 'a2']), files(['/tmp/project/a2', 'a1', 'a2']))
+  }
+  assert.notEqual(key('a.py:1:2: F401 unused\nFound 1 error.'), key('a.py:1:2: F402 unused\nFound 1 error.'))
+  assert.notEqual(key('F401 unused\n --> a.py:1:2'), key('F401 unused\n --> b.py:1:2'))
+  assert.equal(key('FAIL /tmp/project/src/a.js (/tmp/randomA/file) 20ms'),
+    key('FAIL src/a.js (/private/tmp/randomB/file) 1.2s'))
+})
+
 // =============================================================== a new task, advisor approval
 
 await test('a new task: planner, advisor gate, scout, implementer, checker, acceptance auditor, then nested QA; saved state follows SKILL.md section 2', async () => {

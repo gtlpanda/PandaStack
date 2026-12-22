@@ -94,11 +94,20 @@ function command(label, shown, packages) {
 // Preserve relative paths and test names. Banners and repeated failures alone
 // must not determine whether the QA graph considers the failure unchanged.
 export function failureKey(text, repo) {
-  const lines = new Set()
-  for (const line of text.split(/\r?\n/)) {
-    if (!/fail|error|not ok|^\s*[×●❯]/i.test(line)) continue
-    lines.add(line.replaceAll(repo + '/', '').replace(/\d+(?:\.\d+)?\s*(?:ms|s|seconds?)\b|\d+/gi, '#'))
+  const all = new Set(), diagnostics = new Set()
+  for (const raw of text.split(/\r?\n/)) {
+    // Strip the project prefix first, even for a checkout under a temp root.
+    // Digits in filenames, test names and rule identifiers are significant.
+    const line = raw.trim().replaceAll(repo + '/', '')
+      .replace(/(?<![\w./-])(?:\/private)?\/(?:tmp|var\/tmp|var\/folders)\/[^\s:),]+/g, '<tmp>')
+      .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|seconds?|minutes?|min|m|µs|ns)\b/gi, '#')
+      .replace(/:\d+(?::\d+)?\b/g, ':#')
+    if (!line) continue
+    all.add(line)
+    if (/\.(?:go|tf|tfvars)$|\.pyi?:#(?::\s*\w+\d+|$)|^[A-Z]+\d+\s/.test(line) ||
+        /^(?:FAIL(?:ED)?\s+\S|ERROR\s+\S|not ok\s+\S|[×●❯])/i.test(line)) diagnostics.add(line)
   }
+  const lines = diagnostics.size ? diagnostics : all
   return digest([...lines].sort().join('\n')).slice(0, 16)
 }
 
