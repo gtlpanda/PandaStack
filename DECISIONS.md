@@ -1337,3 +1337,19 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   across 16 files. The first hunt found four defects in this change. Splitting
   the fixes into a later PR would ship two known high-severity bugs in
   monorepo verification and scratch cleanup.
+
+- D142 (2026-12-22, SQA-CHROOT) The operator can declare a site QA browser
+  run with `autobuild mac run NAME --backend codex --site-qa-browser` or the
+  corresponding sandboxed Linux run. The flag adds only SYS_CHROOT after
+  dropping all capabilities. It applies to the entire runner, builder included.
+  Services, doctor and ordinary runs keep their existing permissions. Project
+  browser settings and diagnostics cannot grant the capability.
+  In muzi’s Lima guest bisect, Playwright 1.62.1 full Chromium with
+  chromiumSandbox enabled failed with all capabilities dropped. The default
+  set worked. Of 11 defaults tried individually, only SYS_CHROOT worked.
+  The live Chromium spike passed all seven cases with that capability.
+  `seccomp=unconfined` also launched Chromium during diagnosis only. The
+  proposed seccomp gating of chroot on SYS_CHROOT remains untested.
+  Site QA evidence needs nested unshare --mount-proc. Refuse hunt-off and
+  PR-first requests. Keep default seccomp, no-new-privileges and the
+  existing hunt /proc policy.
