@@ -24,8 +24,12 @@ against concurrent writes. Test candidate verifier edits separately.
 
 The host invokes /bin/bash with the installed verify.sh and canonical top,
 closed stdin, private temporary HOME and TMPDIR, a fresh VERIFY_EVIDENCE_DIR
-and existing absolute tool directories from the trusted host PATH outside
-the repo. Use a dedicated credential-free account. Uncommitted project code
+and a filtered host PATH. The filter skips empty, relative, missing and
+non-directory entries, plus project directories including symlinks resolving
+into the project. Only canonical external tool directories remain. This
+prevents an in-repo tool from being selected through these PATH entries.
+With no usable directories verification stops before launch.
+Use a dedicated credential-free account. Uncommitted project code
 runs in place with account access to disk, processes and network before review.
 Use an isolated VM for untrusted work. Hunt isolation is unchanged.
 

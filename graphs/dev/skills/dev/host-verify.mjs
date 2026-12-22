@@ -91,23 +91,16 @@ function command(label, shown, packages) {
   throw Error('Unrecognized summary')
 }
 
-// Preserve relative paths and test names. Banners and repeated failures alone
-// must not determine whether the QA graph considers the failure unchanged.
+// Keep every distinct log line, including file:line:column and tool-specific detail.
 export function failureKey(text, repo) {
-  const all = new Set(), diagnostics = new Set()
+  const lines = new Set()
   for (const raw of text.split(/\r?\n/)) {
-    // Strip the project prefix first, even for a checkout under a temp root.
-    // Digits in filenames, test names and rule identifiers are significant.
     const line = raw.trim().replaceAll(repo + '/', '')
       .replace(/(?<![\w./-])(?:\/private)?\/(?:tmp|var\/tmp|var\/folders)\/[^\s:),]+/g, '<tmp>')
+      .replace(/\b(?:\d{4}-\d\d-\d\d[T ])?\d\d?:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/g, '<time>')
       .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|seconds?|minutes?|min|m|µs|ns)\b/gi, '#')
-      .replace(/:\d+(?::\d+)?\b/g, ':#')
-    if (!line) continue
-    all.add(line)
-    if (/\.(?:go|tf|tfvars)$|\.pyi?:#(?::\s*\w+\d+|$)|^[A-Z]+\d+\s/.test(line) ||
-        /^(?:FAIL(?:ED)?\s+\S|ERROR\s+\S|not ok\s+\S|[×●❯])/i.test(line)) diagnostics.add(line)
+    if (line) lines.add(line)
   }
-  const lines = diagnostics.size ? diagnostics : all
   return digest([...lines].sort().join('\n')).slice(0, 16)
 }
 
@@ -175,12 +168,11 @@ function decode({ stdout, code }, repo, evidence, verifyManifest, packageDirs) {
 function toolPath(repo) {
   const dirs = []
   for (const entry of process.env.PATH.split(':')) {
-    requireValid(isAbsolute(entry))
+    if (!isAbsolute(entry) || inside(resolve(entry), repo)) continue
     try {
       const path = realpathSync(entry)
-      requireValid(!inside(path, repo) && !path.includes(':') && statSync(path).isDirectory())
-      dirs.push(path)
-    } catch (error) { if (error.code !== 'ENOENT') throw error }
+      if (!inside(path, repo) && !path.includes(':') && statSync(path).isDirectory()) dirs.push(path)
+    } catch { /* Unresolvable entries cannot supply trusted tools. */ }
   }
   requireValid(dirs.length)
   return dirs.join(':')

@@ -248,6 +248,78 @@ await test('scratch cleanup preserves success and the original uncertain rejecti
   }
 })
 
+// One row per run_step in verify.sh, including alternate test runners and nested packages.
+const stepLogs = [
+  ['node:lint', 'src/app.js\n  @:4  error  Missing semicolon  semi'],
+  ['node:typecheck', 'src/@.ts(3,1): error TS2304: Cannot find name x.'],
+  ['node:test Jest', 'FAIL src/app.test.js\n  ● app › @\nTests: 2 failed'],
+  ['node:test Vitest', ' FAIL  src/app.test.ts > suite > @\nAssertionError: expected true'],
+  ['node:tsc', 'index.ts(@,2): error TS2322: Type string is not assignable to number.'],
+  ['py:ruff', 'app.py:@:3: F401 unused import\nFound 2 errors.'],
+  ['py:mypy', 'app.py:@: error: Missing return statement [return]\nFound 2 errors in 1 file'],
+  ['py:pytest', '=== FAILURES ===\nFAILED tests/app.py::test_@ - AssertionError'],
+  ['go:fmt', 'unformatted:\nsrc/tmp/a@.go'],
+  ['go:vet', '# example/pkg\npkg/app.go:@:3: unreachable code'],
+  ['go:test', '--- FAIL: Test@ (0.00s)\n    app_test.go:8: boom\nFAIL\texample/pkg\t0.05s'],
+  ['go:test compile', '# example/pkg\npkg/app.go:@:4: undefined: x\nFAIL\texample/pkg [build failed]'],
+  ['tf:fmt', 'modules/app@/main.tf'],
+  ['tf:validate', 'Error: Unsupported argument\n  on main.tf line @, in resource "service" "api":'],
+  ['tf:tflint', 'Warning: Missing version constraint\n  on provider.tf line @:'],
+  ['repo:test', 'not ok @ - reports status\nFAIL suite'],
+  ['repo:validate', 'config.yaml:@: unknown property\nValidation failed'],
+  ['repo:test subproject', '----- node:test\nFAIL test @\n  [1] npm run test\nVERIFY: FAIL'],
+]
+for (const [label, shape] of stepLogs) await test(label + ' failure key tracks progress and ignores run noise', () => {
+  const key = (ids, rerun = false) => host.failureKey([
+    rerun ? '2026-12-21T12:31:01.250Z /private/tmp/b/out 27ms' : '2026-12-22T10:01:59Z /tmp/a/out 1.2s',
+    ...ids.map(id => shape.replace('@', id)),
+  ].join('\n'), '/tmp/project')
+  assert.notEqual(key([1, 2]), key([2]))
+  assert.notEqual(key([1, 2]), key([1, 3]))
+  assert.equal(key([1, 2]), key([2, 1, 2], true))
+})
+
+await test('host PATH skips unusable directories and both direct and linked project tools', async () => {
+  const c = makeCase(), local = join(c.repo, 'bin'), link = join(c.dir, 'linked')
+  mkdirSync(local)
+  symlinkSync(local, link)
+  writeFileSync(join(local, 'node'), '#!/bin/sh\necho hit > ran-local\nexit 1\n', { mode: 0o755 })
+  const { runVerification } = await import(pathToFileURL(join(ROOT, 'graphs/dev/skills/dev/host-verify.mjs')))
+  const saved = process.env.PATH
+  try {
+    process.env.PATH = [local, link, '.', join(c.bin, 'node'), c.bin, ''].join(':')
+    const result = await runVerification({ root: ROOT, repo: c.repo, runDir: c.dir, callId: 'path', deadlineMs: Date.now()+10000 })
+    assert.equal(result.verdict, 'PASS')
+    assert.equal(checks(c)[0].env.PATH, c.bin)
+    assert.ok(!existsSync(join(c.repo, 'ran-local')))
+  } finally { process.env.PATH = saved }
+})
+
+await test('dev-host exits promptly on abort during an active verifier step', async () => {
+  const c = makeCase(), invocationId = 'dev-20261222T010203Z-12345678'
+  const runDir = join(c.state, 'native-runs', invocationId)
+  mkdirSync(dirname(runDir), { recursive: true })
+  writeFileSync(join(c.repo, 'scenario'), 'timeout')
+  const file = join(c.dir, 'host.json')
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, installationRoot: ROOT, workflowId: 'dev-build', offeringId: 'dev',
+    invocationId, args: { repo: c.repo, task: NEW.task, approval: 'advisor' }, runDir, codexBin: c.codex,
+    cwd: c.repo, env: leafEnv(c), timeoutMs: 1500000, maxConcurrentSubagents: 1 }))
+  const child = spawn(process.execPath, [join(dirname(DEV_NATIVE), 'dev-host.mjs'), '--args-file', file],
+    { env: cliEnv(c), stdio: ['ignore','ignore','pipe'], timeout: 30000, killSignal: 'SIGKILL' })
+  let started, aborted, stderr = ''
+  child.stderr.on('data', data => { stderr += data })
+  const monitor = setInterval(() => {
+    if (!started && existsSync(join(c.dir, 'host.jsonl'))) started = Date.now()
+    if (!aborted && Date.now() - started >= 600) { aborted = Date.now(); child.kill('SIGTERM') }
+  }, 25)
+  const code = await new Promise(done => child.on('close', done))
+  clearInterval(monitor)
+  assert.equal(code, 3, stderr)
+  assert.equal(JSON.parse(stderr).error, 'RUNTIME_ABORTED')
+  assert.ok(aborted && Date.now() - aborted < 5000)
+  assert.equal(checks(c).length, 1)
+})
+
 await test('pytest, Jest and Vitest failure keys track the set of tests across timing changes', () => {
   for (const [banner, prefix] of [['=== FAILURES ===', 'FAILED'], [' FAIL  src/shared.js', 'FAIL'], [' FAIL  suite', 'FAIL ']]) {
     const key = (files, time) => host.failureKey([banner, ...files.map(f =>
