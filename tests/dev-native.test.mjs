@@ -1,8 +1,7 @@
 // cp-06-dev-codex (proofRef): the /dev driver for Codex, graphs/dev/skills/dev/dev-native.mjs,
 // run end to end through the real CP-02e host CLI on the frozen fake codex
 // (acceptance/codex-parity/cp-02f-fake-codex.cjs). WIRING PROOF, NOT RUNTIME CERTIFICATION:
-// no real codex, no claude, no network, no HOME; every leaf is a scripted reply, and the
-// repository's own verify.sh and capture machinery are never run (AGENTS.md).
+// No real models. A dedicated host test runs the pinned verifier on disposable local packages.
 //
 // The installation root is this checkout's PRODUCTION catalog, where dev's codex row is
 // `partial` on codex-graph-host (CP-06). Cases:
@@ -75,7 +74,7 @@ if (mode === 'nested') {
 const display = mode === 'badrow' ? 1 : code
 if (mode === 'missing') fs.unlinkSync(manifest)
 if (mode === 'forged') console.log('VERIFY_EVIDENCE: fake')
-console.log('VERIFY_EVIDENCE: ' + manifest + '\\n\\n  [' + display + '] ' + (mode === 'nested' ? 'verify subproject ' + cwd + '/app' : 'scripts/test.sh') + '\\nVERIFY: ' + (failed ? 'FAIL' : 'PASS'))
+console.log('VERIFY_EVIDENCE: ' + manifest + '\\n\\n  [' + display + '] ' + (mode === 'nested' ? 'verify subproject app' : 'scripts/test.sh') + '\\nVERIFY: ' + (failed ? 'FAIL' : 'PASS'))
 process.exitCode = mode === 'contradiction' ? 1 : code
 JS
 `)
@@ -207,6 +206,57 @@ const stdinOf = (c, role, n = 0) => {
 }
 const state = c => existsSync(c.state) ? readdirSync(c.state).sort() : null
 
+const host = await import('../graphs/dev/skills/dev/host-verify.mjs')
+await test('real verifier redacts both subprojects and returns ordinary project failures for repair', async () => {
+  const repo = mkdtempSync(join(WORK, 'monorepo-'))
+  const run = callId => host.runVerification({ root: SOURCE, repo, callId, runDir: PROJECTS, deadlineMs: Date.now() + 120000 })
+  const manifest = join(repo, 'package.json')
+  writeFileSync(manifest, '{')
+  const invalid = await run('bad-json')
+  assert.equal(invalid.verdict, 'FAIL')
+  assert.equal(invalid.failures[0].step, 'package.json is not valid JSON')
+  const script = 'node -e "process.exit(0)"'
+  writeFileSync(manifest, JSON.stringify({ scripts: { lint: script } }))
+  const lint = await run('lint-only')
+  assert.equal(lint.verdict, 'FAIL')
+  assert.match(lint.failures[0].step, /no test step ran/)
+  for (const name of ['client', 'server']) {
+    mkdirSync(join(repo, name))
+    writeFileSync(join(repo, name, 'package.json'), JSON.stringify({ name, scripts: { test: script } }))
+  }
+  writeFileSync(manifest, '{}')
+  const result = await run('two-packages')
+  assert.equal(result.verify_block, '  [0] verify subproject\n  [0] verify subproject\nVERIFY: PASS')
+})
+
+await test('scratch cleanup preserves success and the original uncertain rejection', async () => {
+  for (const uncertain of [false, true]) {
+    const error = Object.assign(Error('synthetic rejection'), { uncertain: true })
+    let path
+    const operation = host.withScratch(PROJECTS, async scratch => {
+      path = scratch
+      const mod = join(scratch, 'mod')
+      mkdirSync(mod)
+      writeFileSync(join(mod, 'go.mod'), 'module example', { mode: 0o444 })
+      chmodSync(mod, 0o555)
+      if (uncertain) throw error
+      return 'PASS'
+    })
+    if (uncertain) await assert.rejects(operation, value => value === error && value.uncertain)
+    else assert.equal(await operation, 'PASS')
+    assert.ok(!existsSync(path))
+  }
+})
+
+await test('pytest, Jest and Vitest failure keys track the set of tests across timing changes', () => {
+  for (const [banner, prefix] of [['=== FAILURES ===', 'FAILED'], [' FAIL  src/shared.js', 'FAIL'], [' FAIL  suite', 'FAIL ']]) {
+    const key = (files, time) => host.failureKey([banner, ...files.map(f =>
+      prefix + ' /project/src/' + f + '.test :: checks value (' + time + ')')].join('\n'), '/project')
+    assert.notEqual(key(['alpha', 'beta'], '1.5s'), key(['alpha', 'gamma'], '1.5s'))
+    assert.equal(key(['alpha', 'beta'], '1.5s'), key(['beta', 'alpha', 'alpha'], '30ms'))
+  }
+})
+
 // =============================================================== a new task, advisor approval
 
 await test('a new task: planner, advisor gate, scout, implementer, checker, acceptance auditor, then nested QA; saved state follows SKILL.md section 2', async () => {
@@ -326,6 +376,8 @@ await test('a missing or altered host provenance record prevents replay', async 
 })
 await test('nested verification accepts only linked evidence and redacts subproject paths', async () => {
   const c = makeCase()
+  mkdirSync(join(c.repo, 'app'))
+  writeFileSync(join(c.repo, 'app/package.json'), JSON.stringify({ scripts: { test: 'exit 0' } }))
   writeFileSync(join(c.repo, 'scenario'), 'nested,nested')
   assertReport(c, await run(c, NEW), 'done')
   assert.equal(ledgerOf(c).qa.lastVerify, '  [0] verify subproject\nVERIFY: PASS')

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, readdirSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -78,16 +78,36 @@ const commands = {
   'tf:fmt': 'terraform fmt -check -recursive', 'tf:validate': 'terraform validate', 'tf:tflint': 'tflint --recursive',
   'node:tsc': 'node_modules/.bin/tsc --noEmit -p tsconfig.json', 'py:ruff': 'ruff check .',
 }
-function command(label, shown, repo) {
+function command(label, shown, packages) {
   if (Object.hasOwn(commands, label) && commands[label] === shown) return shown
-  if (label === 'repo:test' && shown.startsWith('verify subproject ' + repo + '/')) return 'verify subproject'
+  if (label === 'repo:test' && shown.startsWith('verify subproject ')) {
+    const name = shown.slice('verify subproject '.length)
+    requireValid(!name.includes('..') && !/[/\0]/.test(name) && packages.delete(name))
+    return 'verify subproject'
+  }
   if (/^(npm|pnpm|yarn|bun) run (lint|typecheck|test)( -- --no-file-parallelism)?$/.test(shown) &&
       label === 'node:' + shown.split(' ')[2]) return shown
   if (/^(python3? -m|uv run) (pytest -q|mypy \.)$/.test(shown) && label === 'py:' + shown.split(' ')[2]) return shown
   throw Error('Unrecognized summary')
 }
 
-function decode({ stdout, code }, repo, evidence, verifyManifest) {
+// Preserve relative paths and test names. Banners and repeated failures alone
+// must not determine whether the QA graph considers the failure unchanged.
+export function failureKey(text, repo) {
+  const lines = new Set()
+  for (const line of text.split(/\r?\n/)) {
+    if (!/fail|error|not ok|^\s*[×●❯]/i.test(line)) continue
+    lines.add(line.replaceAll(repo + '/', '').replace(/\d+(?:\.\d+)?\s*(?:ms|s|seconds?)\b|\d+/gi, '#'))
+  }
+  return digest([...lines].sort().join('\n')).slice(0, 16)
+}
+
+// Only these two fail_step rows have ordinary exits. Missing tools (127)
+// remain infrastructure failures. Neither kind has a captured command.
+const failRows = new Set(['  [1] package.json is not valid JSON', '  [1] subproject discovery failed'])
+const noTest = '  no test step ran (lint/format only). Add a test script, or set VERIFY_ALLOW_NO_TESTS=1 to accept lint-only.'
+
+function decode({ stdout, code }, repo, evidence, verifyManifest, packageDirs) {
   const lines = stdout.trimEnd().split('\n')
   const markers = lines.filter(line => line.startsWith('VERIFY_EVIDENCE: '))
   requireValid(markers.length && new Set(markers).size === markers.length)
@@ -103,22 +123,39 @@ function decode({ stdout, code }, repo, evidence, verifyManifest) {
   const verdict = code === 0 ? 'PASS' : 'FAIL'
   requireValid(rows.pop() === 'VERIFY: ' + verdict)
   if (rows.at(-1) === '  capture: direct (no /proc on this platform: steps ran without process-group ownership)') rows.pop()
-  requireValid(rows.length === steps.length && steps.some(s => /(:test|:pytest|^repo:validate|^tf:validate)$/.test(s.label)))
-  const failures = []
-  const block = steps.map(({ label, exitCode: exit, log }, i) => {
+  const tested = steps.some(s => /(:test|:pytest|^repo:validate|^tf:validate)$/.test(s.label))
+  if (!tested) requireValid(code === 1 && rows.pop() === noTest)
+  requireValid(rows.length > 0)
+  const packages = new Set(children.length ? packageDirs(repo, { runnableOnly: true }) : [])
+  requireValid(packages.size === children.length)
+  const failures = [], seen = new Set()
+  let index = 0
+  const block = rows.map(row => {
+    if (code === 1 && failRows.has(row)) {
+      requireValid(!seen.has(row))
+      seen.add(row)
+      const step = row.slice('  [1] '.length)
+      failures.push({ step, exit: 1, error_key: digest(step).slice(0, 16), excerpt: step })
+      return row
+    }
+    requireValid(index < steps.length)
+    const { label, exitCode: exit, log } = steps[index++]
     const prefix = '  [' + exit + '] '
-    requireValid(exit >= 0 && exit < 125 && rows[i].startsWith(prefix))
-    const step = command(label, rows[i].slice(prefix.length), repo)
+    requireValid(exit >= 0 && exit < 125 && row.startsWith(prefix))
+    const step = command(label, row.slice(prefix.length), packages)
     if (exit) {
       const text = readFileSync(join(dirname(manifest), log.path), 'utf8')
-      const first = text.match(/^.*(?:fail|error|not ok).*$/im)?.[0].slice(0, 512) || label
-      const key = digest(first.replace(/\/\S+|\d+/g, '_')).slice(0, 16)
+      const key = failureKey(text, repo)
       failures.push({ step, exit, error_key: key, excerpt: step + ' exited ' + exit + ' (diagnostic ' + key + ')' })
     }
     return prefix + step
   })
+  requireValid(index === steps.length && packages.size === 0)
+  if (!tested) {
+    block.push(noTest)
+    if (!failures.length) failures.push({ step: 'no test step ran', exit: 1, error_key: 'no-test', excerpt: noTest.trim() })
+  }
   requireValid(Boolean(failures.length) === Boolean(code))
-  requireValid(block.filter(step => step.endsWith(' verify subproject')).length === children.length)
   if (!code) for (const child of children) {
     const doc = JSON.parse(readFileSync(join(dirname(manifest), child.path)))
     requireValid(doc.steps.length && doc.steps.every(s => s.exitCode === 0))
@@ -140,12 +177,40 @@ function toolPath(repo) {
   return dirs.join(':')
 }
 
+// Go's module cache can leave read-only directories behind. Never follow
+// links or change permissions on files shared with another tree.
+function makeWritable(path) {
+  const st = lstatSync(path)
+  if (st.isDirectory()) {
+    chmodSync(path, (st.mode & 0o777) | 0o700)
+    for (const name of readdirSync(path)) makeWritable(join(path, name))
+  } else if (st.isFile() && st.nlink === 1 && !(st.mode & 0o200)) {
+    chmodSync(path, (st.mode & 0o777) | 0o200)
+  }
+}
+
+export async function withScratch(parent, action) {
+  const scratch = mkdtempSync(join(parent, 'dev-scratch-'))
+  try {
+    return await action(scratch)
+  } finally {
+    // Cleanup must never replace a verdict or a dispatch-uncertain error.
+    try { makeWritable(scratch) } catch { /* still attempt removal */ }
+    try { rmSync(scratch, { recursive: true, force: true }) } catch {
+      try {
+        writeFileSync(scratch + '.warning', JSON.stringify({ leftover: scratch }), { flag: 'wx', mode: 0o600 })
+      } catch { /* the run directory may itself be unwritable */ }
+    }
+  }
+}
+
 export async function runVerification({ root, repo, runDir, callId, signal, deadlineMs }) {
   const deadline = Math.min(Date.now() + 1200000, deadlineMs - 1000)
   signal?.throwIfAborted()
   const kit = checkKit(root, repo)
   const dir = join(root, 'core/skills/verify')
   const { verifyManifest } = await import(pathToFileURL(join(dir, 'retention.mjs')).href)
+  const { packageDirs } = await import(pathToFileURL(join(dir, 'packages.mjs')).href)
   requireValid(isAbsolute(tmpdir()))
   // A HOME under a system temp root would give guard checks the wrong
   // writable-path policy. HOME and TMPDIR must also be siblings.
@@ -155,17 +220,14 @@ export async function runVerification({ root, repo, runDir, callId, signal, dead
   }
   const PATH = toolPath(repo)
   const evidence = mkdtempSync(join(runDir, 'dev-evidence-'))
-  const scratch = mkdtempSync(join(parent, 'dev-scratch-'))
-  try {
+  return withScratch(parent, async scratch => {
     const env = { PATH, HOME: mkdtempSync(join(scratch, 'home-')), TMPDIR: mkdtempSync(join(scratch, 'tmp-')),
       VERIFY_EVIDENCE_DIR: evidence }
     const output = await launch(join(dir, 'verify.sh'), repo, env, deadline, signal)
-    const { ref, result } = decode(output, repo, evidence, verifyManifest)
+    const { ref, result } = decode(output, repo, evidence, verifyManifest, packageDirs)
     requireValid(Date.now() < deadline && !signal?.aborted)
     writeFileSync(join(runDir, 'verify-' + callId + '.json'), JSON.stringify({ kit, evidence, ref, result }),
       { flag: 'wx', mode: 0o600 })
     return result
-  } finally {
-    rmSync(scratch, { recursive: true, force: true })
-  }
+  })
 }

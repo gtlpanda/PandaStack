@@ -1320,3 +1320,7 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   See spec/contracts/dev-host-verification.md for evidence and replay limits.
   This PR adds one new file under the frozen spec/ prefix,
   spec/contracts/dev-host-verification.md. No existing frozen file is edited.
+  The reviewed size exception covers 688 changed lines (+660/-28) across
+  10 files. The first hunt found four defects in this change. Splitting
+  the fixes into a later PR would ship two known high-severity bugs in
+  monorepo verification and scratch cleanup.
