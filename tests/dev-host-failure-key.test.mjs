@@ -3,8 +3,11 @@
 // "failure unchanged" and escalates. Different failing Go tests, or different compile
 // errors, in one package must give different keys; a rerun of the same failure must not.
 import assert from 'node:assert/strict'
-import { test } from '../scripts/workflow-harness.mjs'
-import { failureKey } from '../graphs/dev/skills/dev/host-verify.mjs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { test, summary } from '../scripts/workflow-harness.mjs'
+import { failureKey, runVerification } from '../graphs/dev/skills/dev/host-verify.mjs'
 
 const REPO = '/project'
 const goTestLog = (name, file, line, message, time) => [
@@ -39,3 +42,47 @@ await test('a different go compile error in the same package gets a different ke
   assert.notEqual(before, after,
     'BUGHUNT-F4 error_key is identical when one compile error is replaced by another in the same package')
 })
+
+await test('nested failures keep their key across new evidence, HOME, TMPDIR and run paths', async () => {
+  const root = resolve(import.meta.dirname, '..')
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'key-shop-')))
+  const runs = mkdtempSync(join(root, '.key-runs-'))
+  try {
+    const client = join(repo, 'client')
+    mkdirSync(client)
+    writeFileSync(join(repo, 'package.json'), '{}')
+    writeFileSync(join(client, 'package.json'), JSON.stringify({ scripts: { test: 'node test.js' } }))
+    const check = async name => {
+      const runDir = mkdtempSync(join(runs, 'run-'))
+      writeFileSync(join(client, 'test.js'), `
+        const { HOME, TMPDIR } = process.env
+        console.log(HOME + '/.config', TMPDIR + '/case-' + process.pid + '/fixture', 'FAIL ${name}')
+        process.exitCode = 1`)
+      const result = await runVerification({ root, repo, runDir, callId: 'nested', deadlineMs: Date.now() + 120000 })
+      assert.equal(result.verdict, 'FAIL')
+      return result.failures[0].error_key
+    }
+    const cart = await check('cart')
+    assert.equal(await check('cart'), cart)
+    assert.notEqual(await check('tax'), cart)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+    rmSync(runs, { recursive: true, force: true })
+  }
+})
+
+await test('both spellings of a run root normalize before the repo prefix, longest first', () => {
+  const base = mkdtempSync(join(import.meta.dirname, '.roots-'))
+  try {
+    const run = join(base, 'alias')
+    symlinkSync(base, run)
+    const roots = { run, home: join(run, 'home-A'), tmp: join(run, 'tmp-B'), evidence: join(run, 'evidence-C') }
+    for (const path of [roots.home, roots.tmp, roots.evidence]) mkdirSync(path)
+    const expected = failureKey('<run> <home> <tmp> <evidence>', base)
+    for (const paths of [Object.values(roots), Object.values(roots).map(path => realpathSync(path))]) {
+      assert.equal(failureKey(paths.join(' '), base, roots), expected)
+    }
+  } finally { rmSync(base, { recursive: true, force: true }) }
+})
+
+if (summary().fail) process.exitCode = 1
