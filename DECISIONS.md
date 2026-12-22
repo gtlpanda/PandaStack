@@ -1323,8 +1323,10 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   Other logs can vary. Even with a different key on every failed check,
   harness-repair escalates after MAX_FIX_ROUNDS (default 3) fixer rounds.
   This PR adds one new file under the frozen spec/ prefix,
-  spec/contracts/dev-host-verification.md. No existing frozen file is edited.
-  Including the hunt regressions, this change spans 1128 lines (+1101/-27)
+  spec/contracts/dev-host-verification.md, and edits one existing frozen
+  file, .gitignore, to ignore the four host-verification fixture directories
+  the tests create in the repo root (system temp roots are forbidden there).
+  Including the hunt regressions, this change spans 1130 lines (+1103/-27)
   across 15 files. The first hunt found four defects in this change. Splitting
   the fixes into a later PR would ship two known high-severity bugs in
   monorepo verification and scratch cleanup.
