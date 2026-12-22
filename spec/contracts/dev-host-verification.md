@@ -24,7 +24,9 @@ against concurrent writes. Test candidate verifier edits separately.
 
 The host invokes /bin/bash with the installed verify.sh and canonical top,
 closed stdin, private temporary HOME and TMPDIR, a fresh VERIFY_EVIDENCE_DIR
-and a filtered host PATH. The filter skips empty, relative, missing and
+and a filtered host PATH. The host disables npm update notifications to
+keep intermittent upgrade banners out of failure logs.
+The filter skips empty, relative, missing and
 non-directory entries, plus project directories including symlinks resolving
 into the project. Only canonical external tool directories remain. This
 prevents an in-repo tool from being selected through these PATH entries.
@@ -41,21 +43,40 @@ a temporary home there as writable scratch files.
 
 Each stream has a 1 MiB limit. The timeout is the smaller of 20 minutes and
 the remaining graph budget less one second. Cancellation targets only the
-owned child. Descendant cleanup is unproven. Uncertain closure stops dispatch
-for reconciliation. Launch errors, invalid evidence or inconsistent results
-fail the leaf and escalate. No fallback or infrastructure repair retry runs.
+owned child. Prompt exit with a descendant holding stderr open and descendant
+cleanup remain unproven. On timeout or overflow, closure within 500 ms
+fails the checker (HOST_VERIFY_FAILED) and escalates. Otherwise the host
+discards the pipes and reports uncertain cleanup. Dispatch stays held
+for reconciliation. Neither path supplies a repairable project failure.
+Launch errors, invalid evidence or inconsistent results fail the leaf and
+escalate. No fallback or infrastructure repair retry runs.
 
 Pass requires complete verified logs and child references, matching summary
 rows, a test step, clean exits and final PASS with exit zero. Ordinary failing
 steps with final FAIL and exit one drive the existing retry and QA logic.
+A repo with no detected stack runs zero steps and has no failed command
+for a writer to repair. It intentionally escalates as HOST_VERIFY_FAILED.
+This differs from an explicit lint-only failure after checks ran.
+
 The checker wire carries recognized commands, redacted subproject paths and
 normalized error fingerprints. Each private dev-evidence-* directory stays
 under its invocation for diagnosis and is removed with that run. Replay
 reads the per-call JSON record and does not need the raw logs.
 
+Real repeat runs keep the same failure key and distinguish changed failures
+for the tested Node spec and TAP fixtures, npm, pnpm and Bun wrapping
+node --test, Go test, gofmt, go vet, Terraform fmt and validate. TFLint
+is untested because its plugin did not initialize here. pytest and ruff
+were unavailable. Other output may change the key between runs. Even if
+every key changes, harness-repair permits at most MAX_FIX_ROUNDS (default
+3) fixer rounds and escalates if verification still fails at the cap.
+
 The run directory holds host-verification.json and per-call verify-nr-*.json
 references. The receipt retains the selected model for runtime compatibility
 with a host-verify invocation identifier and null usage. No checker is billed.
 Exact invocation replay checks the recorded origin and result without rerunning
-tests. It describes historical work only. Missing legacy provenance requires
-a fresh invocation. Ordinary resume creates a new invocation and checks again.
+tests. Proof files are created exclusively. A duplicate write would fail
+and escalate. Completed checker calls replay from the store, and interrupted
+calls remain held for reconciliation. Replay describes historical work only.
+Missing legacy provenance requires a fresh invocation. Ordinary resume
+creates a new invocation and checks again.

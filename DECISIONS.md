@@ -1318,9 +1318,13 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   This grants uncommitted project code host account access before review.
   Use a trusted separate kit and project on a dedicated clean account.
   See spec/contracts/dev-host-verification.md for evidence and replay limits.
+  Repeat runs preserve failure keys for the tested Node spec/TAP, npm,
+  pnpm, Bun, Go test, gofmt, go vet and Terraform fmt/validate fixtures.
+  Other logs can vary. Even with a different key on every failed check,
+  harness-repair escalates after MAX_FIX_ROUNDS (default 3) fixer rounds.
   This PR adds one new file under the frozen spec/ prefix,
   spec/contracts/dev-host-verification.md. No existing frozen file is edited.
-  The reviewed size exception covers 883 changed lines (+856/-27) across
-  11 files. The first hunt found four defects in this change. Splitting
+  Including the hunt regressions, this change spans 1058 lines (+1031/-27)
+  across 13 files. The first hunt found four defects in this change. Splitting
   the fixes into a later PR would ship two known high-severity bugs in
   monorepo verification and scratch cleanup.

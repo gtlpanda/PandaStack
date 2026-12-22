@@ -55,10 +55,11 @@ const mode = fs.existsSync('scenario') ? fs.readFileSync('scenario','utf8').trim
 if (mode === 'timeout') setTimeout(() => {}, 2000)
 if (mode === 'overflow') console.log('x'.repeat(1100000))
 console.log('RAW_LOG_CANARY')
-const failed = mode === 'fail', code = failed ? 1 : 0
+const failed = mode === 'fail' || mode === 'changing', code = failed ? 1 : 0
+const output = mode === 'changing' ? 'failure on round ' + n : ''
 const dir = fs.mkdtempSync(join(env.VERIFY_EVIDENCE_DIR, 'run-'))
-const log = { path: 'step.log', complete: mode !== 'incomplete', bytes: 0, sha256: require('crypto').createHash('sha256').digest('hex') }
-fs.writeFileSync(join(dir, log.path), '', { mode: 0o600 })
+const log = { path: 'step.log', complete: mode !== 'incomplete', bytes: output.length, sha256: require('crypto').createHash('sha256').update(output).digest('hex') }
+fs.writeFileSync(join(dir, log.path), output, { mode: 0o600 })
 const manifest = join(dir, 'manifest.json')
 fs.writeFileSync(manifest, JSON.stringify({schemaVersion:1, steps:[{label:'repo:test',exitCode:code,log}]}), {mode:0o600})
 if (mode === 'nested') {
@@ -360,6 +361,7 @@ await test('a new task: planner, advisor gate, scout, implementer, checker, acce
     assert.deepEqual(args, [c.repo])
     assert.ok(env.TMPDIR && env.HOME && env.VERIFY_EVIDENCE_DIR)
     assert.deepEqual(modes, [0o700, 0o700])
+    assert.equal(env.npm_config_update_notifier, 'false')
     assert.notEqual(env.HOME, env.TMPDIR)
     for (const path of [env.HOME, env.TMPDIR]) {
       for (const temp of ['/tmp', '/private/tmp', realpathSync(tmpdir()), cliEnv(c).TMPDIR]) {
@@ -448,6 +450,20 @@ await test('acceptance rework and QA repair each require fresh host evidence', a
   assertReport(c, await run(c, NEW), 'done')
   assert.equal(checks(c).length, 4)
   assertLeaves(c, ['planner','advisor', ...BUILD, 'implementer','acceptance-auditor','fixer', ...QA])
+})
+await test('changing failure keys cannot extend QA past the default three repair rounds', async () => {
+  const c = makeCase({ ...HAPPY, fixer: wire({ fixed: ['test'], unfixed: [], touched: ['src/a.js'],
+    verify_verdict: 'NOT_RUN', summary: 'attempted repair' }) })
+  writeFileSync(join(c.repo, 'scenario'), 'pass,changing,changing,changing,changing')
+  assertReport(c, await run(c, NEW), 'escalate')
+  const { qa } = ledgerOf(c)
+  assert.match(qa.reason, /fix-round cap \(3\) reached/)
+  assert.equal(qa.fixRounds, 3)
+  const signatures = qa.history.filter(h => h.node === 'fix').map(h => h.sig)
+  assert.ok(qa.stuckSig && signatures.every(Boolean))
+  assert.equal(new Set([...signatures, qa.stuckSig]).size, 4)
+  assert.equal(checks(c).length, 5)
+  assertLeaves(c, ['planner', 'advisor', ...BUILD, 'fixer', 'fixer', 'fixer'])
 })
 await test('a missing or altered host provenance record prevents replay', async () => {
   const c = makeCase()

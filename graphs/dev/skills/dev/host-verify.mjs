@@ -41,6 +41,7 @@ function launch(script, repo, env, deadline, signal) {
     function stop() {
       if (stopped) return
       stopped = true
+      clearTimeout(timer)
       child.kill('SIGKILL')
       cleanup = setTimeout(() => {
         child.stdout.destroy()
@@ -112,6 +113,8 @@ export function failureKey(text, repo, roots = {}) {
       .replaceAll(repo + '/', '')
       .replace(/(?<![\w./-])(?:\/private)?\/(?:tmp|var\/tmp|var\/folders)\/[^\s:),]+/g, '<tmp>')
       .replace(/\b(?:\d{4}-\d\d-\d\d[T ])?\d\d?:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/g, '<time>')
+      // Node spec and TAP report totals and individual timings without a unit suffix.
+      .replace(/^((?:ℹ |# )?duration_ms:?\s+)\d+(?:\.\d+)?$/, '$1#')
       .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|seconds?|minutes?|min|m|µs|ns)\b/gi, '#')
     if (line) lines.add(line)
   }
@@ -238,7 +241,8 @@ export async function runVerification({ root, repo, runDir, callId, signal, dead
   const evidence = mkdtempSync(join(runDir, 'dev-evidence-'))
   return withScratch(parent, async scratch => {
     const env = { PATH, HOME: mkdtempSync(join(scratch, 'home-')), TMPDIR: mkdtempSync(join(scratch, 'tmp-')),
-      VERIFY_EVIDENCE_DIR: evidence }
+      // A fresh HOME can make npm append an intermittent upgrade banner to the same failure.
+      npm_config_update_notifier: 'false', VERIFY_EVIDENCE_DIR: evidence }
     const output = await launch(join(dir, 'verify.sh'), repo, env, deadline, signal)
     const roots = { evidence, home: env.HOME, tmp: env.TMPDIR, run: runDir }
     const { ref, result } = decode(output, repo, roots, verifyManifest, packageDirs)
