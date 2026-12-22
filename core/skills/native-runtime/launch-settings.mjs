@@ -118,7 +118,8 @@ export function resolveSettings({ backend, central, project = {}, env = {}, over
   set('subagentModelForce', project.subagentModelForce ?? false, project.subagentModelForce === undefined ? 'default' : 'project')
   if (backend === 'codex') {
     set('effort', project.codex?.reasoningEffort ?? 'medium', project.codex?.reasoningEffort === undefined ? 'default' : 'project')
-    set('advisorModel', values.model, sources.model)
+    // The advisor runs the codex block's advisor model, whatever overrides the orchestrator (codexRole, D140).
+    set('advisorModel', central.codex.advisor.model, 'central')
     set('advisorEffort', values.effort, sources.effort)
     set('subagentEffort', null, 'unknown')
     set('probeEffort', 'high', 'default')

@@ -1,7 +1,7 @@
 ---
 name: reproducer
 description: Writes the smallest automated test that reproduces one confirmed /bughunt finding - a new test file that fails at the head for the stated reason (its failure message carries the finding's marker) and will pass once the bug is fixed. Writes only under its own reproduction directory; the deterministic evidence.mjs runs the test at the head and the merge-base. Never edits the code under review.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Write, Grep, Glob, Bash
 ---

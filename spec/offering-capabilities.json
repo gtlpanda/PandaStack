@@ -1428,7 +1428,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "41b1442a115ba40264ad3b2fdf4bf0aadbc8e93341398ac3f045f4d8515a9799",
+      "entrySha256": "29a1d94b94f567d6994b96f567981536e402692d3592b4a997375f8c746a4c68",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1807,7 +1807,7 @@
         "advisor"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "741ff85b5fb09fcd54ef94f0fb0b9eaa7be70e752cafd962e427f1911e99f894"
+      "sha256": "450ef764b0a0cafb0c483fff0bc71ccfa7250b9c98444e6456de1ba2e1be7200"
     },
     {
       "source": "graphs/dev/workflows/dev-build.js",
@@ -1821,7 +1821,7 @@
         "advisor"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "985c1bfd1f3d62466d67590ab9f9e56de1e37f26a1be302b2396b07f212d4af0"
+      "sha256": "76153c95e31c1bed064a24e66d9fa08e6a75fbbbca241306b76781b8da629c50"
     },
     {
       "source": "graphs/hunt/workflows/bughunt-flow.js",
@@ -1836,7 +1836,7 @@
         "fix-verifier"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "277eb9e8365e02494c27b1e5f2a176521d3937e5db1eee617d17feead1c65591"
+      "sha256": "1f11f0239756818147195650537a933791412dfa1546520f0703cb85ffca560a"
     },
     {
       "source": "graphs/qa/workflows/harness-repair.js",
@@ -1848,7 +1848,7 @@
         "qa-auditor"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "ffb32ce07872102476444c484f03322bf3cb31cf0e9248485bf6e5a7cb7bd612"
+      "sha256": "1af874956636893a229bc71e9e406e64f4fed83641f7848b1f0846f731af61e6"
     },
     {
       "source": "graphs/release/workflows/release-flow.js",
@@ -1860,7 +1860,7 @@
         "advisor"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "03cb6088f0a1b2e0b4e0389f2e1a5bb94ccb47157e1f0453e842d1688bee0763"
+      "sha256": "9e1f05b7edb80da63aaf60f53d3d63ac92e1b1b15e78e3be16cf483d9ae03dd7"
     },
     {
       "source": "graphs/security-audit/workflows/security-audit-flow.js",
@@ -1876,7 +1876,7 @@
         "audit-analyst"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "624083b52a31d5c7fe709ac84102aaf00b68fc7f6a14438dd2f322a1e77a396c"
+      "sha256": "73b145fe5608dc6601293be34f42ebebab1c74010ff65b5fdea4230cd99243f2"
     }
   ],
   "assets": [

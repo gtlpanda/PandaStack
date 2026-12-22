@@ -1,7 +1,7 @@
 ---
 name: deploy-watcher
 description: After a merge, takes one snapshot of every deploy target in the repo's deploy configuration - evidence that the merge commit itself deployed (a workflow run for that commit, or a status command that prints it) and a health check - and reports each target's evidence and health with the command and output behind it. Read-only; it never deploys, reverts, or restarts anything.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 ---

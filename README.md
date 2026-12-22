@@ -248,9 +248,9 @@ Details: [`docs/install.md`](docs/install.md).
 
 | Role | Claude Code | Codex |
 |---|---|---|
-| Orchestrator | Opus | `gpt-6-astra` |
-| Advisor | Fable | `gpt-6-astra` |
-| Subagents | Sonnet | `gpt-6.1-sol` |
+| Orchestrator | Opus | `gpt-6.2-sol` |
+| Advisor | Fable | `gpt-6.3-astra` |
+| Subagents | Opus | `gpt-6.2-sol` |
 | Checker, runner and release-checker | Haiku | `gpt-6-luna` |
 
 **When the orchestrator setting applies.** It applies when PandaStack starts the

@@ -1,7 +1,7 @@
 ---
 name: extractor
 description: Turns a design document, an architecture, a feature request, or a bare idea (plus the existing repo, when there is one) into a structured brief - numbered requirements with their source, decisions already made, gaps, and contradictions. Every claim about a document or the code cites file:line. Read-only; it never edits files.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 ---

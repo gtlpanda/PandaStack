@@ -5,9 +5,10 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { project, CLI } from "../test-fixtures/project.mjs";
 import { codexModel } from "../lib/config.mjs";
+import { readAgentConfig } from "../../../../scripts/agent-config.mjs";
 
 test("Fable referee maps to Astra; explicit model IDs stay explicit", () => {
-  assert.equal(codexModel("fable"), "gpt-6-astra");
+  assert.equal(codexModel("fable"), readAgentConfig().codex.advisor.model);
   assert.equal(codexModel("gpt-6.1-sol"), "gpt-6.1-sol");
   assert.throws(() => codexModel("claude-unknown"), /No Codex equivalent/);
 });

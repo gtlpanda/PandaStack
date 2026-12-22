@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from '../scripts/workflow-harness.mjs'
+import { shippedCodexModel, SHIPPED } from './shipped-models.mjs'
 import { ROOT } from '../scripts/configure-agents.mjs'
 import { loadConfig } from '../graphs/autobuild/tool/lib/config.mjs'
 import { sessionSettings } from '../graphs/autobuild/tool/lib/loop.mjs'
@@ -20,7 +21,7 @@ const supported = { version: 'fixture', controls: Object.fromEntries(['model', '
 
 await test('doctor shares selected role validation and provenance without validating shadowed model values', () => fixture(async (repo, write) => {
   for (const backend of ['claude', 'codex']) {
-    const expected = backend === 'claude' ? 'sonnet' : 'gpt-6.1-sol'
+    const expected = backend === 'claude' ? 'sonnet' : shippedCodexModel('sonnet')
     for (const [key, primary, legacy] of [
       ['model', 'AUTOBUILD_MODEL', 'MODEL'],
       ['subagentModel', 'AUTOBUILD_SUBAGENT_MODEL', 'SUBAGENT_MODEL'],

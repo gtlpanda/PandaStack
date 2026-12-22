@@ -1,7 +1,7 @@
 ---
 name: slicer
 description: Cuts an approved /blueprint design into the backlog - ordered slices that /dev can each build unattended in one run, with pass/fail acceptance criteria, earlier-only dependencies, and the slice that builds each knowledge owner - honoring every decision the human made. Read-only; it never edits files.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 skills:

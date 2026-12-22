@@ -1,7 +1,7 @@
 ---
 name: skeptic
 description: Adversarial verifier for the /bughunt graph. Gets one bug finding as a bare structured claim (never the hunter's reasoning), re-reads the code, and tries to disprove it - an unreachable path, a guard upstream, a misread callee, behavior that was already there before the change. Confirms only a finding with a concrete execution path that triggers the failure. Read-only; it never edits files or runs anything that changes state.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 ---

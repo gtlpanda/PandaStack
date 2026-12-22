@@ -14,27 +14,29 @@ const load = rel => import(pathToFileURL(resolve(ROOT, rel)).href)
 const launch = () => load('core/skills/native-runtime/launch-settings.mjs')
 const shipped = () => JSON.parse(readFileSync(resolve(ROOT, 'agent-config.json'), 'utf8'))
 const tempDir = t => { const d = realpathSync(mkdtempSync(join(tmpdir(), 'g5-codex-defaults-'))); t.after(() => rmSync(d, { recursive: true, force: true })); return d }
-// The alias table before D136/D137, the reference for the pins.
-const TYPED = [['opus', 'gpt-6-astra'], ['claude-opus-5-5', 'gpt-6-astra'], ['OPUS', 'gpt-6-astra'], ['Claude-Sonnet-4-5', 'gpt-6.1-sol'],
-  ['fable', 'gpt-6-astra'], ['sonnet', 'gpt-6.1-sol'], ['claude-sonnet-5-5', 'gpt-6.1-sol'], ['haiku', 'gpt-6-luna'],
+// The typed-name table: each Claude family maps to its Codex role (D137), here pinned to the ids shipped since
+// D140 (orchestrator and subagents gpt-6.2-sol, advisor gpt-6.3-astra, probe gpt-6-luna). Changing a shipped
+// model is a deliberate edit of these pins.
+const TYPED = [['opus', 'gpt-6.2-sol'], ['claude-opus-5-5', 'gpt-6.2-sol'], ['OPUS', 'gpt-6.2-sol'], ['Claude-Sonnet-4-5', 'gpt-6.2-sol'],
+  ['fable', 'gpt-6.3-astra'], ['sonnet', 'gpt-6.2-sol'], ['claude-sonnet-5-5', 'gpt-6.2-sol'], ['haiku', 'gpt-6-luna'],
   ['claude-haiku-5-5', 'gpt-6-luna'], ['gpt-7', 'gpt-7'], ['openai/gpt-oss-120b', 'openai/gpt-oss-120b'],
   // The old table matched fable only exactly: other spellings passed through, and opusx is not opus.
-  ['Fable', 'Fable'], ['fable-5', 'fable-5'], ['opusx', 'opusx'], ['claude-opus', 'gpt-6-astra'], ['CLAUDE-HAIKU', 'gpt-6-luna'],
+  ['Fable', 'Fable'], ['fable-5', 'fable-5'], ['opusx', 'opusx'], ['claude-opus', 'gpt-6.2-sol'], ['CLAUDE-HAIKU', 'gpt-6-luna'],
   ['claude', 'claude'], ['anthropic/claude-sonnet-4.6', 'anthropic/claude-sonnet-4.6']]
 // Checked against the old function at main on 23 inputs, these included: 0 differences.
 const REFUSED = ['claude-mystery', 'claude-fable-5-1', 'claude-']
 
-test('pins: Codex launch defaults, typed Claude names and /build-app\'s projectless config give what the old table gave', async t => {
+test('pins: Codex launch defaults, typed Claude names and /build-app\'s projectless config give the shipped role models', async t => {
   const { resolveManagedModels } = await launch()
   const central = shipped()
   assert.deepEqual(resolveManagedModels({ backend: 'codex', central }).values,
-    { model: 'gpt-6-astra', subagentModel: 'gpt-6.1-sol', probeModel: 'gpt-6-luna' })
+    { model: 'gpt-6.2-sol', subagentModel: 'gpt-6.2-sol', probeModel: 'gpt-6-luna' })
   const typed = model => resolveManagedModels({ backend: 'codex', central, overrides: { model } }).values.model
   for (const [name, want] of TYPED) assert.equal(typed(name), want, name)
   for (const name of REFUSED) assert.throws(() => typed(name), /No Codex equivalent/, name)
   const { codexRunConfig } = await load('graphs/build/skills/build-app/driver/codex-session.mjs')
   const c = codexRunConfig(tempDir(t), { sessionTimeoutMs: 3600000, env: {} })
-  assert.deepEqual([c.model, c.subagentModel, c.probeModel, c.codex.reasoningEffort], ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna', 'medium'])
+  assert.deepEqual([c.model, c.subagentModel, c.probeModel, c.codex.reasoningEffort], ['gpt-6.2-sol', 'gpt-6.2-sol', 'gpt-6-luna', 'medium'])
 })
 
 test('Codex launch defaults come from the codex block, recorded as central', async () => {
@@ -104,7 +106,7 @@ test('autobuild init --backend codex writes no model ids; the project then takes
   for (const key of ['model', 'subagentModel', 'probeModel']) assert.equal(Object.hasOwn(file, key), false, key)
   const { loadConfig } = await load('graphs/autobuild/tool/lib/config.mjs')
   const config = loadConfig(root, {})
-  assert.deepEqual([config.model, config.subagentModel, config.probeModel], ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna'])
+  assert.deepEqual([config.model, config.subagentModel, config.probeModel], ['gpt-6.2-sol', 'gpt-6.2-sol', 'gpt-6-luna'])
 })
 
 test('guard: no code file names a Codex model id; they live in agent-config.json', () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A fake `codex` for the source-only profile's tests. No model, no network beyond loopback.
 //   --version               -> codex-cli <FAKE_CODEX_VERSION, default 0.167.0>
-//   debug models --bundled  -> a catalog holding FAKE_CODEX_MODELS (comma list, default gpt-6.1-sol)
+//   debug models --bundled  -> a catalog holding FAKE_CODEX_MODELS (comma list, default gpt-6.2-sol, the shipped codex subagents model)
 //   exec ... (preflight)    -> argv carries model_providers.preflight.base_url: POST one Responses
 //                              body whose tool inventory follows FAKE_CODEX_WIRE (clean | exec_command |
 //                              no_request | gzip | bad_then_clean | empty_inventory)
@@ -23,7 +23,7 @@ if (env.FAKE_CODEX_RECORD) {
 const after = flag => argv[argv.indexOf(flag) + 1]
 if (argv[0] === '--version') { console.log(`codex-cli ${env.FAKE_CODEX_VERSION ?? '0.167.0'}`); process.exit(0) }
 if (argv[0] === 'debug' && argv[1] === 'models') {
-  const models = (env.FAKE_CODEX_MODELS ?? 'gpt-6.1-sol').split(',').map(slug => ({ slug, apply_patch_tool_type: 'freeform',
+  const models = (env.FAKE_CODEX_MODELS ?? 'gpt-6.2-sol').split(',').map(slug => ({ slug, apply_patch_tool_type: 'freeform',
     experimental_supported_tools: ['clock'], multi_agent_version: 'v2', tool_mode: 'code_mode_only', shell_type: 'unified_exec' }))
   console.log(JSON.stringify({ models }))
   process.exit(0)

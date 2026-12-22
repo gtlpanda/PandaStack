@@ -36,7 +36,8 @@ test('every hunt leaf gets exactly today\'s argv, built by core', () => {
   for (const role of ['reproducer', 'repairer', 'fix-verifier']) {
     assert.deepEqual(nativeLeafArgs(config, { agentType: role }, paths), leaf('workspace-write', 'gpt-x-sub'), role)
   }
-  assert.deepEqual(nativeLeafArgs(config, { agentType: 'advisor' }, paths), leaf('read-only', 'gpt-x-main'))
+  // The referee is the advisor role: the shipped codex advisor model, whatever the config's orchestrator (D140).
+  assert.deepEqual(nativeLeafArgs(config, { agentType: 'advisor' }, paths), leaf('read-only', 'gpt-6.3-astra'))
   // The runner step runs evidence.mjs on the host; it is never a Codex launch.
   for (const role of ['runner', 'not-a-role']) assert.throws(() => nativeLeafArgs(config, { agentType: role, model: 'x' }, paths), /Unsupported hunt node/, role)
 })

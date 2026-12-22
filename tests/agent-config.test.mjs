@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { mkdtempSync, cpSync, readFileSync, writeFileSync, rmSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -67,6 +68,35 @@ await test('sync is idempotent, check detects stale output without writing, and 
     config.claude.agentOverrides.typo = { model: 'haiku' }
     writeFileSync(join(root, 'agent-config.json'), JSON.stringify(config))
     assert.throws(() => syncAgentConfig(root), /unknown agent override/)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+await test('sync re-pins each workflow hash in the offering catalog, so the native runtime still admits a re-pinned workflow', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agent-config-catalog-'))
+  try {
+    for (const file of ['agent-config.json', 'settings.json', 'core', 'graphs', 'spec']) cpSync(join(REPO, file), join(root, file), { recursive: true })
+    const config = readAgentConfig(join(root, 'agent-config.json'))
+    config.claude.subagents.model = config.claude.subagents.model === 'opus' ? 'sonnet' : 'opus'
+    writeFileSync(join(root, 'agent-config.json'), JSON.stringify(config))
+    const catalogFile = join(root, 'spec/offering-capabilities.json')
+    const before = readFileSync(catalogFile, 'utf8')
+    const changed = syncAgentConfig(root)
+    assert.ok(changed.includes('spec/offering-capabilities.json'), 'the catalog is among the synced files')
+    const after = readFileSync(catalogFile, 'utf8')
+    const catalog = JSON.parse(after)
+    assert.equal(catalog.workflows.length, 6)
+    for (const row of catalog.workflows) {
+      const actual = createHash('sha256').update(readFileSync(join(root, row.source))).digest('hex')
+      assert.equal(row.sha256, actual, `${row.source}: catalog pin matches the synced workflow bytes`)
+    }
+    // Only the six pins change: the rest of the catalog keeps its exact bytes and layout.
+    const strip = text => text.replace(/"sha256": "[0-9a-f]{64}"/g, '"sha256": ""')
+    assert.equal(strip(after), strip(before))
+    assert.deepEqual(syncAgentConfig(root, true), [])
+    // check notices a stale pin on its own, without writing.
+    const stale = after.replace(catalog.workflows[0].sha256, '0'.repeat(64))
+    writeFileSync(catalogFile, stale)
+    assert.throws(() => syncAgentConfig(root, true), /out of sync: spec\/offering-capabilities\.json/)
+    assert.equal(readFileSync(catalogFile, 'utf8'), stale)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 await test('autobuild applies central defaults and per-project concurrency/model overrides to both providers', () => {

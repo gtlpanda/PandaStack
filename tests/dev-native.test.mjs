@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from '../scripts/workflow-harness.mjs'
+import { readAgentConfig } from '../scripts/agent-config.mjs'
 import { devAnswer, pass, plan, review } from '../acceptance/native-runtime/nr-02-runtime-support.mjs'
 import { LOCAL_URL, assertEndpointCall, endpointTree, providerOverrides, writeEndpoints } from './endpoint-support.mjs'
 
@@ -61,7 +62,9 @@ const HAPPY = Object.freeze({
 const BUILD = ['scout', 'implementer', 'checker', 'acceptance-auditor']
 const QA = ['checker', 'reviewer', 'qa-auditor']
 const SANDBOX = { checker: 'workspace-write', implementer: 'workspace-write' }
-const MODEL = { checker: 'gpt-6-luna', advisor: 'gpt-6-astra' }
+// The shipped Codex roles (agent-config.json), so a model change in the config is not a test edit.
+const SHIPPED = readAgentConfig().codex
+const MODEL = { checker: SHIPPED.agentOverrides.checker.model, advisor: SHIPPED.advisor.model }
 
 // ---------------------------------------------------------------- one case
 
@@ -141,7 +144,7 @@ function assertLeaves(c, roles) {
     assert.deepEqual(Object.keys(call.env).filter(k => k !== '__CF_USER_TEXT_ENCODING').sort(), ['FAKE_CODEX_DIR', 'PATH'], `${call.role} env`)
     assert.equal(call.env.PATH, c.bin)
     assert.equal(call.sandbox, SANDBOX[call.role] ?? 'read-only', `${call.role} sandbox`)
-    assert.equal(call.model, MODEL[call.role] ?? 'gpt-6.1-sol', `${call.role} model`)
+    assert.equal(call.model, MODEL[call.role] ?? SHIPPED.subagents.model, `${call.role} model`)
     assert.ok(call.argv.includes('--ignore-user-config'))
   }
   assert.equal(existsSync(c.claudeGhCalls), false, 'claude or gh ran')
@@ -430,7 +433,7 @@ function assertEndpointLeaves(c, from, name) {
       continue
     }
     assert.deepEqual(providerOverrides(call.argv), [], `${call.role}: no provider override`)
-    assert.equal(call.model, MODEL[call.role] ?? 'gpt-6.1-sol', `${call.role} model`)
+    assert.equal(call.model, MODEL[call.role] ?? SHIPPED.subagents.model, `${call.role} model`)
   }
 }
 

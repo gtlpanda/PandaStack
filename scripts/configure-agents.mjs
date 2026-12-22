@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { readAgentConfig, validateAgentConfig, agentRole, claudeAgentSettings, codexConcurrencyArgs } from './agent-config.mjs'
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export function renderAgentConfig(root, config) {
@@ -50,7 +51,30 @@ export function renderAgentConfig(root, config) {
   for (const name of [...Object.keys(config.claude.agentOverrides), ...Object.keys(config.codex.agentOverrides), ...endpointOverrides]) {
     if (!agents.has(name)) throw new Error(`unknown agent override: ${name}`)
   }
+  const catalog = renderCatalogPins(root, files)
+  if (catalog !== null) files.set(CATALOG, catalog)
   return files
+}
+// The native runtime admits a workflow only when its bytes hash to the catalog's pin (registry.mjs), so re-pinning
+// a workflow's models must re-pin its hash too. Only the 64-hex values change; the catalog keeps its layout.
+const CATALOG = 'spec/offering-capabilities.json'
+function renderCatalogPins(root, files) {
+  const file = join(root, CATALOG)
+  if (!existsSync(file)) return null
+  let text = readFileSync(file, 'utf8')
+  const rows = JSON.parse(text).workflows
+  if (!Array.isArray(rows)) throw new Error(`${CATALOG}: workflows must be an array`)
+  for (const row of rows) {
+    const rendered = files.get(row.source)
+    if (rendered === undefined) throw new Error(`${CATALOG}: workflow ${row.source} is not a synced workflow file`)
+    if (!/^[0-9a-f]{64}$/.test(row.sha256 ?? '')) throw new Error(`${CATALOG}: ${row.source} has no sha256 pin`)
+    const pin = createHash('sha256').update(rendered).digest('hex')
+    if (pin === row.sha256) continue
+    const old = `"sha256": "${row.sha256}"`
+    if (text.split(old).length !== 2) throw new Error(`${CATALOG}: the pin of ${row.source} is not unique`)
+    text = text.replace(old, `"sha256": "${pin}"`)
+  }
+  return text
 }
 export function syncAgentConfig(root = ROOT, check = false) {
   const files = renderAgentConfig(root, readAgentConfig(join(root, 'agent-config.json')))

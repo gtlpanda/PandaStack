@@ -1,6 +1,6 @@
 // Execute the same hunt graph outside Claude's Workflow tool. Models are leaves;
 // intake, routing, evidence, ledger persistence and landing remain host-owned.
-import { readAgentConfig, validateConcurrency } from '../../../../scripts/agent-config.mjs';
+import { cachedAgentConfig, codexRole, readAgentConfig, validateConcurrency } from '../../../../scripts/agent-config.mjs';
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, openSync, closeSync, existsSync, symlinkSync, lstatSync, realpathSync, rmSync, readdirSync, chmodSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -84,8 +84,9 @@ export function codexOutputSchema(schema) {
 
 export function nativeLeafArgs(config, opts, paths) {
   const writing = ['reproducer', 'repairer', 'fix-verifier'].includes(opts.agentType);
-  // Claude workflow pins may be customized independently of the Codex models.
-  const model = opts.agentType === 'advisor' ? config.model : config.subagentModel;
+  // Claude workflow pins may be customized independently of the Codex models. The referee is the advisor role:
+  // the codex block's advisor model, as codexRole gives every other native graph's advisor leaf (D140).
+  const model = opts.agentType === 'advisor' ? codexRole(cachedAgentConfig(), 'advisor').model : config.subagentModel;
   if (!model || !ROLES.has(opts.agentType)) throw new Error(`Unsupported hunt node ${opts.agentType}/${opts.model}`);
   // Core builds the argv (CP-09f, D129). ignoreUserConfig: false keeps user hooks, and so the Codex review
   // gate, running (D128 decision 3); the schema-first order is the hunt's own, pinned by cp-09a.

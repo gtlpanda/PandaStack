@@ -1,7 +1,7 @@
 ---
 name: architect
 description: Designs an app or a feature from the /blueprint interview - modules with their responsibilities, two shapes for every new boundary, failure modes, ADRs, departures from the default stack, and the draft knowledge map - honoring every decision the human made. Read-only; it never edits files.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 skills:

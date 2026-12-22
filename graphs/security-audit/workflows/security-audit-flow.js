@@ -3,28 +3,28 @@ export const meta = {
   description: 'Full security audit graph, one stage per run: reconnaissance (four read-only researchers, then a synthesizer), hunting (one analyst per assignment through a bounded pool), the coverage critic, the synthesizer that mints coverage units for what the critic and the hunters found missing, the synthesizer that groups candidates of one root cause, one fresh verifier per candidate, and one fresh verifier per final record',
   whenToUse: 'Run by the security audit session after audit-stage.mjs plan, from a run script that carries the stage input (workflow-state run-script.mjs, seam INJECTED_INPUT); pass no args. The input is {stage: "recon" | "hunt" | "critic" | "mint" | "consolidate" | "validate" | "verify", tree, maxParallel, execution, parts, ...}. Returns {status, reason, stage, results, history, budgetSpent}; audit-stage.mjs apply saves it.',
   phases: [
-    { title: 'Recon', detail: 'four audit-researchers in parallel (1a product and stack, 1b principals and controls, 1c entry surfaces, 1d local execution), each prompt upstream text verbatim', model: 'sonnet' },
-    { title: 'Synthesize', detail: 'one audit-synthesizer turns the checked facts into architecture.md text and ledger units', model: 'sonnet' },
-    { title: 'Hunt', detail: 'one audit-analyst per planned assignment, the nine-part hunter prompt in upstream order with its blocks verbatim, through the pool', model: 'sonnet' },
-    { title: 'Critic', detail: 'one fresh audit-researcher reads the ledger and says what coverage is missing (post-wave, or the distinct final-clean critic)', model: 'sonnet' },
-    { title: 'Mint', detail: 'one audit-synthesizer gives the accepted gaps source-derived canonical references', model: 'sonnet' },
-    { title: 'Consolidate', detail: 'one audit-synthesizer groups the candidates that share one root cause; the parent applies a grouping only if it covers every fingerprint exactly once', model: 'sonnet' },
-    { title: 'Validate', detail: 'Phase 3: one fresh audit-analyst per candidate, through the pool, given only what the method lists; the parent judges every result and never repairs one', model: 'sonnet' },
-    { title: 'Verify', detail: 'Phase 5: one fresh audit-researcher per final record, and a new independent audit-analyst for a material replacement; the parent applies a replacement only as upstream allows', model: 'sonnet' },
+    { title: 'Recon', detail: 'four audit-researchers in parallel (1a product and stack, 1b principals and controls, 1c entry surfaces, 1d local execution), each prompt upstream text verbatim', model: 'opus' },
+    { title: 'Synthesize', detail: 'one audit-synthesizer turns the checked facts into architecture.md text and ledger units', model: 'opus' },
+    { title: 'Hunt', detail: 'one audit-analyst per planned assignment, the nine-part hunter prompt in upstream order with its blocks verbatim, through the pool', model: 'opus' },
+    { title: 'Critic', detail: 'one fresh audit-researcher reads the ledger and says what coverage is missing (post-wave, or the distinct final-clean critic)', model: 'opus' },
+    { title: 'Mint', detail: 'one audit-synthesizer gives the accepted gaps source-derived canonical references', model: 'opus' },
+    { title: 'Consolidate', detail: 'one audit-synthesizer groups the candidates that share one root cause; the parent applies a grouping only if it covers every fingerprint exactly once', model: 'opus' },
+    { title: 'Validate', detail: 'Phase 3: one fresh audit-analyst per candidate, through the pool, given only what the method lists; the parent judges every result and never repairs one', model: 'opus' },
+    { title: 'Verify', detail: 'Phase 5: one fresh audit-researcher per final record, and a new independent audit-analyst for a material replacement; the parent applies a replacement only as upstream allows', model: 'opus' },
   ],
 }
 
 
 const NODES = {
-  researcher:  { agentType: 'audit-researcher',  model: 'sonnet', effort: 'high', phase: 'Recon' },
-  synthesizer: { agentType: 'audit-synthesizer', model: 'sonnet', effort: 'high', phase: 'Synthesize' },
-  analyst:     { agentType: 'audit-analyst',     model: 'sonnet', effort: 'high', phase: 'Hunt' },
-  critic:      { agentType: 'audit-researcher',  model: 'sonnet', effort: 'high', phase: 'Critic' },
-  minter:      { agentType: 'audit-synthesizer', model: 'sonnet', effort: 'high', phase: 'Mint' },
-  consolidator: { agentType: 'audit-synthesizer', model: 'sonnet', effort: 'high', phase: 'Consolidate' },
-  validator:   { agentType: 'audit-analyst',     model: 'sonnet', effort: 'high', phase: 'Validate' },
-  verifier:    { agentType: 'audit-researcher',  model: 'sonnet', effort: 'high', phase: 'Verify' },
-  reverifier:  { agentType: 'audit-analyst',     model: 'sonnet', effort: 'high', phase: 'Verify' },
+  researcher:  { agentType: 'audit-researcher',  model: 'opus', effort: 'high', phase: 'Recon' },
+  synthesizer: { agentType: 'audit-synthesizer', model: 'opus', effort: 'high', phase: 'Synthesize' },
+  analyst:     { agentType: 'audit-analyst',     model: 'opus', effort: 'high', phase: 'Hunt' },
+  critic:      { agentType: 'audit-researcher',  model: 'opus', effort: 'high', phase: 'Critic' },
+  minter:      { agentType: 'audit-synthesizer', model: 'opus', effort: 'high', phase: 'Mint' },
+  consolidator: { agentType: 'audit-synthesizer', model: 'opus', effort: 'high', phase: 'Consolidate' },
+  validator:   { agentType: 'audit-analyst',     model: 'opus', effort: 'high', phase: 'Validate' },
+  verifier:    { agentType: 'audit-researcher',  model: 'opus', effort: 'high', phase: 'Verify' },
+  reverifier:  { agentType: 'audit-analyst',     model: 'opus', effort: 'high', phase: 'Verify' },
 }
 const STAGES = ['recon', 'hunt', 'critic', 'mint', 'consolidate', 'validate', 'verify']
 const VERIFIER_ID = /^(r[0-9]{2,}|x[0-9]{2,}(-r[0-9]+)?)(-t[0-9]+)?$/   // audit-findings.mjs agentId: r Phase 5, x a replacement's verifier

@@ -3,7 +3,7 @@
   "claude": {
     "orchestrator": { "model": "opus", "effort": "high" },
     "advisor": { "model": "fable", "effort": "high" },
-    "subagents": { "model": "sonnet", "effort": "high" },
+    "subagents": { "model": "opus", "effort": "high" },
     "agentOverrides": {
       "checker": { "model": "haiku" },
       "runner": { "model": "haiku" },
@@ -11,9 +11,9 @@
     }
   },
   "codex": {
-    "orchestrator": { "model": "gpt-6-astra" },
-    "advisor": { "model": "gpt-6-astra", "effort": "high" },
-    "subagents": { "model": "gpt-6.1-sol", "effort": "high" },
+    "orchestrator": { "model": "gpt-6.2-sol" },
+    "advisor": { "model": "gpt-6.3-astra", "effort": "high" },
+    "subagents": { "model": "gpt-6.2-sol", "effort": "high" },
     "probe": { "model": "gpt-6-luna" },
     "agentOverrides": {
       "checker": { "model": "gpt-6-luna" },

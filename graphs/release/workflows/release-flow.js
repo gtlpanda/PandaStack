@@ -4,9 +4,9 @@ export const meta = {
   whenToUse: 'Run by the /release-pr skill, one stage per call. args: {repo (required, absolute), pr (required), stage: docs|ready|land|verify, approval?: {pr, head, base}, mergeSha?, targets?, prior?, verifyRound?}',
   phases: [
     { title: 'Check', detail: 'release-checker reads the PR, its checks on the head commit, and the deploy configuration', model: 'haiku' },
-    { title: 'Docs', detail: 'scribe updates the repo\'s existing docs and drafts release notes', model: 'sonnet' },
-    { title: 'Merge', detail: 'merger merges the approved head once and reads the state back', model: 'sonnet' },
-    { title: 'Watch', detail: 'deploy-watcher snapshots deploy evidence for the merge commit and health', model: 'sonnet' },
+    { title: 'Docs', detail: 'scribe updates the repo\'s existing docs and drafts release notes', model: 'opus' },
+    { title: 'Merge', detail: 'merger merges the approved head once and reads the state back', model: 'opus' },
+    { title: 'Watch', detail: 'deploy-watcher snapshots deploy evidence for the merge commit and health', model: 'opus' },
     { title: 'Advise', detail: 'advisor decides whether a failed deploy was caused by this change', model: 'fable' },
   ],
 }
@@ -27,9 +27,9 @@ export const meta = {
 
 const NODES = {
   check:  { agentType: 'release-checker', model: 'haiku',  effort: 'high', phase: 'Check' },
-  docs:   { agentType: 'scribe',          model: 'sonnet', effort: 'high', phase: 'Docs' },
-  merge:  { agentType: 'merger',          model: 'sonnet', effort: 'high', phase: 'Merge' },
-  watch:  { agentType: 'deploy-watcher',  model: 'sonnet', effort: 'high', phase: 'Watch' },
+  docs:   { agentType: 'scribe',          model: 'opus', effort: 'high', phase: 'Docs' },
+  merge:  { agentType: 'merger',          model: 'opus', effort: 'high', phase: 'Merge' },
+  watch:  { agentType: 'deploy-watcher',  model: 'opus', effort: 'high', phase: 'Watch' },
   advise: { agentType: 'advisor',         model: 'fable',  effort: 'high', phase: 'Advise' },
 }
 const STAGES = ['docs', 'ready', 'land', 'verify']

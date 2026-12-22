@@ -9,6 +9,7 @@ import { loadConfig } from "../lib/config.mjs";
 import { codexArgs, readCodexResult } from "../lib/codex.mjs";
 import { npmCodex } from "../test-fixtures/codex-installs.mjs";
 import { isolation } from "../../../hunt/skills/bughunt/evidence.mjs";
+import { SHIPPED as CENTRAL } from "../../../../tests/shipped-models.mjs";
 const env = { AUTOBUILD_BACKEND: "codex", AUTOBUILD_CODEX_BIN: path.join(KIT, "test-fixtures", "fake-codex.mjs"), AUTOBUILD_CLAUDE_BIN: "/no/claude" };
 const REVIEW_STATUS = path.resolve(KIT, "../../hunt/skills/bughunt/review-status.mjs");
 // A reproduction runs only in a Linux PID namespace (evidence.mjs); elsewhere none is reproduced,
@@ -47,11 +48,11 @@ function configure(root, patch) {
 test("Codex maps all Claude tiers; explicit OpenAI model and backend overrides win", () => {
   const root = project(["F-1"]);
   const config = loadConfig(root, env);
-  assert.deepEqual([config.model, config.subagentModel, config.probeModel], ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"]);
+  assert.deepEqual([config.model, config.subagentModel, config.probeModel], [CENTRAL.codex.orchestrator.model, CENTRAL.codex.subagents.model, CENTRAL.codex.probe.model]);
   assert.equal(loadConfig(root, { ...env, AUTOBUILD_MODEL: "gpt-6.1-terra" }).model, "gpt-6.1-terra");
   assert.equal(loadConfig(root, env, { backend: "claude" }).model, "opus");
   const { args } = codexArgs(config, { prompt: "build" });
-  assert.ok(args.includes('agents.default_subagent_model="gpt-6.1-sol"'));
+  assert.ok(args.includes(`agents.default_subagent_model="${CENTRAL.codex.subagents.model}"`));
   assert.ok(!args.includes("--max-budget-usd"));
   configure(root, { limits: { totalBudgetUsd: 10 } });
   assert.throws(() => loadConfig(root, env), /does not report dollar cost/);
@@ -87,7 +88,7 @@ test("Codex final review and full hunt produce the shared PR ledger without Clau
   assert.ok(calls.some(c => c.label === "hunt: logic"));
   assert.ok(calls.some(c => c.label === "hunt: regression"));
   assert.ok(calls.every(c => c.args.includes("read-only")), "analysis-only leaves are read-only");
-  assert.ok(calls.every(c => c.args.includes("gpt-6.1-sol")), "specialists use the configured subagent tier");
+  assert.ok(calls.every(c => c.args.includes(CENTRAL.codex.subagents.model)), "specialists use the configured subagent tier");
   assert.match(result.out, /bug hunt:.*pass/);
   const status = reviewStatus(root);
   assert.equal(status.hunted, true, JSON.stringify(status));
@@ -201,7 +202,7 @@ test("Codex fresh init writes mapped models and preserves existing AGENTS conten
   assert.equal(result.status, 0, result.stderr);
   const config = loadConfig(root, {});
   assert.equal(config.backend, "codex");
-  assert.equal(config.model, "gpt-6-astra");
+  assert.equal(config.model, CENTRAL.codex.orchestrator.model);
   assert.match(readFileSync(path.join(root, "AGENTS.md"), "utf8"), /^# Existing rules/);
 });
 test("periodic Codex review failure is retried before done", () => {

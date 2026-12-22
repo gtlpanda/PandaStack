@@ -24,7 +24,7 @@ checks `/build-app` uses. Exit 12 means the hunt needs a human. Off: `"bughunt":
 
 With `autobuild run --backend codex`, all builder, review and probe sessions use the
 saved Codex CLI login. Codex models come from the `codex` block of `agent-config.json`
-(shipped: Astra, Sol and Luna for the Opus/Fable, Sonnet and Haiku roles), with explicit overrides. Codex runs the same hunt graph through fresh CLI leaves;
+(shipped: Sol for the Opus and Sonnet roles, Astra for Fable, Luna for Haiku), with explicit overrides. Codex runs the same hunt graph through fresh CLI leaves;
 the host executes reproductions and independent repair checks and saves the shared
 PR-review ledger. Unresolved findings or incomplete coverage exit 12. No Claude
 installation or fallback is needed. The host verifies no-fix and cached hunts too.

@@ -6,6 +6,7 @@
 // provider.
 import assert from 'node:assert/strict'
 import { test } from '../scripts/workflow-harness.mjs'
+import { shippedCodexModel, SHIPPED } from './shipped-models.mjs'
 import { readAgentConfig } from '../scripts/agent-config.mjs'
 
 const api = () => import('../core/skills/native-runtime/codex-selection.mjs')
@@ -59,7 +60,7 @@ await test('own method overrides on workflowPath cannot hide a refused workflow'
 
 await test('null-prototype and frozen contexts are accepted and left unchanged', async () => {
   const { resolveLeaf } = await api()
-  const expected = { selection: { provider: 'codex', model: 'gpt-6.1-sol', effort: 'high' }, profile: 'source-review' }
+  const expected = { selection: { provider: 'codex', model: SHIPPED.codex.subagents.model, effort: SHIPPED.codex.subagents.effort }, profile: 'source-review' }
   assert.deepEqual(resolveLeaf(Object.assign(Object.create(null), context())), expected)
   const frozen = Object.freeze({ ...context(), workflowPath: Object.freeze(['dev-build', 'harness-repair']) })
   assert.deepEqual(resolveLeaf(frozen), expected)
