@@ -69,7 +69,8 @@ describe('CP-02a args builder (wiring proof, not runtime certification)', () => 
 
   const huntRows = [
     { agentType: 'hunter', sandbox: 'read-only', model: 'model-sub' },
-    { agentType: 'advisor', sandbox: 'read-only', model: 'model-main' },
+    // The referee is the advisor role: the shipped codex advisor model, not the config's orchestrator (D140).
+    { agentType: 'advisor', sandbox: 'read-only', model: 'gpt-6.3-astra' },
     { agentType: 'reproducer', sandbox: 'workspace-write', model: 'model-sub' },
     { agentType: 'repairer', sandbox: 'workspace-write', model: 'model-sub' },
     { agentType: 'fix-verifier', sandbox: 'workspace-write', model: 'model-sub' },

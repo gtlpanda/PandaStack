@@ -1,6 +1,7 @@
 // G5.1a (D136, spec/contracts/g5-codex-models.md): native Codex leaves and security-audit take their model and effort
 // from agent-config.json's `codex` block by agent type, not from the Claude alias in the workflow literal. The pins
-// below pass before and after the change: the shipped block reproduces what the old alias table gave every node.
+// below passed before and after that change. D140 then changed the shipped models on purpose; the pins name the ids
+// shipped since, by agent type, the key the selection itself uses.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -13,8 +14,10 @@ const load = rel => import(pathToFileURL(resolve(ROOT, rel)).href)
 const selectionApi = () => load('core/skills/native-runtime/codex-selection.mjs')
 const configApi = () => load('scripts/agent-config.mjs')
 const auditApi = () => load('graphs/security-audit/skills/security-audit/native-codex.mjs')
-// The alias table before D136 (core/skills/native-runtime/codex-models.mjs), the reference for the pins.
-const OLD_TABLE = { opus: 'gpt-6-astra', fable: 'gpt-6-astra', sonnet: 'gpt-6.1-sol', haiku: 'gpt-6-luna' }
+// The shipped Codex model of each agent type (D140): the advisor role, the three probe-tier overrides, and the
+// subagents role for every other agent.
+const SHIPPED_MODEL = agentType => agentType === 'advisor' ? 'gpt-6.3-astra'
+  : ['checker', 'runner', 'release-checker'].includes(agentType) ? 'gpt-6-luna' : 'gpt-6.2-sol'
 const NODE = /agentType: '([^']+)',\s*model: '([^']+)',\s*effort: '([^']+)'/g
 const nodesOf = rel => [...readFileSync(resolve(ROOT, rel), 'utf8').matchAll(NODE)].map(m => ({ agentType: m[1], model: m[2], effort: m[3] }))
 const context = (workflowId, agentType, requestedModel = 'sonnet', requestedEffort = 'high') =>
@@ -22,7 +25,7 @@ const context = (workflowId, agentType, requestedModel = 'sonnet', requestedEffo
 const shipped = () => JSON.parse(readFileSync(resolve(ROOT, 'agent-config.json'), 'utf8'))
 const accepts = fn => { try { return fn() } catch { return null } }
 
-test('pins: every agent node of the six workflows selects what the old alias table gave it', async () => {
+test('pins: every agent node of the six workflows selects its agent type\'s shipped Codex model', async () => {
   const { resolveLeaf, ROLE_PROFILES } = await selectionApi()
   let accepted = 0, nodes = 0
   for (const [workflowId, rel] of Object.entries(PATHS)) {
@@ -31,7 +34,7 @@ test('pins: every agent node of the six workflows selects what the old alias tab
       const got = accepts(() => resolveLeaf(context(workflowId, n.agentType, n.model, n.effort)))
       if (got === null) continue
       accepted++
-      assert.deepEqual(got, { selection: { provider: 'codex', model: OLD_TABLE[n.model], effort: n.effort }, profile: ROLE_PROFILES[n.agentType] },
+      assert.deepEqual(got, { selection: { provider: 'codex', model: SHIPPED_MODEL(n.agentType), effort: n.effort }, profile: ROLE_PROFILES[n.agentType] },
         `${workflowId} ${n.agentType}`)
     }
   }
@@ -39,14 +42,14 @@ test('pins: every agent node of the six workflows selects what the old alias tab
   assert.deepEqual([nodes, accepted], [39, 29])
 })
 
-test('pins: security-audit asks its preflight for, and selects, the models its audit roles ran on before', async () => {
+test('pins: security-audit asks its preflight for, and selects, its audit roles\' shipped Codex models', async () => {
   const { workflowCodexModels, auditLeafSelection } = await auditApi()
   const nodes = nodesOf(PATHS['security-audit-flow'])
   assert.ok(nodes.length > 0)
-  assert.deepEqual(workflowCodexModels(), [...new Set(nodes.map(n => OLD_TABLE[n.model]))].sort())
+  assert.deepEqual(workflowCodexModels(), [...new Set(nodes.map(n => SHIPPED_MODEL(n.agentType)))].sort())
   for (const n of nodes) {
     assert.deepEqual(auditLeafSelection(shipped(), context('security-audit-flow', n.agentType, n.model, n.effort), () => true).selection,
-      { provider: 'codex', model: OLD_TABLE[n.model], effort: n.effort }, n.agentType)
+      { provider: 'codex', model: SHIPPED_MODEL(n.agentType), effort: n.effort }, n.agentType)
   }
 })
 

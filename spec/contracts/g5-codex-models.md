@@ -140,8 +140,8 @@ block. An existing project's ids still win, as project settings do.
   past it.
 
 **Acceptance** (`acceptance/codex-parity/g5-codex-defaults.test.mjs`):
-- pins that pass before and after: the Codex launch defaults, every typed name and /build-app's
-  projectless config give the old table's model;
+- pins (they passed before and after G5.1; since D140 they name the shipped ids): the Codex launch
+  defaults, every typed name and /build-app's projectless config give their role's shipped model;
 - the sources are `central`;
 - a block that differs in every model is followed by the defaults, the typed names (which ignore a
   swapped `claude` block) and the projectless config;
@@ -150,9 +150,10 @@ block. An existing project's ids still win, as project settings do.
 - the guard.
 
 **Known limits.**
-- The native hunt's referee leaf runs on `config.model` (the orchestrator) and its other leaves on
-  `config.subagentModel`, so editing `codex.advisor` or an override does not change hunt leaves.
-  The doctor records Codex's `advisorModel` as the orchestrator. Both predate G5.1.
+- The native hunt's leaves other than the referee run on `config.subagentModel`, so editing an
+  override does not change them. (Until D140 the referee ran on `config.model`, the orchestrator,
+  and the doctor recorded Codex's `advisorModel` as the orchestrator; D140 split the two models, so
+  the referee now runs `codexRole(config, 'advisor')` and the doctor records `codex.advisor`.)
 - The hunt's projectless path is not exercised by a test; it calls the same helper as /build-app's,
   which is.
 
@@ -186,9 +187,11 @@ block. An existing project's ids still win, as project settings do.
 
 ## Acceptance (`acceptance/codex-parity/g5-codex-models.test.mjs`)
 
-1. **Pins** (pass at `main` and after): for every agent node in the six workflows, `resolveLeaf`
-   gives the provider `codex`, the old table applied to the node's model literal, the literal's
-   effort, and the role's profile. So does security-audit's `workflowCodexModels`.
+1. **Pins** (passed at `main` and after G5.1a): for every agent node in the six workflows,
+   `resolveLeaf` gives the provider `codex`, the shipped model of the node's agent type, the
+   literal's effort, and the role's profile. So does security-audit's `workflowCodexModels`. Until
+   D140 the expected model was the old table applied to the node's model literal, which agreed
+   with the role's model; D140 changed the shipped models and keyed the pins by agent type.
 2. **Validation:** a missing `codex` block, a bad model, an effort outside `CODEX_EFFORTS` (and one
    inside it that `EFFORTS` lacks, such as `ultra`, accepted), an `advisor` override, an unknown key,
    and an override naming an unknown agent in configure-agents.

@@ -19,7 +19,7 @@ test('doctor configuration resolves actual precedence and provider-specific effo
  const forced=resolveSettings({backend:'claude',central,project:{subagentModel:'haiku',subagentModelForce:true}});assert.equal(forced.values.advisorModel,'haiku');
  const effort=resolveSettings({backend:'claude',central,project:{env:{vars:{CLAUDE_CODE_EFFORT_LEVEL:'low'}}}});assert.equal(effort.values.effort,'low');assert.equal(effort.sources.effort,'project');
  const codex=resolveSettings({backend:'codex',central,project:{model:'opus',codex:{reasoningEffort:'high'}},env:{SUBAGENT_MODEL:'haiku'}});
- assert.equal(codex.values.model,'gpt-6-astra');assert.equal(codex.values.subagentModel,'gpt-6-luna');assert.equal(codex.values.effort,'high');assert.equal(codex.values.advisorEffort,'high');assert.equal(codex.values.subagentEffort,null);
+ assert.equal(codex.values.model,'gpt-6.2-sol');assert.equal(codex.values.subagentModel,'gpt-6-luna');assert.equal(codex.values.effort,'high');assert.equal(codex.values.advisorEffort,'high');assert.equal(codex.values.subagentEffort,null);
  assert.throws(()=>resolveSettings({backend:'claude',central,project:{maxConcurrentSubagents:0}}));
 });
 test('doctor requires evidence, detects generated drift, and does not write config',async()=>{

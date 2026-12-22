@@ -338,15 +338,15 @@ function huntAnswer() {
 }
 
 describe('CP-02c through the real runtime (wiring proof, not runtime certification)', () => {
-  test('harness-repair: checker is build-workspace on gpt-6-luna; reviewer and qa-auditor are source-review on gpt-6.1-sol', async t => {
+  test('harness-repair: checker is build-workspace on gpt-6-luna; reviewer and qa-auditor are source-review on gpt-6.2-sol', async t => {
     const r = await viaRuntime(t, 'harness-repair', { repo: '/inert/project' }, { answer: req => req.agentType === 'checker' ? pass() : review() })
     const result = await r.run
     assert.equal(result.status, 'done')
     const seen = r.calls.map(c => [c.agentType, c.profile, c.selection.provider, c.selection.model, c.selection.effort])
     assert.deepEqual(seen, [
       ['checker', 'build-workspace', 'codex', 'gpt-6-luna', 'high'],
-      ['reviewer', 'source-review', 'codex', 'gpt-6.1-sol', 'high'],
-      ['qa-auditor', 'source-review', 'codex', 'gpt-6.1-sol', 'high'],
+      ['reviewer', 'source-review', 'codex', 'gpt-6.2-sol', 'high'],
+      ['qa-auditor', 'source-review', 'codex', 'gpt-6.2-sol', 'high'],
     ])
     assert.deepEqual(r.bindings().map(b => [b.agentType, b.profile, b.selection.model]), seen.map(s => [s[0], s[1], s[3]]))
   })
@@ -357,9 +357,9 @@ describe('CP-02c through the real runtime (wiring proof, not runtime certificati
     assert.equal(result.status, 'done')
     const byRole = Object.fromEntries(r.calls.map(c => [c.agentType, [c.profile, c.selection.model]]))
     assert.deepEqual(byRole, {
-      scout: ['source-review', 'gpt-6.1-sol'], implementer: ['build-workspace', 'gpt-6.1-sol'],
-      checker: ['build-workspace', 'gpt-6-luna'], 'acceptance-auditor': ['source-review', 'gpt-6.1-sol'],
-      reviewer: ['source-review', 'gpt-6.1-sol'], 'qa-auditor': ['source-review', 'gpt-6.1-sol'],
+      scout: ['source-review', 'gpt-6.2-sol'], implementer: ['build-workspace', 'gpt-6.2-sol'],
+      checker: ['build-workspace', 'gpt-6-luna'], 'acceptance-auditor': ['source-review', 'gpt-6.2-sol'],
+      reviewer: ['source-review', 'gpt-6.2-sol'], 'qa-auditor': ['source-review', 'gpt-6.2-sol'],
     })
     assert.ok(r.calls.some(c => JSON.stringify(c.workflowPath) === JSON.stringify(['dev-build', 'harness-repair'])))
   })

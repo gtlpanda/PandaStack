@@ -353,7 +353,7 @@ describe('CP-02e harness-repair through the library (fake provider)', () => {
     for (const req of calls) {
       // CP-02c resolveLeaf picked the selection and profile.
       assert.equal(req.selection.provider, 'codex')
-      assert.equal(req.selection.model, req.agentType === 'checker' ? 'gpt-6-luna' : 'gpt-6.1-sol')
+      assert.equal(req.selection.model, req.agentType === 'checker' ? 'gpt-6-luna' : 'gpt-6.2-sol')
       assert.equal(req.profile, req.agentType === 'checker' ? 'build-workspace' : 'source-review')
       // The leaf prompt is the role's assembled instructions, a blank line, then the
       // workflow's own prompt byte for byte (its hash is the runtime binding's).
@@ -581,7 +581,7 @@ describe('CP-02e CLI: --args-file is the only input route', () => {
     assert.deepEqual(calls.map(sandbox), ['workspace-write', 'read-only', 'read-only'])
     for (const [i, call] of calls.entries()) {
       assert.ok(call.argv.includes('--ignore-user-config'))
-      assert.ok(call.argv.includes(i === 0 ? 'gpt-6-luna' : 'gpt-6.1-sol'))
+      assert.ok(call.argv.includes(i === 0 ? 'gpt-6-luna' : 'gpt-6.2-sol'))
       assert.equal(call.cwd, c.cwd)
       // The leaf environment is exactly the args file's env: nothing from the host CLI's.
       assert.deepEqual(Object.keys(call.env).filter(k => k !== '__CF_USER_TEXT_ENCODING').sort(), ['MARK', 'STUB_DIR'])

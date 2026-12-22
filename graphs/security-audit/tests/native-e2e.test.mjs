@@ -102,7 +102,7 @@ await test('the credential is a symlink to the login file, never a copy; the lea
   assert.ok(leafCalls(fake).every(c => !existsSync(c.cwd)), 'the leaf working directory is removed when the run ends')
   const receipt = readJson(join(RUN, 'native-codex', 'preflight.json'))
   assert.equal(receipt.codexVersion, '0.167.0'); assert.equal(receipt.versionPinned, true)
-  assert.deepEqual(receipt.receipts.map(r => [r.model, r.ok]), [['gpt-6.1-sol', true]])
+  assert.deepEqual(receipt.receipts.map(r => [r.model, r.ok]), [['gpt-6.2-sol', true]])
   assert.ok(!JSON.stringify(receipt).includes(AUTH_BYTES))
   assert.equal(statModeOf(join(RUN, 'native-codex')), 0o700)
 })
@@ -145,10 +145,10 @@ await test('a codex version outside SOURCE_ONLY_PINNED_VERSIONS is not refused: 
   const rc = await main(['run', mkRepo(TOY_FILES, 'toy-unknown-version'), ...flags(unknown.bin)], { log: o.log })
   assert.equal(rc, 0, o.lines.join('\n'))
   assert.ok(leafCalls(unknown).length > 0, 'the leaves ran')
-  assert.match(o.lines.join('\n'), /source-only wire preflight passed for gpt-6\.1-sol on codex 9\.9\.9 \(not a pinned version; the preflight is the only proof\)/)
+  assert.match(o.lines.join('\n'), /source-only wire preflight passed for gpt-6\.2-sol on codex 9\.9\.9 \(not a pinned version; the preflight is the only proof\)/)
   const receipt = readJson(join(runDirOf(o), 'native-codex', 'preflight.json'))
   assert.equal(receipt.codexVersion, '9.9.9'); assert.equal(receipt.versionPinned, false)
-  assert.deepEqual(receipt.receipts.map(r => [r.model, r.ok, r.versionPinned]), [['gpt-6.1-sol', true, false]])
+  assert.deepEqual(receipt.receipts.map(r => [r.model, r.ok, r.versionPinned]), [['gpt-6.2-sol', true, false]])
 })
 
 await test('a native run needs a finite budget and usage errors are exit 2; nothing is created', { skip: NO_LINUX_STORES }, async () => {

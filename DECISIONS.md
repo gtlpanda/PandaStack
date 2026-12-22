@@ -1267,6 +1267,21 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   scripts/configure-agents.mjs, tests/agent-config.test.mjs, graphs/hunt/test-native/native-runner.test.mjs,
   graphs/autobuild/tool/test/codex.test.mjs, graphs/autobuild/tool/test/provider-status.test.mjs,
   tests/run-edge-validation.test.mjs, tests/run-launch-parity.test.mjs.
+  A /bughunt at 056efaa found two more. F1: the gated acceptance suites pinned the old ids (at that head
+  Codex parity failed 13 and Phase 1 6, against 835/0 and 220/0 at main). The acceptance pins keep literal
+  ids, now the shipped ones, so an unintended config change still trips them; the unit tests in tests/
+  read the config instead. The G5 node pins are now keyed by agent type, the key the selection uses:
+  the old table of each node's Claude literal agreed with the role's model only by coincidence. F2: the
+  native hunt's referee ran on `config.model`, the orchestrator's model, a known limit in the G5 contract
+  that was harmless while the orchestrator and advisor shared a model. It now runs
+  `codexRole(config, 'advisor')` like every other native advisor leaf, Codex `resolveSettings` reports
+  that model (source `central`) whatever overrides the orchestrator, and the contract lifts the limit.
+  The fake source-only Codex catalog now defaults to `gpt-6.2-sol`, so the Linux-only security-audit e2e
+  preflights the shipped model; macOS skips it, so Linux CI is its test. Frozen files also edited:
+  acceptance/codex-parity/{cp-02a-codex-exec, cp-02c-codex-selection, cp-02e-graph-host,
+  cp-02f-native-graphs, cp-09b-core-owns-codex, cp-09f-hunt-argv, g5-codex-defaults,
+  g5-codex-models}.test.mjs, acceptance/phase1/p1-03.test.mjs, acceptance/phase1/p1-09-precedence.cases.mjs
+  and spec/contracts/g5-codex-models.md.
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

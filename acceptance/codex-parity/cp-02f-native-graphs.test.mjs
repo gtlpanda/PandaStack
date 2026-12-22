@@ -161,7 +161,7 @@ function assertLeaves(c, roles) {
     assert.deepEqual(Object.keys(call.env).filter(k => k !== '__CF_USER_TEXT_ENCODING').sort(), ['FAKE_CODEX_DIR', 'PATH'])
     assert.equal(call.env.PATH, c.bin)
     assert.equal(call.sandbox, SANDBOX[call.role] ?? 'read-only', `${call.role} sandbox`)
-    assert.equal(call.model, MODEL[call.role] ?? 'gpt-6.1-sol', `${call.role} model`)
+    assert.equal(call.model, MODEL[call.role] ?? 'gpt-6.2-sol', `${call.role} model`)
     assert.ok(call.argv.includes('--ignore-user-config'))
     assert.equal(dirname(call.argv[call.argv.indexOf('--output-last-message') + 1]), join(c.runDir, 'provider'))
   }

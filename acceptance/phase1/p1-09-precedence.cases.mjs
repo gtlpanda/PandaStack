@@ -6,7 +6,7 @@ import {join} from 'node:path';
 const roleKeys={model:['AUTOBUILD_MODEL','MODEL'],subagentModel:['AUTOBUILD_SUBAGENT_MODEL','SUBAGENT_MODEL'],probeModel:['AUTOBUILD_PROBE_MODEL']};
 const invalidProject=['bad model','bad\nmodel','',null,false,0,[],{}];
 const invalidSelectedEnv=['bad model','bad\nmodel',' '];
-const mapped=(backend,value)=>backend==='codex'?{opus:'gpt-6-astra',sonnet:'gpt-6.1-sol',haiku:'gpt-6-luna'}[value]??value:value;
+const mapped=(backend,value)=>backend==='codex'?{opus:'gpt-6.2-sol',sonnet:'gpt-6.2-sol',haiku:'gpt-6-luna'}[value]??value:value;
 async function ready(input,key,value,source){
  const out=await inspect(input);
  assert.equal(out.launchError,null,'fixture must launch under actual owner: '+out.launchError);
