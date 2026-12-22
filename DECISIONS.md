@@ -1326,7 +1326,7 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   spec/contracts/dev-host-verification.md, and edits one existing frozen
   file, .gitignore, to ignore the four host-verification fixture directories
   the tests create in the repo root (system temp roots are forbidden there).
-  Including the hunt regressions, this change spans 1130 lines (+1103/-27)
-  across 15 files. The first hunt found four defects in this change. Splitting
+  Including the hunt regressions, this change spans 1219 lines (+1192/-27)
+  across 16 files. The first hunt found four defects in this change. Splitting
   the fixes into a later PR would ship two known high-severity bugs in
   monorepo verification and scratch cleanup.

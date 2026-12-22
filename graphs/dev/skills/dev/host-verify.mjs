@@ -131,6 +131,8 @@ export function failureKey(text, repo, roots = {}) {
 const failRows = new Set(['  [1] package.json is not valid JSON', '  [1] subproject discovery failed'])
 const noTest = '  no test step ran (lint/format only). Add a test script, or set VERIFY_ALLOW_NO_TESTS=1 to accept lint-only.'
 
+const projectExit = exit => exit >= 0 && exit <= 255 && exit !== 126 && exit !== 127
+
 function decode({ stdout, code }, repo, roots, verifyManifest, packageDirs) {
   const { evidence } = roots
   const lines = stdout.trimEnd().split('\n')
@@ -166,10 +168,18 @@ function decode({ stdout, code }, repo, roots, verifyManifest, packageDirs) {
     requireValid(index < steps.length)
     const { label, exitCode: exit, log } = steps[index++]
     const prefix = '  [' + exit + '] '
-    requireValid(exit >= 0 && exit <= 255 && exit !== 126 && exit !== 127 && row.startsWith(prefix))
+    requireValid(projectExit(exit) && row.startsWith(prefix))
     const step = command(label, row.slice(prefix.length), packages)
     if (exit) {
       const text = readFileSync(join(dirname(manifest), log.path), 'utf8')
+      if (step === 'verify subproject') {
+        // fail_step (e.g. missing pnpm) writes only a summary row. Ignore project output
+        // before the verifier’s final linked evidence marker.
+        const lines = text.trimEnd().split('\n')
+        const marker = lines.findLastIndex(line => nested.has(line))
+        requireValid(marker >= 0 && lines.at(-1) === 'VERIFY: FAIL')
+        requireValid(!lines.slice(marker + 1).some(line => /^  \[12[67]\] /.test(line)))
+      }
       const key = failureKey(text, repo, roots)
       failures.push({ step, exit, error_key: key, excerpt: step + ' exited ' + exit + ' (diagnostic ' + key + ')' })
     }
@@ -181,9 +191,9 @@ function decode({ stdout, code }, repo, roots, verifyManifest, packageDirs) {
     if (!failures.length) failures.push({ step: 'no test step ran', exit: 1, error_key: 'no-test', excerpt: noTest.trim() })
   }
   requireValid(Boolean(failures.length) === Boolean(code))
-  if (!code) for (const child of children) {
+  for (const child of children) {
     const doc = JSON.parse(readFileSync(join(dirname(manifest), child.path)))
-    requireValid(doc.steps.length && doc.steps.every(s => s.exitCode === 0))
+    requireValid(doc.steps.length && doc.steps.every(s => code ? projectExit(s.exitCode) : s.exitCode === 0))
   }
   return { ref, result: { verdict, verify_block: [...block, 'VERIFY: ' + verdict].join('\n'), failures } }
 }
