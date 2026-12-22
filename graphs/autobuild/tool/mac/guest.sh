@@ -5,10 +5,22 @@ umask 077
 cd "$HOME"
 kit="$HOME/kit/graphs/autobuild/tool"
 cli="$kit/bin/autobuild"
+# Never treat an existing checkout as a parent directory of a new import.
+publish() {
+  python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$1" "$2"
+}
 case "$1" in
+  installed)
+    if [[ -d kit ]]; then echo yes; else echo no; fi
+    exit ;;
   install)
-    mkdir kit
-    tar -xf - -C kit
+    [[ ! -e kit && ! -L kit ]] || exit 5
+    scratch=$(mktemp -d "$HOME/.install.XXXXXXXX")
+    trap 'rm -rf -- "$scratch"' EXIT
+    mkdir "$scratch/kit"
+    tar -xzf - -C "$scratch/kit"
+    test -f "$scratch/kit/graphs/autobuild/tool/mac/prepare.sh"
+    publish "$scratch/kit" "$HOME/kit"
     exit ;;
   import)
     dest="$HOME/projects/$2"
@@ -18,8 +30,13 @@ case "$1" in
     cat > "$scratch/source.bundle"
     git clone -q --branch "$3" "$scratch/source.bundle" "$scratch/clone"
     git -C "$scratch/clone" remote remove origin
-    mv -n "$scratch/clone" "$dest"
-    [[ ! -e "$scratch/clone" ]]
+    if [[ -n ${4:-} && $4 != "refs/heads/$3" ]]; then
+      git -C "$scratch/clone" fetch -q --no-tags "$scratch/source.bundle" "$4:$4"
+    fi
+    if [[ ${5:-} == refs/remotes/origin/* ]]; then
+      git -C "$scratch/clone" symbolic-ref refs/remotes/origin/HEAD "$5"
+    fi
+    publish "$scratch/clone" "$dest"
     git -C "$dest" rev-parse HEAD
     exit ;;
   export)

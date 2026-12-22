@@ -15,18 +15,24 @@ if [[ $# == 0 || $1 == --help || $1 == help ]]; then
 fi
 command -v limactl >/dev/null || fail "install Lima first (brew install lima). See $here/../MAC.md"
 case "${1:-}" in
-  init)
+  init|prepare)
     [[ $# == 1 ]] || fail "$usage"
+    if [[ $1 == prepare ]]; then
+      installed=$(guest installed)
+      if [[ $installed == yes ]]; then guest prepare; exit; fi
+      [[ $installed == no ]] || fail "cannot determine guest kit state"
+    fi
     # Keep the VM manifest, launcher and guest kit on the same revision.
     revision=$(git -C "$root" rev-parse --verify HEAD)
     git -C "$root" cat-file -e "$revision:graphs/autobuild/tool/mac/prepare.sh" || fail "commit the Mac kit before setup"
     git -C "$root" diff --quiet "$revision" -- graphs/autobuild/tool/mac graphs/autobuild/tool/lib/cli.mjs || fail "use a clean Mac launcher"
-    limactl create --tty=false "$here/pandastack.yaml"
-    limactl start --tty=false pandastack
-    git -C "$root" archive "$revision" graphs core scripts agent-config.json | guest install
+    if [[ $1 == init ]]; then
+      limactl create --tty=false "$here/pandastack.yaml"
+      limactl start --tty=false pandastack
+    fi
+    git -C "$root" archive --format=tar.gz "$revision" graphs core scripts agent-config.json | guest install
     guest prepare ;;
   start) [[ $# == 1 ]] || fail "$usage"; exec limactl start --tty=false pandastack ;;
-  prepare) [[ $# == 1 ]] || fail "$usage"; guest prepare ;;
   shell) [[ $# -le 2 ]] || fail "$usage"; if [[ $# == 2 ]]; then name "$2"; fi; guest "$@" ;;
   import)
     [[ $# == 2 ]] || fail "$usage"
@@ -35,7 +41,11 @@ case "${1:-}" in
     changes=$(git status --porcelain --untracked-files=normal)
     [[ -z $changes ]] || fail "import copies committed history only, use a clean clone"
     git cat-file -e "$branch:autobuild.json" || fail "missing committed autobuild.json at project root"
-    git bundle create - "$branch" | guest import "$2" "${branch#refs/heads/}" ;;
+    base=$(node "$here/import-base.mjs")
+    default=$(git symbolic-ref -q refs/remotes/origin/HEAD || true)
+    refs=("$branch")
+    if [[ -n $base && $base != "$branch" ]]; then refs+=("$base"); fi
+    git bundle create - "${refs[@]}" | guest import "$2" "${branch#refs/heads/}" "$base" "$default" ;;
   export)
     [[ $# == 3 ]] || fail "$usage"
     name "$2"

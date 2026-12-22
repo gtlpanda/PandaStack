@@ -26,8 +26,9 @@ autobuild mac status --all
 Init creates a new instance named pandastack. It copies graphs, core, scripts and
 agent-config.json from one PandaStack commit. Use a clean launcher and VM manifest. It installs Debian packages and pulls
 pgvector PG17, then builds the Node and browser images from the kit. It starts
-with two slots. Use `autobuild mac start` after a shutdown. If package or image
-installation fails after the kit is copied, retry `autobuild mac prepare` when idle.
+with two slots. Use `autobuild mac start` after a shutdown. If the archive transfer,
+package install or image build fails, retry `autobuild mac prepare` when idle
+with the guest running. It restores a missing kit and preserves an installed kit.
 The guest kit is a snapshot. Export work before replacing a guest or upgrading its kit.
 
 ## Prepare independent projects
@@ -35,8 +36,11 @@ The guest kit is a snapshot. Export work before replacing a guest or upgrading i
 From each clean local project branch with committed autobuild.json and nonempty
 services, import one name per clone. Use two imports of the same branch for a
 preflight if needed. No working changes, remotes, ignored dependencies, submodule
-checkouts, LFS object cache or uncommitted progress are transferred. The whole
-selected branch history enters the guest. An existing project name is never reused. Use trusted code and a dedicated account.
+checkouts, LFS object cache or uncommitted progress are transferred. The selected
+branch history and its final review base enter the guest. For enabled hunts, fetch
+the configured base before importing. Named bases retain their original Git refs.
+Pinned commits must be ancestors of the imported tip. Existing project names
+are never reused. Use trusted code and a dedicated account.
 
 ```sh
 autobuild mac import first

@@ -57,3 +57,46 @@ test('failed guest import leaves the name available and successful import preser
   assert.equal(run(bundle).status, 5);
   assert.deepEqual(readdirSync(join(home, 'projects')), ['first']);
 });
+
+for (const [label, ref, configured] of [
+  ['local main','refs/heads/main', null],
+  ['origin default','refs/remotes/origin/trunk', null],
+  ['configured remote','refs/remotes/origin/release','release'],
+  ['configured local','refs/heads/release','release'],
+]) test('import preserves the review base for ' + label, () => {
+  const root = project(['F-1']);
+  const home = mkdtempSync(join(tmpdir(), 'mac-base-'));
+  mkdirSync(join(home, 'projects'));
+  writeFileSync(join(home,'limactl'), '#!/bin/bash\nshift 5\nexec "$@"\n', { mode: 0o755 });
+  const git = (cwd,...args) => execFileSync('git', args, {cwd,encoding:'utf8'}).trim();
+  const original = git(root,'rev-parse','HEAD');
+  git(root, 'update-ref', ref, original);
+  git(root, 'branch', 'unrelated');
+  if (label === 'origin default') git(root,'symbolic-ref','refs/remotes/origin/HEAD', ref);
+  writeFileSync(join(root,'autobuild.json'), JSON.stringify({ bughunt: true, bughuntBase: configured }));
+  git(root,'commit','-qam','enable final hunt');
+  const result = spawnSync(process.execPath,[CLI,'mac','import','first'], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PATH: home + ':' + process.env.PATH, HOME: home }
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const imported = join(home, 'projects', 'first');
+  assert.equal(git(imported,'rev-parse','HEAD'),git(root,'rev-parse','HEAD'));
+  assert.equal(git(imported,'rev-parse',ref),original);
+  if (label === 'origin default') assert.equal(git(imported,'symbolic-ref','refs/remotes/origin/HEAD'),ref);
+  assert.equal(git(imported,'remote'),'');
+  assert.equal(git(imported,'branch','--list','unrelated'),'');
+});
+
+test('a truncated kit is never published and a fresh transfer can retry', () => {
+  const home = mkdtempSync(join(tmpdir(), 'mac-setup-'));
+  const script = join(import.meta.dirname, '../mac/guest.sh');
+  const install = input => spawnSync('bash', [script, 'install'], {input, env:{...process.env,HOME:home}});
+  const folder = join(home, 'source/graphs/autobuild/tool/mac');
+  mkdirSync(folder, { recursive:true });
+  writeFileSync(join(folder,'prepare.sh'),'exit 0\n');
+  const archive = execFileSync('tar', ['-czf','-', '-C',join(home,'source'),'graphs']);
+  assert.notEqual(install(archive.subarray(0, 16)).status, 0);
+  assert.deepEqual(readdirSync(home), ['source']);
+  assert.equal(install(archive).status, 0);
+  assert.equal(install(archive).status, 5);
+});
