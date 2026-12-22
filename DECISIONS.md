@@ -1248,6 +1248,25 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   spec/contracts/codex-parity-cp-04e.md. Also the three SKILL.md files and their entrySha256 pins in
   spec/offering-capabilities.json, codex-session.mjs and its test, and the two runner-prose tests.
 
+- D140 (2026-12-21): new shipped models (owner request). Claude: subagents move from `sonnet` to `opus`,
+  so the orchestrator and every subagent run Opus; the advisor stays `fable`, and `checker`, `runner` and
+  `release-checker` stay `haiku`. Codex: the orchestrator and subagents run `gpt-6.2-sol` and the advisor
+  `gpt-6.3-astra` (were `gpt-6-astra`, `gpt-6.1-sol` and `gpt-6-astra`); the probe and the three overrides
+  stay `gpt-6-luna`. Both ids answered a live `codex exec` on codex-cli 0.179.0. The Claude alias, not an
+  id, is pinned: measured, Claude Code 2.1.352 resolves `opus` to claude-opus-5-5 and 2.1.354 to
+  claude-opus-5-6, while 2.1.352 given the id claude-opus-5-6 warns "unrecognized model" and disables its
+  advisor tool. Why the Codex change rides along: typed Claude names map to Codex roles (D137), so `opus`
+  subagents alone would have moved every native Codex subagent leaf onto the Codex orchestrator model; the
+  hunt runner test caught it, and now both roles share `gpt-6.2-sol`. That test now expects the configured
+  subagent model rather than a literal id. Found on the way: `configure-agents sync` rewrote the six
+  workflow files but not their `sha256` pins in spec/offering-capabilities.json, so the native runtime
+  refused every graph with REGISTRY_MISMATCH (36 workflow-suite failures). `sync` now re-pins those six
+  hashes from the bytes it renders, changing only the 64-hex values, and `check` fails on a stale pin.
+  Tests that pinned the old ids now read the shipped config: tests/shipped-models.mjs holds the D137
+  family-to-role table once, for tests only. Frozen files edited: agent-config.json, settings.json,
+  scripts/configure-agents.mjs, tests/agent-config.test.mjs, graphs/hunt/test-native/native-runner.test.mjs,
+  graphs/autobuild/tool/test/codex.test.mjs, graphs/autobuild/tool/test/provider-status.test.mjs,
+  tests/run-edge-validation.test.mjs, tests/run-launch-parity.test.mjs.
 - HF-01 iteration 2 (2026-12-05): Retain the existing product implementation and
   catalog hash because the frozen acceptance test passes all 20 cases before
   any edit in this iteration. Reproduce the reported host progress failure

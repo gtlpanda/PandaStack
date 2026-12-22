@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { test, REPO } from '../scripts/workflow-harness.mjs'
+import { shippedCodexModel, SHIPPED } from './shipped-models.mjs'
 import { loadConfig } from '../graphs/autobuild/tool/lib/config.mjs'
 import { runCodex } from '../graphs/autobuild/tool/lib/codex.mjs'
 import { defaultBackendFor, withHostBackendHint } from '../graphs/autobuild/tool/lib/host-backend.mjs'
@@ -66,11 +67,11 @@ await test('behaviour change: `autobuild run` from inside Codex in a Claude-shap
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
-await test('the detected provider flows into the model roles: Opus -> gpt-6-astra, Sonnet -> gpt-6.1-sol, Haiku -> gpt-6-luna on Codex', () => {
+await test('the detected provider flows into the model roles: each Claude role maps to the shipped model of its Codex role', () => {
   const dir = project({})
   try {
     const codex = loadConfig(dir, {}, { defaultBackend: defaultBackendFor({ env: { PANDASTACK_PROVIDER: 'codex' } }) })
-    assert.deepEqual([codex.backend, codex.model, codex.subagentModel, codex.probeModel], ['codex', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna'])
+    assert.deepEqual([codex.backend, codex.model, codex.subagentModel, codex.probeModel], ['codex', shippedCodexModel(SHIPPED.claude.orchestrator.model), shippedCodexModel(SHIPPED.claude.subagents.model), SHIPPED.codex.probe.model])
     const claude = loadConfig(dir, {}, { defaultBackend: defaultBackendFor({ env: { PANDASTACK_PROVIDER: 'claude' } }) })
     assert.equal(claude.backend, 'claude')
     assert.ok(!/^gpt-/.test(claude.model) && !/^gpt-/.test(claude.subagentModel) && !/^gpt-/.test(claude.probeModel), 'Claude models on Claude')

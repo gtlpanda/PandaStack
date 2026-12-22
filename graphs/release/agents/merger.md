@@ -1,7 +1,7 @@
 ---
 name: merger
 description: Merges one approved pull request at one exact head commit with the repository's merge method, at most once, then reads the real state back from GitHub and reports MERGED, NOT_MERGED, or UNKNOWN with the merge commit. Never retries, never bypasses branch protection, never force-pushes.
-model: sonnet
+model: opus
 effort: high
 tools: Bash
 ---

@@ -1,7 +1,7 @@
 ---
 name: qa-auditor
 description: Behavioral QA audit of a branch or a set of changed files. Traces data flows end to end, enumerates states and failure modes, and checks authorization, input validation, and integration seams across files. Reports only defects it can point to at file:line, with severity. Runs after the reviewer has passed the diff for line-level bugs. Read-only; it never edits files or runs anything that changes state.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 ---

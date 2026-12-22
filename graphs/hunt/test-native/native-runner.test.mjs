@@ -52,7 +52,7 @@ test('same graph saves a real ledger that the unchanged PR gate accepts', async 
     const gate = reviewStatus(f.repo, 'HEAD', { base: 'main' });
     assert.equal(gate.hunted, true); assert.equal(gate.disposition, 'pass');
     assert.ok(calls.some(c => c.role === 'impact-mapper')); assert.ok(calls.filter(c => c.role === 'hunter').length >= 2);
-    for (const c of calls) { assert.equal(c.argv[c.argv.indexOf('--sandbox') + 1], 'read-only'); assert.equal(c.argv[c.argv.indexOf('--model') + 1], 'gpt-6.1-sol'); }
+    for (const c of calls) { assert.equal(c.argv[c.argv.indexOf('--sandbox') + 1], 'read-only'); assert.equal(c.argv[c.argv.indexOf('--model') + 1], f.config.subagentModel); }
     assert.equal(f.git('status', '--porcelain'), '');
   } finally { f.close(); }
 });

@@ -462,9 +462,9 @@ that configuration before running. Claude remains the default.
 
 | Role | Claude family | `codex` block role | Shipped Codex model |
 | --- | --- | --- | --- |
-| Builder, review, final audit | Opus | `orchestrator` | `gpt-6-astra` |
-| Advisor (native graph leaves; autobuild has none) | Fable | `advisor` | `gpt-6-astra` |
-| Subagents | Sonnet | `subagents` | `gpt-6.1-sol` |
+| Builder, review, final audit | Opus | `orchestrator` | `gpt-6.2-sol` |
+| Advisor (native graph leaves; autobuild has none) | Fable | `advisor` | `gpt-6.3-astra` |
+| Subagents | Sonnet | `subagents` | `gpt-6.2-sol` |
 | Availability probe | Haiku | `probe` | `gpt-6-luna` |
 
 The Codex models come from the `codex` block of PandaStack's `agent-config.json`

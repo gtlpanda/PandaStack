@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, NO_LINUX_STORES } from '../scripts/workflow-harness.mjs'
+import { shippedCodexModel, SHIPPED } from './shipped-models.mjs'
 import { ROOT } from '../scripts/configure-agents.mjs'
 import { loadConfig } from '../graphs/autobuild/tool/lib/config.mjs'
 import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
@@ -76,7 +77,7 @@ await test('launch models validate selected values while overrides retain preced
     if (key === 'model') cases.push({ env: { AUTOBUILD_MODEL: 'sonnet', MODEL: 'haiku' }, overrides: { model: 'opus' }, source: 'cli', model: 'opus' })
     for (const { env, overrides, source, model } of cases) {
       const config = loadConfig(repo, env, overrides)
-      const expected = backend === 'claude' ? model : model === 'haiku' ? 'gpt-6-luna' : 'gpt-6-astra'
+      const expected = backend === 'claude' ? model : shippedCodexModel(model)
       assert.equal(config[key], expected)
       const report = await inspectDoctor({ repo, backend, pandaRoot: ROOT, env, overrides, capabilityProbe: async () => supported })
       assert.equal(report.status, 'ready')

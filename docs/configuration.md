@@ -12,9 +12,9 @@ node scripts/configure-agents.mjs check
 
 | Role | Claude Code | Codex |
 |---|---|---|
-| Orchestrator (owns state, commits and your approvals) | `opus`, effort high | `gpt-6-astra` |
-| Advisor (called only at decision points) | `fable`, effort high | `gpt-6-astra`, effort high |
-| Subagents (the focused work) | `sonnet`, effort high | `gpt-6.1-sol`, effort high |
+| Orchestrator (owns state, commits and your approvals) | `opus`, effort high | `gpt-6.2-sol` |
+| Advisor (called only at decision points) | `fable`, effort high | `gpt-6.3-astra`, effort high |
+| Subagents (the focused work) | `opus`, effort high | `gpt-6.2-sol`, effort high |
 | `checker`, `runner`, `release-checker` | `haiku` (`agentOverrides`) | `gpt-6-luna` (`agentOverrides`) |
 | Availability probe | `claude-haiku-5-5`, fixed in launch settings, not set here | `gpt-6-luna` (`probe`) |
 

@@ -1,7 +1,7 @@
 ---
 name: questioner
 description: Turns a brief into the interview for the human - only the decisions that are expensive to change later, ranked, each with options and a recommendation - plus everything a human must supply before an unattended build (keys, accounts, paid services) and the assumptions everything else will run on. Read-only; it never edits files.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 skills:

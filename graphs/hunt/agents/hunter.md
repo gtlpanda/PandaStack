@@ -1,7 +1,7 @@
 ---
 name: hunter
 description: Bug hunter for the /bughunt graph. Given one lens (logic, contract, concurrency, security, errors, or regression) and a pull request, finds real functional defects the change introduced through that lens - each with its trigger, the path that mishandles it, the observable wrong result, and evidence quoted from the code at file:line. Reports only what clears the bug-lenses bar; an empty list is a valid answer. Read-only; it never edits files or runs anything that changes state.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 skills:

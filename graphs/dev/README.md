@@ -41,11 +41,11 @@ build is repaired by the QA graph it calls.
 |--------------------|--------------------------------|--------|--------|-----------------------------------------|
 | Orchestrator       | the `/dev` session             | opus   | high   | once per task; branches, commits        |
 | Advisor            | `core/agents/advisor.md`       | fable  | high   | plan gate, acceptance triage (and QA's decision points) |
-| Planner            | `agents/planner.md`            | sonnet | high   | until approved (max 3, +1 final if all issues are non-blocking) |
-| Scout              | `agents/scout.md`              | sonnet | high   | once per component, in parallel         |
-| Implementer        | `agents/implementer.md`        | sonnet | high   | once per component, plus retries        |
+| Planner            | `agents/planner.md`            | opus   | high   | until approved (max 3, +1 final if all issues are non-blocking) |
+| Scout              | `agents/scout.md`              | opus   | high   | once per component, in parallel         |
+| Implementer        | `agents/implementer.md`        | opus   | high   | once per component, plus retries        |
 | Checker            | `core/agents/checker.md`       | haiku  | high   | after every implementer run             |
-| Acceptance auditor | `agents/acceptance-auditor.md` | sonnet | high   | after the build, and after a rework     |
+| Acceptance auditor | `agents/acceptance-auditor.md` | opus   | high   | after the build, and after a rework     |
 
 `advisor` and `checker` move to `core/agents/` because both graphs use them.
 

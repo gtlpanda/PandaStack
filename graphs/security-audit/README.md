@@ -30,7 +30,7 @@ refuses without `--full`.
 | `audit-analyst` | `general` | the hunters, the Phase 3 verifier of each candidate (in `quick`, also its final record check), the verifier of a material replacement |
 | `audit-synthesizer` | the parent's own work | `architecture.md` and the coverage units, units for what a critic or hunter found missing, grouping candidates of one root cause. It has no verdict power |
 
-All three are leaves: `sonnet`, effort `high`, `tools: Read, Grep, Glob`, and nothing
+All three are leaves: `opus`, effort `high`, `tools: Read, Grep, Glob`, and nothing
 else (no Bash, Write, Edit, WebFetch or MCP tool). A live probe measured that the runtime
 offers an agent only the tools its `tools:` line names (retro 38). `scripts/validate.sh`
 pins the line, and a test compares each agent's model and effort with the workflow's

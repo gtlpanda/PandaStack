@@ -61,10 +61,10 @@ designs again; **Stop** writes nothing.
 | Role         | Who                     | Model  | Effort | Called                         |
 |--------------|-------------------------|--------|--------|--------------------------------|
 | Orchestrator | the `/blueprint` session | opus  | high   | once per request; asks, saves  |
-| Extractor    | `agents/extractor.md`   | sonnet | high   | once, plus one revision        |
-| Questioner   | `agents/questioner.md`  | sonnet | high   | once, plus one revision        |
-| Architect    | `agents/architect.md`   | sonnet | high   | once, plus up to two revisions |
-| Slicer       | `agents/slicer.md`      | sonnet | high   | once, plus up to two revisions |
+| Extractor    | `agents/extractor.md`   | opus   | high   | once, plus one revision        |
+| Questioner   | `agents/questioner.md`  | opus   | high   | once, plus one revision        |
+| Architect    | `agents/architect.md`   | opus   | high   | once, plus up to two revisions |
+| Slicer       | `agents/slicer.md`      | opus   | high   | once, plus up to two revisions |
 | Design and backlog gate | `core/agents/advisor.md` | fable | high | after each well-formed design or backlog |
 
 ## Contracts
