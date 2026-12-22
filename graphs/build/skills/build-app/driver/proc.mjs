@@ -8,13 +8,18 @@ import { existsSync, readFileSync } from 'node:fs'
 // a driver started from one would pass on, for example, an old
 // CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL that forces every workflow agent onto one
 // model (measured 2026-11-05). Nested sessions also misbehave on CLAUDECODE.
+// An hcom-launched session exports HCOM_* (its instance name, process id,
+// auto-approve), so a worker that ran `hcom` would act as that parent session.
+// All of HCOM_* goes, settings such as HCOM_DIR included: a worker is not an hcom
+// participant. A caller that wants one passes it in `extra`.
 // Kept: how this machine authenticates and which provider it uses, the standard
 // setup for an unattended box.
+const DROP = /^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_PID$|CLAUDE_EFFORT$|HCOM_)/
 const KEEP = /^CLAUDE_CODE_(OAUTH_TOKEN|USE_[A-Z]+|SKIP_[A-Z]+_AUTH|API_KEY_HELPER_TTL_MS|CLIENT_(CERT|KEY|KEY_PASSPHRASE))$/
 export function buildEnv(extra = {}, base = process.env) {
   const env = { ...base }
   for (const key of Object.keys(env)) {
-    if (/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_PID$|CLAUDE_EFFORT$)/.test(key) && !KEEP.test(key)) delete env[key]
+    if (DROP.test(key) && !KEEP.test(key)) delete env[key]
   }
   return Object.assign(env, extra)
 }

@@ -34,7 +34,7 @@ export function evidencePromptLine(config) {
 
 /**
  * The environment for tools and headless sessions:
- * - no inherited Claude session identity (nested sessions misbehave),
+ * - no inherited Claude session identity (nested sessions misbehave) and no hcom (HCOM_*) env,
  * - configured PATH and LD_LIBRARY_PATH prefixes (e.g. a Node version, browser libraries),
  * - configured extra variables.
  */

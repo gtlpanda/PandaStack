@@ -5413,3 +5413,43 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   - the merge marker is never touched by a refusal.
 
   Then G5.2b-3, the QA loop.
+
+## 117. Headless workers no longer inherit an hcom-launched parent's `HCOM_*` env (2026-12-21)
+
+- **Why.** A read-only compatibility audit of hcom (a multi-agent messaging CLI) beside PandaStack, run by a Claude
+  session and a Codex session independently and then cross-checked, found one leak. `buildEnv`
+  (`graphs/build/skills/build-app/driver/proc.mjs`) removed the parent's `CLAUDE_CODE_*` but passed `HCOM_*` through.
+  It is the env for every `/build-app` and autobuild worker. So a worker started from an hcom-launched session
+  inherited `HCOM_INSTANCE_NAME`, `HCOM_PROCESS_ID` and `HCOM_AUTO_APPROVE`, and an `hcom` command run inside it
+  would act as the parent. No PandaStack code runs `hcom`, so this was latent.
+- **Measured in the audit (not changed by this entry).**
+  - hcom attaches its hooks per launch (`--settings`/`--plugin-dir` for Claude, `-c hooks.*` for Codex). It never
+    writes `~/.claude/settings.json` or `~/.codex/hooks.json`.
+  - A `git push --all` probe was denied by the bughunt gate in an hcom-launched Claude session and in an
+    hcom-launched Codex session.
+  - The hcom `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0` setting was already stripped by the `CLAUDE_CODE_` rule.
+- **Change.**
+  - The strip pattern became a named `DROP` regex with `HCOM_` added. All of `HCOM_*` goes, settings such as
+    `HCOM_DIR` included, because a worker is not an hcom participant.
+  - A caller's `extra`, and autobuild's `config.env.vars`, are applied after the filter, so they still pass `HCOM_*`
+    through on purpose.
+  - Autobuild's wrapper imports this function, so one change covers both drivers.
+- **Bugs caught.**
+  - **Review MINOR (`HCOM_DIR` is a setting, not identity).** Kept the drop and documented it in the comment and in
+    the README Env row.
+  - **Review NIT.** `docs/roadmap/harness-gap-analysis.md` cited `proc.mjs:13-17`, which moved: now `18-25`.
+  - **My own test message.** A `BUGHUNT-F10` failure message would have covered hcom keys. They got their own test
+    and message.
+  - **My own process.** I edited files while a suite ran on that tree. One autobuild test failed in that run: the
+    Ctrl-C parity-timing test in `ci-parity.test.mjs`. It passed 3/3 alone and in the clean full run. Its cause is
+    untested; load from two suites running in parallel is only a hypothesis.
+- **Tests.**
+  - `guard.test.mjs` +2. The first strips `HCOM_*` with a full `deepEqual`; negatives `HCOM`, `HCOMX`, `XHCOM_FOO`,
+    `MY_HCOM_NAME` and lowercase `hcom_*` are kept. The second lets an explicit `extra` through.
+  - `proc-env-auth.test.mjs` +1 through the autobuild wrapper and `process.env`, including `env.vars`.
+  - Both fixes were red on the unfixed code.
+  - Clean run after rebasing onto `origin/main` 037fee0 (PRs #135 and #136): workflow 2213/0 (main 2211/0),
+    autobuild 460/0 (main 459/0).
+- **Out of scope.** Two other spawners copy the full env, and neither starts an agent session: `codex-hook.mjs:144`
+  (config RPC only) and `qa-loop.mjs:203` (whose Codex leaves get an allowlisted env). The native `/dev`, `/blueprint`
+  and `/release` leaves keep HOME, CODEX_HOME and PATH by SKILL instruction, not by code.
