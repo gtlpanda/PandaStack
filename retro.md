@@ -5453,3 +5453,24 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Out of scope.** Two other spawners copy the full env, and neither starts an agent session: `codex-hook.mjs:144`
   (config RPC only) and `qa-loop.mjs:203` (whose Codex leaves get an allowlisted env). The native `/dev`, `/blueprint`
   and `/release` leaves keep HOME, CODEX_HOME and PATH by SKILL instruction, not by code.
+
+## 118. A native Codex leaf keeps `TMPDIR`, so /dev's checker can pass on macOS (2026-12-21)
+
+- **Why.** The site-qa slice-0 spike ran native `/dev` on Codex. Its checker failed the autobuild suite 371/88 on a
+  tree identical to main plus one new file the suite does not run. The SKILL's leaf env rule (HOME, CODEX_HOME,
+  PATH, "nothing else") was followed exactly.
+- **What was measured** (clean main 037fee0, `bash scripts/test-autobuild.sh`): normal 459/0; inside
+  `codex sandbox -P :workspace` 455/4; `env -i HOME CODEX_HOME PATH` 459/0; both 371/88 (16/16 sampled failing names
+  matched the checker's); both plus TMPDIR 455/4. Two hypotheses were refuted on the way (the sandbox alone, the
+  minimal env alone). The mechanism inside the sandbox is untested.
+- **The change.** `leafEnv` (`graphs/build/skills/build-app/driver/codex-session.mjs`) keeps TMPDIR when set. The leaf
+  env rule in the /dev, /blueprint and /release-pr SKILLs and contract CP-04e names TMPDIR. D139 records it.
+  Retro 117's out-of-scope note (native leaves keep HOME, CODEX_HOME and PATH) predates this: they now keep TMPDIR too.
+- **Tests.** `driver-codex.test.mjs`: a new leafEnv test (TMPDIR kept, empty TMPDIR dropped, TMP/TEMP and secrets
+  dropped), red before the change. The two-slice Codex build test pinned the leaf env keys to the runner's ambient env
+  (passed on Linux CI, which has no TMPDIR); it now passes TMPDIR explicitly and asserts it reaches the QA args.
+  `the final QA passes through the real QA loop` fails when the file runs alone, on main too (pre-existing, cause not
+  investigated here). The two runner-prose tests (`dev-codex-runner`, `blueprint-codex-runner`) now expect the new
+  sentence, and the three skills' `entrySha256` pins in `spec/offering-capabilities.json` are updated (the drift guard
+  caught the first run without them; `check-refs` caught a backticked `/tmp` read as a slash command).
+  - Full runs on main 574e54a's tree: workflow 2214/0 (main 2213/0), autobuild 460/0 (main 460/0).

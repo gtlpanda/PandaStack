@@ -144,10 +144,12 @@ export function restoreFrozenTests(repo, ref, frozen, touched) {
 
 // ---------- the native CLIs ----------
 
-// The leaf's whole environment for the QA loop: HOME, CODEX_HOME when set, and PATH, as the blueprint runner does.
+// The leaf's whole environment for the QA loop: HOME, CODEX_HOME and TMPDIR when set, and PATH, as the
+// blueprint runner does. TMPDIR (D139): without it a macOS leaf's temp files go to /tmp, and inside Codex's
+// sandbox 84 more of the autobuild suite's 459 tests fail (measured on a clean main).
 export function leafEnv(env = process.env) {
   const leaf = {}
-  for (const key of ['HOME', 'CODEX_HOME', 'PATH']) if (typeof env[key] === 'string' && env[key]) leaf[key] = env[key]
+  for (const key of ['HOME', 'CODEX_HOME', 'TMPDIR', 'PATH']) if (typeof env[key] === 'string' && env[key]) leaf[key] = env[key]
   return leaf
 }
 
