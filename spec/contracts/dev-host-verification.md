@@ -54,6 +54,10 @@ escalate. No fallback or infrastructure repair retry runs.
 Pass requires complete verified logs and child references, matching summary
 rows, a test step, clean exits and final PASS with exit zero. Ordinary failing
 steps with final FAIL and exit one drive the existing retry and QA logic.
+For a complete project step, exits 1 through 255 are ordinary failures
+except 126 (cannot execute) and 127 (command missing), which escalate.
+This includes a complete exit 125 and the step’s own 128 + signal status.
+Incomplete capture, host cancellation, timeout and overflow never qualify.
 A repo with no detected stack runs zero steps and has no failed command
 for a writer to repair. It intentionally escalates as HOST_VERIFY_FAILED.
 This differs from an explicit lint-only failure after checks ran.

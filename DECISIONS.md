@@ -1324,7 +1324,7 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   harness-repair escalates after MAX_FIX_ROUNDS (default 3) fixer rounds.
   This PR adds one new file under the frozen spec/ prefix,
   spec/contracts/dev-host-verification.md. No existing frozen file is edited.
-  Including the hunt regressions, this change spans 1058 lines (+1031/-27)
-  across 13 files. The first hunt found four defects in this change. Splitting
+  Including the hunt regressions, this change spans 1128 lines (+1101/-27)
+  across 15 files. The first hunt found four defects in this change. Splitting
   the fixes into a later PR would ship two known high-severity bugs in
   monorepo verification and scratch cleanup.

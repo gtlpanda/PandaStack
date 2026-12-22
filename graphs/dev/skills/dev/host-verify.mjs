@@ -36,6 +36,11 @@ function launch(script, repo, env, deadline, signal) {
     const ms = deadline - Date.now()
     requireValid(ms > 0)
     const child = spawn('/bin/bash', [script, repo], { cwd: repo, env, stdio: ['ignore','pipe','pipe'] })
+    // EMFILE/ENFILE return before Node builds the pipes, then emit error on the next tick.
+    if (!child.stdout || !child.stderr) {
+      child.once('error', reject)
+      return
+    }
     const chunks = []
     let stopped = false, cleanup
     function stop() {
@@ -161,7 +166,7 @@ function decode({ stdout, code }, repo, roots, verifyManifest, packageDirs) {
     requireValid(index < steps.length)
     const { label, exitCode: exit, log } = steps[index++]
     const prefix = '  [' + exit + '] '
-    requireValid(exit >= 0 && exit < 125 && row.startsWith(prefix))
+    requireValid(exit >= 0 && exit <= 255 && exit !== 126 && exit !== 127 && row.startsWith(prefix))
     const step = command(label, row.slice(prefix.length), packages)
     if (exit) {
       const text = readFileSync(join(dirname(manifest), log.path), 'utf8')
