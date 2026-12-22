@@ -36,6 +36,10 @@ git clone https://github.com/gtlpanda/PandaStack.git && cd PandaStack && ./insta
 | [autobuild](graphs/autobuild/README.md) | `autobuild run` | **Builds a feature list.** Takes a `features.json` whose acceptance tests are frozen and runs one fresh agent session per feature. A feature counts as done only when the gates pass. On Codex the host commits it; on Claude Code the session commits it, under a hook that reruns the gate. A final bug hunt closes the run (in PR-first mode, the hunt moves to the PR). `/autobuild` sets a project up. |
 | [security-audit](graphs/security-audit/README.md) | `/security-audit --full` | **Audits a whole repository's source**, with [Cloudflare's security-audit method](https://github.com/cloudflare/security-audit-skill). Read-only agents work over a snapshot of `HEAD`, a fresh verifier checks every candidate, and code writes the reports. It runs only on an explicit request. |
 
+The optional [site QA preview](graphs/site-qa/README.md) runs scripted Chromium
+journeys against disposable local apps. Invoke it explicitly from its skill file.
+It stays outside the default install and release gates.
+
 **On each app.**
 - **Claude Code:** these are skills, and `/loop` follows `loop.md`. `autobuild` is
   a command on your PATH.
