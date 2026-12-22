@@ -57,7 +57,8 @@ function configure(input, instructions, cwd) {
         receipt: { ...selection, invocationId: id } }
     } catch (error) {
       if (signal.aborted || error.uncertain) throw error
-      return failedCompletion({ selection, invocationId: id, code: 'HOST_VERIFY_FAILED' })
+      const code = error.code === 'HOST_ACCOUNT_HOME_HAS_GIT_ANCESTRY' ? error.code : 'HOST_VERIFY_FAILED'
+      return failedCompletion({ selection, invocationId: id, code })
     }
   }
 }

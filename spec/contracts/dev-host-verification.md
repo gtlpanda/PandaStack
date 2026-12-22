@@ -35,11 +35,17 @@ Use a dedicated credential-free account. Uncommitted project code
 runs in place with account access to disk, processes and network before review.
 Use an isolated VM for untrusted work. Hunt isolation is unchanged.
 
-HOME and TMPDIR are separate private directories under the invocation.
-The host removes their shared scratch directory after each check. Keep
-the Git run directory outside /tmp, /private/tmp and the host temp root.
-The verifier refuses those locations because guards may treat files in
-a temporary home there as writable scratch files.
+HOME and TMPDIR are private 0700 siblings under a fresh
+`.pandastack-dev-scratch-*` directory in the canonical OS account home.
+Tools that refuse temporary paths inside Git metadata can run even when
+the invocation and retained evidence live under .git. The account home
+must be owned by the user, protected from group and other writes, and
+outside the checkout and kit. Git ancestry (a .git entry at or above the
+home, or a .git path component) refuses verification with checkpoint code
+HOST_ACCOUNT_HOME_HAS_GIT_ANCESTRY. Both the account home and run directory
+must be outside /tmp, /private/tmp and the host temp root. There is no
+fallback. The host removes scratch after each check and attempts to leave
+a sibling .warning naming any leftover directory.
 
 Each stream has a 1 MiB limit. The timeout is the smaller of 20 minutes and
 the remaining graph budget less one second. Cancellation targets only the
