@@ -129,7 +129,7 @@ Read in full by a subagent, which checked every quote against the source text:
 ### G7. Credentials can be reached from agent sessions
 
 - **Posts:** Managed Agents: "make sure the tokens are never reachable from the sandbox." Containment: "if credentials never enter the sandbox, they can't be exfiltrated."
-- **PandaStack:** `buildEnv` keeps `CLAUDE_CODE_OAUTH_TOKEN` and related variables for child sessions (`build/.../driver/proc.mjs:13-17`) [V], which run under `bypassPermissions` [S].
+- **PandaStack:** `buildEnv` keeps `CLAUDE_CODE_OAUTH_TOKEN` and related variables for child sessions (`build/.../driver/proc.mjs:18-25`) [V], which run under `bypassPermissions` [S].
 - **Existing mitigations:** guard hooks, autobuild's tool allowlist, and a deny list for `curl`/`wget`/`npx` (`loop.mjs:702`) [V].
 - **Untested:** whether an agent can actually read the token.
 - **Stakes rise in harnesses built from the core:** CRM, email and helpdesk tokens. Putting the fix in the core means each derived harness inherits it.

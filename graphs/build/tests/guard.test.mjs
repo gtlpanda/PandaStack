@@ -137,6 +137,16 @@ await test('buildEnv drops the parent session\'s identity and settings env and k
   // How an unattended box authenticates stays (review of #23); session identity and model settings go.
   assert.deepEqual(env, { PATH: '/bin', HOME: '/h', CLAUDE_CONFIG_DIR: '/c', ANTHROPIC_API_KEY: 'k', CLAUDE_CODE_OAUTH_TOKEN: 't', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1', CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1', HARNESS_BUILD_ACTIVE: '1' })
 })
+await test('buildEnv drops the parent hcom session\'s env and keeps names that only look like it', () => {
+  // An hcom-launched session exports HCOM_* (its instance name, process id, auto-approve...):
+  // a worker that ran `hcom` with them would act as that parent session.
+  const env = buildEnv({}, { PATH: '/bin', HCOM_INSTANCE_NAME: 'muzi', HCOM_PROCESS_ID: 'p', HCOM_LAUNCHED: '1', HCOM_AUTO_APPROVE: '1', HCOM_DIR: '/h/.hcom', HCOM_: 'x',
+    HCOM: 'kept', XHCOM_FOO: 'kept', MY_HCOM_NAME: 'kept', hcom_instance_name: 'kept', HCOMX: 'kept' })
+  assert.deepEqual(env, { PATH: '/bin', HCOM: 'kept', XHCOM_FOO: 'kept', MY_HCOM_NAME: 'kept', hcom_instance_name: 'kept', HCOMX: 'kept' })
+})
+await test('buildEnv lets an explicit extra HCOM_ variable through: the caller asked for it', () => {
+  assert.equal(buildEnv({ HCOM_TAG: 'w' }, { HCOM_TAG: 'parent' }).HCOM_TAG, 'w')
+})
 await test('settings: the model env, both hooks, and the deny rules; readResult takes the last result line', () => {
   const s = sessionSettings('/hooks')
   assert.equal(s.hooks.PreToolUse[0].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit')
