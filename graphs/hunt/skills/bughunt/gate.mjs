@@ -144,6 +144,7 @@ function prCreate(dir, args, ghRepo) {
   const statuses = tips.map(tip => ({ tip, s: reviewStatus(dir, tip, { base }) }))
   const ok = statuses.filter(x => x.s.docsOnly || x.s.hunted).map(x => x.tip)
   for (const { tip, s } of statuses) {
+    if (s.blocked) return `review gate: ${s.reason}`
     if (s.docsOnly || s.hunted) continue
     if (s.baseMissing) return deny(`${s.reason}, so the gate cannot tell what this PR contains.`, 'Fetch the base branch, then retry.')
     const local = tip === commitOf(dir, `refs/heads/${branch}`)
@@ -178,6 +179,7 @@ function prMerge(dir, args, ghBin, ghRepo) {
     return deny(`${label}'s head ${String(head).slice(0, 12)} is not in this clone.`, `Fetch it (\`git fetch origin pull/${pr ? pr.number : '<n>'}/head\`), then retry.`)
   }
   const s = reviewStatus(dir, head, { base: `origin/${pr.baseRefName}`, pr: pr.number })
+  if (s.blocked) return `review gate: ${s.reason}`
   if (s.docsOnly) return null
   if (s.baseMissing) return deny(`${s.reason}, so the gate cannot tell what ${label} contains.`, `Fetch it (\`git fetch origin ${pr.baseRefName}\`), then retry.`)
   const hunt = pr ? `/bughunt ${pr.number}` : '/bughunt'
