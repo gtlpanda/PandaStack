@@ -23,6 +23,7 @@ import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { nativeCommonDirectory, readRefusalAtCommon, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads.
@@ -105,8 +106,7 @@ function exemptBecause(repo, sha, ledger, cache) {
 }
 
 // Every ledger in the repo, as {key, ledger}. An unreadable one is skipped.
-function ledgers(repo) {
-  const common = mustGit(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'], 'finding the git directory')
+function ledgers(common) {
   const root = join(common, 'bughunt')
   if (!existsSync(root)) return []
   const out = []
@@ -126,6 +126,32 @@ function huntedHead(ledger) {
   return last.head
 }
 
+// A refusal applies across heads. Only project validated metadata into the
+// handoff. Never open model transcripts or treat a partial report as a pass.
+function reviewBlock(common) {
+  let receipt
+  try { receipt = readRefusalAtCommon(common) }
+  catch {
+    return { blocked: true, retryable: false, kind: 'invalid_refusal_state',
+      reason: 'Unreadable or invalid native hunt receipt. Preserve the evidence for separate review. Do not retry.' }
+  }
+  if (!receipt) return null
+  let partial
+  try { partial = readPartialStatusAtCommon(common) }
+  catch { /* A damaged status cannot erase the refusal. */ }
+  const reportState = partial?.report.state ?? 'unavailable'
+  const { leaf, target, observedAt } = receipt
+  return {
+    ...nativeRefusalOutcome(receipt), blocked: true, refusedHead: target.head,
+    observedAt, leafId: leaf.id, reportState,
+    provisional: partial?.status ? {
+      coverage: partial.status.coverage, findings: partial.status.provisionalFindings,
+      counts: partial.status.counts,
+    } : null,
+    reason: `Provider refusal at ${target.head.slice(0, 12)} (${leaf.id}). Do not retry. Preserve the receipt for separate review. Partial report: ${reportState}.`,
+  }
+}
+
 // {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}
 export function reviewStatus(repo, head, { base = null, pr = null } = {}) {
   const sha = commitOf(repo, head)
@@ -142,9 +168,12 @@ export function reviewStatus(repo, head, { base = null, pr = null } = {}) {
       if (paths.length && paths.every(isDocPath)) return { hunted: false, docsOnly: true, head: sha, reason: 'the change touches documentation only' }
     }
   }
+  const common = nativeCommonDirectory(repo)
+  const block = reviewBlock(common)
+  if (block) return { hunted: false, docsOnly: false, head: sha, ...block }
   const cache = new Map()
   const covering = []
-  for (const { key, ledger } of ledgers(repo)) {
+  for (const { key, ledger } of ledgers(common)) {
     const h = huntedHead(ledger)
     if (!h || (h !== sha && !isAncestor(repo, h, sha))) continue
     // The hunt must have looked at everything since the PR's merge-base.

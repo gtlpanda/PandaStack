@@ -77,6 +77,12 @@ USD/turn caps. See the [autobuild reference](../autobuild/tool/README.md).
 | `hub pull-request`, `hub merge`, a `gh alias` for `pr create`, `pr merge`, or `api` | never |
 | `git push` to the remote's default branch in any spelling (`HEAD:main`, `heads/main`, `refs/heads/*`, a matching `:` push), `--all`, `--mirror` | never; push a branch and open a PR |
 
+**Provider refusals.** For code changes, a retained native refusal takes
+precedence over a cached pass. The gate reports the stop without requesting
+another hunt. See [the review handoff](../../docs/pr-first-delivery.md#hand-off-a-blocked-review)
+for the read-only status command and the distinction between the current and
+refused commits.
+
 **What "covers" means.** A ledger whose latest run finished at head H covers
 commit X when two things hold:
 - **The hunt saw everything.** Its range started no later than X's merge-base

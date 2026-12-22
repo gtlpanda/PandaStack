@@ -209,8 +209,12 @@ export async function main(argv = process.argv.slice(2)) {
       console.log(await statusLine(config));
       console.log(`next: ${next ? `${next.id} — ${next.title}` : "none"}`);
       const review = huntStatus(config);
-      console.log(`review coverage: ${review.hunted ? review.disposition : review.docsOnly ? "docs only" : "pending"}${review.dirty ? " (uncommitted changes are not reviewed)" : ""}`);
+      console.log(`review coverage: ${review.blocked ? "blocked" : review.hunted ? review.disposition : review.docsOnly ? "docs only" : "pending"}${review.dirty ? " (uncommitted changes are not reviewed)" : ""}`);
       if (review.reason) console.log(`review: ${review.reason}`);
+      if (review.blocked && review.statusFile) {
+        console.log(`retained status: ${review.statusFile}`);
+        if (review.reportState === "current") console.log(`partial report: ${review.reportFile}`);
+      }
       if (blockers.size) console.log(`blocked: ${[...blockers].join(", ")}`);
       const pidFile = statePath(config, "loop.pid");
       console.log(`loop running: ${loopState(pidFile)}`);
