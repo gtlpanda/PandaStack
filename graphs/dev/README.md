@@ -35,6 +35,20 @@ Workflow scripts cannot import each other, so the dev graph does not copy that
 loop: a component that fails verify twice escalates, and everything after the
 build is repaired by the QA graph it calls.
 
+## Native Codex host verification
+
+**Use only on a trusted project with a separate trusted installation and a
+dedicated clean account.** The native driver runs the installed verifier on
+the host after component work, acceptance rework and inside nested QA.
+Uncommitted tests can access local credentials, processes, files and network.
+A private environment cannot isolate project code. Self-hosting requires a
+separate pinned installation outside the working tree.
+
+The checker in the table below describes the default workflow. Native Codex
+uses no checker model. Its writers run focused tests and report `NOT_RUN`
+for the full suite. The session must still run final `/verify` and check
+touched files. See the [host contract](../../spec/contracts/dev-host-verification.md).
+
 ## Roles
 
 | Role               | Who                            | Model  | Effort | Called                                  |

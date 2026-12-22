@@ -1308,3 +1308,15 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   preserve all existing tests and gates. Store logs under logs/evidence/hf-02.
   Follow the Codex backend override: the outer harness owns staging, commits
   and pass flags. Full regressions and broad review remain pending for the PR.
+
+- D141 (2026-12-21, SQA-HV) Native Codex /dev runs its checker gates through
+  the host's fixed installed verifier. On the measured Mac, enabling network
+  access in workspace-write still left process inspection and loopback listen
+  unavailable. No model gets broader permissions. Implementer and fixer run
+  focused tests under an explicit header so full verification can reach the
+  independent gate. Claude and the generic CLI retain the default instructions.
+  This grants uncommitted project code host account access before review.
+  Use a trusted separate kit and project on a dedicated clean account.
+  See spec/contracts/dev-host-verification.md for evidence and replay limits.
+  This PR adds one new file under the frozen spec/ prefix,
+  spec/contracts/dev-host-verification.md. No existing frozen file is edited.

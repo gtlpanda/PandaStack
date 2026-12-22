@@ -16,6 +16,7 @@
 // - a provider refusal escalates once, is never retried or sent to Claude, and `resume`
 //   skips the components already built while the same invocation replays with zero spawns;
 // - every refusal that comes before a spawn is exit 1 or 2 with zero spawns.
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync,
@@ -25,14 +26,16 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from '../scripts/workflow-harness.mjs'
 import { readAgentConfig } from '../scripts/agent-config.mjs'
-import { devAnswer, pass, plan, review } from '../acceptance/native-runtime/nr-02-runtime-support.mjs'
+import { devAnswer, plan, review } from '../acceptance/native-runtime/nr-02-runtime-support.mjs'
 import { LOCAL_URL, assertEndpointCall, endpointTree, providerOverrides, writeEndpoints } from './endpoint-support.mjs'
 
-const ROOT = realpathSync(resolve(import.meta.dirname, '..'))
-const DEV_NATIVE = join(ROOT, 'graphs/dev/skills/dev/dev-native.mjs')
-const FAKE_CODEX = join(ROOT, 'acceptance/codex-parity/cp-02f-fake-codex.cjs')
+const SOURCE = realpathSync(resolve(import.meta.dirname, '..'))
+const FAKE_CODEX = join(SOURCE, 'acceptance/codex-parity/cp-02f-fake-codex.cjs')
 const CATALOG = 'spec/offering-capabilities.json'
 const WORK = realpathSync(mkdtempSync(join(tmpdir(), 'dev-native-')))
+// Model a real project outside the temp roots. Keep the installed kit in WORK.
+const PROJECTS = mkdtempSync(join(SOURCE, '.dev-native-projects-'))
+process.on('exit', () => rmSync(PROJECTS, { recursive: true, force: true }))
 process.on('exit', () => rmSync(WORK, { recursive: true, force: true }))
 
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -40,12 +43,60 @@ const lines = path => existsSync(path) ? readFileSync(path, 'utf8').split('\n').
 const INVOCATION_ID = /^dev-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/
 const REAL_GIT = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
 
+// Only the installed verifier is inert. Record argv/environment outside the repo,
+// emit a small real manifest, and let each disposable project choose its outcome.
+function installFixture(root) {
+  writeFileSync(join(root, 'core/skills/verify/verify.sh'), `exec node - "$@" <<'JS'
+const fs = require('fs'), { join } = require('path')
+const path = '../host.jsonl', env = process.env, cwd = process.cwd()
+const n = fs.existsSync(path) ? fs.readFileSync(path, 'utf8').trim().split('\\n').length : 0
+const modes = [env.HOME, env.TMPDIR].map(p => fs.statSync(p).mode & 0o777)
+fs.appendFileSync(path, JSON.stringify({ cwd, args: process.argv.slice(2), env, modes }) + '\\n')
+const mode = fs.existsSync('scenario') ? fs.readFileSync('scenario','utf8').trim().split(',')[n] : ''
+if (mode === 'timeout') setTimeout(() => {}, 2000)
+if (mode === 'overflow') console.log('x'.repeat(1100000))
+console.log('RAW_LOG_CANARY')
+const failed = mode === 'fail', code = failed ? 1 : 0
+const dir = fs.mkdtempSync(join(env.VERIFY_EVIDENCE_DIR, 'run-'))
+const log = { path: 'step.log', complete: mode !== 'incomplete', bytes: 0, sha256: require('crypto').createHash('sha256').digest('hex') }
+fs.writeFileSync(join(dir, log.path), '', { mode: 0o600 })
+const manifest = join(dir, 'manifest.json')
+fs.writeFileSync(manifest, JSON.stringify({schemaVersion:1, steps:[{label:'repo:test',exitCode:code,log}]}), {mode:0o600})
+if (mode === 'nested') {
+  const child = fs.mkdtempSync(join(dir, 'run-'))
+  fs.copyFileSync(join(dir, log.path), join(child, log.path))
+  const bytes = fs.readFileSync(manifest)
+  fs.writeFileSync(join(child, 'manifest.json'), bytes, {mode:0o600})
+  console.log('VERIFY_EVIDENCE: ' + join(child, 'manifest.json'))
+  const children = [{path:require('path').basename(child) + '/manifest.json', bytes:bytes.length,
+    sha256:require('crypto').createHash('sha256').update(bytes).digest('hex'), complete:true}]
+  fs.writeFileSync(manifest, JSON.stringify({...JSON.parse(bytes), children}))
+}
+const display = mode === 'badrow' ? 1 : code
+if (mode === 'missing') fs.unlinkSync(manifest)
+if (mode === 'forged') console.log('VERIFY_EVIDENCE: fake')
+console.log('VERIFY_EVIDENCE: ' + manifest + '\\n\\n  [' + display + '] ' + (mode === 'nested' ? 'verify subproject ' + cwd + '/app' : 'scripts/test.sh') + '\\nVERIFY: ' + (failed ? 'FAIL' : 'PASS'))
+process.exitCode = mode === 'contradiction' ? 1 : code
+JS
+`)
+  // Pin the inert script in this disposable installation, with no runtime override.
+  const hash = base => createHash('sha256').update(readFileSync(join(base, 'core/skills/verify/verify.sh'))).digest('hex')
+  const adapter = join(root, 'graphs/dev/skills/dev/host-verify.mjs')
+  if (existsSync(adapter)) writeFileSync(adapter, readFileSync(adapter, 'utf8').replace(hash(SOURCE), hash(root)))
+}
+const ROOT = endpointTree(WORK)
+for (const file of ['install.sh', 'agent-config.json']) cpSync(join(SOURCE, file), join(ROOT, file))
+installFixture(ROOT)
+const DEV_NATIVE = join(ROOT, 'graphs/dev/skills/dev/dev-native.mjs')
+const checks = c => lines(join(c.dir, 'host.jsonl'))
+const policy = '{"verification":"host"}\n'
+
 // ---------------------------------------------------------------- roles and replies
 
 const { assembleRoleInstructions } = await import(pathToFileURL(join(ROOT, 'core/skills/native-runtime/role-files.mjs')).href)
-const ROLES = ['planner', 'advisor', 'scout', 'implementer', 'checker', 'acceptance-auditor', 'reviewer', 'qa-auditor', 'fixer']
+const ROLES = ['planner', 'advisor', 'scout', 'implementer', 'acceptance-auditor', 'reviewer', 'qa-auditor', 'fixer']
 // The fake codex names a leaf's role by its instructions prefix, which is assembled from the installation root.
-const prefixesFor = root => ROLES.map(role => ({ role, prefix: assembleRoleInstructions({ installationRoot: root, name: role }).instructions + '\n\n' }))
+const prefixesFor = root => ROLES.map(role => ({ role, prefix: (['implementer', 'fixer'].includes(role) ? policy : '') + assembleRoleInstructions({ installationRoot: root, name: role }).instructions + '\n\n' }))
 const PREFIXES = prefixesFor(ROOT)
 
 const wire = value => ({ json: JSON.stringify(value) })
@@ -56,12 +107,12 @@ const AUDIT_UNPLANNED = { ...devAnswer({ agentType: 'acceptance-auditor' }), beh
 const TRIAGE_KEEP = { decisions: [{ n: 1, decision: 'keep', serves: 'goal', reason: 'the goal needs it (src/a.js:3)' }] }
 const HAPPY = Object.freeze({
   planner: wire(plan()), advisor: wire(GATE_APPROVE), scout: wire(devAnswer({ agentType: 'scout' })),
-  implementer: wire(devAnswer({ agentType: 'implementer' })), checker: wire(pass()),
+  implementer: wire(devAnswer({ agentType: 'implementer' })),
   'acceptance-auditor': wire(devAnswer({ agentType: 'acceptance-auditor' })), reviewer: wire(review()), 'qa-auditor': wire(review()),
 })
-const BUILD = ['scout', 'implementer', 'checker', 'acceptance-auditor']
-const QA = ['checker', 'reviewer', 'qa-auditor']
-const SANDBOX = { checker: 'workspace-write', implementer: 'workspace-write' }
+const BUILD = ['scout', 'implementer', 'acceptance-auditor']
+const QA = [ 'reviewer', 'qa-auditor']
+const SANDBOX = { fixer: 'workspace-write', implementer: 'workspace-write' }
 // The shipped Codex roles (agent-config.json), so a model change in the config is not a test edit.
 const SHIPPED = readAgentConfig().codex
 const MODEL = { checker: SHIPPED.agentOverrides.checker.model, advisor: SHIPPED.advisor.model }
@@ -71,7 +122,7 @@ const MODEL = { checker: SHIPPED.agentOverrides.checker.model, advisor: SHIPPED.
 // One owned directory per case. bin/ is the whole PATH of the CLI and of every leaf: node, git,
 // and recording claude and gh stubs. The fake codex lives outside PATH.
 function makeCase(replies = HAPPY) {
-  const dir = realpathSync(mkdtempSync(join(WORK, 'case-')))
+  const dir = realpathSync(mkdtempSync(join(PROJECTS, 'case-')))
   const c = { dir, repo: join(dir, 'repo'), fake: join(dir, 'fake'), bin: join(dir, 'bin'), codex: join(dir, 'codex-bin', 'codex'),
     claudeGhCalls: join(dir, 'claude-gh-calls.jsonl') }
   for (const d of [c.repo, c.fake, c.bin, dirname(c.codex)]) mkdirSync(d)
@@ -91,7 +142,7 @@ function makeCase(replies = HAPPY) {
 }
 const setReplies = (c, replies, roles = PREFIXES) => writeFileSync(join(c.fake, 'script.json'), JSON.stringify({ roles, replies }))
 const leafEnv = c => ({ PATH: c.bin, FAKE_CODEX_DIR: c.fake })
-const cliEnv = c => ({ PATH: c.bin, DEV_NATIVE_HOST_ONLY: 'host-marker' })
+const cliEnv = c => ({ TMPDIR: WORK, PATH: c.bin, CODEX_HOME: 'private', VERIFY_ALLOW_NO_TESTS: '1', DEV_NATIVE_HOST_ONLY: 'host-marker' })
 const NEW = { mode: 'new', task: 'Add a greeting function', approval: 'advisor' }
 
 let argsNo = 0
@@ -165,6 +216,23 @@ await test('a new task: planner, advisor gate, scout, implementer, checker, acce
   const report = assertReport(c, await run(c, NEW), 'done')
   assertLeaves(c, ['planner', 'advisor', ...BUILD, ...QA])
 
+  assert.equal(checks(c).length, 2)
+  for (const { cwd, args, env, modes } of checks(c)) {
+    assert.equal(cwd, c.repo)
+    assert.deepEqual(args, [c.repo])
+    assert.ok(env.TMPDIR && env.HOME && env.VERIFY_EVIDENCE_DIR)
+    assert.deepEqual(modes, [0o700, 0o700])
+    assert.notEqual(env.HOME, env.TMPDIR)
+    for (const path of [env.HOME, env.TMPDIR]) {
+      for (const temp of ['/tmp', '/private/tmp', realpathSync(tmpdir()), cliEnv(c).TMPDIR]) {
+        assert.ok(!path.startsWith(temp + '/'), 'verifier scratch inside temp root ' + temp)
+      }
+      assert.equal(dirname(dirname(path)), dirname(env.VERIFY_EVIDENCE_DIR))
+      assert.ok(!existsSync(dirname(path)), 'scratch removed after verification')
+    }
+    for (const key of ['FAKE_CODEX_DIR','DEV_NATIVE_HOST_ONLY','CODEX_HOME','VERIFY_ALLOW_NO_TESTS']) assert.ok(!(key in env))
+  }
+  assert.equal(new Set(checks(c).map(x => x.env.HOME)).size, 2)
   // The task reaches the planner; the plan reaches the gate and every build leaf.
   assert.ok(stdinOf(c, 'planner').includes('Add a greeting function'))
   assert.ok(stdinOf(c, 'advisor').includes(JSON.stringify(plan(), null, 2)))
@@ -181,6 +249,19 @@ await test('a new task: planner, advisor gate, scout, implementer, checker, acce
 
   // The host's own record agrees with the saved ledger, and its args file holds the env at 0600.
   const runDir = join(c.state, 'native-runs', report.invocationId)
+  const rows = readdirSync(join(runDir, 'checkpoints')).filter(name => name.endsWith('.json'))
+    .map(name => readJson(join(runDir, 'checkpoints', name))).filter(row => row.binding.agentType === 'checker')
+  assert.equal(rows.length, 2)
+  for (const row of rows) {
+    assert.equal(row.completion.receipt.invocationId, 'host-verify:' + row.callId)
+    assert.equal(row.completion.usage, null)
+    const proof = join(runDir, 'verify-' + row.callId + '.json')
+    assert.equal(statSync(proof).mode & 0o777, 0o600)
+    const { evidence, ref } = readJson(proof)
+    assert.equal(dirname(evidence), runDir)
+    assert.equal(statSync(evidence).mode & 0o777, 0o700)
+    assert.ok(ref.complete && existsSync(join(evidence, ref.path)))
+  }
   const result = readJson(join(runDir, 'result.json'))
   assert.deepEqual([result.workflowId, result.offeringId, result.invocationId, result.status], ['dev-build', 'dev', report.invocationId, 'done'])
   assert.deepEqual(result.result, ledger)
@@ -202,6 +283,105 @@ await test('base, maxFixRounds, knownStuckSigs and requiredCriteria reach the wo
     { repo: c.repo, task: 'Add a greeting function', base: 'trunk', approval: 'advisor', maxFixRounds: 5, knownStuckSigs: ['sig-1'], requiredCriteria })
   assert.ok(stdinOf(c, 'planner').includes('"criterion": "holds"'), 'the required criteria reach the planner')
   assert.ok(stdinOf(c, 'reviewer').includes('trunk'), 'the nested QA graph got the base')
+})
+
+await test('host failure is returned to the implementer, then verified afresh before nested QA', async () => {
+  const c = makeCase()
+  writeFileSync(join(c.repo, 'scenario'), 'fail,pass,pass')
+  assertReport(c, await run(c, NEW), 'done')
+  assert.equal(checks(c).length, 3)
+  assert.ok(!JSON.stringify(calls(c)).includes('RAW_LOG_CANARY'))
+  assert.ok(stdinOf(c, 'implementer', 1).includes('  [1] scripts/test.sh\nVERIFY: FAIL'))
+  assertLeaves(c, ['planner','advisor','scout','implementer','implementer','acceptance-auditor', ...QA])
+})
+await test('two failed component checks stop before acceptance', async () => {
+  const c = makeCase()
+  writeFileSync(join(c.repo, 'scenario'), 'fail,fail')
+  assertReport(c, await run(c, NEW), 'escalate')
+  assert.equal(checks(c).length, 2)
+  assert.match(ledgerOf(c).reason, /after one retry/)
+})
+await test('acceptance rework and QA repair each require fresh host evidence', async () => {
+  const audit = devAnswer({ agentType: 'acceptance-auditor' })
+  audit.criteria[0].status = 'UNMET'
+  const c = makeCase({ ...HAPPY, 'acceptance-auditor': [wire(audit), HAPPY['acceptance-auditor']],
+    fixer: wire({ fixed:['test'], unfixed:[], touched:[], verify_verdict:'NOT_RUN', summary:'fixed' }) })
+  writeFileSync(join(c.repo, 'scenario'), 'pass,pass,fail,pass')
+  assertReport(c, await run(c, NEW), 'done')
+  assert.equal(checks(c).length, 4)
+  assertLeaves(c, ['planner','advisor', ...BUILD, 'implementer','acceptance-auditor','fixer', ...QA])
+})
+await test('a missing or altered host provenance record prevents replay', async () => {
+  const c = makeCase()
+  const { invocationId } = assertReport(c, await run(c, NEW), 'done')
+  const record = join(c.state, 'native-runs', invocationId, 'host-verification.json')
+  const proof = join(dirname(record), readdirSync(dirname(record)).find(name => name.startsWith('verify-nr-')))
+  const bytes = readFileSync(proof)
+  writeFileSync(proof, '{}')
+  assert.notEqual((await run(c, { ...NEW, invocationId })).code, 0)
+  writeFileSync(proof, bytes)
+  writeFileSync(record, '{}')
+  assert.notEqual((await run(c, { ...NEW, invocationId })).code, 0)
+  assert.equal(checks(c).length, 2)
+})
+await test('nested verification accepts only linked evidence and redacts subproject paths', async () => {
+  const c = makeCase()
+  writeFileSync(join(c.repo, 'scenario'), 'nested,nested')
+  assertReport(c, await run(c, NEW), 'done')
+  assert.equal(ledgerOf(c).qa.lastVerify, '  [0] verify subproject\nVERIFY: PASS')
+})
+await test('all six production verifier pins match and each rejects drift', async () => {
+  const c = makeCase(), tree = endpointTree(c.dir)
+  const { checkKit } = await import(pathToFileURL(join(tree, 'graphs/dev/skills/dev/host-verify.mjs')))
+  // Use the unmodified production copy before any inert script substitution.
+  const kit = checkKit(tree, c.repo)
+  for (const file of ['verify.sh', 'capture-owner.sh', 'retention.sh', 'packages.mjs', 'retention.mjs', 'scope-record.mjs']) {
+    const path = join(tree, 'core/skills/verify', file)
+    const bytes = readFileSync(path)
+    writeFileSync(path, Buffer.concat([bytes, Buffer.from('\n')]))
+    assert.throws(() => checkKit(tree, c.repo), /Invalid host verification/, file)
+    writeFileSync(path, bytes)
+    assert.equal(checkKit(tree, c.repo), kit)
+  }
+})
+await test('a changed installed verifier refuses dispatch', async () => {
+  const c = makeCase(), tree = endpointTree(c.dir)
+  installFixture(tree)
+  writeFileSync(join(tree, 'core/skills/verify/verify.sh'), 'exit 0')
+  const r = await cli(c, argsFile(c, { ...NEW, installationRoot: tree }), join(tree, 'graphs/dev/skills/dev/dev-native.mjs'))
+  assert.equal(r.code, 3)
+  assertLeaves(c, [])
+  assert.equal(checks(c).length, 0)
+})
+await test('incomplete evidence, contradictory status and overflow escalate without rework', async () => {
+  for (const scenario of ['incomplete','contradiction','overflow','missing','forged','badrow']) {
+    const c = makeCase()
+    writeFileSync(join(c.repo, 'scenario'), scenario)
+    assertReport(c, await run(c, NEW), 'escalate')
+    assertLeaves(c, ['planner','advisor','scout','implementer'])
+    assert.equal(checks(c).length, 1)
+  }
+})
+await test('host deadline and cancellation fail closed, verifier kit cannot overlap project', async () => {
+  const { runVerification } = await import(pathToFileURL(join(ROOT, 'graphs/dev/skills/dev/host-verify.mjs')))
+  const c = makeCase()
+  writeFileSync(join(c.repo, 'scenario'), 'timeout')
+  const input = { root: ROOT, repo: c.repo, runDir: c.dir, env: leafEnv(c), deadlineMs: Date.now()+1500 }
+  await assert.rejects(runVerification(input))
+  assert.equal(checks(c).length, 1)
+  await assert.rejects(runVerification({ ...input, deadlineMs: Date.now()+3000, signal: AbortSignal.abort() }))
+  await assert.rejects(runVerification({ ...input, repo: ROOT, deadlineMs: Date.now()+3000 }))
+  await assert.rejects(runVerification({ ...input, runDir: WORK, deadlineMs: Date.now()+3000 }))
+  assert.ok(!existsSync(dirname(checks(c)[0].env.HOME)), 'timeout removed scratch')
+  assert.equal(checks(c).length, 1)
+})
+await test('default shared writer instructions retain full verification without host metadata', () => {
+  for (const name of ['implementer','fixer']) {
+    const { body, instructions } = assembleRoleInstructions({ installationRoot: ROOT, name })
+    assert.ok(!instructions.startsWith(policy))
+    assert.match(body, /[Oo]therwise.*bash .*verify\.sh/)
+    assert.ok(instructions.includes(join(ROOT,'core/skills/verify/verify.sh')))
+  }
 })
 
 // =============================================================== --review, plan, edit
@@ -265,7 +445,7 @@ await test('an unplanned change goes to the advisor: keep is recorded in the pla
   // An approved plan to build: the human approved it earlier.
   assertReport(c, await run(c, { ...NEW, approval: 'human' }), 'plan-ready')
   assertReport(c, await run(c, { mode: 'plan' }), 'done')
-  assertLeaves(c, ['planner', 'advisor', 'scout', 'implementer', 'checker', 'acceptance-auditor', 'advisor', ...QA])
+  assertLeaves(c, ['planner', 'advisor', 'scout', 'implementer', 'acceptance-auditor', 'advisor', ...QA])
   const ledger = ledgerOf(c)
   assert.equal(ledger.keptChanges.length, 1)
   assert.equal(ledger.keptChanges[0].change, 'adds a retry')
@@ -277,7 +457,7 @@ await test('an unplanned change goes to the advisor: keep is recorded in the pla
 await test('a provider refusal in the nested QA escalates once, never retried or sent to Claude; the same invocation replays with zero spawns; resume skips built components', async () => {
   const c = makeCase({ ...HAPPY, reviewer: { refuse: true } })
   const first = assertReport(c, await run(c, NEW), 'escalate')
-  const refused = ['planner', 'advisor', ...BUILD, 'checker', 'reviewer']
+  const refused = ['planner', 'advisor', ...BUILD, 'reviewer']
   assertLeaves(c, refused)
   assert.match(ledgerOf(c).reason, /QA graph escalated/)
   assert.deepEqual(ledgerOf(c).completed, ['C1'])
@@ -287,6 +467,7 @@ await test('a provider refusal in the nested QA escalates once, never retried or
   const ledgerBytes = readFileSync(join(c.state, 'ledger.json'))
   const again = assertReport(c, await run(c, { ...NEW, invocationId: first.invocationId }), 'escalate')
   assert.equal(again.invocationId, first.invocationId)
+  assert.equal(checks(c).length, 2, 'no verification replay')
   assertLeaves(c, refused)
   assert.deepEqual(readFileSync(join(c.state, 'ledger.json')), ledgerBytes)
 
@@ -440,6 +621,7 @@ function assertEndpointLeaves(c, from, name) {
 await test('G5.2b: `new` records the endpoint its args name; `plan` and `resume` must name the same one or are refused before anything is created', async () => {
   const c = makeCase()
   const tree = endpointTree(c.dir)
+  installFixture(tree)
   setReplies(c, HAPPY, prefixesFor(tree))
   const entry = join(tree, 'graphs/dev/skills/dev/dev-native.mjs')
   const go = patch => cli(c, argsFile(c, { installationRoot: tree, ...patch }), entry)

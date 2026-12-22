@@ -284,7 +284,7 @@ async function execute(input, admitted, store, workLeftMs) {
   let runtime
   try {
     runtime = createNativeRuntime({ registry: admitted.registry, provider: wrapProvider(input, admitted.instructions),
-      resolveLeaf: wrapResolveLeaf(admitted.instructions, admitted.resolveLeaf), checkpoints: store,
+      resolveLeaf: wrapResolveLeaf(admitted.instructions, admitted.resolveLeaf), checkpoints: input.guardReplay ? input.guardReplay(store) : store,
       maxConcurrentSubagents: input.maxConcurrentSubagents, deadlineMs: Date.now() + workLeftMs,
       ...(input.signal === undefined ? {} : { signal: input.signal }) })
   } catch (e) { return { outcome: outcomeError(3, codeOf(e, 'WORKFLOW_ERROR')) } }
@@ -373,9 +373,10 @@ async function runHost(options, cli) {
   try {
     const admitted = admit(input)
     if (admitted.exitCode !== undefined) return admitted
+    cli.configure?.(input, admitted.instructions)
     return await runAdmitted(input, admitted, cli)
   } catch {
-    // Not reachable through the steps above, each of which returns its own outcome.
+    // An installed CLI adapter may refuse a binding or a stale run directory.
     return outcomeError(3, 'IO_ERROR')
   }
 }
@@ -434,9 +435,13 @@ function cliInput(parsed) {
   return { values: { ...values, provider }, leafMarginMs: (hasGrace ? file.graceMs : DEFAULT_GRACE_MS) + LEAF_START_MS }
 }
 
-async function graphHostMain(argv, out = process.stdout, err = process.stderr) {
+export async function graphHostMain(argv, configure, out = process.stdout, err = process.stderr) {
   let input
-  try { input = cliInput(readArgsFile(argsFilePath(argv))) } catch { input = null }
+  try {
+    const file = readArgsFile(argsFilePath(argv))
+    input = cliInput(file)
+    input.configure = configure && ((host, instructions) => configure(host, instructions, file.cwd))
+  } catch { input = null }
   let outcome = outcomeError(1, INPUT)
   if (input) {
     const controller = new AbortController()
@@ -449,7 +454,7 @@ async function graphHostMain(argv, out = process.stdout, err = process.stderr) {
     const orphaned = new AbortController()
     const watch = setInterval(() => { if (process.ppid !== parent) orphaned.abort() }, PARENT_CHECK_MS)
     watch.unref()
-    try { outcome = await runHost({ ...input.values, signal: controller.signal }, { waitSignal: orphaned.signal, leafMarginMs: input.leafMarginMs }) }
+    try { outcome = await runHost({ ...input.values, signal: controller.signal }, { configure: input.configure, waitSignal: orphaned.signal, leafMarginMs: input.leafMarginMs }) }
     finally {
       clearInterval(watch)
       process.off('SIGINT', abort)
