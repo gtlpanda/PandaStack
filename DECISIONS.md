@@ -1308,3 +1308,25 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   preserve all existing tests and gates. Store logs under logs/evidence/hf-02.
   Follow the Codex backend override: the outer harness owns staging, commits
   and pass flags. Full regressions and broad review remain pending for the PR.
+
+- D141 (2026-12-21, SQA-HV) Native Codex /dev runs its checker gates through
+  the host's fixed installed verifier. On the measured Mac, enabling network
+  access in workspace-write still left process inspection and loopback listen
+  unavailable. No model gets broader permissions. Implementer and fixer run
+  focused tests under an explicit header so full verification can reach the
+  independent gate. Claude and the generic CLI retain the default instructions.
+  This grants uncommitted project code host account access before review.
+  Use a trusted separate kit and project on a dedicated clean account.
+  See spec/contracts/dev-host-verification.md for evidence and replay limits.
+  Repeat runs preserve failure keys for the tested Node spec/TAP, npm,
+  pnpm, Bun, Go test, gofmt, go vet and Terraform fmt/validate fixtures.
+  Other logs can vary. Even with a different key on every failed check,
+  harness-repair escalates after MAX_FIX_ROUNDS (default 3) fixer rounds.
+  This PR adds one new file under the frozen spec/ prefix,
+  spec/contracts/dev-host-verification.md, and edits one existing frozen
+  file, .gitignore, to ignore the four host-verification fixture directories
+  the tests create in the repo root (system temp roots are forbidden there).
+  Including the hunt regressions, this change spans 1219 lines (+1192/-27)
+  across 16 files. The first hunt found four defects in this change. Splitting
+  the fixes into a later PR would ship two known high-severity bugs in
+  monorepo verification and scratch cleanup.

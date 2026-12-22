@@ -11,6 +11,12 @@ settings.local.json
 # Local scratch
 /tmp/
 
+# Host verification fixtures need a run directory outside system temporary roots.
+/.dev-native-projects-*/
+/.dev-reruns-*/
+/.key-runs-*/
+/.step-exit-runs-*/
+
 # Personal task tracking (todo.md, lessons.md). Kept local.
 /tasks/
 

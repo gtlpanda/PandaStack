@@ -106,7 +106,7 @@ const chompOne = text => (text.endsWith('\n') ? text.slice(0, -1) : text)
 
 // Git's top level must be exactly this directory. Returns { top, stateDir }, the state
 // directory being `git rev-parse --path-format=absolute --git-path harness-dev` (SKILL.md 1.4).
-function locate(repo) {
+export function locate(repo) {
   const top = git(repo, 'rev-parse', '--show-toplevel')
   let real
   try { real = realpathSync(repo) } catch { throw refuse('NOT_A_REPO', 2) }
@@ -171,7 +171,7 @@ function saveNewTask(stateDir, task) {
 
 // ---------------------------------------------------------------- the host
 
-const hostPath = () => resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), '../../../../core/skills/native-runtime/graph-host.mjs')
+const hostPath = () => resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), 'dev-host.mjs')
 
 const mintInvocationId = () => {
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
