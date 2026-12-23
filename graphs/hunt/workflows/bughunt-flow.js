@@ -3,13 +3,13 @@ export const meta = {
   description: 'PR bug discovery and repair graph: impact map, specialist hunters chosen by the change, a blind skeptic per finding, a referee for the contested ones, a reproduction test run by evidence.mjs, then (propose, fix) a root-cause repair proven by evidence.mjs and, in fix mode, an independent fix verifier',
   whenToUse: 'Run by /bughunt after intake.mjs, from a run script that carries {intake, prior} (workflow-state run-script.mjs, seam INJECTED_INPUT). args: {repo, tree, configDir, stateDir (all absolute), mode: "discover" | "propose" | "fix", fixBranch?, approve?: [F<n>], maxHunters?, maxFindings?, maxRepros?, maxRepairAttempts?, evidenceTimeoutMs?}',
   phases: [
-    { title: 'Impact', detail: 'impact-mapper maps callers, contracts, tests, protections, and which lenses apply', model: 'sonnet' },
-    { title: 'Hunt', detail: 'one hunter per routed lens, in parallel; findings merged and deduplicated in code', model: 'sonnet' },
-    { title: 'Verify', detail: 'one skeptic per candidate, in parallel, seeing only the structured claim', model: 'sonnet' },
+    { title: 'Impact', detail: 'impact-mapper maps callers, contracts, tests, protections, and which lenses apply', model: 'opus' },
+    { title: 'Hunt', detail: 'one hunter per routed lens, in parallel; findings merged and deduplicated in code', model: 'opus' },
+    { title: 'Verify', detail: 'one skeptic per candidate, in parallel, seeing only the structured claim', model: 'opus' },
     { title: 'Referee', detail: 'the advisor settles what the skeptic could not, and any blocking finding it refuted', model: 'fable' },
-    { title: 'Reproduce', detail: 'a reproducer writes a failing test; a runner runs evidence.mjs and the gate reads its last line', model: 'sonnet' },
-    { title: 'Repair', detail: 'propose and fix modes: a repairer fixes each reproduced finding in the fix worktree, one at a time; evidence.mjs fix proves it', model: 'sonnet' },
-    { title: 'Verify fix', detail: 'fix mode: an independent verifier reviews the change and writes adversarial tests; evidence.mjs runs them, then commits', model: 'sonnet' },
+    { title: 'Reproduce', detail: 'a reproducer writes a failing test; a runner runs evidence.mjs and the gate reads its last line', model: 'opus' },
+    { title: 'Repair', detail: 'propose and fix modes: a repairer fixes each reproduced finding in the fix worktree, one at a time; evidence.mjs fix proves it', model: 'opus' },
+    { title: 'Verify fix', detail: 'fix mode: an independent verifier reviews the change and writes adversarial tests; evidence.mjs runs them, then commits', model: 'opus' },
   ],
 }
 
@@ -50,14 +50,14 @@ export const meta = {
 // One place for every node's agent, model, and effort. The agent files carry
 // the same models and efforts for standalone use; the tests fail if they drift.
 const NODES = {
-  impact:    { agentType: 'impact-mapper', model: 'sonnet', effort: 'high', phase: 'Impact' },
-  hunt:      { agentType: 'hunter',        model: 'sonnet', effort: 'high', phase: 'Hunt' },
-  skeptic:   { agentType: 'skeptic',       model: 'sonnet', effort: 'high', phase: 'Verify' },
+  impact:    { agentType: 'impact-mapper', model: 'opus', effort: 'high', phase: 'Impact' },
+  hunt:      { agentType: 'hunter',        model: 'opus', effort: 'high', phase: 'Hunt' },
+  skeptic:   { agentType: 'skeptic',       model: 'opus', effort: 'high', phase: 'Verify' },
   referee:   { agentType: 'advisor',       model: 'fable',  effort: 'high', phase: 'Referee' },
-  reproduce: { agentType: 'reproducer',    model: 'sonnet', effort: 'high', phase: 'Reproduce' },
+  reproduce: { agentType: 'reproducer',    model: 'opus', effort: 'high', phase: 'Reproduce' },
   run:       { agentType: 'runner',        model: 'haiku',  effort: 'high', phase: 'Reproduce' },
-  repair:    { agentType: 'repairer',      model: 'sonnet', effort: 'high', phase: 'Repair' },
-  fixverify: { agentType: 'fix-verifier',  model: 'sonnet', effort: 'high', phase: 'Verify fix' },
+  repair:    { agentType: 'repairer',      model: 'opus', effort: 'high', phase: 'Repair' },
+  fixverify: { agentType: 'fix-verifier',  model: 'opus', effort: 'high', phase: 'Verify fix' },
 }
 // The token in each lens reference (core/skills/bug-lenses/lenses/<lens>.md). A
 // hunter that returns another token never read its lens; the tests fail if

@@ -3,10 +3,10 @@ export const meta = {
   description: 'Plan an app or feature before any code: extract a brief and build the ranked interview (stage interview), design it against the human\'s answers behind an advisor gate (stage design), then cut the design into /dev-sized slices behind the same gate (stage backlog)',
   whenToUse: 'Run by the /blueprint skill. args: {repo (required, absolute), stage? (interview, the default, design, or backlog), request?, docs? (interview: paths; at least one of request or docs), statePath, mode, requirements, decisions, assumptions (design and backlog), designPath, knowledge (backlog)}',
   phases: [
-    { title: 'Extract', detail: 'extractor reads the documents, the repo, and the request into a brief', model: 'sonnet' },
-    { title: 'Interview', detail: 'questioner ranks the open decisions by cost to change and lists preflight and assumptions', model: 'sonnet' },
-    { title: 'Design', detail: 'architect designs against the binding decisions and assumptions', model: 'sonnet' },
-    { title: 'Backlog', detail: 'slicer cuts the approved design into ordered /dev-sized slices', model: 'sonnet' },
+    { title: 'Extract', detail: 'extractor reads the documents, the repo, and the request into a brief', model: 'opus' },
+    { title: 'Interview', detail: 'questioner ranks the open decisions by cost to change and lists preflight and assumptions', model: 'opus' },
+    { title: 'Design', detail: 'architect designs against the binding decisions and assumptions', model: 'opus' },
+    { title: 'Backlog', detail: 'slicer cuts the approved design into ordered /dev-sized slices', model: 'opus' },
     { title: 'Gate', detail: 'advisor gates the design, then the backlog', model: 'fable' },
   ],
 }
@@ -43,10 +43,10 @@ export const meta = {
 // One place for every node's agent, model, and effort. The agent files carry
 // the same models and efforts; the routing tests fail if they drift.
 const NODES = {
-  extract: { agentType: 'extractor',  model: 'sonnet', effort: 'high', phase: 'Extract' },
-  ask:     { agentType: 'questioner', model: 'sonnet', effort: 'high', phase: 'Interview' },
-  design:  { agentType: 'architect',  model: 'sonnet', effort: 'high', phase: 'Design' },
-  slice:   { agentType: 'slicer',     model: 'sonnet', effort: 'high', phase: 'Backlog' },
+  extract: { agentType: 'extractor',  model: 'opus', effort: 'high', phase: 'Extract' },
+  ask:     { agentType: 'questioner', model: 'opus', effort: 'high', phase: 'Interview' },
+  design:  { agentType: 'architect',  model: 'opus', effort: 'high', phase: 'Design' },
+  slice:   { agentType: 'slicer',     model: 'opus', effort: 'high', phase: 'Backlog' },
   gate:    { agentType: 'advisor',    model: 'fable',  effort: 'high', phase: 'Gate' },
 }
 // Three AskUserQuestion calls of four. Lower-ranked questions become assumptions.

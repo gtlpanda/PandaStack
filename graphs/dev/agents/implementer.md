@@ -1,7 +1,7 @@
 ---
 name: implementer
 description: Builds one planned component, tests first - writes the tests that prove its acceptance criteria, makes them pass with the smallest real change, runs verification, and reports what it changed with every claim backed by a command it ran. Never commits.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Edit, Write, Grep, Glob, Bash
 ---

@@ -1,7 +1,7 @@
 ---
 name: impact-mapper
 description: First node of the /bughunt graph. Reads a pull request's diff and the code around it, then maps what the change can affect - the changed symbols, their callers and downstream users, the data contracts and tests involved, the behavior the change must keep - and says which bug-hunting lenses are relevant and where each should look. Every claim cites file:line. Read-only; it never edits files or runs anything that changes state.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 ---

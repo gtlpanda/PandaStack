@@ -560,6 +560,9 @@ gates and repository-specific documentation/publication rules still apply.
 
 ## Concurrent sandbox runs
 
+On macOS use [autobuild mac](MAC.md) for isolated concurrency. The dedicated
+guest has its own status and stop commands. Ordinary host runs stay separate.
+
 Run `autobuild doctor --peer /path/to/second-clone` before starting two
 loops. See [Linux and WSL2 operations](WSL.md) for initial setup, moving
 unfinished work safely, installing dependencies and diagnosing clock drift.

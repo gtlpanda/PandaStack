@@ -3,12 +3,12 @@ export const meta = {
   description: 'Plan, build, and accept a development task, then hand the branch to the QA graph: routes on structured plan, verify, and acceptance results',
   whenToUse: 'Run by the /dev skill. args: {repo (required, absolute), task, base?, approval?: human|advisor, plan?, planApproved?, completed?, maxFixRounds?, knownStuckSigs?, requiredCriteria? (/dev --slice)}',
   phases: [
-    { title: 'Plan', detail: 'planner writes acceptance criteria and components in build order', model: 'sonnet' },
+    { title: 'Plan', detail: 'planner writes acceptance criteria and components in build order', model: 'opus' },
     { title: 'Gate', detail: 'advisor approves, revises, or blocks the plan', model: 'fable' },
-    { title: 'Scout', detail: 'one read-only scout per component, in parallel', model: 'sonnet' },
-    { title: 'Build', detail: 'implementer builds each component tests-first; one retry on a failed check', model: 'sonnet' },
+    { title: 'Scout', detail: 'one read-only scout per component, in parallel', model: 'opus' },
+    { title: 'Build', detail: 'implementer builds each component tests-first; one retry on a failed check', model: 'opus' },
     { title: 'Check', detail: 'checker runs verify.sh; the gate reads its VERIFY line', model: 'haiku' },
-    { title: 'Accept', detail: 'acceptance-auditor maps every criterion to a passing test', model: 'sonnet' },
+    { title: 'Accept', detail: 'acceptance-auditor maps every criterion to a passing test', model: 'opus' },
     { title: 'Triage', detail: 'advisor decides keep, remove, or blocking for each unplanned behavior change', model: 'fable' },
     { title: 'QA', detail: 'the harness-repair graph, as a child workflow' },
   ],
@@ -37,12 +37,12 @@ export const meta = {
 // One place for every node's agent, model, and effort. The agent files carry
 // the same models and efforts; the routing tests fail if they drift.
 const NODES = {
-  plan:   { agentType: 'planner',            model: 'sonnet', effort: 'high', phase: 'Plan' },
+  plan:   { agentType: 'planner',            model: 'opus', effort: 'high', phase: 'Plan' },
   gate:   { agentType: 'advisor',            model: 'fable',  effort: 'high', phase: 'Gate' },
-  scout:  { agentType: 'scout',              model: 'sonnet', effort: 'high', phase: 'Scout' },
-  build:  { agentType: 'implementer',        model: 'sonnet', effort: 'high', phase: 'Build' },
+  scout:  { agentType: 'scout',              model: 'opus', effort: 'high', phase: 'Scout' },
+  build:  { agentType: 'implementer',        model: 'opus', effort: 'high', phase: 'Build' },
   check:  { agentType: 'checker',            model: 'haiku',  effort: 'high', phase: 'Check' },
-  accept: { agentType: 'acceptance-auditor', model: 'sonnet', effort: 'high', phase: 'Accept' },
+  accept: { agentType: 'acceptance-auditor', model: 'opus', effort: 'high', phase: 'Accept' },
   triage: { agentType: 'advisor',            model: 'fable',  effort: 'high', phase: 'Triage' },
 }
 const MAX_PLAN_ROUNDS = 3

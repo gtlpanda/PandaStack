@@ -1,7 +1,7 @@
 ---
 name: planner
 description: Turns a development task into an executable plan - numbered pass/fail acceptance criteria and components in build order - after reading the code the task touches. Every claim about the codebase cites file:line. Read-only; it never edits files.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 skills:

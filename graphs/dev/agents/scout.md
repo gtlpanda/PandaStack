@@ -1,7 +1,7 @@
 ---
 name: scout
 description: Researches one planned component before it is built - existing code to reuse, behavior that must be preserved, interfaces to consume, edge cases, and the repo's test patterns - and returns a brief with file:line evidence. Read-only; it never edits files.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 skills:

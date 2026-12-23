@@ -1,0 +1,15 @@
+{
+  "environment": "disposable",
+  "origin": "http://127.0.0.1:4000",
+  "journeys": [{
+    "name": "Save a note and reopen",
+    "path": "/",
+    "steps": [
+      { "action": "click", "selector": "#open" },
+      { "action": "fill", "selector": "#note", "value": "Test note" },
+      { "action": "click", "selector": "#save" },
+      { "action": "reload" },
+      { "action": "text", "selector": "#result", "value": "Test note" }
+    ]
+  }]
+}

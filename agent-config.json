@@ -3,7 +3,7 @@
   "claude": {
     "orchestrator": { "model": "opus", "effort": "high" },
     "advisor": { "model": "fable", "effort": "high" },
-    "subagents": { "model": "sonnet", "effort": "high" },
+    "subagents": { "model": "opus", "effort": "high" },
     "agentOverrides": {
       "checker": { "model": "haiku" },
       "runner": { "model": "haiku" },

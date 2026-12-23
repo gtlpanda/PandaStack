@@ -4,9 +4,9 @@ export const meta = {
   whenToUse: 'Run by /loop (loop.md step 3) once per iteration. args: {repo (required, absolute), base?, maxFixRounds?, knownStuckSigs?}',
   phases: [
     { title: 'Check', detail: 'checker runs verify.sh; the gate reads its VERIFY line', model: 'haiku' },
-    { title: 'Fix', detail: 'fixer makes the smallest change for failures or confirmed findings', model: 'sonnet' },
-    { title: 'Review', detail: 'reviewer reviews the branch, then only what each fix touched', model: 'sonnet' },
-    { title: 'QA', detail: 'qa-auditor traces behavior across files once review is clean, then only what later fixes touched', model: 'sonnet' },
+    { title: 'Fix', detail: 'fixer makes the smallest change for failures or confirmed findings', model: 'opus' },
+    { title: 'Review', detail: 'reviewer reviews the branch, then only what each fix touched', model: 'opus' },
+    { title: 'QA', detail: 'qa-auditor traces behavior across files once review is clean, then only what later fixes touched', model: 'opus' },
     { title: 'Advise', detail: 'advisor confirms blocking findings and unsticks a repeated failure', model: 'fable' },
   ],
 }
@@ -28,10 +28,10 @@ export const meta = {
 // the same models and efforts for standalone use; scripts/test-workflow.mjs fails if they drift.
 const NODES = {
   check:  { agentType: 'checker',  model: 'haiku',  effort: 'high', phase: 'Check' },
-  fix:    { agentType: 'fixer',    model: 'sonnet', effort: 'high', phase: 'Fix' },
-  review: { agentType: 'reviewer', model: 'sonnet', effort: 'high', phase: 'Review' },
+  fix:    { agentType: 'fixer',    model: 'opus', effort: 'high', phase: 'Fix' },
+  review: { agentType: 'reviewer', model: 'opus', effort: 'high', phase: 'Review' },
   advise: { agentType: 'advisor',  model: 'fable',  effort: 'high', phase: 'Advise' },
-  qa:     { agentType: 'qa-auditor', model: 'sonnet', effort: 'high', phase: 'QA' },
+  qa:     { agentType: 'qa-auditor', model: 'opus', effort: 'high', phase: 'QA' },
 }
 const BLOCKING = ['CRITICAL', 'HIGH']
 const DEFAULT_MAX_FIX_ROUNDS = 3

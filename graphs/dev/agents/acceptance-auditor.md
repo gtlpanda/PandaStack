@@ -1,7 +1,7 @@
 ---
 name: acceptance-auditor
 description: Checks a built branch against its plan - for each acceptance criterion, finds the test that asserts it and confirms the test passes - and lists behavior changes the code makes that the plan never listed. Reports MET or UNMET per criterion with file:line evidence. Does not edit files.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
 ---

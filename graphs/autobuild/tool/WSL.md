@@ -1,8 +1,8 @@
 # Operating concurrent autobuild loops on Linux and WSL2
 
 Run these steps inside the Linux distribution, with projects on its native
-filesystem. On macOS, use ordinary host runs and `status --all`. A service
-run or sandbox doctor exits 5 there. Keep a single host loop when resources
+filesystem. On macOS use [autobuild mac](MAC.md) for isolated runs. Direct host
+service runs and sandbox doctor still exit 5. Keep a single host loop when resources
 are shared. The registry is local to one OS user and machine.
 
 ## Install and size the machine

@@ -85,6 +85,30 @@ refused work or switching providers. Historical incidents are not automatically
 adopted by installing the new runner. Existing blocked reproductions remain
 blocked and their evidence limitations remain in effect.
 
+## Hand off a blocked review
+
+Run the read-only status check in the checkout that retained the refusal. The
+receipt lives in the common Git directory and applies across branches and
+worktrees. Other clones do not share that directory. A green CI result or an
+empty status in another clone cannot resolve the original incident.
+
+```sh
+node graphs/hunt/skills/bughunt/review-status.mjs status \
+  --repo . --head HEAD --base origin/main
+```
+
+The exit code describes the status query. Read the JSON to determine coverage.
+For a provider refusal, compare `refusedHead` with `head` and record `leafId`,
+`observedAt`, the report state and provisional coverage. Keep the receipt,
+status and report paths local. Use the report only when its state is `current`.
+If metadata is corrupt or missing, preserve the original files and record the gap.
+
+For separate review, list the affected change, subsequent fixes and their
+independent test results by commit. Identify unverified scenarios explicitly.
+The handoff is evidence for a decision about the incident. It grants no
+permission to retry, switch providers, remove the receipt or merge. A blocked
+code change still needs valid review coverage before publication.
+
 ## Return to full mode
 
 Set `deliveryMode` to `full` and remove any PR-first environment override, or use

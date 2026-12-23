@@ -1,7 +1,7 @@
 ---
 name: repairer
 description: Repairs one reproduced /bughunt finding in the isolated fix worktree - investigates the root cause first, then makes the smallest change that removes it, without touching the reproduction test, editing existing tests, refactoring, or changing a public interface the finding does not require. Never commits; evidence.mjs proves the repair (the reproduction passes with it, fails without it, and the suite is no worse) and commits only what it checked.
-model: sonnet
+model: opus
 effort: high
 tools: Read, Edit, Write, Grep, Glob, Bash
 ---
