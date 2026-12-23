@@ -129,3 +129,43 @@ await scenario('a tracked file survives removal of its ignored parent', ({ start
   assert.deepEqual(end(token, 1).violations, ['logs/tracked'])
   assert.equal(fs.readFileSync(path('logs/tracked'), 'utf8'), 'original')
 })
+
+await scenario('F1 ignores cache-local .gitignore files', ({ write, path, start, end }) => {
+  write('.gitignore', '.pytest_cache/\n')
+  const token = start()
+  write('.pytest_cache/.gitignore', '*\n')
+  assert.deepEqual(end(token).ignored, ['.pytest_cache/.gitignore'])
+  assert.equal(fs.readFileSync(path('.pytest_cache/.gitignore'), 'utf8'), '*\n')
+})
+
+await scenario('F1 ignores machine-specific excludes when enforcing scope', ({ git, path, write, start, end }) => {
+  git('config', 'core.excludesFile', path('.git/global'))
+  const token = start()
+  write('.git/global', 'global-only\n')
+  write('.git/info/exclude', 'local-only\n')
+  for (const p of ['global-only', 'local-only']) write(p, 'drift')
+  assert.deepEqual(end(token, 1).violations.sort(), ['global-only', 'local-only'])
+})
+
+await scenario('F2 a blocked restore preserves siblings and permits retry', ({ git, path, write, start, end }) => {
+  write('logs/tracked', 'original')
+  git('add', '-f', 'logs/tracked')
+  const token = start()
+  fs.rmSync(path('logs'), { recursive: true })
+  write('logs', 'blocker')
+  write('src/sibling.js', 'drift')
+  assert.match(end(token, 2).error, /unsafe restore parent/)
+  assert.equal(fs.readFileSync(path('src/sibling.js'), 'utf8'), 'drift')
+  fs.unlinkSync(path('logs'))
+  end(token, 1)
+  assert.equal(fs.readFileSync(path('src/sibling.js'), 'utf8'), 'original')
+})
+
+await scenario('F3 git rm may remove the last scoped file and its directory', ({ git, path, write, start, end }) => {
+  write('docs/old.md', 'old')
+  git('add', 'docs/old.md')
+  const token = start(['docs/old.md'])
+  git('rm', '-q', '-f', 'docs/old.md')
+  assert.deepEqual(end(token).violations, [])
+  assert.ok(!fs.existsSync(path('docs')))
+})
