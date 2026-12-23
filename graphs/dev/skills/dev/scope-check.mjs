@@ -43,6 +43,8 @@ function hash(file) {
 }
 
 function inventory({ root, dir, tracked, files }, before) {
+  const links = new Set(git(root, ['ls-files', '--stage', '-z']).split('\0')
+    .filter(row => row.startsWith('160000 ')).map(row => row.slice(row.indexOf('\t') + 1)))
   const entries = new Map(), indexed = new Set(tracked), children = new Map()
   for (let p of [...tracked, ...files]) {
     while (p && p !== '.') {
@@ -73,16 +75,34 @@ function inventory({ root, dir, tracked, files }, before) {
       const path = join(root, p), name = basename(p)
       const type = st.isDirectory() ? 'dir' : st.isFile() ? 'file' : st.isSymbolicLink() ? 'link' : null
       const old = before?.get(p)
-      const skip = old?.type === type ? old.ignored : (!indexed.has(p) && !files.includes(p) &&
+      const skip = !links.has(p) && !indexed.has(p) && !files.includes(p) &&
+        (old?.type === type ? old.ignored :
         (!!entries.get(dirname(p))?.ignored || (name !== '.gitignore' && ignored.has(key))))
       const e = { type, mode: st.mode & 0o7777, ignored: skip }
       entries.set(p, e)
-      if (type === 'dir' && (!skip || children.has(p))) frontier.push(p)
+      // Only a newly created directory can opt its own contents out of inventory.
+      if (before && !old && type === 'dir' && !skip) {
+        const rule = join(path, '.gitignore')
+        if (fs.lstatSync(rule, { throwIfNoEntry: false })?.isFile() &&
+            /(?:^|\n)\*(?:\r?\n|$)/.test(fs.readFileSync(rule, 'utf8'))) {
+          e.ignored = true
+          continue
+        }
+      }
+      if (type === 'dir' && (!skip || children.has(p))) {
+        const marker = fs.lstatSync(join(path, '.git'), { throwIfNoEntry: false })
+        if (links.has(p)) {
+          check(!marker || marker.isFile() || marker.isDirectory(), 'unsafe gitlink: ' + p)
+          e.type = 'gitlink'
+          e.head = marker ? git(path, ['--git-dir=.git', '-c', 'core.hooksPath=/dev/null', 'rev-parse', '--verify', 'HEAD']).trim() : null
+        } else if (marker) e.type = 'repository'
+        else frontier.push(p)
+      }
       if (skip) continue
       check(type && name !== '.git', 'unsupported scope entry: ' + p)
       if (!before) {
         if (type === 'file') bytes += st.size
-        check(++count <= 50000 && bytes <= 256 * 1024 ** 2, 'scope snapshot exceeds limit')
+        check(++count <= 50000 && bytes <= 256 * 1024 ** 2, '/dev snapshot exceeds 50,000 entries or 256 MiB. Ignore untracked build output in .gitignore or reduce the worktree.')
         if (type === 'file') {
           const copy = join(dir, name === '.gitignore' ? 'rules' : 'copies', p)
           fs.mkdirSync(dirname(copy), { recursive: true })
@@ -109,8 +129,17 @@ export function snapshot(repo, files) {
     }
   }
   // Publish only complete snapshots. A reused PID delays cleanup, never steals a lock.
-  check(!fs.existsSync(dir), 'Scope active. Only after confirming abandonment, rename ' + dir + ' to ' + dir + '.abandoned-' + randomUUID())
   const parent = dirname(dir)
+  if (fs.existsSync(dir)) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(join(dir, 'snapshot.json')))
+      const receipt = join(parent, 'last-result.json')
+      if (saved.root === root && saved.dir === dir && typeof saved.token === 'string' && saved.token &&
+          Array.isArray(saved.entries) && JSON.stringify(saved.files) === JSON.stringify(files) &&
+          (!fs.existsSync(receipt) || JSON.parse(fs.readFileSync(receipt)).token !== saved.token)) return { token: saved.token }
+    } catch { /* Unreadable state requires manual recovery. */ }
+    throw Error('Scope active. Only after confirming abandonment, rename ' + dir + ' to ' + dir + '.abandoned-' + randomUUID())
+  }
   for (const name of fs.readdirSync(parent)) {
     const match = /^scope-building-([1-9]\d*)-[a-f0-9-]{36}$/.exec(name)
     if (!match) continue

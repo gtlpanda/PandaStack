@@ -192,11 +192,12 @@ const REQUIRED_OK = Array.isArray(REQUIRED) &&
   REQUIRED.every(c => c && typeof c === 'object' && typeof c.id === 'string' && c.id.trim() !== '' && typeof c.criterion === 'string' && c.criterion.trim() !== '') &&
   new Set(REQUIRED.map(c => c.id)).size === REQUIRED.length
 
-// The QA child gets exactly these keys, and only the ones the caller set.
+// QA repairs span approved components, including already completed ones.
 function qaArgs() {
-  const out = { repo: REPO }
+  const out = { repo: REPO, scopeFiles: union }
+  if (A.scopeCheck !== undefined) out.scopeCheck = A.scopeCheck
   if (BASE) out.base = BASE
-  if (Number.isInteger(A.maxFixRounds) && A.maxFixRounds > 0) out.maxFixRounds = A.maxFixRounds
+  if (Number.isInteger(A.maxFixRounds) && A.maxFixRounds >= 0) out.maxFixRounds = A.maxFixRounds
   if (Array.isArray(A.knownStuckSigs)) out.knownStuckSigs = A.knownStuckSigs.filter(s => typeof s === 'string')
   return out
 }
@@ -249,6 +250,56 @@ async function runNode(name, label, prompt, schema) {
     return null
   }
 }
+// Shared by the two /dev graphs. Claude transcribes the installed command;
+// the dedicated native host brackets the provider itself using the first line.
+let checkerOp = null
+const writerFailure = (...args) => checkerOp ? nodeFailure('check', 'during scope ' + checkerOp) : nodeFailure(...args)
+async function runWriter(name, label, prompt, schema, files) {
+  const fail = result => {
+    ledger.history.push({ node: name, label, scope: result })
+    lastNodeError = 'scope failure: ' + JSON.stringify(result)
+    return null
+  }
+  if (!Array.isArray(files) || !files.length) return fail({ error: 'missing scope' })
+  const header = JSON.stringify({ allowedFiles: [...new Set(files)] })
+  const edit = () => runNode(name, label, header + '\nEdit only allowedFiles.\n' + prompt, schema)
+  const command = async (op, arg) => {
+    if (typeof A.scopeCheck !== 'string' || !A.scopeCheck.startsWith('/') || !A.scopeCheck.endsWith('/scope-check.mjs'))
+      throw Error('invalid scope command')
+    const quote = s => "'" + s.replace(/'/g, "'\\''") + "'"
+    const line = [A.scopeCheck, op, REPO, arg].map(quote).join(' ')
+    checkerOp = op
+    const reply = await runNode('check', op + ': ' + label, 'DEV_SCOPE\nnode ' + line, {
+      type: 'object', properties: { exit: { type: 'integer' }, stdout: STR }, required: ['exit', 'stdout'],
+    })
+    if (!reply) throw Error(lastNodeError || 'missing scope response')
+    if (reply.exit === 2) { checkerOp = null; throw Error(reply.stdout) }
+    const r = JSON.parse(reply.stdout)
+    if (!r || typeof r.token !== 'string' || !r.token || r.error) throw Error('invalid scope response')
+    if (op === 'snapshot' ? reply.exit !== 0 :
+      r.token !== arg || ![r.violations, r.ignored].every(xs => Array.isArray(xs) && xs.every(x => typeof x === 'string')) ||
+      reply.exit !== Number(r.violations.length > 0)) throw Error('inconsistent scope response')
+    checkerOp = null
+    return r
+  }
+  try {
+    if (A.scopeCheck === undefined) {
+      const result = await edit()
+      return result?.summary?.startsWith('DEV_SCOPE:') ? fail(JSON.parse(result.summary.slice(10))) : result
+    }
+    const snapshot = await command('snapshot', JSON.stringify(files))
+    let result, report, error
+    try { result = await edit(); error = lastNodeError }
+    finally { report = await command('verify', snapshot.token) }
+    lastNodeError = error
+    return report.violations.length ? fail(report) : result
+  } catch (e) {
+    if (!checkerOp) return fail({ error: String(e) })
+    lastNodeError = e.message
+    return null
+  }
+}
+
 // shared
 function nodeFailure(name, context) {
   const who = NODES[name].agentType
@@ -315,6 +366,15 @@ function planProblems(plan) {
     if (!c || typeof c.id !== 'string' || !c.id) { problems.push('every component needs a non-empty id'); continue }
     if (seen.has(c.id)) problems.push(`component id ${c.id} is used twice`)
     if (!Array.isArray(c.files) || !c.files.length) problems.push(`component ${c.id} lists no files`)
+    else if (c.files.some(p => typeof p !== 'string' || /[\\*?\x00-\x1f\x7f-\x9f]/.test(p) ||
+      p.split('/').some(part => ['', '.', '..', '.git'].includes(part)))) problems.push('invalid scope path for ' + c.id)
+    for (const test of Array.isArray(c.tests) ? c.tests : []) {
+      if (typeof test !== 'string') continue
+      const path = test.trim().split('::', 1)[0].replace(/^\.\//, '')
+      const named = !/\s/.test(path) && /\/[^/]+\.[^/.]+$/.test(path)
+      if (named && Array.isArray(c.files) && !c.files.includes(path))
+        problems.push(`component ${c.id} must include test path ${path} in files`)
+    }
     for (const d of Array.isArray(c.depends_on) ? c.depends_on : []) {
       if (!seen.has(d)) problems.push(`component ${c.id} depends on ${d}, which is not an earlier component (components must be in build order)`)
     }
@@ -647,6 +707,7 @@ ledger.planApproved = true
 // ledger.keptChanges is the same array, not a copy.
 if (!Array.isArray(plan.kept_changes)) plan.kept_changes = []
 ledger.keptChanges = plan.kept_changes
+const union = [...new Set(plan.components.flatMap(c => c.files))]
 const files = planFiles(plan)
 if (files.length > MAX_PLAN_FILES) log(`plan touches ${files.length} files (over ${MAX_PLAN_FILES}); it was approved with that size`)
 
@@ -663,8 +724,8 @@ for (let i = 0; i < todo.length; i += 1) {
   let failed = null
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     phase('Build')
-    const build = await runNode('build', `build ${c.id}${attempt > 1 ? ' (retry)' : ''}`, buildPrompt(plan, c, briefs[i], failed), BUILD_SCHEMA)
-    if (!build) return finish('escalate', nodeFailure('build', `on ${c.id}`))
+    const build = await runWriter('build', `build ${c.id}${attempt > 1 ? ' (retry)' : ''}`, buildPrompt(plan, c, briefs[i], failed), BUILD_SCHEMA, c.files)
+    if (!build) return finish('escalate', writerFailure('build', `on ${c.id}`))
     recordBuild(c.id, build)
     if (!build.done) return finish('escalate', `implementer could not finish ${c.id}: ${build.summary}`)
     const gate = await verifyGate(`check ${c.id}${attempt > 1 ? ' (retry)' : ''}`)
@@ -726,8 +787,8 @@ for (let round = 1; round <= 2; round += 1) {
   }
   if (!unmet.length && !removes.length && !missingOwners.length) break
   phase('Build')
-  const rework = await runNode('build', 'rework: acceptance', reworkPrompt(plan, unmet, removes, missingOwners), BUILD_SCHEMA)
-  if (!rework) return finish('escalate', nodeFailure('build', 'on the acceptance rework'))
+  const rework = await runWriter('build', 'rework: acceptance', reworkPrompt(plan, unmet, removes, missingOwners), BUILD_SCHEMA, union)
+  if (!rework) return finish('escalate', writerFailure('build', 'on the acceptance rework'))
   recordBuild('rework', rework)
   if (!rework.done) return finish('escalate', `implementer could not close the acceptance gaps: ${rework.summary}`)
   const gate = await verifyGate('check rework')

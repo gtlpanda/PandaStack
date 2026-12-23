@@ -104,10 +104,10 @@ await scenario('invalid scope, overlap and stale verification fail closed', ({ s
   end(token, 2)
 })
 
-await scenario('snapshot bounds exclude ignored copies and leave no partial lock', ({ start, end, write, path }) => {
+await scenario('snapshot bounds exclude ignored copies and leave no partial lock', ({ start, end, write, path, run }) => {
   write('large', '')
   fs.truncateSync(path('large'), 256 * 1024 ** 2 + 1)
-  start(undefined, 2)
+  assert.match(run('snapshot', '["src/mine.js"]', 2).error, /50,000 entries or 256 MiB.*ignore/i)
   fs.unlinkSync(path('large'))
   write('logs/private', 'ignored')
   const token = start()
@@ -192,8 +192,10 @@ await scenario('F5/F8 interrupt every snapshot and verify mutation', ({ path, st
       else end(start())
     } else {
       const receipt = path('.git/harness-dev/last-result.json')
-      if (fs.existsSync(receipt) && JSON.parse(fs.readFileSync(receipt)).token === arg)
+      if (fs.existsSync(receipt) && JSON.parse(fs.readFileSync(receipt)).token === arg) {
+        if (fs.existsSync(lock)) start(undefined, 2)
         write('later', 'after publication')
+      }
       assert.deepEqual(end(arg, 1).violations.sort(), ['other/f', 'src', 'src/sibling.js'])
       fs.rmSync(path('later'), { force: true })
       assert.equal(fs.statSync(path('src')).mode, mode ^ 0o010)
@@ -307,4 +309,51 @@ await scenario('F7 reject non-UTF-8 names before looking up a lossy path', ({ pa
   assert.match(JSON.parse(r.stdout).error, /non-UTF-8/)
   if (!preload.length) fs.unlinkSync(bad)
   end(token)
+})
+
+for (const move of [false, true]) await scenario('gitlink is opaque, HEAD moved = ' + move, ({ git, write, start, end, path }) => {
+  git('init', '-q', '--separate-git-dir=' + path('.git/lib'), 'vendor/lib')
+  const commit = () => git('-C', 'vendor/lib', '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t',
+    '-c', 'user.email=t@example.org', 'commit', '--no-gpg-sign', '--allow-empty', '-qm', 'test')
+  commit()
+  git('update-index', '--add', '--cacheinfo', '160000', git('-C', 'vendor/lib', 'rev-parse', 'HEAD').trim(), 'vendor/lib')
+  const token = start()
+  write('vendor/lib/untracked', 'opaque')
+  if (move) commit()
+  assert.deepEqual(end(token, Number(move)).violations, move ? ['vendor/lib'] : [])
+})
+
+await scenario('nested checkout presence matters, its internals do not', ({ git, path, write, start, end }) => {
+  git('init', '-q', 'nested')
+  const token = start()
+  write('nested/inside', 'opaque')
+  assert.deepEqual(end(token).violations, [])
+  const next = start()
+  fs.rmSync(path('nested'), { recursive: true })
+  git('init', '-q', 'added')
+  assert.deepEqual(end(next, 1).violations.sort(), ['added', 'nested'])
+})
+await scenario('snapshot retries reuse only an identical unverified scope', ({ start, end, write }) => {
+  const files = ['a', 'b'], token = start(files)
+  write('outside', 'keep original baseline')
+  start(['b', 'a'], 2)
+  assert.equal(start(files), token)
+  assert.deepEqual(end(token, 1).violations, ['outside'])
+  const next = start(files)
+  assert.notEqual(next, token)
+  end(next)
+})
+await scenario('new pytest cache can self-ignore as one boundary', ({ start, write, end }) => {
+  const token = start()
+  write('.pytest_cache/.gitignore', '# pytest\n*\n')
+  write('.pytest_cache/v/cache/nodeids', '[]')
+  const result = end(token)
+  assert.deepEqual(result.ignored, ['.pytest_cache'])
+  assert.deepEqual(result.violations, [])
+})
+for (const [dir, rule] of [['src', '*'], ['new', '*.js']]) await scenario('no self-ignore for ' + dir + '/' + rule, ({ start, write, end }) => {
+  const token = start()
+  write(dir + '/.gitignore', rule + '\n')
+  write(dir + '/outside.js', 'drift')
+  assert.deepEqual(end(token, 1).violations.sort(), [dir + '/.gitignore', dir + '/outside.js'])
 })
