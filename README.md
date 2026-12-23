@@ -216,6 +216,7 @@ Records are in [`docs/evidence/`](docs/evidence/).
   harnesses built from its core.
 
 Ranked gaps and their status: [`docs/roadmap/harness-gap-analysis.md`](docs/roadmap/harness-gap-analysis.md).
+Practice grades and the parity backlog: [`docs/roadmap/practice-parity.md`](docs/roadmap/practice-parity.md).
 
 ## Install
 
