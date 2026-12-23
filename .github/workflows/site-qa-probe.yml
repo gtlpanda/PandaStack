@@ -1,0 +1,27 @@
+name: Site QA S1b probe (do not merge)
+on:
+  pull_request:
+    paths:
+      - 'graphs/site-qa/**'
+      - '.github/workflows/site-qa-probe.yml'
+permissions: { contents: read }
+jobs:
+  probe:
+    if: github.head_ref == 'probe/site-qa-s1b' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - { uses: actions/checkout@v4, with: { persist-credentials: false } }
+      - { uses: actions/setup-node@v4, with: { node-version: '24.24.0' } }
+      - run: env -u SITE_QA_S1B_PROBE node --test graphs/site-qa/tests/fixture-probe.test.mjs
+      - run: |
+          missing=()
+          for tool in git ip:iproute2 unshare:util-linux setpriv:util-linux timeout:coreutils; do
+            command -v "${tool%%:*}" >/dev/null || missing+=("${tool%%:*} (${tool##*:})")
+          done
+          ((${#missing[@]} == 0)) || { echo "::error::Missing required Linux tools: ${missing[*]}" >&2; exit 1; }
+          cache=$(mktemp -d "$RUNNER_TEMP/s1b.XXXXXXXX")
+          echo "PLAYWRIGHT_BROWSERS_PATH=$cache" >> "$GITHUB_ENV"
+      - run: npm ci --prefix graphs/site-qa/optional/site-qa --ignore-scripts --no-audit --no-fund
+      - run: node graphs/site-qa/optional/site-qa/node_modules/playwright/cli.js install chromium
+      - run: SITE_QA_S1B_PROBE=1 node --test graphs/site-qa/tests/fixture-probe.test.mjs
