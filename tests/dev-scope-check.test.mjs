@@ -169,3 +169,36 @@ await scenario('F3 git rm may remove the last scoped file and its directory', ({
   assert.deepEqual(end(token).violations, [])
   assert.ok(!fs.existsSync(path('docs')))
 })
+
+await scenario('F2 replace an entire violating subtree including ignored children', ({ path, write, start, end }) => {
+  write('docs/removed.md', 'kept')
+  const token = start()
+  write('shared.cache', 'drift')
+  fs.unlinkSync(path('docs/removed.md'))
+  fs.unlinkSync(path('src/sibling.js'))
+  write('src/sibling.js/x.cache', 'artifact')
+  fs.mkdirSync(path('src/sibling.js/empty'))
+  end(token, 1)
+  for (const [p, value] of [['src/sibling.js', 'original'], ['shared.cache', 'index'], ['docs/removed.md', 'kept']])
+    assert.equal(fs.readFileSync(path(p), 'utf8'), value)
+  end(start())
+})
+
+await scenario('F4 recreated parents retain snapshot modes', ({ path, write, start, end }) => {
+  write('private/x', 'secret')
+  fs.chmodSync(path('private'), 0o711)
+  const token = start()
+  fs.rmSync(path('private'), { recursive: true })
+  assert.deepEqual(end(token, 1).violations, ['private/x'])
+  assert.equal(fs.statSync(path('private')).mode & 0o7777, 0o711)
+})
+
+await scenario('F5 interrupted inventory does not block the next snapshot', ({ path, start, end }) => {
+  const hook = "import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';" +
+    "fs.copyFileSync=()=>process.kill(process.pid,'SIGKILL');syncBuiltinESMExports()"
+  const killed = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(hook),
+    cli, 'snapshot', path('.'), '["src/mine.js"]'])
+  assert.equal(killed.signal, 'SIGKILL')
+  end(start())
+  assert.deepEqual(fs.readdirSync(path('.git/harness-dev')), [])
+})

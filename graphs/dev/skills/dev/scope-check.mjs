@@ -93,15 +93,28 @@ export function snapshot(repo, files) {
       check(!st || (path === join(root, p) ? st.isFile() && st.nlink === 1 : st.isDirectory()), 'unsafe scope: ' + p)
     }
   }
-  fs.mkdirSync(dir, { mode: 0o700 })
+  // Publish only complete snapshots. A reused PID delays cleanup, never steals a lock.
+  check(!fs.existsSync(dir), 'scope already active')
+  const parent = dirname(dir)
+  for (const name of fs.readdirSync(parent)) {
+    const match = /^scope-building-([1-9]\d*)-[a-f0-9-]{36}$/.exec(name)
+    if (!match) continue
+    try { process.kill(Number(match[1]), 0) } catch (e) {
+      if (e.code === 'ESRCH') fs.rmSync(join(parent, name), { recursive: true, force: true })
+    }
+  }
+  const staging = join(parent, 'scope-building-' + process.pid + '-' + randomUUID())
+  fs.mkdirSync(staging, { mode: 0o700 })
   try {
-    git(dir, ['init', '-q', '--template=', join(dir, 'rules')])
+    git(staging, ['init', '-q', '--template=', join(staging, 'rules')])
     const token = randomUUID(), tracked = git(root, ['ls-files', '-z']).split('\0')
     const state = { root, dir, files, token, tracked }
-    fs.writeFileSync(join(dir, 'snapshot.json'), JSON.stringify({ ...state, entries: [...inventory(state)] }), { mode: 0o600 })
+    const entries = [...inventory({ ...state, dir: staging })]
+    fs.writeFileSync(join(staging, 'snapshot.json'), JSON.stringify({ ...state, entries }), { mode: 0o600 })
+    fs.renameSync(staging, dir)
     return { token }
   } catch (error) {
-    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(staging, { recursive: true, force: true })
     throw error
   }
 }
@@ -119,14 +132,32 @@ export function verify(repo, token) {
     if ((a ?? b).ignored) ignored.push(p)
     else if (!state.files.includes(p) || (b && b.type !== 'file')) violations.push(p)
   }
-  const order = violations.slice().sort((a, b) => a.length - b.length)
-  // Check for blocked ancestors before cleanup, including ignored parents.
-  for (const p of order) {
+  // Plan all targets and missing parents before touching the worktree.
+  const restore = new Set(violations), subtrees = new Set()
+  const backup = p => join(dir, basename(p) === '.gitignore' ? 'rules' : 'copies', p)
+  for (const p of violations) {
+    const a = before.get(p), b = after.get(p)
+    if (a?.type === 'file') check(fs.lstatSync(backup(p)).isFile() && hash(backup(p)) === a.hash, 'bad backup: ' + p)
+    if (b?.type === 'dir' && a && a.type !== 'dir') subtrees.add(p)
+    let parent = dirname(p)
     for (let d = dirname(p); d !== '.'; d = dirname(d)) {
+      if (!after.has(d)) restore.add(d)
+      if (parent === d && after.get(d)?.type !== 'dir') parent = dirname(d)
       check(!after.has(d) || after.get(d).type === 'dir' || violations.includes(d), 'unsafe restore parent: ' + d)
     }
+    fs.accessSync(join(root, parent), fs.constants.W_OK | fs.constants.X_OK)
   }
-  // Remove children before parents. Never recursively erase a new subtree.
+  if (subtrees.size) for (const [p, entry] of after) {
+    if (entry.type !== 'dir') continue
+    for (let d = p; d !== '.'; d = dirname(d)) {
+      if (subtrees.has(d)) {
+        fs.accessSync(join(root, p), fs.constants.W_OK | fs.constants.X_OK)
+        break
+      }
+    }
+  }
+  const order = [...restore].sort((a, b) => a.length - b.length)
+  // Only directories replacing an original leaf own all their ignored descendants.
   const cleanup = new Set()
   for (const p of [...order].reverse()) {
     for (let d = p; d !== '.'; d = dirname(d)) cleanup.add(d)
@@ -135,14 +166,17 @@ export function verify(repo, token) {
   }
   for (const [p, b] of [...after].reverse()) {
     if (!cleanup.has(p) || b.type !== 'dir' || before.get(p)?.type === 'dir' || b.ignored) continue
+    if (subtrees.has(p)) {
+      fs.rmSync(join(root, p), { recursive: true })
+      continue
+    }
     try { fs.rmdirSync(join(root, p)) } catch (e) { if (e.code !== 'ENOTEMPTY') throw e }
   }
   for (const p of order) {
     const a = before.get(p), path = join(root, p)
     if (!a) continue
-    fs.mkdirSync(dirname(path), { recursive: true })
     if (a.type === 'dir') {
-      fs.mkdirSync(path, { recursive: true })
+      fs.mkdirSync(path, { recursive: true, mode: a.mode })
       fs.chmodSync(path, a.mode)
       continue
     }
@@ -151,7 +185,7 @@ export function verify(repo, token) {
     try {
       if (a.type === 'link') fs.symlinkSync(a.target, temp)
       else {
-        fs.copyFileSync(join(dir, basename(p) === '.gitignore' ? 'rules' : 'copies', p), temp)
+        fs.copyFileSync(backup(p), temp)
         fs.chmodSync(temp, a.mode)
       }
       fs.renameSync(temp, path)
@@ -159,7 +193,7 @@ export function verify(repo, token) {
   }
   if (violations.length) {
     const restored = inventory(state, before)
-    for (const p of violations) check(same(before.get(p), restored.get(p)), 'restore failed: ' + p)
+    for (const p of restore) check(same(before.get(p), restored.get(p)), 'restore failed: ' + p)
   }
   fs.rmSync(dir, { recursive: true })
   return { token, violations, ignored }
