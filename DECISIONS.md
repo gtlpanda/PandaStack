@@ -1360,6 +1360,8 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   fixes use the union. On drift, stop and report the paths, leaving edits
   for human resolution. Automatic restoration is deferred. Zero QA rounds
   means check without fixing. See spec/contracts/dev-leaf-scope.md.
+  Checker failures keep their diagnostics. Native drift reports keep the
+  full evidence in the proof and sample up to 50 paths in the completion.
   Include test paths in files. Nested checkouts are opaque. Above 50,000
   non-ignored entries or 256 MiB of file content, /dev refuses the snapshot.
   Ignore untracked build output in .gitignore or reduce the worktree.

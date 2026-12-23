@@ -14,6 +14,7 @@ to read the workflow's first-line allowedFiles header after the known
 role prefix and run the helper directly. Standalone QA and generic graph
 host invocations do not provide this /dev guarantee.
 
+Checker errors retain their node diagnostics even when snapshot fails.
 Snapshot failure blocks dispatch. Verify compares against the pre-call
 worktree using the initial index and frozen repository ignore rules.
 Ignored boundaries are opaque except for required paths beneath them.
@@ -21,6 +22,9 @@ Exit 1 fails the step and records violations. Exit 2 or a malformed reply
 escalates. No acceptance or commit follows failure. Resolve retained edits
 before resuming because the next snapshot would include them.
 
+Native failure summaries give violation and ignored counts, up to 50
+violation paths (1024 UTF-16 units each) and a truncation flag. The proof
+keeps the complete report.
 Native replay validates returned writer results against per-call evidence
 bound to the workflow prompt and completion. A provider failure with drift
 is recorded with the scope failure and escalates. A clean usage-limit pause
@@ -34,7 +38,8 @@ transcription. Read-only roles do not start snapshots. Keep the independent
 final verification and touched-file checks.
 
 Every test file the component edits belongs in files. A path in tests
-must also appear in files. Descriptions are allowed. Gitlinks are opaque
+must also appear in files. Strip pytest :: selectors before checking.
+Entries with whitespace and N/A are descriptions. Gitlinks are opaque
 and compared by checked-out HEAD. Other nested repositories are opaque
 and compared by presence. Run /dev inside them for internal changes.
 Snapshots above 50,000 non-ignored entries or 256 MiB of file content

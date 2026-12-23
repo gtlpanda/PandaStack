@@ -855,3 +855,16 @@ await test('test paths must be planned files before dispatch, descriptions remai
   plan.components[0].files.push('tests/api.test.js', 'tests/smoke')
   assert.equal((await run(fn, BUILD_OK(), { ...APPROVED, plan })).result.status, 'done')
 })
+await test('snapshot checker failure keeps the installation hint', async () => {
+  const { result } = await run(fn, { scout: [brief(), brief()], checker: [{ throws: 'agent checker not found' }] }, { ...APPROVED, scopeCheck })
+  assert.equal(result.status, 'escalate')
+  assert.match(result.reason, /checker failed.*agent checker not found.*install\.sh/)
+  assert.doesNotMatch(result.reason, /scope failure/)
+})
+await test('test descriptions and pytest ids use only literal file references', async () => {
+  const plan = PLAN()
+  plan.components[0].tests = ['N/A', 'read/write round trip', 'tests/t.py: description', 'src/a.js::test_x']
+  assert.equal((await run(fn, BUILD_OK(), { ...APPROVED, plan })).result.status, 'done')
+  plan.components[0].tests.push('tests/t.py::test_x')
+  assert.match((await run(fn, {}, { ...APPROVED, plan })).result.reason, /tests\/t\.py in files/)
+})

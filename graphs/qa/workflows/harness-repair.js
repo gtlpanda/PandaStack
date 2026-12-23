@@ -152,6 +152,8 @@ async function runNode(name, label, prompt, schema) {
 }
 // Shared by the two /dev graphs. Claude transcribes the installed command;
 // the dedicated native host brackets the provider itself using the first line.
+let checkerOp = null
+const writerFailure = (...args) => checkerOp ? nodeFailure('check', 'during scope ' + checkerOp) : nodeFailure(...args)
 async function runWriter(name, label, prompt, schema, files) {
   const fail = result => {
     ledger.history.push({ node: name, label, scope: result })
@@ -166,15 +168,18 @@ async function runWriter(name, label, prompt, schema, files) {
       throw Error('invalid scope command')
     const quote = s => "'" + s.replace(/'/g, "'\\''") + "'"
     const line = [A.scopeCheck, op, REPO, arg].map(quote).join(' ')
+    checkerOp = op
     const reply = await runNode('check', op + ': ' + label, 'DEV_SCOPE\nnode ' + line, {
       type: 'object', properties: { exit: { type: 'integer' }, stdout: STR }, required: ['exit', 'stdout'],
     })
-    if (!reply || ![0, 1].includes(reply.exit)) throw Error(reply?.stdout || 'missing scope response')
+    if (!reply) throw Error(lastNodeError || 'missing scope response')
+    if (reply.exit === 2) { checkerOp = null; throw Error(reply.stdout) }
     const r = JSON.parse(reply.stdout)
     if (!r || typeof r.token !== 'string' || !r.token || r.error) throw Error('invalid scope response')
     if (op === 'snapshot' ? reply.exit !== 0 :
       r.token !== arg || ![r.violations, r.ignored].every(xs => Array.isArray(xs) && xs.every(x => typeof x === 'string')) ||
       reply.exit !== Number(r.violations.length > 0)) throw Error('inconsistent scope response')
+    checkerOp = null
     return r
   }
   try {
@@ -182,13 +187,17 @@ async function runWriter(name, label, prompt, schema, files) {
       const result = await edit()
       return result?.summary?.startsWith('DEV_SCOPE:') ? fail(JSON.parse(result.summary.slice(10))) : result
     }
-    const { token } = await command('snapshot', JSON.stringify(files))
+    const snapshot = await command('snapshot', JSON.stringify(files))
     let result, report, error
     try { result = await edit(); error = lastNodeError }
-    finally { report = await command('verify', token) }
+    finally { report = await command('verify', snapshot.token) }
     lastNodeError = error
     return report.violations.length ? fail(report) : result
-  } catch (e) { return fail({ error: String(e) }) }
+  } catch (e) {
+    if (!checkerOp) return fail({ error: String(e) })
+    lastNodeError = e.message
+    return null
+  }
 }
 
 function nodeFailure(name, context) {
@@ -395,7 +404,7 @@ async function confirmAndFix(source, blocking) {
   lastSig = sig
   ledger.fixRounds += 1
   const fix = await fixNode(`fix #${ledger.fixRounds} (${source})`, fixFindingsPrompt(confirmed, who))
-  if (!fix) return { finished: finish('escalate', nodeFailure('fix')) }
+  if (!fix) return { finished: finish('escalate', writerFailure('fix')) }
   ledger.history.push({ node: 'fix', trigger: source, sig, result: fix })
   if (!fix.touched.length) {
     return { finished: finish('escalate', 'fixer changed no files for confirmed findings', { stuckSig: sig }) }
@@ -445,7 +454,7 @@ while (true) {
     ledger.fixRounds += 1
     const fix = await fixNode(`fix #${ledger.fixRounds} (verify)`, fixVerifyPrompt(check, strategy))
     strategy = null
-    if (!fix) return finish('escalate', nodeFailure('fix'))
+    if (!fix) return finish('escalate', writerFailure('fix'))
     ledger.history.push({ node: 'fix', trigger: 'verify', sig, result: fix })
     recordFix(fix)
     continue

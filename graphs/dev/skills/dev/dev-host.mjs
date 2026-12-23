@@ -57,8 +57,12 @@ function configure(input, instructions, cwd) {
       if (completion?.outcome === 'failed') report.providerFailure = completion.code
       const failure = build ? { done: false, tests_added: [], test_changes: [], unchecked: [] }
         : { fixed: [], unfixed: [] }
+      const { violations = [], ignored = [], ...details } = report
+      const sample = violations.slice(0, 50).map(path => path.slice(0, 1024))
+      const summary = { ...details, violationCount: violations.length, ignoredCount: ignored.length,
+        violations: sample, truncated: violations.length > 50 || sample.some((path, i) => path !== violations[i]) }
       const json = JSON.stringify({ ...failure, touched: [], verify_verdict: 'NOT_RUN',
-        summary: 'DEV_SCOPE:' + JSON.stringify(report) })
+        summary: 'DEV_SCOPE:' + JSON.stringify(summary) })
       completion = { outcome: 'returned', wire: { json }, usage: completion?.usage ?? null,
         receipt: completion?.receipt ?? { ...selection, invocationId: 'scope:' + callId } }
     }

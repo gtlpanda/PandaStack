@@ -988,3 +988,14 @@ await test('drift before a provider refusal is retained and reported with the fa
   assert.match(ledgerOf(c).reason, /providerFailure/)
   assertLeaves(c, ['planner', 'advisor', 'scout', 'implementer'])
 })
+await test('large drift escalates with a bounded sample and complete proof', async () => {
+  const writes = Object.fromEntries(Array.from({ length: 4800 }, (_, i) => [i + 'x'.repeat(225), 'x']))
+  const c = makeCase({ ...HAPPY, implementer: { ...HAPPY.implementer, writes } })
+  const { invocationId } = assertReport(c, await run(c, NEW), 'escalate')
+  const dir = join(c.state, 'native-runs', invocationId)
+  const { report } = readJson(join(dir, readdirSync(dir).find(f => f.startsWith('scope-nr-'))))
+  assert.ok(Buffer.byteLength(JSON.stringify(report)) > 1048576)
+  const scope = ledgerOf(c).history.find(x => x.scope).scope
+  assert.deepEqual([scope.violationCount, scope.ignoredCount, scope.truncated], [4800, report.ignored.length, true])
+  assert.deepEqual(scope.violations, report.violations.slice(0, 50))
+})
