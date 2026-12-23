@@ -40,6 +40,7 @@ export function sandbox(config, args, branch, doctor) {
   return supervise("run", {
     doctor, branch, wait: !args.includes("--no-wait"), root: config.root, launch: sessionConfigEnv(config),
     limits: config.limits, expectedBranch: config.branch, hunt: huntEnabled(config),
+    siteQaBrowser: !doctor && args.includes("--site-qa-browser"),
     services: config.services, sandbox: config.sandbox ?? {},
   });
 }
