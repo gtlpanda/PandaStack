@@ -96,12 +96,19 @@ def reap(db):
                 cleanup(db, row)
 
 
+def site_qa_eligible(data):
+    return data.get("hunt") is True and data["launch"].get("AUTOBUILD_DELIVERY_MODE") == "full"
+
+
 def validate(data):
     root = Path(data["root"]).resolve()
     require((root / ".git").is_dir() and not (root / ".git").is_symlink()
             and not (root / ".git/worktrees").exists() and not (root / ".git/objects/info/alternates").exists(), "use a dedicated independent clone for each sandbox")
     require(not STATE.is_relative_to(root) and not KIT.is_relative_to(root) and ":" not in str(root),
             "sandbox checkout must be separate from the supervisor and kit")
+    browser = data.get("siteQaBrowser", False)
+    require(type(browser) is bool and not (browser and data.get("doctor")), "invalid site QA browser request")
+    require(not browser or site_qa_eligible(data), "--site-qa-browser needs hunts enabled and delivery mode full")
     opts = data["sandbox"]
     require(isinstance(opts, dict) and not (opts.keys() - {"runnerImage", "cpus", "memory", "diskGiB", "checks"}), "invalid sandbox settings")
     image = r"[a-zA-Z0-9][a-zA-Z0-9./_:@-]*"
@@ -180,9 +187,13 @@ def runner(data, root, token):
             "--tmpfs", "/tmp:rw,exec", "--tmpfs", "/home/build:rw,mode=1777",
             "--env", "HOME=/home/build", "--env", "AUTOBUILD_BUGHUNT=" + str(int(data["hunt"])),
             "--env", "AUTOBUILD_CLI=" + INNER + "/cli.mjs"]
-    # Nested unshare --mount-proc needs a complete proc mount. No host PID
-    # namespace, extra capabilities, privileged mode, or seccomp bypass.
-    args.extend(["--cap-drop=ALL", "--security-opt=no-new-privileges"])
+    # No host PID namespace, privileged mode or seccomp bypass. No extra
+    # capability except SYS_CHROOT for an explicit --site-qa-browser run.
+    args.append("--cap-drop=ALL")
+    if data.get("siteQaBrowser") is True and not data.get("doctor") and site_qa_eligible(data):
+        args.append("--cap-add=SYS_CHROOT")
+    args.append("--security-opt=no-new-privileges")
+    # Nested unshare --mount-proc needs a complete proc mount.
     if data["hunt"] and launch["AUTOBUILD_DELIVERY_MODE"] != "pr-first":
         args.append("--security-opt=unmask=/proc/*")
     for item in ("graphs", "core", "scripts", "agent-config.json"):
