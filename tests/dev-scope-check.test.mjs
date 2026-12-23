@@ -275,3 +275,36 @@ await scenario('link retarget and read-only parent drift are reported in place',
     assert.equal(fs.statSync(path('d')).mode & 0o777, 0o555)
   } finally { fs.chmodSync(path('d'), 0o700) }
 })
+
+for (const p of ['ui/node_modules', 'logs']) await scenario('F1 ignored directory replaced at ' + p, ({ path, write, start, end }) => {
+  write(p + '/old', 'ignored')
+  const token = start()
+  fs.rmSync(path(p), { recursive: true })
+  if (p === 'logs') write(p, 'file')
+  else fs.symlinkSync('../node_modules', path(p))
+  const result = end(token, 1)
+  assert.deepEqual(result.violations, [p])
+  assert.deepEqual(result.ignored, [])
+  assert.equal(p === 'logs' ? fs.readFileSync(path(p), 'utf8') : fs.readlinkSync(path(p)), p === 'logs' ? 'file' : '../node_modules')
+})
+
+await scenario('F7 reject non-UTF-8 names before looking up a lossy path', ({ path, start, end }) => {
+  const token = start()
+  const bad = Buffer.concat([Buffer.from(path('f')), Buffer.from([255])])
+  let preload = []
+  try { fs.writeFileSync(bad, 'outside') } catch (error) {
+    if (!['EINVAL', 'EILSEQ'].includes(error.code)) throw error
+    // Filesystems such as APFS reject invalid bytes. Inject the same directory entry.
+    const hook = `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'
+      const read = fs.readdirSync, bad = Buffer.from([102,255])
+      fs.readdirSync = (p,o) => read(p,o).concat(p === process.argv[3] ? [o?.encoding === 'buffer' ? bad : bad.toString()] : [])
+      syncBuiltinESMExports()`
+    preload = ['--import', 'data:text/javascript,' + encodeURIComponent(hook)]
+  }
+  console.log('F7 filename source:', preload.length ? 'injected directory entry' : 'filesystem')
+  const r = spawnSync(process.execPath, [...preload, cli, 'verify', path('.'), token], { encoding: 'utf8' })
+  assert.equal(r.status, 2, r.stdout)
+  assert.match(JSON.parse(r.stdout).error, /non-UTF-8/)
+  if (!preload.length) fs.unlinkSync(bad)
+  end(token)
+})

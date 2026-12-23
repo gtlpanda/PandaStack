@@ -10,10 +10,16 @@ function check(ok, message) {
   if (!ok) throw Error(message)
 }
 
+function decode(bytes) {
+  const text = bytes.toString('utf8')
+  check(Buffer.from(text).equals(bytes), 'non-UTF-8 path in scope inventory')
+  return text
+}
+
 function git(cwd, args, input) {
-  const r = spawnSync('git', args, { cwd, input, encoding: 'utf8', maxBuffer: 64 << 20 })
+  const r = spawnSync('git', args, { cwd, input, maxBuffer: 64 << 20 })
   check(r.status === 0 || (input && r.status === 1), 'scope Git query failed')
-  return r.stdout
+  return decode(r.stdout)
 }
 
 function location(repo) {
@@ -51,7 +57,7 @@ function inventory({ root, dir, tracked, files }, before) {
   while (frontier.length) {
     const batch = new Map()
     for (const d of frontier) {
-      const names = entries.get(d)?.ignored ? children.get(d) || [] : fs.readdirSync(join(root, d))
+      const names = entries.get(d)?.ignored ? children.get(d) || [] : fs.readdirSync(join(root, d), { encoding: 'buffer' }).map(decode)
       for (const name of names) {
         const p = join(d, name)
         if (p === '.git') continue
@@ -66,7 +72,8 @@ function inventory({ root, dir, tracked, files }, before) {
     for (const [key, [p, st]] of batch) {
       const path = join(root, p), name = basename(p)
       const type = st.isDirectory() ? 'dir' : st.isFile() ? 'file' : st.isSymbolicLink() ? 'link' : null
-      const skip = before?.get(p)?.ignored ?? (!indexed.has(p) && !files.includes(p) &&
+      const old = before?.get(p)
+      const skip = old?.type === type ? old.ignored : (!indexed.has(p) && !files.includes(p) &&
         (!!entries.get(dirname(p))?.ignored || (name !== '.gitignore' && ignored.has(key))))
       const e = { type, mode: st.mode & 0o7777, ignored: skip }
       entries.set(p, e)
@@ -157,7 +164,8 @@ function compare(state) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
   for (const p of new Set([...before.keys(), ...after.keys()])) {
     const a = before.get(p), b = after.get(p)
-    if ((a ?? b).ignored) {
+    // A type transition is exempt only if both sides are ignored.
+    if ((a?.ignored ?? true) && (b?.ignored ?? true)) {
       if (!(before.get(dirname(p)) ?? after.get(dirname(p)))?.ignored) ignored.push(p)
     } else if (state.files.includes(p)) {
       if (b && b.type !== 'file') violations.push(p)
