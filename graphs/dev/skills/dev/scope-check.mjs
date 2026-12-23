@@ -80,6 +80,15 @@ function inventory({ root, dir, tracked, files }, before) {
         (!!entries.get(dirname(p))?.ignored || (name !== '.gitignore' && ignored.has(key))))
       const e = { type, mode: st.mode & 0o7777, ignored: skip }
       entries.set(p, e)
+      // Only a newly created directory can opt its own contents out of inventory.
+      if (before && !old && type === 'dir' && !skip) {
+        const rule = join(path, '.gitignore')
+        if (fs.lstatSync(rule, { throwIfNoEntry: false })?.isFile() &&
+            /(?:^|\n)\*(?:\r?\n|$)/.test(fs.readFileSync(rule, 'utf8'))) {
+          e.ignored = true
+          continue
+        }
+      }
       if (type === 'dir' && (!skip || children.has(p))) {
         const marker = fs.lstatSync(join(path, '.git'), { throwIfNoEntry: false })
         if (links.has(p)) {

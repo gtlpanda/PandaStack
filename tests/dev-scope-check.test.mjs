@@ -343,3 +343,17 @@ await scenario('snapshot retries reuse only an identical unverified scope', ({ s
   assert.notEqual(next, token)
   end(next)
 })
+await scenario('new pytest cache can self-ignore as one boundary', ({ start, write, end }) => {
+  const token = start()
+  write('.pytest_cache/.gitignore', '# pytest\n*\n')
+  write('.pytest_cache/v/cache/nodeids', '[]')
+  const result = end(token)
+  assert.deepEqual(result.ignored, ['.pytest_cache'])
+  assert.deepEqual(result.violations, [])
+})
+for (const [dir, rule] of [['src', '*'], ['new', '*.js']]) await scenario('no self-ignore for ' + dir + '/' + rule, ({ start, write, end }) => {
+  const token = start()
+  write(dir + '/.gitignore', rule + '\n')
+  write(dir + '/outside.js', 'drift')
+  assert.deepEqual(end(token, 1).violations.sort(), [dir + '/.gitignore', dir + '/outside.js'])
+})

@@ -1362,6 +1362,8 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   means check without fixing. See spec/contracts/dev-leaf-scope.md.
   Checker failures keep their diagnostics. Native drift reports keep the
   full evidence in the proof and sample up to 50 paths in the completion.
+  To allow first-run tool caches, verify treats a newly created directory
+  with an exact `*` line in its own .gitignore as an opaque ignored boundary.
   Include test paths in files. Nested checkouts are opaque. Above 50,000
   non-ignored entries or 256 MiB of file content, /dev refuses the snapshot.
   Ignore untracked build output in .gitignore or reduce the worktree.

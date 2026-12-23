@@ -19,6 +19,10 @@ An active snapshot replays its token for an identical ordered file list
 until verdict publication. This assumes a single writer.
 Snapshot failure blocks dispatch. Verify compares against the pre-call
 worktree using the initial index and frozen repository ignore rules.
+One exception covers caches such as .pytest_cache. If a directory was
+absent at snapshot and its own regular .gitignore contains a line exactly
+`*`, verify lists the directory under ignored without walking it. Other
+new rules and edits to existing ignore files cannot hide changes.
 Ignored boundaries are opaque except for required paths beneath them.
 Exit 1 fails the step and records violations. Exit 2 or a malformed reply
 escalates. No acceptance or commit follows failure. Resolve retained edits
