@@ -11,7 +11,7 @@ import { runIsolatedDiscovery } from '../optional/site-qa/fixture-evidence.mjs'
 
 const live = process.env.SITE_QA_S1B_PROBE === '1'
 const kit = new URL('../optional/site-qa/package.json', import.meta.url)
-const modes = ['healthy', 'broken', 'prefetch', 'redirect', 'late']
+const modes = ['healthy', 'broken', 'empty404', 'html404', 'prefetch', 'redirect', 'late']
 
 async function deadline(ms, operation) {
   let timer
@@ -32,7 +32,7 @@ async function observe(mode, moduleUrl, packageUrl, executablePath, deadline) {
   const { chromium } = require('playwright')
   const row = { mode, node: process.version, playwright: require('playwright/package.json').version,
     requested: [], routed: [], received: [], fetched: [], aborted: [], expired: false, late: false,
-    unhandled: 0, closed: [], failure: null }
+    unhandled: 0, closed: [], failure: null, navigationError: null, finalUrl: null }
   process.on('unhandledRejection', () => row.unhandled++)
   const category = path => ['/', '/help', '/favicon.ico', '/prefetch', '/target'].includes(path) ? path : 'other'
   const home = '<!doctype html>' + (mode === 'prefetch' ? '<link rel="prefetch" href="/prefetch">' : '') +
@@ -43,6 +43,10 @@ async function observe(mode, moduleUrl, packageUrl, executablePath, deadline) {
     if (req.url === '/') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(home)
     if (req.url !== '/help') return res.writeHead(403).end()
     if (mode === 'redirect') return res.writeHead(302, { Location: '/target' }).end()
+    if (mode === 'empty404' || mode === 'html404') {
+      return res.writeHead(404, { 'Content-Type': 'text/html' })
+        .end(mode === 'empty404' ? '' : '<!doctype html><p>Not found</p>')
+    }
     res.writeHead(mode === 'broken' ? 404 : 200).end()
   })
   const close = async () => {
@@ -64,9 +68,14 @@ async function observe(mode, moduleUrl, packageUrl, executablePath, deadline) {
       async close() { await browser.close(); row.closed.push('browser') },
       async newContext(settings) {
         const context = await browser.newContext(settings)
+        let page
         context.on('request', request => row.requested.push(pathOf(request)))
         return {
-          async close() { await context.close(); row.closed.push('context') },
+          async close() {
+            if (page) row.finalUrl = page.url()
+            await context.close()
+            row.closed.push('context')
+          },
           routeWebSocket: (...args) => context.routeWebSocket(...args),
           route: (pattern, handler) => context.route(pattern, route => {
             const path = pathOf(route.request())
@@ -85,11 +94,16 @@ async function observe(mode, moduleUrl, packageUrl, executablePath, deadline) {
             })
           }),
           async newPage() {
-            const page = await context.newPage()
+            page = await context.newPage()
             return {
               evaluate: fn => page.evaluate(fn),
               async goto(url, opts) {
-                const response = await page.goto(url, opts)
+                let response
+                try { response = await page.goto(url, opts) }
+                catch (error) {
+                  row.navigationError = { class: error.constructor.name, name: error.name, message: error.message }
+                  throw error
+                }
                 if (mode === 'prefetch') await delay(500)
                 if (mode === 'late') {
                   lateTask = delay(5200).then(() => { row.late = true; throw Error('late rejection') })
@@ -141,7 +155,7 @@ function check(row, mode) {
   assert.deepEqual(row.received, paths)
   assert.deepEqual(row.routed, prefetched ? ['/', '/prefetch'] : paths)
   assert.deepEqual(row.requested, row.routed)
-  const status = mode === 'redirect' ? 302 : mode === 'broken' ? 404 : 200
+  const status = mode === 'redirect' ? 302 : ['broken', 'empty404', 'html404'].includes(mode) ? 404 : 200
   assert.deepEqual(row.fetched, paths.map(path => ({ path, maxRedirects: 0, status: path === '/' ? 200 : status })))
   assert.deepEqual(row.aborted, prefetched ? ['/prefetch'] : mode === 'redirect' ? ['/help'] : [])
   if (mode === 'late') assert.equal(row.failure, 'Fixture browser navigation failed')
@@ -158,7 +172,7 @@ test('strict evidence rejects leaks, unexpected traffic, followed redirects and 
     fetched: [{ path: '/', status: 200, maxRedirects: 0 }, { path: '/help', status: 302, maxRedirects: 0 }],
     closed: ['context', 'browser', 'server'], expired: false, late: false, unhandled: 0, failure: 'Fixture browser policy failed' }
   check(ok, 'redirect')
-  for (const [mode, helpStatus] of [['healthy', 200], ['broken', 404]]) {
+  for (const [mode, helpStatus] of [['healthy', 200], ['broken', 404], ['empty404', 404], ['html404', 404]]) {
     const direct = { ...ok, mode, aborted: [], failure: null,
       fetched: [ok.fetched[0], { ...ok.fetched[1], status: helpStatus }],
       result: { ready: true, path: '/help', homeStatus: 200, helpStatus } }
