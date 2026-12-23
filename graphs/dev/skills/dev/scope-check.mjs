@@ -1,0 +1,169 @@
+// Cooperative, single-writer /dev guard. Compare actual worktree bytes, not
+// HEAD or a model's touched list. Never stage, reset or follow project links.
+import * as fs from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { basename, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+function check(ok, message) {
+  if (!ok) throw Error(message)
+}
+
+function git(cwd, args, input) {
+  const r = spawnSync('git', args, { cwd, input, encoding: 'utf8', maxBuffer: 64 << 20 })
+  check(r.status === 0 || (input && r.status === 1), 'scope Git query failed')
+  return r.stdout
+}
+
+function location(repo) {
+  const root = fs.realpathSync(repo)
+  check(git(root, ['rev-parse', '--show-toplevel']) === root + '\n', 'expected repo root')
+  const gitDir = git(root, ['rev-parse', '--absolute-git-dir']).slice(0, -1)
+  const parent = join(gitDir, 'harness-dev')
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 })
+  check(fs.lstatSync(parent).isDirectory(), 'unsafe state directory')
+  return { root, gitDir, dir: join(parent, 'scope-active') }
+}
+
+const buffer = Buffer.allocUnsafe(65536)
+function hash(file) {
+  const digest = createHash('sha256'), fd = fs.openSync(file, 'r')
+  try {
+    let n
+    while ((n = fs.readSync(fd, buffer)) > 0) digest.update(buffer.subarray(0, n))
+    return digest.digest('hex')
+  } finally { fs.closeSync(fd) }
+}
+
+function inventory({ root, dir, gitDir, tracked }, before) {
+  const rules = join(dir, 'rules'), entries = new Map(), indexed = new Set(tracked)
+  let count = 0, bytes = 0
+  const limit = 256 * 1024 ** 2
+  function walk(base) {
+    for (const name of fs.readdirSync(join(root, base))) {
+      if (!base && name === '.git') continue
+      const p = join(base, name), path = join(root, p), st = fs.lstatSync(path)
+      const type = st.isDirectory() ? 'dir' : st.isFile() ? 'file' : st.isSymbolicLink() ? 'link' : null
+      check(type && name !== '.git', 'unsupported scope entry: ' + p)
+      entries.set(p, { type, mode: st.mode & 0o7777 })
+      if (type === 'dir') walk(p)
+      if (!before && name === '.gitignore' && type === 'file') {
+        bytes += st.size
+        check(bytes <= limit, 'scope snapshot exceeds limit')
+        fs.mkdirSync(dirname(join(rules, p)), { recursive: true })
+        fs.copyFileSync(path, join(rules, p))
+      }
+    }
+  }
+  walk('')
+  // Query a private mirror of the original ignore files, including for new paths.
+  // The original index wins over pattern matches, even after a staged deletion.
+  const paths = Array.from(entries, ([p, e]) => p + (e.type === 'dir' ? '/' : ''))
+  const ignored = new Set(paths.length ? git(rules, ['--git-dir=' + gitDir, '--work-tree=' + rules,
+    'check-ignore', '--no-index', '-z', '--stdin'], paths.join('\0') + '\0').split('\0') : [])
+  for (const [p, e] of entries) {
+    const path = join(root, p)
+    e.ignored = before?.get(p)?.ignored ?? (!indexed.has(p) && basename(p) !== '.gitignore' &&
+      ignored.has(p + (e.type === 'dir' ? '/' : '')))
+    if (!before && !e.ignored) {
+      if (e.type === 'file' && basename(p) !== '.gitignore') bytes += fs.statSync(path).size
+      check(++count <= 50000 && bytes <= limit, 'scope snapshot exceeds limit')
+    }
+    if (e.type === 'link') e.target = fs.readlinkSync(path)
+    if (e.type === 'file') {
+      if (!before && !e.ignored && basename(p) !== '.gitignore') {
+        const copy = join(dir, 'copies', p)
+        fs.mkdirSync(dirname(copy), { recursive: true })
+        fs.copyFileSync(path, copy)
+      }
+      e.hash = hash(path)
+    }
+  }
+  return entries
+}
+
+export function snapshot(repo, files) {
+  const { root, gitDir, dir } = location(repo)
+  check(Array.isArray(files) && files.length, 'missing scope')
+  for (const p of files) {
+    check(typeof p === 'string' && !/[\\*?[\]{}\x00-\x1f]/.test(p) &&
+      p.split('/').every(s => s && !['.', '..', '.git'].includes(s)), 'invalid scope path')
+    let path = root
+    for (const part of p.split('/')) {
+      path = join(path, part)
+      const st = fs.lstatSync(path, { throwIfNoEntry: false })
+      check(!st || (path === join(root, p) ? st.isFile() && st.nlink === 1 : st.isDirectory()), 'unsafe scope: ' + p)
+    }
+  }
+  fs.mkdirSync(dir, { mode: 0o700 })
+  try {
+    fs.mkdirSync(join(dir, 'rules'))
+    const token = randomUUID(), tracked = git(root, ['ls-files', '-z']).split('\0')
+    const state = { root, gitDir, dir, files, token, tracked }
+    fs.writeFileSync(join(dir, 'snapshot.json'), JSON.stringify({ ...state, entries: [...inventory(state)] }), { mode: 0o600 })
+    return { token }
+  } catch (error) {
+    fs.rmSync(dir, { recursive: true, force: true })
+    throw error
+  }
+}
+
+export function verify(repo, token) {
+  const { root, dir } = location(repo)
+  const state = JSON.parse(fs.readFileSync(join(dir, 'snapshot.json')))
+  check(state.root === root && state.dir === dir && token === state.token, 'wrong scope snapshot')
+  const before = new Map(state.entries), after = inventory(state, before)
+  const violations = [], ignored = []
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  for (const p of new Set([...before.keys(), ...after.keys()])) {
+    const a = before.get(p), b = after.get(p)
+    if (same(a, b) || (!a && b.type === 'dir')) continue
+    if ((a ?? b).ignored) ignored.push(p)
+    else if (!state.files.includes(p) || (b && b.type !== 'file')) violations.push(p)
+  }
+  const order = violations.slice().sort((a, b) => a.length - b.length)
+  // Remove children before parents. Never recursively erase a new subtree.
+  const cleanup = new Set()
+  for (const p of [...order].reverse()) {
+    for (let d = p; d !== '.'; d = dirname(d)) cleanup.add(d)
+    if (after.has(p) && after.get(p).type !== 'dir') fs.unlinkSync(join(root, p))
+  }
+  for (const [p, b] of [...after].reverse()) {
+    if (!cleanup.has(p) || b.type !== 'dir' || before.get(p)?.type === 'dir' || b.ignored) continue
+    try { fs.rmdirSync(join(root, p)) } catch (e) { if (e.code !== 'ENOTEMPTY') throw e }
+  }
+  for (const p of order) {
+    const a = before.get(p), path = join(root, p)
+    if (!a) continue
+    // Tracked files can have ignored parents. Rebuild only missing ancestors.
+    for (let d = dirname(p); d !== '.'; d = dirname(d)) {
+      const st = fs.lstatSync(join(root, d), { throwIfNoEntry: false })
+      check(!st || st.isDirectory(), 'unsafe restore parent: ' + d)
+    }
+    fs.mkdirSync(dirname(path), { recursive: true })
+    if (a.type === 'dir') fs.mkdirSync(path, { recursive: true })
+    if (a.type === 'link') fs.symlinkSync(a.target, path)
+    if (a.type === 'file') fs.copyFileSync(join(dir, basename(p) === '.gitignore' ? 'rules' : 'copies', p), path)
+    if (a.type !== 'link') fs.chmodSync(path, a.mode)
+  }
+  if (violations.length) {
+    const restored = inventory(state, before)
+    for (const p of violations) check(same(before.get(p), restored.get(p)), 'restore failed: ' + p)
+  }
+  fs.rmSync(dir, { recursive: true })
+  return { token, violations, ignored }
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const [op, repo, arg] = process.argv.slice(2)
+    check(op === 'snapshot' || op === 'verify', 'unknown scope operation')
+    const result = op === 'snapshot' ? snapshot(repo, JSON.parse(arg)) : verify(repo, arg)
+    console.log(JSON.stringify(result))
+    if (result.violations?.length) process.exitCode = 1
+  } catch (error) {
+    console.log(JSON.stringify({ error: error.message }))
+    process.exitCode = 2
+  }
+}
