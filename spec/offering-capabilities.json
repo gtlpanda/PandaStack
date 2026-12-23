@@ -1561,7 +1561,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "c6c60e566fadf7da740a2f03f92c0c7f914535ee63663fc85bb25808aefb9a07",
+      "entrySha256": "e9be6716c5b1787aefffd6e5e256e3a46a030b91667ea3a94c714945210f623d",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1821,7 +1821,7 @@
         "advisor"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "014673291cb42ab7b7cea9a37aba1af0f3bfa88f4a8b6d57c990039d9f2f4ae8"
+      "sha256": "9b30c0b794ed852c00ef1b066b2a807d24549546b05d8ae72eb3e596332010db"
     },
     {
       "source": "graphs/hunt/workflows/bughunt-flow.js",

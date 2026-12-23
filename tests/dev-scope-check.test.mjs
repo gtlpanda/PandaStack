@@ -104,10 +104,10 @@ await scenario('invalid scope, overlap and stale verification fail closed', ({ s
   end(token, 2)
 })
 
-await scenario('snapshot bounds exclude ignored copies and leave no partial lock', ({ start, end, write, path }) => {
+await scenario('snapshot bounds exclude ignored copies and leave no partial lock', ({ start, end, write, path, run }) => {
   write('large', '')
   fs.truncateSync(path('large'), 256 * 1024 ** 2 + 1)
-  start(undefined, 2)
+  assert.match(run('snapshot', '["src/mine.js"]', 2).error, /50,000 entries or 256 MiB.*ignore/i)
   fs.unlinkSync(path('large'))
   write('logs/private', 'ignored')
   const token = start()
@@ -307,4 +307,27 @@ await scenario('F7 reject non-UTF-8 names before looking up a lossy path', ({ pa
   assert.match(JSON.parse(r.stdout).error, /non-UTF-8/)
   if (!preload.length) fs.unlinkSync(bad)
   end(token)
+})
+
+for (const move of [false, true]) await scenario('gitlink is opaque, HEAD moved = ' + move, ({ git, write, start, end, path }) => {
+  git('init', '-q', '--separate-git-dir=' + path('.git/lib'), 'vendor/lib')
+  const commit = () => git('-C', 'vendor/lib', '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t',
+    '-c', 'user.email=t@example.org', 'commit', '--no-gpg-sign', '--allow-empty', '-qm', 'test')
+  commit()
+  git('update-index', '--add', '--cacheinfo', '160000', git('-C', 'vendor/lib', 'rev-parse', 'HEAD').trim(), 'vendor/lib')
+  const token = start()
+  write('vendor/lib/untracked', 'opaque')
+  if (move) commit()
+  assert.deepEqual(end(token, Number(move)).violations, move ? ['vendor/lib'] : [])
+})
+
+await scenario('nested checkout presence matters, its internals do not', ({ git, path, write, start, end }) => {
+  git('init', '-q', 'nested')
+  const token = start()
+  write('nested/inside', 'opaque')
+  assert.deepEqual(end(token).violations, [])
+  const next = start()
+  fs.rmSync(path('nested'), { recursive: true })
+  git('init', '-q', 'added')
+  assert.deepEqual(end(next, 1).violations.sort(), ['added', 'nested'])
 })

@@ -83,7 +83,7 @@ const PLAN = Object.freeze({
   goal: 'Fixture goal: "quoted", back\\slash, ${not-a-template}, é ü 中文 — and a tab\there',
   acceptance: [{ id: 'AC1', criterion: 'Returns "ok" for a\\b ${x} – ünïcode ✓', protects: 'the CP-02f plan-bytes rule',
     fails_when: 'any byte of the plan is re-encoded\nor dropped', no_claim: 'runtime certification' }],
-  components: [{ id: 'C1', title: 'Component "C1" with \\ and ${y}', files: ['src/a.js'], depends_on: [],
+  components: [{ id: 'C1', title: 'Component "C1" with \\ and ${y}', files: ['src/a.js', 'tests/a.test.js'], depends_on: [],
     tests: ['tests/a.test.js'], owners_used: [], owners_created: [] }],
   behavior_changes: ['adds "x" \\ ${z} ⚠'],
   out_of_scope: ['ñ everything else'],

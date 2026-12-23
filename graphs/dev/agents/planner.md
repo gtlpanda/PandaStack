@@ -41,7 +41,10 @@ Split the work into components that are self-contained, non-overlapping, and
 together exhaustive. Order them: shared dependencies first (types, schemas,
 helpers), then independent components, then integration glue. For each: an id
 (`C1`, ...), the files it creates or changes, the components it depends on,
-and the tests it adds.
+and the tests it adds. List EVERY file the component creates or changes in
+`files`, including test files. In `tests`, give each test path as a separate
+repo-relative entry or describe the behavior in prose. A path listed only
+in `tests` fails the plan gate.
 
 Keep it small. If the plan touches more than 8 files (the knowledge map file
 does not count, per your `knowledge-map` skill) or adds 2 or more new

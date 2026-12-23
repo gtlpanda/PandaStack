@@ -359,6 +359,13 @@ function planProblems(plan) {
     if (!Array.isArray(c.files) || !c.files.length) problems.push(`component ${c.id} lists no files`)
     else if (c.files.some(p => typeof p !== 'string' || /[\\*?\x00-\x1f\x7f-\x9f]/.test(p) ||
       p.split('/').some(part => ['', '.', '..', '.git'].includes(part)))) problems.push('invalid scope path for ' + c.id)
+    for (const test of Array.isArray(c.tests) ? c.tests : []) {
+      if (typeof test !== 'string') continue
+      const path = test.trim().replace(/^\.\//, '')
+      const named = /^(?:[^\s/]+\/)+[^/]+$/.test(path) || /^[^\s/]+\.[\w-]+$/.test(path)
+      if (named && Array.isArray(c.files) && !c.files.includes(path))
+        problems.push(`component ${c.id} must include test path ${path} in files`)
+    }
     for (const d of Array.isArray(c.depends_on) ? c.depends_on : []) {
       if (!seen.has(d)) problems.push(`component ${c.id} depends on ${d}, which is not an earlier component (components must be in build order)`)
     }

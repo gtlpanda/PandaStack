@@ -844,3 +844,14 @@ await test('injected resume includes the approved owner map in the union and ver
     assert.equal(skipped.calls.at(-1).agentType, 'checker')
   } finally { rmSync(d, { recursive: true, force: true }) }
 })
+
+await test('test paths must be planned files before dispatch, descriptions remain valid', async () => {
+  const plan = PLAN()
+  plan.components[0].tests = ['tests/api.test.js', 'tests/smoke', 'checks HTTP status']
+  const { result } = await run(fn, {}, { ...APPROVED, plan })
+  assert.equal(result.status, 'escalate')
+  assert.match(result.reason, /tests\/api\.test\.js/)
+  assert.match(result.reason, /tests\/smoke/)
+  plan.components[0].files.push('tests/api.test.js', 'tests/smoke')
+  assert.equal((await run(fn, BUILD_OK(), { ...APPROVED, plan })).result.status, 'done')
+})

@@ -32,3 +32,10 @@ This is a cooperative, single-writer check of net changes. It cannot
 attribute concurrent edits, prevent writes or guarantee faithful Claude
 transcription. Read-only roles do not start snapshots. Keep the independent
 final verification and touched-file checks.
+
+Every test file the component edits belongs in files. A path in tests
+must also appear in files. Descriptions are allowed. Gitlinks are opaque
+and compared by checked-out HEAD. Other nested repositories are opaque
+and compared by presence. Run /dev inside them for internal changes.
+Snapshots above 50,000 non-ignored entries or 256 MiB of file content
+are refused. Ignore untracked build output in .gitignore or reduce the worktree.

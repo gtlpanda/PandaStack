@@ -43,6 +43,8 @@ function hash(file) {
 }
 
 function inventory({ root, dir, tracked, files }, before) {
+  const links = new Set(git(root, ['ls-files', '--stage', '-z']).split('\0')
+    .filter(row => row.startsWith('160000 ')).map(row => row.slice(row.indexOf('\t') + 1)))
   const entries = new Map(), indexed = new Set(tracked), children = new Map()
   for (let p of [...tracked, ...files]) {
     while (p && p !== '.') {
@@ -73,16 +75,25 @@ function inventory({ root, dir, tracked, files }, before) {
       const path = join(root, p), name = basename(p)
       const type = st.isDirectory() ? 'dir' : st.isFile() ? 'file' : st.isSymbolicLink() ? 'link' : null
       const old = before?.get(p)
-      const skip = old?.type === type ? old.ignored : (!indexed.has(p) && !files.includes(p) &&
+      const skip = !links.has(p) && !indexed.has(p) && !files.includes(p) &&
+        (old?.type === type ? old.ignored :
         (!!entries.get(dirname(p))?.ignored || (name !== '.gitignore' && ignored.has(key))))
       const e = { type, mode: st.mode & 0o7777, ignored: skip }
       entries.set(p, e)
-      if (type === 'dir' && (!skip || children.has(p))) frontier.push(p)
+      if (type === 'dir' && (!skip || children.has(p))) {
+        const marker = fs.lstatSync(join(path, '.git'), { throwIfNoEntry: false })
+        if (links.has(p)) {
+          check(!marker || marker.isFile() || marker.isDirectory(), 'unsafe gitlink: ' + p)
+          e.type = 'gitlink'
+          e.head = marker ? git(path, ['--git-dir=.git', '-c', 'core.hooksPath=/dev/null', 'rev-parse', '--verify', 'HEAD']).trim() : null
+        } else if (marker) e.type = 'repository'
+        else frontier.push(p)
+      }
       if (skip) continue
       check(type && name !== '.git', 'unsupported scope entry: ' + p)
       if (!before) {
         if (type === 'file') bytes += st.size
-        check(++count <= 50000 && bytes <= 256 * 1024 ** 2, 'scope snapshot exceeds limit')
+        check(++count <= 50000 && bytes <= 256 * 1024 ** 2, '/dev snapshot exceeds 50,000 entries or 256 MiB. Ignore untracked build output in .gitignore or reduce the worktree.')
         if (type === 'file') {
           const copy = join(dir, name === '.gitignore' ? 'rules' : 'copies', p)
           fs.mkdirSync(dirname(copy), { recursive: true })

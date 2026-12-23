@@ -25,6 +25,10 @@ not carry from one command to the next.
 
 ## Codex runner
 
+In both runtimes, /dev refuses snapshots above 50,000 non-ignored entries or
+256 MiB of file content. Ignore untracked build output in `.gitignore` or
+reduce the worktree before retrying. Work inside nested repositories separately.
+
 If you are running in Codex, use the Codex runner section; in Claude Code, use the sections below.
 
 On Codex, you drive the `dev-build` graph through the CLI beside this file.
