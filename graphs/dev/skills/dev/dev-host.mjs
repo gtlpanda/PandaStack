@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { graphHostMain } from '../../../../core/skills/native-runtime/graph-host.mjs'
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
+import { sha, canonical } from '../../../../core/skills/native-runtime/boundary.mjs'
+import { snapshot, verify } from './scope-check.mjs'
 import { locate } from './dev-native.mjs'
 import { checkKit, runVerification } from './host-verify.mjs'
 
@@ -15,7 +17,8 @@ function configure(input, instructions, cwd) {
       runDir !== join(stateDir, 'native-runs', invocationId)) throw Error('Invalid dev host binding')
 
   const kit = checkKit(root, repo)
-  const provenance = JSON.stringify({ version: 1, verification: 'host', invocationId, root, repo, kit })
+  const scope = sha(readFileSync(join(import.meta.dirname, 'scope-check.mjs')))
+  const provenance = JSON.stringify({ version: 2, scope, verification: 'host', invocationId, root, repo, kit })
   const record = join(runDir, 'host-verification.json')
   try {
     mkdirSync(runDir, { mode: 0o700 })
@@ -24,12 +27,59 @@ function configure(input, instructions, cwd) {
     if (error.code !== 'EEXIST' || readFileSync(record, 'utf8') !== provenance) throw error
   }
 
+  const writer = name => name === 'implementer' || name === 'fixer'
+  const proofFile = id => join(runDir, 'scope-' + id + '.json')
+  async function scoped(request) {
+    const { callId, agentType, workflowPath, selection } = request
+    const prefix = instructions.get(agentType) + '\n\n'
+    const prompt = request.prompt.slice(prefix.length)
+    const build = agentType === 'implementer'
+    const expected = build ? ['dev-build'] : ['dev-build', 'harness-repair']
+    let token, completion, report
+    try {
+      if (!request.prompt.startsWith(prefix) || canonical(workflowPath) !== canonical(expected) || request.workflowId !== expected.at(-1))
+        throw Error('Invalid writer path')
+      const { allowedFiles } = JSON.parse(prompt.split('\n', 1)[0])
+      token = snapshot(repo, allowedFiles).token
+    } catch (e) { report = { error: e.message } }
+    if (token) {
+      // An uncertain dispatch leaves the lock in place. Only a settled
+      // provider call (including a refusal) can be followed by verification.
+      completion = await provider.runLeaf(request)
+      if (request.signal.aborted) throw Error('Writer interrupted')
+      try { report = verify(repo, token) }
+      catch (e) { report = { error: e.message } }
+    }
+    // Clean usage-limit attempts are deferred and can dispatch again under
+    // the same call ID. Drift must stop even that retry.
+    if (!report.error && !report.violations.length && completion.code === 'USAGE_LIMIT') return completion
+    if (report.error || report.violations.length) {
+      if (completion?.outcome === 'failed') report.providerFailure = completion.code
+      const failure = build ? { done: false, tests_added: [], test_changes: [], unchecked: [] }
+        : { fixed: [], unfixed: [] }
+      const json = JSON.stringify({ ...failure, touched: [], verify_verdict: 'NOT_RUN',
+        summary: 'DEV_SCOPE:' + JSON.stringify(report) })
+      completion = { outcome: 'returned', wire: { json }, usage: completion?.usage ?? null,
+        receipt: completion?.receipt ?? { ...selection, invocationId: 'scope:' + callId } }
+    }
+    const proof = { callId, promptHash: sha(prompt), report, digest: sha(canonical([report, completion])) }
+    writeFileSync(proofFile(callId), JSON.stringify(proof), { mode: 0o600, flag: 'wx' })
+    return completion
+  }
+
   // The runtime can return a completed reservation without visiting runLeaf.
   // Check its origin under the store lock, including after a usage pause.
   input.guardReplay = store => ({
     ...store,
     async reserve(binding, options) {
       const saved = await store.reserve(binding, options)
+      // Failed reservations (including manually reconciled calls and
+      // oversized prompts) can never advance the graph as a successful edit.
+      if (writer(binding.agentType) && saved.completion?.outcome === 'returned') {
+        const proof = JSON.parse(readFileSync(proofFile(binding.callId)))
+        if (proof.callId !== binding.callId || proof.promptHash !== binding.promptHash ||
+            !proof.report || proof.digest !== sha(canonical([proof.report, saved.completion]))) throw Error('Invalid writer replay')
+      }
       if (binding.agentType === 'checker' && saved.completion?.outcome === 'returned') {
         const { receipt, usage, wire } = saved.completion
         const proof = JSON.parse(readFileSync(join(runDir, 'verify-' + binding.callId + '.json')))
@@ -46,6 +96,7 @@ function configure(input, instructions, cwd) {
     instructions.set(name, JSON.stringify({ verification: 'host' }) + '\n' + instructions.get(name))
   }
   input.runLeaf = async request => {
+    if (writer(request.agentType)) return scoped(request)
     if (request.agentType !== 'checker') return provider.runLeaf(request)
     const { selection, callId, workflowPath, signal, deadlineMs } = request
     const id = 'host-verify:' + callId

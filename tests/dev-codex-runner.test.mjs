@@ -1,8 +1,7 @@
 // cp-06-dev-codex (proofRef) implementation edges: the `## Codex runner` section of
 // graphs/dev/skills/dev/SKILL.md is all a Codex session reads, so these cases hold it to the
 // CLI it describes. Wiring proof, not runtime certification: no codex, claude or network.
-// - the Claude path is byte-identical: SKILL.md without the section hashes to the entry hash
-//   the catalog pinned before CP-06;
+// - the Claude path is byte-identical: SKILL.md without the section hashes to the D143 baseline;
 // - the section sits before `## When to ask`, names the modes, the command and the roots,
 //   and holds no Claude-only string;
 // - each mode row lists exactly the keys dev-native.mjs accepts: all pass the key checks (a
@@ -27,8 +26,8 @@ const WORK = realpathSync(mkdtempSync(join(tmpdir(), 'dev codex runner ')))
 process.on('exit', () => rmSync(WORK, { recursive: true, force: true }))
 let dirNo = 0
 const ownedDir = prefix => { const dir = join(WORK, `${prefix} ${++dirNo}`); mkdirSync(dir); return dir }
-// The entry hash the catalog pinned before CP-06, i.e. of SKILL.md with no Codex section.
-const CLAUDE_ONLY_SHA256 = '1e7d0b75fa3c85c6ec3b5161f979818d85bc0776b39635d0dc15db175dde5b7f'
+// D143 Claude path pin, i.e. of SKILL.md with no Codex section.
+const CLAUDE_ONLY_SHA256 = '8ecbb8cf4698ff5b9b5920273f36872be9edfb6ede8cd8b0fe4a361c3c509aa0'
 const HEADING = '## Codex runner'
 
 // Headings outside code fences: [{ at, line }] (at = index into the lines).
@@ -54,7 +53,7 @@ function readSection() {
   return { all, start: runner[0].at, end: next.at, body, blocks, after: headings.filter(h => h.at > runner[0].at).map(h => h.line) }
 }
 
-await test('the Claude path is byte-identical: SKILL.md without the Codex runner section is the pre-CP-06 file', () => {
+await test('the Claude path is byte-identical: SKILL.md without the Codex runner section is the D143 baseline', () => {
   const { all, start, end } = readSection()
   const without = [...all.slice(0, start), ...all.slice(end)].join('\n')
   assert.equal(createHash('sha256').update(without).digest('hex'), CLAUDE_ONLY_SHA256)
@@ -162,4 +161,10 @@ await test('the roots block resolves through two symlinks with spaces, prints no
   writeFileSync(join(bin, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
   assert.deepEqual(deriveRoots(roots, join(links, 'dev skill'), bin), [0, '', `SKILL_DIR=${SKILL_DIR}\nROOT=${ROOT}\nCODEX=${join(bin, 'codex')}\n`])
   assert.deepEqual(deriveRoots(roots, join(links, 'dev skill'), ownedDir('empty bin')), [0, '', `SKILL_DIR=${SKILL_DIR}\nROOT=${ROOT}\nCODEX=\n`])
+})
+
+await test('Claude new, resume and approved plan all bind the scope command', () => {
+  const text = readFileSync(SKILL_MD, 'utf8')
+  assert.equal(text.match(/"scopeCheck": SCOPE/g)?.length, 3)
+  assert.match(text, /skills\/dev\/scope-check\.mjs/)
 })

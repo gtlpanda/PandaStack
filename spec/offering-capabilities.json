@@ -1561,7 +1561,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "470dfbb2cf1d297b55c0fe8a41b9d8bee1326d10634517215eef03d06dc063bd",
+      "entrySha256": "c6c60e566fadf7da740a2f03f92c0c7f914535ee63663fc85bb25808aefb9a07",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1821,7 +1821,7 @@
         "advisor"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "76153c95e31c1bed064a24e66d9fa08e6a75fbbbca241306b76781b8da629c50"
+      "sha256": "014673291cb42ab7b7cea9a37aba1af0f3bfa88f4a8b6d57c990039d9f2f4ae8"
     },
     {
       "source": "graphs/hunt/workflows/bughunt-flow.js",
@@ -1848,7 +1848,7 @@
         "qa-auditor"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "1af874956636893a229bc71e9e406e64f4fed83641f7848b1f0846f731af61e6"
+      "sha256": "cb930104ebf93ef1d3a6def38f844678001e6b4e8ba05f3fdb831be9355abc07"
     },
     {
       "source": "graphs/release/workflows/release-flow.js",

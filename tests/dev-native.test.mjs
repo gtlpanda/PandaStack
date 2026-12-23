@@ -723,7 +723,7 @@ await test('bad argv and args files are exit 1 INVALID_ARGS with zero spawns and
     'approval that is not advisor or human': () => argsFile(c, { ...NEW, approval: 'auto' }),
     'plan mode with a task': () => argsFile(c, { mode: 'plan', task: 'x' }),
     'resume mode with approval': () => argsFile(c, { mode: 'resume', approval: 'advisor' }),
-    'maxFixRounds 0': () => argsFile(c, { ...NEW, maxFixRounds: 0 }),
+    'negative maxFixRounds': () => argsFile(c, { ...NEW, maxFixRounds: -1 }),
     'maxFixRounds 1.5': () => argsFile(c, { ...NEW, maxFixRounds: 1.5 }),
     'knownStuckSigs with a number': () => argsFile(c, { ...NEW, knownStuckSigs: [1] }),
     'requiredCriteria without a criterion': () => argsFile(c, { ...NEW, requiredCriteria: [{ id: 'AC1' }] }),
@@ -945,4 +945,46 @@ await test('through the installed symlink on the production root: install.sh --c
   const uninstall = spawnSync('bash', [join(ROOT, 'install.sh'), '--codex', '--uninstall'], { encoding: 'utf8', env, cwd: WORK })
   assert.equal(uninstall.status, 0, uninstall.stdout + uninstall.stderr)
   assert.equal(existsSync(link), false, '--uninstall removed the dev link')
+})
+
+for (const role of ['implementer', 'fixer']) await test('host catches unreported ' + role + ' drift and authenticates replay', async () => {
+  const reply = role === 'implementer' ? HAPPY.implementer : wire({ fixed: [], unfixed: [], touched: [], verify_verdict: 'NOT_RUN', summary: 'ok' })
+  const c = makeCase({ ...HAPPY, [role]: { ...reply, writes: { 'src/a.js': 'allowed', 'plan.mjs': 'outside' } } })
+  if (role === 'fixer') writeFileSync(join(c.repo, 'scenario'), 'pass,fail,pass')
+  const { invocationId } = assertReport(c, await run(c, NEW), 'escalate')
+  assert.match(ledgerOf(c).reason, /plan.mjs/)
+  assert.equal(readFileSync(join(c.repo, 'plan.mjs'), 'utf8'), 'outside')
+  const count = calls(c).length
+  assertReport(c, await run(c, { ...NEW, invocationId }), 'escalate')
+  const dir = join(c.state, 'native-runs', invocationId)
+  const proof = readdirSync(dir).find(p => p.startsWith('scope-nr-'))
+  const originalProof = readJson(join(dir, proof))
+  rmSync(join(dir, proof))
+  assert.notEqual((await run(c, { ...NEW, invocationId })).code, 0)
+  writeFileSync(join(dir, proof), JSON.stringify({ ...originalProof, report: { violations: [] } }))
+  assert.notEqual((await run(c, { ...NEW, invocationId })).code, 0)
+  assert.equal(calls(c).length, count)
+})
+await test('zero QA rounds still checks allowed edits and stops before a fixer', async () => {
+  const c = makeCase({ ...HAPPY, implementer: { ...HAPPY.implementer, writes: { 'src/a.js': 'allowed' } } })
+  writeFileSync(join(c.repo, 'scenario'), 'pass,fail')
+  assertReport(c, await run(c, { ...NEW, maxFixRounds: 0 }), 'escalate')
+  assert.equal(ledgerOf(c).qa.fixRounds, 0)
+  assert.equal(checks(c).length, 2)
+  assertLeaves(c, ['planner', 'advisor', ...BUILD])
+})
+
+await test('a held scope prevents native writer dispatch', async () => {
+  const c = makeCase()
+  mkdirSync(join(c.state, 'scope-active'), { recursive: true })
+  assertReport(c, await run(c, NEW), 'escalate')
+  assert.match(ledgerOf(c).reason, /scope-active/)
+  assertLeaves(c, ['planner', 'advisor', 'scout'])
+})
+await test('drift before a provider refusal is retained and reported with the failure', async () => {
+  const c = makeCase({ ...HAPPY, implementer: { refuse: true, writes: { 'outside.js': 'drift' } } })
+  assertReport(c, await run(c, NEW), 'escalate')
+  assert.match(ledgerOf(c).reason, /outside.js/)
+  assert.match(ledgerOf(c).reason, /providerFailure/)
+  assertLeaves(c, ['planner', 'advisor', 'scout', 'implementer'])
 })

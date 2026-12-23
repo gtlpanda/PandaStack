@@ -1353,3 +1353,10 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   Site QA evidence needs nested unshare --mount-proc. Refuse hunt-off and
   PR-first requests. Keep default seccomp, no-new-privileges and the
   existing hunt /proc policy.
+
+- D143 (2026-12-23, DEV-SCOPE) The owner chose detection and escalation.
+  Each /dev editing call gets literal files from the approved plan. A
+  component owns its own list. Cross-component acceptance rework and QA
+  fixes use the union. On drift, stop and report the paths, leaving edits
+  for human resolution. Automatic restoration is deferred. Zero QA rounds
+  means check without fixing. See spec/contracts/dev-leaf-scope.md.

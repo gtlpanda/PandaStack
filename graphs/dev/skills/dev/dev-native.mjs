@@ -59,7 +59,7 @@ const KEY_RULES = Object.freeze({
   task: isText,
   base: isText,
   approval: value => APPROVALS.includes(value),
-  maxFixRounds: value => Number.isSafeInteger(value) && value > 0,
+  maxFixRounds: value => Number.isSafeInteger(value) && value >= 0,
   knownStuckSigs: value => Array.isArray(value) && value.every(item => typeof item === 'string'),
   requiredCriteria: value => Array.isArray(value) && value.every(isCriterion),
   invocationId: value => typeof value === 'string' && INVOCATION_ID.test(value),

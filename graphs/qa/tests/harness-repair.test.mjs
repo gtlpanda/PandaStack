@@ -435,3 +435,23 @@ await test('the fix-round cap counts QA fixes too', async () => {
   assert.equal(result.stuckSig, 'qa|src/a.js#stuck job')
   assert.equal(calls.filter(c => c.agentType === 'fixer').length, 1)
 })
+
+const scoped = { ...ARGS, scopeCheck: '/kit/scope-check.mjs', scopeFiles: ['src/a.js'] }
+for (const source of ['verify', 'review', 'qa']) await test('nested scope guards ' + source + ' fixes', async () => {
+  const blocking = review([finding('HIGH', 'bug')])
+  const { calls, result } = await run(fn, {
+    checker: [source === 'verify' ? failWith('x') : pass_(), { exit: 0, stdout: '{"token":"abc"}' },
+      { exit: 1, stdout: '{"token":"abc","violations":["evidence.mjs"],"ignored":[]}' }],
+    reviewer: source === 'verify' ? [] : [source === 'review' ? blocking : review([])],
+    'qa-auditor': source === 'qa' ? [blocking] : [], advisor: source === 'verify' ? [] : [{ verdicts: [] }],
+    fixer: [fixed()] }, scoped)
+  assert.equal(result.status, 'escalate')
+  assert.match(result.reason, /evidence.mjs/)
+  assert.deepEqual(JSON.parse(calls.at(-2).prompt.split('\n')[0]).allowedFiles, scoped.scopeFiles)
+})
+await test('zero rounds or missing scope never dispatches a nested fixer', async () => {
+  for (const patch of [{ maxFixRounds: 0 }, { scopeFiles: [] }]) {
+    const { result } = await run(fn, { checker: [failWith('x')] }, { ...scoped, ...patch })
+    assert.equal(result.status, 'escalate')
+  }
+})

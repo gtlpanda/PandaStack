@@ -92,3 +92,5 @@ and escalate. Completed checker calls replay from the store, and interrupted
 calls remain held for reconciliation. Replay describes historical work only.
 Missing legacy provenance requires a fresh invocation. Ordinary resume
 creates a new invocation and checks again.
+
+For writer scope and replay evidence see [D143](dev-leaf-scope.md).

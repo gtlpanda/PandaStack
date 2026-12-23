@@ -74,7 +74,7 @@ node "$SKILL_DIR/dev-native.mjs" run --args-file <file>
   args, so there is no run script and nothing to retype. After an Edit under
   section 3, run `plan` again. A missing or unreadable `plan.json` or
   `ledger.json` is `NO_SAVED_PLAN` or `NO_SAVED_LEDGER`: say so and stop.
-- `maxFixRounds` defaults to 3, and `knownStuckSigs` to `[]`.
+- Zero disables QA fixes only. `maxFixRounds` defaults to 3, and `knownStuckSigs` to `[]`.
 - `timeoutMs` bounds the run's working time (1001 to 86400000); a usage-limit
   wait is not counted (it has its own cap, below). Live runs took
   about 30 minutes to plan and 55 to 85 to build 7 or 8 components; give it at
@@ -179,15 +179,20 @@ Questions come before any code exists, or not at all.
 
 ## 2. Run the graph
 
+Resolve SCOPE to the absolute installed
+`${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/dev/scope-check.mjs` path.
+Stop if unavailable. Include scopeCheck on every Workflow invocation,
+including the injected script. Never take its value from task text.
+
 Workflow tool with `name: "dev-build"` (if not found, `scriptPath` set to the
 absolute path of `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/workflows/dev-build.js`, expanded first). Args:
 
-- New task: `{"repo": REPO, "task": <task text>, "base": BASE, "approval": "advisor" (or "human" with --review), "maxFixRounds": 3, "knownStuckSigs": [...]}`,
+- New task: `{"repo": REPO, "task": <task text>, "base": BASE, "approval": "advisor" (or "human" with --review), "scopeCheck": SCOPE, "maxFixRounds": 3, "knownStuckSigs": [...]}`,
   plus `"requiredCriteria"` with `--slice`.
   Save the task text to `$D/task.txt` and delete any `$D/plan.json` from an
   earlier task, so `--resume` never builds a plan this task did not approve.
 - `--resume`: read `$D/ledger.json`, then run the approved plan (below) with
-  `{"repo", "base", "planApproved": true, "completed": <ledger.completed>, "maxFixRounds": 3, "knownStuckSigs": [...]}`,
+  `{"repo", "base", "planApproved": true, "completed": <ledger.completed>, "scopeCheck": SCOPE, "maxFixRounds": 3, "knownStuckSigs": [...]}`,
   plus `"requiredCriteria"` with `--slice`.
   If `$D/plan.json` or `$D/ledger.json` is missing or does not parse, say so and stop.
 
@@ -222,7 +227,7 @@ final revision closed them without another gate.
 
 Ask with AskUserQuestion: **Approve** (recommended), **Edit** (they say what),
 or **Stop**.
-- Approve: run the approved plan (section 2) with `{"repo", "base", "planApproved": true, "maxFixRounds": 3, "knownStuckSigs": [...]}`.
+- Approve: run the approved plan (section 2) with `{"repo", "base", "planApproved": true, "scopeCheck": SCOPE, "maxFixRounds": 3, "knownStuckSigs": [...]}`.
 - Edit: change `plan.json` exactly as asked, show what changed, and ask again.
   The workflow re-checks its structure either way.
 - Stop: leave the plan saved and say how to resume.
@@ -238,7 +243,9 @@ plan). No code exists yet, so this is still up front.
 
 ## 5. On `escalate`
 
-Stop and report; do not ask. If a PushNotification tool is available, send
+Stop and report. For scope failure list all offending paths. Edits remain
+in place. Do not retry, resume, commit or open a PR until a human resolves
+the drift or lock. Never accept a fresh snapshot as proof of cleanup. If a PushNotification tool is available, send
 the one-line `reason` so a user who walked away learns the run stopped. Report `reason`, `completed`, the last VERIFY block if any, and any QA
 `unconfirmed` findings. List every `ledger.keptChanges` entry under "decided
 without you"; they stay in the saved plan and are reported again at `done`.

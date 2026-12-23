@@ -1,6 +1,6 @@
 // dev-build.test.mjs — routing tests for the dev-build graph against scripted
 // agents and a scripted QA child workflow. Run by scripts/test-workflow.mjs.
-import { readFileSync, writeFileSync, existsSync, mkdtempSync } from 'node:fs'
+import { readFileSync, writeFileSync, rmSync, existsSync, mkdtempSync } from 'node:fs'
 import { join, dirname, basename } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
@@ -68,7 +68,7 @@ await test('helpers marked shared are identical to harness-repair.js', () => {
     return text.slice(m.index, text.indexOf('\n}\n', m.index) + 3)
   }
   for (const start of [/^const CHECK_SCHEMA = \{$/m, /^function finish\(/m, /^\/\/ Returns the node's structured result/m,
-    /^function nodeFailure\(/m, /^\/\/ The gate reads the verbatim block/m, /^function addUnique\(/m, /^function checkPrompt\(/m]) {
+    /^async function runWriter\(/m, /^function nodeFailure\(/m, /^\/\/ The gate reads the verbatim block/m, /^function addUnique\(/m, /^function checkPrompt\(/m]) {
     assert.equal(blockOf(src, start), blockOf(qa, start), `shared block drifted: ${start}`)
   }
   assert.ok(src.includes("const where = `Repo: ${REPO}. cd there before anything else.`"))
@@ -100,15 +100,15 @@ await test('meta.phases models match the model each phase actually runs', async 
 })
 
 console.log('== dev-build: QA handoff contract')
-await test('the QA child gets exactly repo, base, maxFixRounds, knownStuckSigs from the caller', async () => {
+await test('the QA child gets the plan union, repo, base, maxFixRounds, knownStuckSigs from the caller', async () => {
   const { calls } = await run(fn, { planner: [PLAN()], advisor: [approve], ...BUILD_OK() },
     { ...ARGS, base: 'main', maxFixRounds: 2, knownStuckSigs: ['qa|src/a.js#x', 7] })
   const handoff = calls.find(c => c.agentType === QA)
-  assert.deepEqual(handoff.args, { repo: '/tmp/fixture', base: 'main', maxFixRounds: 2, knownStuckSigs: ['qa|src/a.js#x'] })
+  assert.deepEqual(handoff.args, { repo: '/tmp/fixture', scopeFiles: ['src/a.js', 'src/b.js'], base: 'main', maxFixRounds: 2, knownStuckSigs: ['qa|src/a.js#x'] })
 })
 await test('unset or invalid pass-through args are omitted, so the QA graph uses its own defaults', async () => {
   const { calls } = await run(fn, { planner: [PLAN()], advisor: [approve], ...BUILD_OK() }, { ...ARGS, maxFixRounds: '9' })
-  assert.deepEqual(calls.find(c => c.agentType === QA).args, { repo: '/tmp/fixture' })
+  assert.deepEqual(calls.find(c => c.agentType === QA).args, { repo: '/tmp/fixture', scopeFiles: ['src/a.js', 'src/b.js'] })
 })
 await test('QA done -> done; the child ledger and its touched files reach ours', async () => {
   const { result } = await run(fn, { planner: [PLAN()], advisor: [approve], ...BUILD_OK(), [QA]: [{ ...QA_DONE, touched: ['src/c.js'] }] }, ARGS)
@@ -782,4 +782,65 @@ await test('a plan both written into the copy and passed in args -> escalate bef
   assert.equal(result.status, 'escalate')
   assert.match(result.reason, /plan given twice/)
   assert.equal(calls.length, 0)
+})
+
+const scopeCheck = join(here, '../skills/dev/scope-check.mjs')
+const snap = { exit: 0, stdout: '{"token":"abc"}' }
+const clean = { exit: 0, stdout: '{"token":"abc","violations":[],"ignored":[]}' }
+await test('scope brackets retry, next component and rework, then hands the union and zero to QA', async () => {
+  const gap = met()
+  gap.criteria[0].status = 'UNMET'
+  const { result, calls } = await run(fn, { ...BUILD_OK(), implementer: Array(4).fill(built()),
+    checker: [failWith('x'), pass_(), pass_(), pass_()].flatMap(g => [snap, clean, g]),
+    'acceptance-auditor': [gap, met()] }, { ...APPROVED, scopeCheck, maxFixRounds: 0 })
+  assert.equal(result.status, 'done')
+  const union = ['src/a.js', 'src/b.js']
+  assert.deepEqual(calls.filter(c => c.agentType === 'implementer').map(c => JSON.parse(c.prompt.split('\n')[0]).allowedFiles),
+    [[union[0]], [union[0]], [union[1]], union])
+  assert.deepEqual(calls.at(-1).args, { repo: ARGS.repo, scopeCheck, scopeFiles: union, maxFixRounds: 0 })
+})
+await test('Claude command adapter detects retained sibling write omitted from touched', async () => {
+  const repo = mkdtempSync(join(tmpdir(), "dev scope '"))
+  try {
+    assert.equal(spawnSync('git', ['init', '-q', repo]).status, 0)
+    const command = prompt => {
+      const r = spawnSync('bash', ['-c', prompt.split('\n')[1]], { encoding: 'utf8' })
+      return { exit: r.status, stdout: r.stdout }
+    }
+    const { result } = await run(fn, { scout: [brief(), brief()], checker: [command, command],
+      implementer: [() => { writeFileSync(join(repo, 'sibling'), 'kept'); return built([]) }] }, { ...APPROVED, repo, scopeCheck })
+    assert.equal(result.status, 'escalate')
+    assert.match(result.reason, /sibling/)
+    assert.deepEqual(result.completed, [])
+    assert.equal(readFileSync(join(repo, 'sibling'), 'utf8'), 'kept')
+  } finally { rmSync(repo, { recursive: true, force: true }) }
+})
+await test('scope errors fail closed even when writer throws', async () => {
+  for (const reply of [null, { exit: 2, stdout: '{}' }, { exit: 0, stdout: '{"token":"wrong","ignored":[],"violations":[]}' }]) {
+    const { result } = await run(fn, { scout: [brief()], checker: [snap, reply], implementer: [{ throws: 'writer' }] },
+      { ...APPROVED, completed: ['C1'], scopeCheck })
+    assert.match(result.reason, /scope/i)
+  }
+})
+await test('invalid approved component path fails before dispatch', async () => {
+  const plan = PLAN({ components: [component('C', ['../bad'])] })
+  assert.equal((await run(fn, {}, { ...APPROVED, plan, scopeCheck })).result.status, 'escalate')
+})
+await test('injected resume includes the approved owner map in the union and verifies a skipped writer', async () => {
+  const plan = PLAN()
+  plan.components[0].files.push('docs/knowledge-map.json')
+  const d = mkdtempSync(join(tmpdir(), 'scope-plan-'))
+  try {
+    writeFileSync(join(d, 'plan.json'), JSON.stringify(plan))
+    assert.equal(runScript(join(d, 'plan.json'), join(d, 'run.js'), wfFile).status, 0)
+    const injected = load(join(d, 'run.js')).fn
+    const args = { repo: ARGS.repo, planApproved: true, scopeCheck, completed: ['C1'] }
+    const { result, calls } = await run(injected, { ...BUILD_OK(), scout: [brief()], implementer: [built(['src/b.js'])],
+      checker: [snap, clean, pass_()] }, args)
+    assert.equal(result.status, 'done')
+    assert.deepEqual(calls.at(-1).args.scopeFiles, ['src/a.js', 'docs/knowledge-map.json', 'src/b.js'])
+    const skipped = await run(injected, { scout: [brief()], implementer: [null], checker: [snap, clean] }, args)
+    assert.equal(skipped.result.status, 'escalate')
+    assert.equal(skipped.calls.at(-1).agentType, 'checker')
+  } finally { rmSync(d, { recursive: true, force: true }) }
 })
