@@ -202,3 +202,44 @@ await scenario('F5 interrupted inventory does not block the next snapshot', ({ p
   end(start())
   assert.deepEqual(fs.readdirSync(path('.git/harness-dev')), [])
 })
+
+await scenario('F2 preflight covers rmdir and retains violations across retries', ({ path, write, start, end }) => {
+  fs.mkdirSync(path('d'), { mode: 0o555 })
+  const token = start()
+  fs.chmodSync(path('d'), 0o755)
+  write('d/n/f', 'drift')
+  fs.chmodSync(path('d'), 0o555)
+  try {
+    if (process.getuid() !== 0) {
+      for (let i = 0; i < 2; i++) assert.deepEqual(end(token, 2).violations, ['d/n/f'])
+      assert.equal(fs.readFileSync(path('d/n/f'), 'utf8'), 'drift')
+      fs.chmodSync(path('d'), 0o755)
+      fs.rmSync(path('d/n'), { recursive: true })
+      fs.chmodSync(path('d'), 0o555)
+    }
+    assert.deepEqual(end(token, 1).violations, ['d/n/f'])
+  } finally { fs.chmodSync(path('d'), 0o755) }
+})
+
+await scenario('F6 restore children before read-only parent modes', ({ path, write, start, end }) => {
+  write('ro/f', 'keep')
+  fs.chmodSync(path('ro'), 0o555)
+  const token = start()
+  fs.chmodSync(path('ro'), 0o755)
+  fs.rmSync(path('ro'), { recursive: true })
+  try {
+    assert.deepEqual(end(token, 1).violations, ['ro/f'])
+    assert.equal(fs.readFileSync(path('ro/f'), 'utf8'), 'keep')
+    assert.equal(fs.statSync(path('ro')).mode & 0o777, 0o555)
+  } finally { if (fs.existsSync(path('ro'))) fs.chmodSync(path('ro'), 0o755) }
+})
+
+await scenario('F7 literal colon names at snapshot and verify', ({ path, write, start, end }) => {
+  write(':!notes', 'old')
+  const token = start([':!notes'])
+  write(':!notes', 'mine')
+  write(':(icase)tmp', 'drift')
+  assert.deepEqual(end(token, 1).violations, [':(icase)tmp'])
+  assert.ok(!fs.existsSync(path(':(icase)tmp')))
+  assert.equal(fs.readFileSync(path(':!notes'), 'utf8'), 'mine')
+})

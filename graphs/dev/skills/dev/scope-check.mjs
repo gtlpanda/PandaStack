@@ -54,7 +54,8 @@ function inventory({ root, dir, tracked }, before) {
   // Only repository rules count. Isolate info/exclude and disable global excludes.
   const tree = before ? rules : root
   // The original index wins over pattern matches, even after a staged deletion.
-  const paths = Array.from(entries, ([p, e]) => p + (e.type === 'dir' ? '/' : ''))
+  // check-ignore rejects literal magic on some Git versions. ./ prevents leading colon magic.
+  const paths = Array.from(entries, ([p, e]) => './' + p + (e.type === 'dir' ? '/' : ''))
   const ignored = new Set(paths.length ? git(tree, ['--git-dir=' + join(rules, '.git'),
     '--work-tree=' + tree, '-c', 'core.excludesFile=/dev/null',
     'check-ignore', '--no-index', '-z', '--stdin'], paths.join('\0') + '\0').split('\0') : [])
@@ -62,7 +63,7 @@ function inventory({ root, dir, tracked }, before) {
     const path = join(root, p)
     e.ignored = before?.get(p)?.ignored ?? (!indexed.has(p) &&
       (basename(p) !== '.gitignore' || entries.get(dirname(p))?.ignored === true) &&
-      ignored.has(p + (e.type === 'dir' ? '/' : '')))
+      ignored.has('./' + p + (e.type === 'dir' ? '/' : '')))
     if (!before && !e.ignored) {
       if (e.type === 'file') bytes += fs.statSync(path).size
       check(++count <= 50000 && bytes <= limit, 'scope snapshot exceeds limit')
@@ -132,6 +133,19 @@ export function verify(repo, token) {
     if ((a ?? b).ignored) ignored.push(p)
     else if (!state.files.includes(p) || (b && b.type !== 'file')) violations.push(p)
   }
+  const log = join(dir, 'violations.json')
+  const reported = [...new Set([...(fs.existsSync(log) ? JSON.parse(fs.readFileSync(log)) : []), ...violations])]
+  try {
+    fs.writeFileSync(log + '.tmp', JSON.stringify(reported))
+    fs.renameSync(log + '.tmp', log)
+    repair(state, before, after, violations, same)
+    fs.rmSync(dir, { recursive: true })
+    return { token, violations: reported, ignored }
+  } catch (error) { throw Object.assign(error, { violations: reported }) }
+}
+
+function repair(state, before, after, violations, same) {
+  const { root, dir } = state
   // Plan all targets and missing parents before touching the worktree.
   const restore = new Set(violations), subtrees = new Set()
   const backup = p => join(dir, basename(p) === '.gitignore' ? 'rules' : 'copies', p)
@@ -139,6 +153,8 @@ export function verify(repo, token) {
     const a = before.get(p), b = after.get(p)
     if (a?.type === 'file') check(fs.lstatSync(backup(p)).isFile() && hash(backup(p)) === a.hash, 'bad backup: ' + p)
     if (b?.type === 'dir' && a && a.type !== 'dir') subtrees.add(p)
+    if (a?.type === 'dir' && b?.type === 'dir' && process.getuid() !== 0)
+      check(fs.lstatSync(join(root, p)).uid === process.getuid(), 'cannot chmod: ' + p)
     let parent = dirname(p)
     for (let d = dirname(p); d !== '.'; d = dirname(d)) {
       if (!after.has(d)) restore.add(d)
@@ -158,14 +174,19 @@ export function verify(repo, token) {
   }
   const order = [...restore].sort((a, b) => a.length - b.length)
   // Only directories replacing an original leaf own all their ignored descendants.
-  const cleanup = new Set()
+  const cleanup = new Set(), unlink = [], remove = []
   for (const p of [...order].reverse()) {
     for (let d = p; d !== '.'; d = dirname(d)) cleanup.add(d)
     const a = before.get(p), b = after.get(p)
-    if ((!a || a.type === 'dir') && b && b.type !== 'dir') fs.unlinkSync(join(root, p))
+    if ((!a || a.type === 'dir') && b && b.type !== 'dir') unlink.push(p)
   }
   for (const [p, b] of [...after].reverse()) {
     if (!cleanup.has(p) || b.type !== 'dir' || before.get(p)?.type === 'dir' || b.ignored) continue
+    fs.accessSync(dirname(join(root, p)), fs.constants.W_OK | fs.constants.X_OK)
+    remove.push(p)
+  }
+  for (const p of unlink) fs.unlinkSync(join(root, p))
+  for (const p of remove) {
     if (subtrees.has(p)) {
       fs.rmSync(join(root, p), { recursive: true })
       continue
@@ -176,8 +197,7 @@ export function verify(repo, token) {
     const a = before.get(p), path = join(root, p)
     if (!a) continue
     if (a.type === 'dir') {
-      fs.mkdirSync(path, { recursive: true, mode: a.mode })
-      fs.chmodSync(path, a.mode)
+      fs.mkdirSync(path, { recursive: true, mode: 0o700 })
       continue
     }
     // Replace each leaf atomically only after its original is ready.
@@ -191,12 +211,14 @@ export function verify(repo, token) {
       fs.renameSync(temp, path)
     } finally { fs.rmSync(temp, { force: true }) }
   }
+  for (const p of order.reverse()) {
+    const a = before.get(p)
+    if (a?.type === 'dir') fs.chmodSync(join(root, p), a.mode)
+  }
   if (violations.length) {
     const restored = inventory(state, before)
     for (const p of restore) check(same(before.get(p), restored.get(p)), 'restore failed: ' + p)
   }
-  fs.rmSync(dir, { recursive: true })
-  return { token, violations, ignored }
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -207,7 +229,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     console.log(JSON.stringify(result))
     if (result.violations?.length) process.exitCode = 1
   } catch (error) {
-    console.log(JSON.stringify({ error: error.message }))
+    console.log(JSON.stringify({ error: error.message, violations: error.violations }))
     process.exitCode = 2
   }
 }
