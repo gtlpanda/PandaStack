@@ -92,7 +92,7 @@ export function snapshot(repo, files) {
   const { root, dir } = location(repo)
   check(Array.isArray(files) && files.length, 'missing scope')
   for (const p of files) {
-    check(typeof p === 'string' && !/[\\*?[\]{}\x00-\x1f]/.test(p) &&
+    check(typeof p === 'string' && !/[\\*?\x00-\x1f\x7f-\x9f]/.test(p) &&
       p.split('/').every(s => s && !['.', '..', '.git'].includes(s)), 'invalid scope path')
     let path = root
     for (const part of p.split('/')) {
@@ -130,13 +130,28 @@ export function snapshot(repo, files) {
 export function verify(repo, token) {
   const { root, dir } = location(repo)
   const receipt = join(dirname(dir), 'last-result.json')
-  if (!fs.existsSync(dir) && fs.existsSync(receipt)) {
-    const last = JSON.parse(fs.readFileSync(receipt))
-    check(last.token === token && last.violations.length, 'expired scope token')
+  const last = fs.existsSync(receipt) && JSON.parse(fs.readFileSync(receipt))
+  if (!fs.existsSync(dir)) {
+    check(last && last.token === token, 'unknown scope token')
     return last
   }
   const state = JSON.parse(fs.readFileSync(join(dir, 'snapshot.json')))
   check(state.root === root && state.dir === dir && token === state.token, 'wrong scope snapshot')
+
+  // Commit the verdict before retiring the lock. A retry after publication
+  // finishes retirement without sampling a different worktree.
+  const result = last && last.token === token ? last : compare(state)
+  if (result !== last) {
+    fs.writeFileSync(receipt + '.tmp', JSON.stringify(result), { mode: 0o600 })
+    fs.renameSync(receipt + '.tmp', receipt)
+  }
+  const retired = join(dirname(dir), 'scope-building-' + process.pid + '-' + randomUUID())
+  fs.renameSync(dir, retired)
+  fs.rmSync(retired, { recursive: true })
+  return result
+}
+
+function compare(state) {
   const before = new Map(state.entries), after = inventory(state, before)
   const violations = [], ignored = []
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
@@ -148,94 +163,7 @@ export function verify(repo, token) {
       if (b && b.type !== 'file') violations.push(p)
     } else if (!same(a, b) && !((!a || !b) && (a ?? b).type === 'dir')) violations.push(p)
   }
-  const log = join(dir, 'violations.json')
-  const reported = [...new Set([...(fs.existsSync(log) ? JSON.parse(fs.readFileSync(log)) : []), ...violations])]
-  try {
-    fs.writeFileSync(log + '.tmp', JSON.stringify(reported))
-    fs.renameSync(log + '.tmp', log)
-    repair(state, before, after, violations, same)
-    const result = { token, violations: reported, ignored }
-    fs.writeFileSync(receipt + '.tmp', JSON.stringify(result))
-    fs.renameSync(receipt + '.tmp', receipt)
-    const retired = join(dirname(dir), 'scope-building-' + process.pid + '-' + randomUUID())
-    fs.renameSync(dir, retired)
-    fs.rmSync(retired, { recursive: true })
-    return result
-  } catch (error) { throw Object.assign(error, { violations: reported }) }
-}
-
-function repair(state, before, after, violations, same) {
-  const { root, dir } = state
-  // Plan all targets and missing parents before touching the worktree.
-  const restore = new Set(violations), subtrees = new Set()
-  const backup = p => join(dir, basename(p) === '.gitignore' ? 'rules' : 'copies', p)
-  for (const p of violations) {
-    const a = before.get(p), b = after.get(p)
-    if (a?.type === 'file') check(fs.lstatSync(backup(p)).isFile() && hash(backup(p)) === a.hash, 'bad backup: ' + p)
-    if (b?.type === 'dir' && a?.type !== 'dir') subtrees.add(p)
-    if (a?.type === 'dir' && b?.type === 'dir' && process.getuid() !== 0)
-      check(fs.lstatSync(join(root, p)).uid === process.getuid(), 'cannot chmod: ' + p)
-    let parent = dirname(p)
-    for (let d = dirname(p); d !== '.'; d = dirname(d)) {
-      if (!after.has(d)) restore.add(d)
-      if (parent === d && after.get(d)?.type !== 'dir') parent = dirname(d)
-      check(!after.has(d) || after.get(d).type === 'dir' || violations.includes(d), 'unsafe restore parent: ' + d)
-    }
-    if (a && a.type !== 'dir') check(fs.statSync(dir).dev === fs.statSync(join(root, parent)).dev, 'cross-device restore: ' + p)
-    fs.accessSync(join(root, parent), fs.constants.W_OK | fs.constants.X_OK)
-  }
-  // Inventory is parent-first. Propagate ownership only through replacement trees.
-  const owned = new Set(subtrees)
-  for (const [p, entry] of after) {
-    if (entry.type !== 'dir' || !(owned.has(p) || owned.has(dirname(p)))) continue
-    owned.add(p)
-    fs.accessSync(join(root, p), fs.constants.W_OK | fs.constants.X_OK)
-  }
-  const order = [...restore].sort((a, b) => a.length - b.length)
-  // Only directories replacing an original leaf own all their ignored descendants.
-  const cleanup = new Set(), unlink = [], remove = []
-  for (const p of [...order].reverse()) {
-    for (let d = p; d !== '.'; d = dirname(d)) cleanup.add(d)
-    const a = before.get(p), b = after.get(p)
-    if ((!a || a.type === 'dir') && b && b.type !== 'dir') unlink.push(p)
-  }
-  for (const [p, b] of [...after].reverse()) {
-    if (!cleanup.has(p) || b.type !== 'dir' || before.get(p)?.type === 'dir' || b.ignored) continue
-    fs.accessSync(dirname(join(root, p)), fs.constants.W_OK | fs.constants.X_OK)
-    remove.push(p)
-  }
-  for (const p of unlink) fs.unlinkSync(join(root, p))
-  for (const p of remove) {
-    const path = join(root, p)
-    if (subtrees.has(p)) fs.rmSync(path, { recursive: true })
-    else try { fs.rmdirSync(path) } catch (e) { if (e.code !== 'ENOTEMPTY') throw e }
-  }
-  for (const p of order) {
-    const a = before.get(p), path = join(root, p)
-    if (!a) continue
-    if (a.type === 'dir') {
-      fs.mkdirSync(path, { recursive: true, mode: 0o700 })
-      continue
-    }
-    // Replace each leaf atomically only after its original is ready.
-    const temp = join(dir, 'restore-' + randomUUID())
-    try {
-      if (a.type === 'link') fs.symlinkSync(a.target, temp)
-      else {
-        fs.copyFileSync(backup(p), temp)
-        fs.chmodSync(temp, a.mode)
-      }
-      fs.renameSync(temp, path)
-    } finally { fs.rmSync(temp, { force: true }) }
-  }
-  for (const p of order.reverse()) {
-    const a = before.get(p)
-    if (a?.type === 'dir') fs.chmodSync(join(root, p), a.mode)
-  }
-  if (violations.length) {
-    const restored = inventory(state, before)
-    for (const p of restore) check(same(before.get(p), restored.get(p)), 'restore failed: ' + p)
-  }
+  return { token: state.token, violations, ignored }
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -246,7 +174,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     console.log(JSON.stringify(result))
     if (result.violations?.length) process.exitCode = 1
   } catch (error) {
-    console.log(JSON.stringify({ error: error.message, violations: error.violations }))
+    console.log(JSON.stringify({ error: error.message }))
     process.exitCode = 2
   }
 }

@@ -47,7 +47,8 @@ await scenario('allowed edits and ignored artifacts pass and are reported', ({ w
   for (const file of artifacts) assert.equal(fs.readFileSync(path(file), 'utf8'), 'b')
   assert.equal(fs.readFileSync(path('src/mine.js'), 'utf8'), 'mine')
 })
-await scenario('drift restores dirty tracked and nonignored files without changing the index', ({ write, path, git, start, end }) => {
+
+await scenario('rename, deletion and dirty tracked edits leave the index and worktree untouched', ({ write, path, git, start, end }) => {
   write('shared.cache', 'dirty')
   write('notes', Buffer.from([0, 255]))
   fs.chmodSync(path('notes'), 0o751)
@@ -58,13 +59,12 @@ await scenario('drift restores dirty tracked and nonignored files without changi
   write('src/mine.js', 'keep')
   assert.deepEqual(end(token, 1).violations.sort(), ['notes', 'other', 'shared.cache', 'src/sibling.js'])
   assert.equal(git('show', ':shared.cache'), 'index')
-  assert.equal(fs.readFileSync(path('shared.cache'), 'utf8'), 'dirty')
-  assert.equal(fs.readFileSync(path('src/sibling.js'), 'utf8'), 'original')
-  assert.equal(fs.existsSync(path('other')), false)
-  assert.deepEqual(fs.readFileSync(path('notes')), Buffer.from([0, 255]))
-  assert.equal(fs.statSync(path('notes')).mode & 0o777, 0o751)
+  assert.equal(fs.readFileSync(path('shared.cache'), 'utf8'), 'drift')
+  assert.equal(fs.readFileSync(path('other'), 'utf8'), 'original')
+  for (const p of ['notes', 'src/sibling.js']) assert.ok(!fs.existsSync(path(p)))
   assert.equal(fs.readFileSync(path('src/mine.js'), 'utf8'), 'keep')
 })
+
 await scenario('pre-leaf ignore rules prevent hiding new paths or exposing ignored ones', ({ write, path, start, end }) => {
   write('ui/.gitignore', 'output\n')
   const token = start()
@@ -74,29 +74,36 @@ await scenario('pre-leaf ignore rules prevent hiding new paths or exposing ignor
   const report = end(token, 1)
   assert.deepEqual(report.violations.sort(), ['.gitignore', 'secret', 'ui/.gitignore', 'ui/hidden'])
   assert.deepEqual(report.ignored.sort(), ['logs', 'ui/output'])
-  assert.equal(fs.existsSync(path('secret')), false)
-  assert.equal(fs.existsSync(path('ui/hidden')), false)
-  assert.equal(fs.readFileSync(path('ui/.gitignore'), 'utf8'), 'output\n')
+  assert.equal(fs.existsSync(path('secret')), true)
+  assert.equal(fs.existsSync(path('ui/hidden')), true)
+  assert.equal(fs.readFileSync(path('ui/.gitignore'), 'utf8'), 'hidden\n')
 })
-await scenario('mode drift and replacement by a link are restored without following it', ({ path, start, end }) => {
-  const mode = fs.statSync(path('shared.cache')).mode
+
+await scenario('mode drift and replacement by a link are reported without following it', ({ path, start, end }) => {
   const token = start()
   fs.chmodSync(path('shared.cache'), 0o700)
   fs.unlinkSync(path('src/sibling.js'))
   fs.symlinkSync('../shared.cache', path('src/sibling.js'))
   assert.deepEqual(end(token, 1).violations.sort(), ['shared.cache', 'src/sibling.js'])
-  assert.equal(fs.statSync(path('shared.cache')).mode, mode)
-  assert.ok(fs.lstatSync(path('src/sibling.js')).isFile())
+  assert.equal(fs.statSync(path('shared.cache')).mode & 0o777, 0o700)
+  assert.equal(fs.readlinkSync(path('src/sibling.js')), '../shared.cache')
 })
+
 await scenario('invalid scope, overlap and stale verification fail closed', ({ start, end, path, run }) => {
-  for (const files of [[], ['../x'], ['src'], ['.git/config'], ['src/*.js'], ['/root']]) start(files, 2)
+  for (const files of [[], ['../x'], ['src'], ['.git/config'], ['src/*.js'], ['/root'], ['a\\b'], ['a\nb'], ['a\x7fb']]) start(files, 2)
   const token = start()
   const lock = path('.git/harness-dev/scope-active')
   assert.ok(run('snapshot', '["x"]', 2).error.includes('rename ' + lock + ' to ' + lock + '.abandoned-'))
   end('wrong', 2)
-  end(token)
+  const clean = end(token)
+  assert.deepEqual(end(token), clean)
+  end('unknown', 2)
+  const next = start()
+  end(token, 2)
+  end(next)
   end(token, 2)
 })
+
 await scenario('snapshot bounds exclude ignored copies and leave no partial lock', ({ start, end, write, path }) => {
   write('large', '')
   fs.truncateSync(path('large'), 256 * 1024 ** 2 + 1)
@@ -111,14 +118,16 @@ await scenario('snapshot bounds exclude ignored copies and leave no partial lock
   assert.ok(!fs.existsSync(path('logs/private')))
   assert.ok(fs.existsSync(path('empty')))
 })
-await scenario('a tracked file survives removal of its ignored parent', ({ start, end, git, path, write }) => {
+
+await scenario('deleting an ignored parent reports its tracked file', ({ start, end, git, path, write }) => {
   write('logs/tracked', 'original')
   git('add', '-f', 'logs/tracked')
   const token = start()
   fs.rmSync(path('logs'), { recursive: true })
   assert.deepEqual(end(token, 1).violations, ['logs/tracked'])
-  assert.equal(fs.readFileSync(path('logs/tracked'), 'utf8'), 'original')
+  assert.ok(!fs.existsSync(path('logs')))
 })
+
 await scenario('F1 ignores machine-specific excludes when enforcing scope', ({ git, path, write, start, end }) => {
   git('config', 'core.excludesFile', path('.git/global'))
   const token = start()
@@ -127,19 +136,7 @@ await scenario('F1 ignores machine-specific excludes when enforcing scope', ({ g
   for (const p of ['global-only', 'local-only']) write(p, 'drift')
   assert.deepEqual(end(token, 1).violations.sort(), ['global-only', 'local-only'])
 })
-await scenario('F2 a blocked restore preserves siblings and permits retry', ({ git, path, write, start, end }) => {
-  write('logs/tracked', 'original')
-  git('add', '-f', 'logs/tracked')
-  const token = start()
-  fs.rmSync(path('logs'), { recursive: true })
-  write('logs', 'blocker')
-  write('src/sibling.js', 'drift')
-  assert.match(end(token, 2).error, /unsafe restore parent/)
-  assert.equal(fs.readFileSync(path('src/sibling.js'), 'utf8'), 'drift')
-  fs.unlinkSync(path('logs'))
-  end(token, 1)
-  assert.equal(fs.readFileSync(path('src/sibling.js'), 'utf8'), 'original')
-})
+
 await scenario('F3 git rm may remove the last scoped file and its directory', ({ git, path, write, start, end }) => {
   write('docs/old.md', 'old')
   git('add', 'docs/old.md')
@@ -148,20 +145,19 @@ await scenario('F3 git rm may remove the last scoped file and its directory', ({
   assert.deepEqual(end(token).violations, [])
   assert.ok(!fs.existsSync(path('docs')))
 })
-await scenario('F2 replace an entire violating subtree including ignored children', ({ path, write, start, end }) => {
+
+await scenario('type change and added child are reported without removing ignored children', ({ path, write, start, end }) => {
   write('docs/removed.md', 'kept')
   const token = start()
   write('shared.cache', 'drift')
   fs.unlinkSync(path('docs/removed.md'))
   fs.unlinkSync(path('src/sibling.js'))
   write('src/sibling.js/x.cache', 'artifact')
-  fs.mkdirSync(path('src/sibling.js/empty'))
   write('src/sibling.js/deep/child', 'drift')
   assert.deepEqual(end(token, 1).violations.sort(), ['docs/removed.md', 'shared.cache', 'src/sibling.js', 'src/sibling.js/deep/child'])
-  for (const [p, value] of [['src/sibling.js', 'original'], ['shared.cache', 'index'], ['docs/removed.md', 'kept']])
-    assert.equal(fs.readFileSync(path(p), 'utf8'), value)
-  end(start())
+  assert.equal(fs.readFileSync(path('src/sibling.js/x.cache'), 'utf8'), 'artifact')
 })
+
 await scenario('F5/F8 interrupt every snapshot and verify mutation', ({ path, start, end, write }) => {
   const lock = path('.git/harness-dev/scope-active')
   for (const op of ['snapshot', 'verify']) for (let i = 1; ; i++) {
@@ -195,54 +191,34 @@ await scenario('F5/F8 interrupt every snapshot and verify mutation', ({ path, st
       if (fs.existsSync(lock)) end(JSON.parse(fs.readFileSync(join(lock, 'snapshot.json'))).token)
       else end(start())
     } else {
+      const receipt = path('.git/harness-dev/last-result.json')
+      if (fs.existsSync(receipt) && JSON.parse(fs.readFileSync(receipt)).token === arg)
+        write('later', 'after publication')
       assert.deepEqual(end(arg, 1).violations.sort(), ['other/f', 'src', 'src/sibling.js'])
-      assert.equal(fs.statSync(path('src')).mode, mode)
-      assert.equal(fs.readFileSync(path('src/sibling.js'), 'utf8'), 'original')
+      fs.rmSync(path('later'), { force: true })
+      assert.equal(fs.statSync(path('src')).mode, mode ^ 0o010)
+      assert.equal(fs.readFileSync(path('src/sibling.js'), 'utf8'), 'drift')
       assert.equal(fs.readFileSync(path('src/mine.js'), 'utf8'), 'keep')
-      assert.ok(!fs.existsSync(path('other/f')))
+      assert.equal(fs.readFileSync(path('other/f'), 'utf8'), 'drift')
+      fs.rmSync(path('other'), { recursive: true })
+      fs.chmodSync(path('src'), mode)
+      write('src/sibling.js', 'original')
+      assert.deepEqual(end(arg, 1).violations.sort(), ['other/f', 'src', 'src/sibling.js'])
     }
     assert.ok(!fs.existsSync(lock))
   }
 })
-await scenario('F2 preflight covers rmdir and retains violations across retries', ({ path, write, start, end }) => {
-  fs.mkdirSync(path('d'), { mode: 0o555 })
-  const token = start()
-  fs.chmodSync(path('d'), 0o755)
-  write('d/n/f', 'drift')
-  fs.chmodSync(path('d'), 0o555)
-  try {
-    if (process.getuid() !== 0) {
-      for (let i = 0; i < 2; i++) assert.deepEqual(end(token, 2).violations, ['d/n/f'])
-      assert.equal(fs.readFileSync(path('d/n/f'), 'utf8'), 'drift')
-      fs.chmodSync(path('d'), 0o755)
-      fs.rmSync(path('d/n'), { recursive: true })
-      fs.chmodSync(path('d'), 0o555)
-    }
-    assert.deepEqual(end(token, 1).violations, ['d/n/f'])
-  } finally { fs.chmodSync(path('d'), 0o755) }
-})
 
-for (const mode of [0o711, 0o555]) await scenario('F4/F6 restore children before mode ' + mode.toString(8), ({ path, write, start, end }) => {
-  write('ro/f', 'keep')
-  fs.chmodSync(path('ro'), mode)
-  const token = start()
-  fs.chmodSync(path('ro'), 0o755)
-  fs.rmSync(path('ro'), { recursive: true })
-  try {
-    assert.deepEqual(end(token, 1).violations, ['ro/f'])
-    assert.equal(fs.readFileSync(path('ro/f'), 'utf8'), 'keep')
-    assert.equal(fs.statSync(path('ro')).mode & 0o777, mode)
-  } finally { if (fs.existsSync(path('ro'))) fs.chmodSync(path('ro'), 0o755) }
-})
 await scenario('F7 literal colon names at snapshot and verify', ({ path, write, start, end }) => {
   write(':!notes', 'old')
   const token = start([':!notes'])
   write(':!notes', 'mine')
   write(':(icase)tmp', 'drift')
   assert.deepEqual(end(token, 1).violations, [':(icase)tmp'])
-  assert.ok(!fs.existsSync(path(':(icase)tmp')))
+  assert.ok(fs.existsSync(path(':(icase)tmp')))
   assert.equal(fs.readFileSync(path(':!notes'), 'utf8'), 'mine')
 })
+
 await scenario('opaque ignored siblings preserve tracked coverage', ({ git, path, write, start, end }) => {
   write('logs/tracked', 'old')
   git('add', '-f', 'logs/tracked')
@@ -252,15 +228,50 @@ await scenario('opaque ignored siblings preserve tracked coverage', ({ git, path
     const token = start()
     write('logs/tracked', 'new')
     assert.deepEqual(end(token, 1).violations, ['logs/tracked'])
-    assert.equal(fs.readFileSync(path('logs/tracked'), 'utf8'), 'old')
+    assert.equal(fs.readFileSync(path('logs/tracked'), 'utf8'), 'new')
   } finally { fs.chmodSync(path('node_modules'), 0o755) }
 })
+
 await scenario('F9 scoped directory fails even if new', ({ path, write, start, end }) => {
   for (const empty of [true, false]) {
     const token = start()
     fs.mkdirSync(path('src/mine.js'))
     if (!empty) write('src/mine.js/x.cache', 'artifact')
     assert.deepEqual(end(token, 1).violations, ['src/mine.js'])
-    assert.ok(!fs.existsSync(path('src/mine.js')))
+    assert.ok(fs.statSync(path('src/mine.js')).isDirectory())
+    fs.rmSync(path('src/mine.js'), { recursive: true })
   }
+})
+
+await scenario('F11 route names are literal scope paths', ({ write, start, end }) => {
+  const paths = ['app/[id]/page.tsx', 'app/{one,two}/page.tsx']
+  const token = start(paths)
+  for (const p of [...paths, 'app/i/page.tsx', 'app/one/page.tsx']) write(p, 'edit')
+  assert.deepEqual(end(token, 1).violations.sort(), ['app/i/page.tsx', 'app/one/page.tsx'])
+})
+
+await scenario('verify reports an out-of-scope edit and leaves it in place', ({ write, path, start, end }) => {
+  const token = start()
+  write('src/sibling.js', 'edited')
+  const result = end(token, 1)
+  assert.deepEqual(result.violations, ['src/sibling.js'])
+  assert.equal(fs.readFileSync(path('src/sibling.js'), 'utf8'), 'edited')
+  write('src/sibling.js', 'original')
+  assert.deepEqual(end(token, 1), result)
+})
+
+await scenario('link retarget and read-only parent drift are reported in place', ({ path, write, start, end }) => {
+  fs.symlinkSync('old', path('alias'))
+  fs.mkdirSync(path('d'), { mode: 0o700 })
+  const token = start()
+  fs.unlinkSync(path('alias'))
+  fs.symlinkSync('new', path('alias'))
+  write('d/new', 'keep')
+  fs.chmodSync(path('d'), 0o555)
+  try {
+    assert.deepEqual(end(token, 1).violations.sort(), ['alias', 'd', 'd/new'])
+    assert.equal(fs.readlinkSync(path('alias')), 'new')
+    assert.equal(fs.readFileSync(path('d/new'), 'utf8'), 'keep')
+    assert.equal(fs.statSync(path('d')).mode & 0o777, 0o555)
+  } finally { fs.chmodSync(path('d'), 0o700) }
 })
