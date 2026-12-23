@@ -1,13 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { markerFor, verdictOf } from '../../hunt/skills/bughunt/evidence.mjs'
 import { probeFixture, renderFixtureTest } from '../optional/site-qa/fixture-browser.mjs'
+import { isFixtureOrigin } from '../optional/site-qa/origin.mjs'
 import { validate } from '../optional/site-qa/plan.mjs'
 
 const marker = markerFor('F1'), path = "/fixture/chrom'ium"
 const origin = 'http://127.0.0.1:4000', home = origin + '/', help = origin + '/help'
+const plan = { environment: 'disposable', mode: 'inventory', journeys: [{ name: 'Home', path: '/' }] }
 const closes = ['context.close', 'browser.close', 'fixture.close']
 const privateError = () => Error(marker + ' private detail')
 const turn = () => new Promise(resolve => setImmediate(resolve))
@@ -69,9 +72,87 @@ function fake(options = {}) {
   return { calls, load }
 }
 
-test('probe requires an explicit executable and canonical numeric loopback before launching', async () => {
-  const plan = { environment: 'disposable', mode: 'inventory', journeys: [{ name: 'Home', path: '/' }] }
-  for (const allowedOrigin of [origin, 'http://[::1]:4000']) validate({ ...plan, origin: allowedOrigin })
+function registerFixtureTest(source, load) {
+  const registered = []
+  runInNewContext(source.replace(/^import .*\n/gm, ''), {
+    test: (_name, fn) => registered.push(fn), isAbsolute, URL, fixtureLoader: load
+  })
+  assert.equal(registered.length, 1)
+  return registered[0]
+}
+
+test('plan, probe and standalone test agree on canonical numeric loopback origins', async () => {
+  const source = renderFixtureTest(path, async () => fixtureLoader())
+  const invalidOrigin = {
+    name: 'Error', message: 'Invalid QA plan — use a numeric loopback HTTP origin with port', code: undefined
+  }
+  for (const [fixtureOrigin, expected] of [
+    [origin, 'accepted'], ['http://[::1]:4000', 'accepted'],
+    ['http://127.0.0.1:0', 'accepted'], ['http://[::1]:0', 'accepted'],
+    ['http://127.0.0.1'], ['http://[::1]'], ['http://127.0.0.1:80'], ['http://[::1]:80'],
+    ['http://127.1:4000'], ['http://[0:0:0:0:0:0:0:1]:4000'], ['HTTP://127.0.0.1:4000'],
+    ['http://127.0.0.1:04000'], ['http://user@127.0.0.1:4000'], [help], [home],
+    [origin + '?extra'], [origin + '#extra'], ['https://127.0.0.1:4000'],
+    ['http://localhost:4000'], ['http://[::2]:4000'], ['http://[', 'malformed']
+  ]) {
+    const input = { ...plan, origin: fixtureOrigin }
+    const direct = fake({ origin: fixtureOrigin, helpStatus: 200 })
+    const generated = fake({ origin: fixtureOrigin, helpStatus: 200 })
+    const runGenerated = registerFixtureTest(source, generated.load)
+    if (expected === 'accepted') {
+      assert.equal(validate(input), undefined, fixtureOrigin)
+      const sameOriginPath = fixtureOrigin.slice('http:'.length) + '/help'
+      assert.equal(validate({ ...input, journeys: [{ name: 'Help', path: sameOriginPath }] }), undefined, fixtureOrigin)
+      assert.throws(() => validate({ ...input, journeys: [{ name: 'Help', path: '//example.invalid/help' }] }),
+        { message: 'Invalid QA plan — off-site or invalid path' }, fixtureOrigin)
+      assert.deepEqual(await probeFixture(path, direct.load),
+        { ready: true, path: '/help', homeStatus: 200, helpStatus: 200 }, fixtureOrigin)
+      await assert.doesNotReject(runGenerated, fixtureOrigin)
+      assert.deepEqual(generated.calls.slice(-3), closes, fixtureOrigin)
+    } else {
+      let expectedError = invalidOrigin
+      if (expected === 'malformed') {
+        assert.throws(() => new URL(fixtureOrigin), native => {
+          assert.ok(native instanceof TypeError)
+          assert.equal(native.code, 'ERR_INVALID_URL')
+          expectedError = { name: native.name, message: native.message, code: native.code }
+          return true
+        })
+      }
+      assert.throws(() => validate(input), error => {
+        if (expected === 'malformed') assert.ok(error instanceof TypeError)
+        assert.deepEqual({ name: error.name, message: error.message, code: error.code }, expectedError, fixtureOrigin)
+        return true
+      }, fixtureOrigin)
+      for (const [run, calls] of [[() => probeFixture(path, direct.load), direct.calls], [runGenerated, generated.calls]]) {
+        await assert.rejects(run, error => {
+          assert.equal(error.message, 'Fixture browser setup failed', fixtureOrigin)
+          assert.equal(error.stack.includes(marker), false, fixtureOrigin)
+          return true
+        }, fixtureOrigin)
+        assert.deepEqual(calls, ['load', ['deadline', 5000], 'fixture.close'], fixtureOrigin)
+      }
+    }
+  }
+})
+
+test('plan preserves origin getter short-circuiting before checking the port', () => {
+  const secondRead = new TypeError('origin read twice')
+  for (const [firstOrigin, reads] of [['https://127.0.0.1:4000', 1], ['http://localhost:4000', 1],
+    ['http://127.0.0.1', 2], [origin, 2]]) {
+    let calls = 0
+    const input = { ...plan, get origin() {
+      if (++calls === 1) return firstOrigin
+      throw secondRead
+    } }
+    assert.throws(() => validate(input), reads === 1
+      ? { name: 'Error', message: 'Invalid QA plan — use a numeric loopback HTTP origin with port' }
+      : error => error === secondRead, firstOrigin)
+    assert.equal(calls, reads, firstOrigin)
+  }
+})
+
+test('probe requires an explicit executable and cleans up resources on setup failure', async () => {
   let attempts = 0
   const noDeadline = async () => ({ close: () => { attempts++ } })
   await assert.rejects(probeFixture(path, noDeadline), { message: 'Fixture browser cleanup failed' })
@@ -82,12 +163,9 @@ test('probe requires an explicit executable and canonical numeric loopback befor
     assert.deepEqual(calls, [])
   }
   for (const [options, expectedCloses, launched = false] of [
-    ...['http://127.0.0.1', origin + '/', 'https://127.0.0.1:4000', 'http://127.1:4000',
-      'http://localhost:4000', 'http://[::2]:4000', 'http://[::1]', 'http://user@127.0.0.1:4000', 'http://['].map(origin => [{ origin }, ['fixture.close']]),
     [{ setup: 'load' }, []], [{ setup: 'launch' }, ['fixture.close'], true],
     [{ get context() { throw privateError() } }, ['browser.close', 'fixture.close'], true]
   ]) {
-    if (options.origin) assert.throws(() => validate({ ...plan, origin: options.origin }), options.origin === 'http://[' ? { code: 'ERR_INVALID_URL' } : /numeric loopback HTTP origin/)
     const { calls, load } = fake(options)
     await assert.rejects(probeFixture(path, load), { message: 'Fixture browser setup failed' })
     assert.equal(calls.some(entry => entry[0] === 'launch'), launched)
@@ -223,6 +301,37 @@ test('standalone source is deterministic and marks only a ready 404 after cleanu
   const source = renderFixtureTest(path, loader)
   assert.equal(source, renderFixtureTest(path, loader))
   assert.deepEqual(source.match(/^import .*$/gm), ["import test from 'node:test'", "import { isAbsolute } from 'node:path'"])
+  const predicateIndex = source.search(/^function isFixtureOrigin\(/m)
+  const probeIndex = source.search(/^async function probeFixture\(/m)
+  assert.ok(predicateIndex >= 0 && predicateIndex < probeIndex, 'declare isFixtureOrigin before probeFixture')
+  assert.equal(source.slice(predicateIndex, probeIndex).trimEnd(), isFixtureOrigin.toString())
+  for (const file of ['plan.mjs', 'fixture-browser.mjs']) {
+    const moduleText = readFileSync(new URL('../optional/site-qa/' + file, import.meta.url), 'utf8')
+    assert.match(moduleText, /^import\s*\{\s*isFixtureOrigin\s*\}\s*from\s*(['"])\.\/origin\.mjs\1;?[ \t]*$/m,
+      file + ' imports the shared predicate directly')
+    assert.doesNotMatch(moduleText, /\b(?:function|class|const|let|var)\s+isFixtureOrigin\b/,
+      file + ' must not define a local predicate')
+  }
+  assert.match(source.slice(probeIndex), /\bisFixtureOrigin\(/, 'the standalone probe calls the shared predicate')
+  const planSource = validate.toString()
+  assert.match(planSource, /\bisFixtureOrigin\(/, 'plan validation calls the shared predicate')
+  for (const [caller, arity] of [[validate, 1], [probeFixture, 2], [renderFixtureTest, 2]]) {
+    assert.equal(caller.length, arity, `${caller.name} public arity`)
+    const parameters = caller.toString().match(/^[^(]+\(([^)]*)\)/)?.[1].split(',')
+    assert.equal(parameters?.length, arity, `${caller.name} public parameter count`)
+  }
+  const journeyResolution = planSource.match(
+    /const (\w+) = new URL\(plan\.origin\)[\s\S]*(new URL\(journey\.path,\s*\1\)\.origin\s*===\s*\1\.origin)/
+  )
+  assert.ok(journeyResolution, 'journey resolution reuses the parsed plan URL')
+  // Ignore the raw plan input and the origin reads used for journeys and discovered links.
+  for (const [name, callerSource] of [
+    ['validate', planSource.replace(journeyResolution[2], '').replace(/\bplan\.origin\b/g, '')],
+    ['probeFixture', probeFixture.toString().replace(/URL\.parse\(href\)\?\.origin/, '')]
+  ]) {
+    assert.doesNotMatch(callerSource, /\.\s*(?:origin|protocol|hostname|port)\b|127\.0\.0\.1|\[::1\]/,
+      `${name} delegates the entire origin rule to isFixtureOrigin`)
+  }
   for (const [options, message] of [
     [{ helpStatus: 200 }], [{ helpStatus: 404 }, marker], [{ setup: 'load' }, 'Fixture browser setup failed'],
     [{ navigate: () => { throw privateError() } }, 'Fixture browser navigation failed'],
@@ -231,13 +340,10 @@ test('standalone source is deterministic and marks only a ready 404 after cleanu
   ]) {
     const closed = Promise.withResolvers()
     if (message === marker) options.close = name => name === 'fixture.close' ? closed.promise : undefined
-    const { calls, load } = fake(options), registered = []
-    runInNewContext(source.replace(/^import .*\n/gm, ''), {
-      test: (_name, fn) => registered.push(fn), isAbsolute, URL, fixtureLoader: load
-    })
-    assert.equal(registered.length, 1)
+    const { calls, load } = fake(options)
+    const runGenerated = registerFixtureTest(source, load)
     let settled = false
-    const result = registered[0]().finally(() => { settled = true })
+    const result = runGenerated().finally(() => { settled = true })
     const checked = message ? assert.rejects(result, error => {
       if (message === marker) {
         assert.deepEqual(calls.slice(-3), closes)

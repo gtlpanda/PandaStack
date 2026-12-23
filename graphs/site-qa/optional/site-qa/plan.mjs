@@ -1,3 +1,5 @@
+import { isFixtureOrigin } from './origin.mjs'
+
 const string = value => typeof value === 'string' && value.trim().length > 0
 const actions = ['click', 'fill', 'press', 'select', 'reload', 'visible', 'hidden', 'text', 'value']
 const checks = ['visible', 'hidden', 'text', 'value']
@@ -9,8 +11,7 @@ function requirePlan(ok, message) {
 export function validate(plan) {
   requirePlan(plan?.environment === 'disposable', 'requires a disposable test environment')
   const url = new URL(plan.origin)
-  requirePlan(url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname)
-    && url.origin === plan.origin && url.port, 'use a numeric loopback HTTP origin with port')
+  requirePlan(isFixtureOrigin(url, () => plan.origin), 'use a numeric loopback HTTP origin with port')
   requirePlan(plan.mode === undefined || plan.mode === 'inventory', 'unknown mode')
   requirePlan(Array.isArray(plan.journeys) && plan.journeys.length > 0 && plan.journeys.length <= 100,
     'expected 1–100 journeys')
