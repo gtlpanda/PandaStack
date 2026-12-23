@@ -15,6 +15,8 @@ role prefix and run the helper directly. Standalone QA and generic graph
 host invocations do not provide this /dev guarantee.
 
 Checker errors retain their node diagnostics even when snapshot fails.
+An active snapshot replays its token for an identical ordered file list
+until verdict publication. This assumes a single writer.
 Snapshot failure blocks dispatch. Verify compares against the pre-call
 worktree using the initial index and frozen repository ignore rules.
 Ignored boundaries are opaque except for required paths beneath them.
@@ -39,7 +41,9 @@ final verification and touched-file checks.
 
 Every test file the component edits belongs in files. A path in tests
 must also appear in files. Strip pytest :: selectors before checking.
-Entries with whitespace and N/A are descriptions. Gitlinks are opaque
+The gate uses syntax only. A path needs a slash, a final filename with
+an extension and no whitespace. Other entries, including n/a in any case,
+are descriptions. Scope verification still checks actual edits. Gitlinks are opaque
 and compared by checked-out HEAD. Other nested repositories are opaque
 and compared by presence. Run /dev inside them for internal changes.
 Snapshots above 50,000 non-ignored entries or 256 MiB of file content

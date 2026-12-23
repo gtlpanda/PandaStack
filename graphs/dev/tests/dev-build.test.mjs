@@ -851,8 +851,8 @@ await test('test paths must be planned files before dispatch, descriptions remai
   const { result } = await run(fn, {}, { ...APPROVED, plan })
   assert.equal(result.status, 'escalate')
   assert.match(result.reason, /tests\/api\.test\.js/)
-  assert.match(result.reason, /tests\/smoke/)
-  plan.components[0].files.push('tests/api.test.js', 'tests/smoke')
+  assert.doesNotMatch(result.reason, /tests\/smoke/)
+  plan.components[0].files.push('tests/api.test.js')
   assert.equal((await run(fn, BUILD_OK(), { ...APPROVED, plan })).result.status, 'done')
 })
 await test('snapshot checker failure keeps the installation hint', async () => {
@@ -863,7 +863,8 @@ await test('snapshot checker failure keeps the installation hint', async () => {
 })
 await test('test descriptions and pytest ids use only literal file references', async () => {
   const plan = PLAN()
-  plan.components[0].tests = ['N/A', 'read/write round trip', 'tests/t.py: description', 'src/a.js::test_x']
+  plan.components[0].tests = ['n/a', 'tests.test_parser.TestParse.test_empty', 'TestParse/empty_input',
+    'N/A', 'read/write round trip', 'tests/t.py: description', 'src/a.js::test_x']
   assert.equal((await run(fn, BUILD_OK(), { ...APPROVED, plan })).result.status, 'done')
   plan.components[0].tests.push('tests/t.py::test_x')
   assert.match((await run(fn, {}, { ...APPROVED, plan })).result.reason, /tests\/t\.py in files/)

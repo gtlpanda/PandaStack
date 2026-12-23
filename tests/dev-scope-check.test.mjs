@@ -192,8 +192,10 @@ await scenario('F5/F8 interrupt every snapshot and verify mutation', ({ path, st
       else end(start())
     } else {
       const receipt = path('.git/harness-dev/last-result.json')
-      if (fs.existsSync(receipt) && JSON.parse(fs.readFileSync(receipt)).token === arg)
+      if (fs.existsSync(receipt) && JSON.parse(fs.readFileSync(receipt)).token === arg) {
+        if (fs.existsSync(lock)) start(undefined, 2)
         write('later', 'after publication')
+      }
       assert.deepEqual(end(arg, 1).violations.sort(), ['other/f', 'src', 'src/sibling.js'])
       fs.rmSync(path('later'), { force: true })
       assert.equal(fs.statSync(path('src')).mode, mode ^ 0o010)
@@ -330,4 +332,14 @@ await scenario('nested checkout presence matters, its internals do not', ({ git,
   fs.rmSync(path('nested'), { recursive: true })
   git('init', '-q', 'added')
   assert.deepEqual(end(next, 1).violations.sort(), ['added', 'nested'])
+})
+await scenario('snapshot retries reuse only an identical unverified scope', ({ start, end, write }) => {
+  const files = ['a', 'b'], token = start(files)
+  write('outside', 'keep original baseline')
+  start(['b', 'a'], 2)
+  assert.equal(start(files), token)
+  assert.deepEqual(end(token, 1).violations, ['outside'])
+  const next = start(files)
+  assert.notEqual(next, token)
+  end(next)
 })

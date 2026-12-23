@@ -120,8 +120,17 @@ export function snapshot(repo, files) {
     }
   }
   // Publish only complete snapshots. A reused PID delays cleanup, never steals a lock.
-  check(!fs.existsSync(dir), 'Scope active. Only after confirming abandonment, rename ' + dir + ' to ' + dir + '.abandoned-' + randomUUID())
   const parent = dirname(dir)
+  if (fs.existsSync(dir)) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(join(dir, 'snapshot.json')))
+      const receipt = join(parent, 'last-result.json')
+      if (saved.root === root && saved.dir === dir && typeof saved.token === 'string' && saved.token &&
+          Array.isArray(saved.entries) && JSON.stringify(saved.files) === JSON.stringify(files) &&
+          (!fs.existsSync(receipt) || JSON.parse(fs.readFileSync(receipt)).token !== saved.token)) return { token: saved.token }
+    } catch { /* Unreadable state requires manual recovery. */ }
+    throw Error('Scope active. Only after confirming abandonment, rename ' + dir + ' to ' + dir + '.abandoned-' + randomUUID())
+  }
   for (const name of fs.readdirSync(parent)) {
     const match = /^scope-building-([1-9]\d*)-[a-f0-9-]{36}$/.exec(name)
     if (!match) continue

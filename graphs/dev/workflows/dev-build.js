@@ -371,7 +371,7 @@ function planProblems(plan) {
     for (const test of Array.isArray(c.tests) ? c.tests : []) {
       if (typeof test !== 'string') continue
       const path = test.trim().split('::', 1)[0].replace(/^\.\//, '')
-      const named = path !== 'N/A' && !/\s/.test(path) && (path.includes('/') || /\.[\w-]+$/.test(path))
+      const named = !/\s/.test(path) && /\/[^/]+\.[^/.]+$/.test(path)
       if (named && Array.isArray(c.files) && !c.files.includes(path))
         problems.push(`component ${c.id} must include test path ${path} in files`)
     }
