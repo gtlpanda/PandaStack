@@ -1,15 +1,16 @@
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, sep } from 'node:path'
-import { isDeepStrictEqual as same } from 'node:util'
-import { ledgerProblems, readLedger, UNREPRODUCED_CAP, writeLedger } from '../../../../core/skills/findings/findings.mjs'
-import { noSymlinks, writePrivate } from '../../../../core/skills/verify/retention.mjs'
+import { isDeepStrictEqual as same, types } from 'node:util'
+import { ledgerProblems, readLedger, REPRODUCED_CONFIDENCE, UNREPRODUCED_CAP, writeLedger } from '../../../../core/skills/findings/findings.mjs'
+import { noSymlinks, reference, writePrivate } from '../../../../core/skills/verify/retention.mjs'
 import { git } from '../../../build/skills/build-app/driver/proc.mjs'
-import { markerFor, sandboxEnv, testFileProblems } from '../../../hunt/skills/bughunt/evidence.mjs'
+import { markerFor, readEvidenceRecord, recheck, repro, sandboxEnv, testFileProblems } from '../../../hunt/skills/bughunt/evidence.mjs'
 import { isCommitId } from '../../../security-audit/skills/security-audit/audit-run.mjs'
 import { renderFixtureTest } from './fixture-browser.mjs'
 import { withFixtureSamples } from './fixture-discovery.mjs'
-import { headLine } from './fixture-finding.mjs'
+import { collectFixtureEvidence } from './fixture-evidence.mjs'
+import { headLine, promoteFixtureFinding } from './fixture-finding.mjs'
 import { loadFixture } from './fixture-loader.mjs'
 
 const key = 'site-qa-fixture', testFile = 'tests/bughunt-f1.test.mjs'
@@ -106,4 +107,68 @@ export async function auditFixture(options, { withFixtureSamples: sample = withF
       return { ...output, result: structuredClone(result) }
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
+}
+
+function regularFile(path, message) {
+  try {
+    const stat = lstatSync(noSymlinks(path))
+    if (stat.isFile()) return stat
+  } catch { /* Use the caller's error for missing or inaccessible files. */ }
+  throw Error(message)
+}
+
+export async function runFixtureAudit(options, overrides = {}) {
+  const { mode, timeoutMs, inspectPublished } = options ?? {}, invalid = 'Invalid fixture audit options'
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) throw TypeError(invalid)
+  const { withFixtureSamples: sample = withFixtureSamples, repro: runRepro = repro, recheck: runRecheck = recheck,
+    readEvidenceRecord: readRecord = readEvidenceRecord, now = Date.now, publish = writeLedger } = overrides
+  if (((mode === 'regression' || timeoutMs !== undefined) && !(Number.isSafeInteger(timeoutMs) && timeoutMs > 0)) ||
+      (inspectPublished !== undefined && typeof inspectPublished !== 'function') ||
+      [sample, runRepro, runRecheck, readRecord, now, publish].some(fn => typeof fn !== 'function') ||
+      types.isAsyncFunction(publish)) throw TypeError(invalid)
+
+  return auditFixture(options, { withFixtureSamples: sample, recheck: runRecheck, async stage({ expected, publishedDir, confirmed, recheck }) {
+    let first
+    const snapshots = await collectFixtureEvidence({ ...expected, timeoutMs }, {
+      recheck, readEvidenceRecord: readRecord, now,
+      async repro(...args) {
+        const result = await runRepro(...args)
+        first = structuredClone({ runs: result?.runs, reason: result?.reason })
+        return result
+      }
+    })
+    if (!same(first.runs, snapshots[0].record.runs) || first.reason !== snapshots[0].record.reason) throw Error('Fixture repro result disagrees with evidence')
+
+    const { stateDir } = expected, captureError = 'Fixture capture disagrees with evidence'
+    for (const { record } of snapshots) for (const { log, marker } of record.runs) {
+      const path = join(stateDir, log.path)
+      try {
+        if (regularFile(path, captureError).nlink === 1 && same(reference(stateDir, path), log) &&
+            readFileSync(path, 'utf8').includes(markerFor('F1')) === marker) continue
+      } catch { /* Invalid captures share one error. */ }
+      throw Error(captureError)
+    }
+
+    const expectedLedger = promoteFixtureFinding(confirmed, expected, snapshots)
+    const stagedPath = join(stateDir, 'ledger.json'), stagedError = 'Staged fixture ledger differs from expected promotion'
+    regularFile(stagedPath, stagedError)
+    const ledger = readLedger(stagedPath, key), [finding] = ledger.findings
+    if (!same(ledger, expectedLedger) || finding.verification_status !== 'reproduced' ||
+        finding.confidence !== REPRODUCED_CONFIDENCE) throw Error(stagedError)
+
+    const path = join(publishedDir, 'ledger.json'), publication = structuredClone(ledger)
+    let publishResult
+    const priorMask = process.umask(0o077)
+    try { publishResult = publish(path, publication) }
+    finally { process.umask(priorMask) }
+    const returnedPromise = types.isPromise(publishResult)
+    // Observe native Promise rejections without waiting on an invalid publisher.
+    if (returnedPromise) Promise.prototype.then.call(publishResult, undefined, () => {})
+    if (returnedPromise || typeof publishResult?.then === 'function') throw TypeError('Fixture publisher must be synchronous')
+    const privateError = 'Published fixture ledger must be a private regular file'
+    if ((regularFile(path, privateError).mode & 0o7777) !== 0o600) throw Error(privateError)
+    if (!same(readLedger(path, key), ledger)) throw Error('Published fixture ledger differs from staging')
+    await inspectPublished?.(path)
+    return { ledger, snapshots }
+  } })
 }
