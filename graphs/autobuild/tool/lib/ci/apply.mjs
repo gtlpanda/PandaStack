@@ -5,7 +5,7 @@
 
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fchmodSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE } from "../config.mjs";
 import { shardPlan } from "../gate.mjs";
@@ -163,8 +163,14 @@ export function applyShardWeights(root, plan) {
   const next = `${JSON.stringify(withNewWeights(doc, plan.changes), null, 2)}\n`;
   const draft = path.join(root, `.${CONFIG_FILE}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
   try {
-    // "wx": the draft is always a new file. It keeps the original's permission bits.
-    writeFileSync(draft, next, { mode: stat.mode & 0o777, flag: "wx" });
+    const mode = stat.mode & 0o777;
+    const fd = openSync(draft, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
+    try {
+      fchmodSync(fd, mode); // Restore permission bits stripped by the umask.
+      writeFileSync(fd, next);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(draft, file);
   } catch (error) {
     rmSync(draft, { force: true });
