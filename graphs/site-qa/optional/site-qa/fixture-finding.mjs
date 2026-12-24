@@ -7,9 +7,8 @@ const path = '/help'
 const line = 1
 const expected = 200
 const actual = 404
-const handler = status => `export default (_request, response) => response.writeHead(${status}).end()`
-const headLine = handler(actual)
-const baseLine = handler(expected)
+export const headLine = "export default (_request, response) => response.writeHead(404, { 'Content-Type': 'text/html' }).end('<!doctype html><p>Not found</p>')"
+export const baseLine = 'export default (_request, response) => response.writeHead(200).end()'
 
 function readyPair(samples, status) {
   return Array.isArray(samples) && samples.length === 2 && [...samples].every(sample =>
