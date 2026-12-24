@@ -37,7 +37,7 @@ async function fixture(work) {
     const track = (stat = probe, keys = ['lstatSync']) => keys.forEach(key => {
       const original = key === 'lstatSync' ? stat : fs[key];
       patch(fs, key, (p, ...args) => { if (key !== 'openSync' || !(p instanceof URL && p.pathname.endsWith('.mjs'))) probes.push(p); return original(p, ...args); }); });
-    return await work({ root, home, repo, common, clones, clone, patch, gitEnv, mock, calls, probes, track, probe, read });
+    return await work({ root, home, repo, common, clones, clone, patch, gitEnv, mock, calls, probes, track, probe, read, list: fs.readdirSync });
   } finally {
     for (const restore of undo) restore();
     for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
@@ -128,6 +128,11 @@ await test('throwing fixtures restore hooks, built-ins, environment and temporar
     root = f.root; f.track(); f.mock(); process.env.PANDASTACK_GC_FIXTURE_THROW = sentinel; throw Error(sentinel);
   }), { message: sentinel }); assert.deepEqual([state(), fs.existsSync(root)], [before, false]); });
 function streams(f, entries) { const opened = new Set(), busy = new Set();
+  f.patch(fs, 'readdirSync', (p, opts) => {
+    const names = opts?.encoding === 'buffer' && entries(p);
+    if (!names) return f.list(p, opts);
+    return (function* () { for (const name of names) yield Buffer.from(name); })();
+  });
   f.patch(fs, 'opendirSync', (p, opts) => {
     const names = entries(p), d = names ? null : f.read(p, opts); opened.add(p);
     const handle = { readSync() { const name = names?.next().value; return d ? d.readSync() : name === undefined ? null : { name: Buffer.from(name) }; },
@@ -213,5 +218,90 @@ await test('inventory refuses linked discovery paths and markers without visitin
   for (const path of [marker, bare]) gap(result, 'clones', 'marker-uncertain', path);
   gap(result, 'size', 'size-unsafe', linked);
   assert.ok(!f.probes.some(p => p === target || links.some(link => p.startsWith(link + '/'))));
+  assert.ok(row(result, f.clone));
+}));
+await test('kit filtering reads names without constructing Dirents or probing unrelated metadata', () => fixture(f => {
+  const dev = dir(join(f.common, 'harness-dev')), kit = dir(join(dev, 'kit-real'));
+  put(join(dev, 'unrelated'), '');
+  f.mock();
+  f.patch(fs, 'opendirSync', (p, opts) => p === dev ? denied() : f.read(p, opts));
+  const result = inventory(f.repo);
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(row(result, kit).kind, 'installation');
+}));
+await test('partial scans retain earlier entries and report undecodable or inaccessible items', () => fixture(f => {
+  const runs = dir(join(f.common, 'harness-dev/native-runs')), good = dir(join(runs, 'good'));
+  const unreadable = dir(join(runs, 'unreadable')), lost = join(runs, 'lost');
+  const listing = function* () {
+    yield 'good'; yield 'unreadable'; yield 'lost'; yield Buffer.from([255]); yield Buffer.from([254]); denied();
+  };
+  f.mock();
+  f.track((p, ...args) => p === unreadable ? denied() : f.probe(p, ...args));
+  streams(f, p => p === runs ? listing() : null);
+  const result = inventory(f.repo);
+  gap(result, 'common-admin', 'scan-unavailable', runs);
+  assert.equal(row(result, good)?.kind, 'run');
+  for (const p of [unreadable, lost]) assert.deepEqual(size(row(result, p)), [null, 'scan-unavailable']);
+  const invalid = result.items.filter(item => item.sizeReason === 'scan-name-invalid');
+  assert.equal(new Set(invalid.map(item => item.path)).size, 2);
+  assert.ok(invalid.every(item => item.bytes === null && item.displayOnly && !f.probes.includes(item.path)));
+}));
+await test('changed directory metadata invalidates the total after later siblings are scanned', () => fixture(f => {
+  const linked = dir(join(f.root, 'linked')), first = dir(join(linked, 'a')), second = dir(join(linked, 'b'));
+  let later = false;
+  f.mock(record(f.repo) + record(linked));
+  streams(f, p => p === linked ? ['a', 'b'].values() : null);
+  f.track((p, ...args) => {
+    const stat = f.probe(p, ...args);
+    if (p === second) later = true;
+    if (p === first && later && args[0]?.bigint) stat.ctimeNs++;
+    return stat;
+  });
+  const result = inventory(f.repo);
+  assert.deepEqual(size(row(result, linked)), [null, 'changed']);
+  gap(result, 'size', 'size-changed', linked);
+}));
+await test('porcelain bytes preserve lock and prune flags, with display-only invalid paths', () => fixture(f => {
+  const hunt = dir(join(f.common, 'bughunt/k/tree')), linked = dir(join(f.root, 'café'));
+  const locked = record(hunt, 'detached', '\0locked x'), prunable = record(linked, 'detached', '\0prunable x');
+  const binary = s => Buffer.from(s.replace(' x\0', ' é\0'), 'latin1');
+  const rows = Buffer.concat([Buffer.from(record(f.repo)), binary(locked), Buffer.from(prunable.split(' x')[0]), Buffer.from([32, 255, 0, 0])]);
+  f.mock(rows);
+  const result = inventory(f.repo);
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(row(result, hunt).locked, true);
+  assert.equal(row(result, linked).prunable, true);
+  f.track(undefined, pathProbes);
+  f.mock(Buffer.concat([rows, binary(record(f.root + '/é'))]));
+  const partial = inventory(f.repo), unknown = partial.items.find(item => item.displayOnly);
+  assert.ok(partial.incomplete && unknown && unknown.bytes === null);
+  assert.ok(!f.probes.includes(unknown.path) && !f.probes.includes(f.root + '/�'));
+}));
+await test('literal newlines in gitfile targets preserve checkout and clone inventory', () => fixture(f => {
+  const repo = dir(join(f.root, 'project\narchive')), linked = join(f.root, 'linked');
+  const git = (...args) => cp.execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=f@example.invalid', ...args], { env: f.gitEnv });
+  git('init', '-q', '--template='); git('commit', '--allow-empty', '-qm', 'fixture');
+  git('worktree', 'add', '-q', '--detach', linked);
+  const kit = dir(join(repo, '.git/harness-dev/kit-real'));
+  const clone = dirname(put(join(f.clones, 'other/.git'), fs.readFileSync(join(linked, '.git'))));
+  const result = inventory(linked);
+  assert.deepEqual(result.diagnostics, []);
+  assert.deepEqual(result, inventory(repo));
+  assert.equal(row(result, kit).kind, 'installation');
+  assert.equal(row(result, clone).reason, 'report-only-clone');
+}));
+await test('failed source reads remain visible beside intact sources and filtered kit names', () => fixture(f => {
+  const dev = dir(join(f.common, 'harness-dev')), kit = dir(join(dev, 'kit-ok'));
+  const runs = dir(join(dev, 'native-runs')), unrelated = Buffer.from([255]);
+  f.mock();
+  streams(f, path => {
+    if (path === dev) return [unrelated, 'kit-ok', Buffer.concat([Buffer.from('kit-'), unrelated])].values();
+    if (path === runs) denied();
+    return null;
+  });
+  const result = inventory(f.repo);
+  assert.deepEqual(size(row(result, runs)), [null, 'scan-unavailable']);
+  assert.equal(row(result, kit).kind, 'installation');
+  assert.equal(result.items.filter(item => item.sizeReason === 'scan-name-invalid').length, 1);
   assert.ok(row(result, f.clone));
 }));
