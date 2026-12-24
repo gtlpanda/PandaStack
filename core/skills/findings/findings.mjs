@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync, realpathSync, exist
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { impactRecord, impactRecordProblems } from './impact-paths.mjs'
 
 // ---- shared: copied verbatim into graphs/hunt/workflows/bughunt-flow.js (workflow scripts cannot import) ----
 const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
@@ -229,6 +230,7 @@ export function ledgerProblems(l) {
       }
     }
   }
+  if (l.impact !== undefined && l.impact !== null) p.push(...impactRecordProblems(l.impact))
   const ids = new Set()
   for (const f of l.findings) {
     const id = f && f.finding_id
@@ -278,6 +280,7 @@ export function saveRun(ledger, intake, result, at, started = null) {
       coverage: Array.isArray(result.coverage) ? result.coverage : [], routing: result.routing || null,
       acceptance: Array.isArray(intake.acceptance?.flips) && intake.acceptance.flips.length
         ? intake.acceptance.flips.map(({ id, test }) => ({ id, test, verdict: null, reason: null })) : null,
+      impact: impactRecord(result.impact, intake.target.head, Array.isArray(intake.files) ? intake.files.map(f => f?.path) : []),
     }
     : { ...ledger, target: ledger.target || intake.target }
   next.status = result.status || null
