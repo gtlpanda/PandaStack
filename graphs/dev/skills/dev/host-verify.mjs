@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, readdirSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, fstatSync, openSync, readdirSync, readlinkSync, lstatSync, mkdtempSync, readFileSync, readSync,
+  realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -18,16 +19,56 @@ function requireValid(ok) {
   if (!ok) throw Error('Invalid host verification')
 }
 const inside = (path, root) => path === root || path.startsWith(root + '/')
-const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+export const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+// True when no path is equal to or under a system temp root. Each caller throws its own message.
+export function outsideTempRoots(...paths) {
+  const roots = ['/tmp', '/private/tmp', realpathSync('/tmp'), realpathSync(tmpdir())]
+  return paths.every(path => roots.every(root => !inside(path, root)))
+}
 
 export function checkKit(root, repo) {
   requireValid(root === resolve(import.meta.dirname, '../../../..') && realpathSync(repo) === repo &&
     !inside(root, repo) && !inside(repo, root))
   for (const [file, sha] of Object.entries(pins)) {
     const path = join(root, 'core/skills/verify', file)
-    requireValid(realpathSync(path) === path && lstatSync(path).isFile() && digest(readFileSync(path)) === sha)
+    let bytes = null
+    try { bytes = readNoLinks(path, 1048576) } catch { /* unreadable: refused below */ }
+    requireValid(bytes !== null && digest(bytes) === sha)
   }
   return digest(JSON.stringify(pins))
+}
+
+// macOS 11+ <sys/fcntl.h> O_NOFOLLOW_ANY: open fails with ELOOP on a symlink in any path component. Node does
+// not export it, and it cannot be combined with O_NOFOLLOW (EINVAL).
+const NOFOLLOW_ANY = 0x20000000
+// A regular file's bytes, read through the one handle that passed every check, so nothing a concurrent
+// checkout swaps in after a check is read. Null when the file is absent, a symlink sits anywhere in the path,
+// it is not a regular file, or it is over max bytes. Throws on any other error, which callers treat as void.
+// macOS refuses a link in any component at open; Linux opens with O_NOFOLLOW, then the kernel's own path for
+// the descriptor must be the path asked for. O_NONBLOCK: opening a FIFO never waits.
+export function readNoLinks(path, max) {
+  const linux = process.platform === 'linux'
+  if (!linux && process.platform !== 'darwin') throw Error('Unsupported platform for host reads')
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (linux ? constants.O_NOFOLLOW : NOFOLLOW_ANY))
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null
+    throw error
+  }
+  try {
+    if (linux && readlinkSync('/proc/self/fd/' + fd) !== path) return null
+    if (!fstatSync(fd).isFile()) return null
+    const chunks = []
+    let total = 0
+    for (;;) {
+      const chunk = Buffer.alloc(65536), n = readSync(fd, chunk, 0, chunk.length, null)
+      if (n === 0) return Buffer.concat(chunks)
+      total += n
+      if (total > max) return null
+      chunks.push(chunk.subarray(0, n))
+    }
+  } finally { closeSync(fd) }
 }
 
 // Run argv[0] with argv.slice(1). fd3 opts into a fourth pipe whose bytes return as UTF-8.
@@ -47,10 +88,13 @@ export function launch(argv, { cwd, env, deadline, signal, fd3 = false }) {
     // stderr is counted but never kept.
     const kept = new Map([[child.stdout, []]])
     if (fd3) kept.set(child.stdio[3], [])
-    let stopped = false, cleanup
-    function stop() {
-      if (stopped) return
-      stopped = true
+    // Everything that happened to this child; outcome() picks one reason from the set.
+    const seen = new Set()
+    let killed = false, cleanup
+    function stop(reason) {
+      seen.add(reason)
+      if (killed) return
+      killed = true
       clearTimeout(timer)
       child.kill('SIGKILL')
       cleanup = setTimeout(() => {
@@ -59,23 +103,29 @@ export function launch(argv, { cwd, env, deadline, signal, fd3 = false }) {
         reject(Object.assign(Error('Verifier cleanup uncertain'), { uncertain: true }))
       }, 500)
     }
-    const timer = setTimeout(stop, ms)
-    signal?.addEventListener('abort', stop, { once: true })
-    child.on('error', stop)
+    const timer = setTimeout(() => stop('deadline'), ms), onAbort = () => stop('abort')
+    signal?.addEventListener('abort', onAbort, { once: true })
+    child.on('error', () => stop('spawn'))
     for (const stream of streams) {
       let bytes = 0
-      stream.on('error', stop)
+      stream.on('error', () => stop('stream'))
       stream.on('data', chunk => {
         bytes += chunk.length
-        if (bytes > 1048576) stop()
+        if (bytes > 1048576) stop('overflow')
         else kept.get(stream)?.push(chunk)
       })
     }
-    child.once('close', code => {
+    child.once('close', (code, by) => {
       clearTimeout(timer)
       clearTimeout(cleanup)
-      signal?.removeEventListener('abort', stop)
-      if (stopped || (code !== 0 && code !== 1)) reject(Error('Verifier failed'))
+      signal?.removeEventListener('abort', onAbort)
+      // An abort or the deadline can land while a stopped child is still closing: they count as well.
+      if (signal?.aborted) seen.add('abort')
+      if (Date.now() >= deadline) seen.add('deadline')
+      if (by && !(killed && by === 'SIGKILL')) seen.add('signal') // launch's own kill is SIGKILL
+      if (code !== 0 && code !== 1) seen.add('exit')
+      const reason = outcome(seen)
+      if (reason) reject(Object.assign(Error('Verifier failed'), { reason }))
       else {
         const stdout = Buffer.concat(kept.get(child.stdout)).toString()
         accept(fd3 ? { code, stdout, fd3: Buffer.concat(kept.get(child.stdio[3])).toString('utf8') } : { code, stdout })
@@ -83,6 +133,11 @@ export function launch(argv, { cwd, env, deadline, signal, fd3 = false }) {
     })
   })
 }
+// The one failure reason of a launch, by fixed precedence, or null for a clean exit 0 or 1 and nothing else.
+// Callers decide per reason (host-accept records only exit and overflow per file); every other reason fails
+// the whole call. One function, so every child, the last included, is judged the same way.
+const PRECEDENCE = ['abort', 'deadline', 'signal', 'spawn', 'stream', 'overflow', 'exit']
+const outcome = seen => PRECEDENCE.find(reason => seen.has(reason)) ?? null
 
 // Only the fixed command vocabulary can reach a prompt. Never forward log lines.
 const commands = {
@@ -274,9 +329,7 @@ export async function runVerification({ root, repo, runDir, callId, signal, dead
   // writable-path policy. HOME and TMPDIR must also be siblings.
   const run = realpathSync(runDir)
   const parent = scratchParent(root, repo)
-  for (const temp of ['/tmp', '/private/tmp', realpathSync('/tmp'), realpathSync(tmpdir())]) {
-    requireValid(!inside(run, temp) && !inside(parent, temp))
-  }
+  requireValid(outsideTempRoots(run, parent))
   const PATH = toolPath(repo)
   const evidence = mkdtempSync(join(runDir, 'dev-evidence-'))
   return withScratch(parent, async scratch => {
