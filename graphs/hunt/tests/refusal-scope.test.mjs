@@ -77,7 +77,8 @@ await test('scope requires verified local history and canonical PR identity', as
   process.env = { ...inherited, ...Object.fromEntries(redirects.map(key => [key, '/unused-fixture-redirect'])) };
   try {
     for (const [name, target, expected, { ancestry, failure, path, mode, saved = pr(a) } = {}] of cases) fixture(f => {
-      const receipt = primary(f.run('saved', saved).args), seen = [], denied = path && join(f.common, path);
+      const receipt = primary(f.run('saved', pr(a)).args), seen = [], denied = path && join(f.common, path);
+      receipt.target.label = saved.label;
       if (name !== 'legacy') receipt.target.url = url;
       const ancestor = `merge-base --is-ancestor ${a} ${target.head}`;
       let checked = false, badCall;
@@ -161,3 +162,125 @@ await test('standalone symlink reports a failing Git check with nonzero exit', (
     assert.equal(run.status, 1);
   });
 });
+function receiptForRun(receipt, id, directory, protocol) {
+  return { ...receipt, run: { id, directory }, protocol, statusPath: `${directory}/status.json` };
+}
+function baseline(f) {
+  const first = f.run('first'), receipt = primary(first.args), bytes = read(f.file);
+  assert.deepEqual(Object.keys(receipt), ['version', 'kind', 'retryable', 'repository', 'run', 'target', 'leaf', 'protocol', 'observedAt', 'statusPath']);
+  assert.deepEqual([Object.keys(receipt.run), Object.keys(receipt.target)], [['id', 'directory'], ['kind', 'label', 'base', 'head']]);
+  assert.equal(bytes.toString(), json(receipt));
+  const saved = primaryStatus(receipt, first.leaves);
+  assert.equal(saved.refusalSha256, hash(bytes));
+  return { first, receipt, bytes, saved };
+}
+function primarySelected(f, { first, receipt, bytes, saved }) {
+  assert.deepEqual([native.readRefusalAtCommon(f.common), native.readPartialStatusAtCommon(f.common).status], [receipt, saved]);
+  assert.deepEqual([read(f.file), read(first.path, 'utf8')], [bytes, json(saved)]);
+}
+await test('primary v1 path, key order, whole bytes and selection', () => fixture(f => primarySelected(f, baseline(f))));
+await test('inventory validates saved bytes, digest order and historical receipts', () => fixture(f => {
+  assert.equal(typeof inventory, 'function', 'receipt inventory API');
+  assert.deepEqual(inventory(f.common), []);
+  const { receipt, bytes } = baseline(f), list = () => inventory(f.common);
+  const entries = ['second', 'third'].map(id => {
+    const run = f.run(id), refusal = receiptForRun(receipt, id, run.directory, run.args.protocol);
+    return { digest: f.seed(' ' + json(refusal)), refusal };
+  }).sort((x, y) => x.digest.localeCompare(y.digest));
+  rm(join(f.common, entries[0].refusal.run.directory), { recursive: true });
+  const name = entry => entry.name ?? entry;
+  stub(fs, 'readdirSync', (original, path, ...args) => path === f.common
+    ? original(path, ...args).sort((x, y) => name(y).localeCompare(name(x))) : original(path, ...args),
+  () => assert.deepEqual(list(), [{ digest: hash(bytes), refusal: receipt }, ...entries]));
+  const fourth = f.run('fourth'), forged = receiptForRun(receipt, 'fourth', fourth.directory, fourth.args.protocol);
+  for (const [digest, contents] of [[hash('{'), '{'], [hash('{}'), '{}'], ['0'.repeat(64), json(forged)]]) {
+    const path = f.extra(digest);
+    write(path, contents); assert.throws(list, invalid); unlink(path);
+  }
+  const path = f.extra(entries[0].digest);
+  withLstat(file => { if (file === path) throw error('EACCES'); }, () => assert.throws(list, invalid));
+  const linkTarget = join(f.common, 'linked-receipt.json');
+  fs.renameSync(path, linkTarget); fs.symlinkSync(linkTarget, path); assert.throws(list, invalid);
+  unlink(path); unlink(f.file); assert.throws(list, invalid);
+}));
+await test('additional publication validates PR identity and preserves exclusive receipts and primary selection', () => fixture(f => {
+  assert.equal(typeof add, 'function', 'additional receipt publisher');
+  const target = { ...pr(a), pr: 8 }, second = f.run('second', target), third = f.run('third');
+  const candidate = () => add(second.args), withTarget = target => ({ ...second.args, intake: { ...second.args.intake, target } });
+  f.rejects(() => add(third.args));
+  write(f.file, '{}'); f.rejects(() => add(third.args)); unlink(f.file);
+  const before = baseline(f);
+  f.rejects(() => add(withTarget({ ...branch(), pr: 7 })));
+  f.rejects(candidate);
+  target.pr = 7; candidate();
+  primarySelected(f, before);
+  const { digest, refusal } = inventory(f.common)[1];
+  assert.deepEqual([refusal.run.id, refusal.target.label, read(f.extra(digest), 'utf8'), stat(f.extra(digest)).mode & 0o777],
+    ['second', target.label, json(refusal), 0o600]);
+  for (const attempt of [candidate, () => add(withTarget(pr(b)))]) f.rejects(attempt);
+  const saved = f.snapshot(); let collision;
+  stub(fs, 'linkSync', (original, from, to) => {
+    if (to === f.extra(hash(read(from)))) { collision = to; write(to, 'collision', { flag: 'wx' }); }
+    return original(from, to);
+  }, () => assert.throws(() => add(third.args)));
+  assert.equal(read(collision, 'utf8'), 'collision'); unlink(collision);
+  assert.deepEqual(f.snapshot(), saved);
+  assert.deepEqual(primary(second.args), before.receipt);
+  assert.deepEqual(primaryStatus(before.receipt, before.first.leaves), before.saved);
+  primarySelected(f, before);
+  assert.equal(fs.existsSync(second.path), false);
+}));
+await test('additional status binds to saved bytes and publication rejects hooks without side effects', () => fixture(f => {
+  assert.equal(typeof get, 'function', 'additional status reader');
+  assert.equal(typeof status, 'function', 'additional status publisher');
+  const before = baseline(f), second = f.run('second'), third = f.run('third');
+  add(second.args);
+  const entry = inventory(f.common)[1]; unlink(f.extra(entry.digest));
+  const digest = f.seed(' \n' + json(entry.refusal)), options = { common: f.common, digest, leaves: second.leaves };
+  let hooks = 0;
+  const accessor = (obj, key) => ({ ...obj, get [key]() { hooks++; return obj[key]; } });
+  for (const [api, args] of [[add, third.args], [status, options]]) {
+    const proxy = new Proxy(args, { get(obj, key) { hooks++; return obj[key]; },
+      getPrototypeOf(obj) { hooks++; return Reflect.getPrototypeOf(obj); }, ownKeys(obj) { hooks++; return Reflect.ownKeys(obj); } });
+    for (const bad of [accessor(args, 'common'), proxy]) f.rejects(() => api(bad));
+  }
+  f.rejects(() => status({ ...options, leaves: [accessor(second.leaves[0], 'protocol')] }));
+  assert.equal(hooks, 0);
+  assert.deepEqual(get(f.common, digest), { refusal: entry.refusal, status: null, report: { state: 'pending', text: null } });
+  const current = status(options), view = get(f.common, digest);
+  assert.deepEqual([current.refusalSha256, current.run.id, view.status], [digest, 'second', current]);
+  assert.deepEqual(view.report, { state: 'current', text: read(join(second.args.runDir, 'partial-report.md'), 'utf8') });
+  primarySelected(f, before);
+  for (const wrong of [entry.digest, before.saved.refusalSha256]) {
+    write(second.path, json({ ...current, refusalSha256: wrong }));
+    assert.throws(() => get(f.common, digest), invalid); assert.throws(() => status(options), invalid);
+  }
+  f.rejects(() => status({ ...options, digest: entry.digest }));
+}));
+await test('receipt and status reject physical run aliases and keep inode precision', () => fixture(f => {
+  assert.equal(typeof add, 'function', 'additional receipt publisher');
+  const first = f.run('Run'), receipt = primary(first.args);
+  const runDir = join(first.args.runDir, '..', 'run'), directory = 'bughunt/fixture/native/run';
+  const protocol = { ...first.args.protocol, path: `${directory}/${receipt.leaf.id}.jsonl` };
+  let offset = 0n;
+  withLstat((path, real) => {
+    if (path !== first.args.runDir && path !== runDir) return;
+    const stats = real(first.args.runDir), ino = 9007199254740992n + (path === runDir ? offset : 0n);
+    return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { ino: typeof stats.ino === 'bigint' ? ino : Number(ino) });
+  }, () => {
+    f.rejects(() => add({ ...first.args, runDir, protocol }));
+    const digest = f.seed(json(receiptForRun(receipt, 'run', directory, protocol)));
+    f.rejects(() => inventory(f.common));
+    f.rejects(() => status({ common: f.common, digest, leaves: [{ ...first.leaves[0], protocol: { ...first.leaves[0].protocol, path: protocol.path } }] }));
+    offset = 1n;
+    assert.deepEqual(inventory(f.common).map(entry => entry.refusal.run.id), ['Run', 'run']);
+  });
+}));
+await test('new primary and additional PR receipts retain validated repository identity', () => fixture(f => {
+  const url = 'https://github.com/example/project/pull/7';
+  const first = f.run('first', { ...pr(a), url }), second = f.run('second', { ...pr(b), url });
+  f.rejects(() => primary({ ...first.args, intake: { target: { ...pr(a), pr: 8, url } } }));
+  primary(first.args);
+  add(second.args);
+  assert.deepEqual(inventory(f.common).map(e => e.refusal.target.url), [url, url]);
+}));
