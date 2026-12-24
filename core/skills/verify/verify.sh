@@ -10,6 +10,53 @@
 # the verdict is the LAST line of output. Exit code mirrors the verdict.
 set -uo pipefail
 
+# Cooperative, machine-local lock. Use a fresh directory name in a private
+# parent, never a flock file. An interrupted mkdir without an owner is unknown.
+release_verify_lock() {
+  rmdir "$verify_owner" && rmdir "$verify_lock"
+}
+
+take_verify_lock() {
+  local parent mode pid diagnosis delay=1 start=$SECONDS
+  local -a owners
+  parent=${verify_lock%/*}
+  [[ $verify_lock == /* && $verify_lock != */ && ! -L $parent && -d $parent && -O $parent && -w $parent && -x $parent ]] || return 1
+  mode=$(stat -c %a "$parent" 2>/dev/null || stat -f %Lp "$parent") || return 1
+  [[ $mode == *00 ]] || return 1
+  verify_owner="$verify_lock/owner.$$.$RANDOM.$RANDOM"
+  while ! diagnosis=$(LC_ALL=C mkdir -m 700 "$verify_lock" 2>&1); do
+    [[ $diagnosis == *"File exists" ]] || return 1
+    (( SECONDS - start < 600 )) || return 1
+    if ! [[ -d $verify_lock && ! -L $verify_lock && -O $verify_lock && -w $verify_lock && -x $verify_lock ]]; then
+      [[ -e $verify_lock || -L $verify_lock ]] && return 1
+      continue # Released between mkdir and inspection.
+    fi
+    owners=("$verify_lock"/owner.*)
+    if [[ ${#owners[@]} == 1 && -d ${owners[0]} && ! -L ${owners[0]} &&
+          ${owners[0]##*/} =~ ^owner\.([1-9][0-9]{0,8})\.[0-9]+\.[0-9]+$ ]]; then
+      pid=${BASH_REMATCH[1]}
+      # Only the waiter removing this exact dead owner's unique marker
+      # may remove the outer directory. Permission errors are not death.
+      diagnosis=$(LC_ALL=C kill -0 "$pid" 2>&1)
+      if [[ $diagnosis == *"No such process" ]] && rmdir "${owners[0]}" 2>/dev/null; then
+        rmdir "$verify_lock" || return 1
+        continue
+      fi
+    fi
+    if (( delay == 1 )); then echo "Waiting for verification lock"; fi
+    sleep "$delay" || return 1
+    if (( delay < 4 )); then delay=$((delay * 2)); fi
+  done
+  mkdir -m 700 "$verify_owner" || { rmdir "$verify_lock"; return 1; }
+  trap release_verify_lock EXIT
+}
+
+if [[ -n ${PANDASTACK_VERIFY_LOCK:-} ]]; then
+  verify_lock=$PANDASTACK_VERIFY_LOCK
+  unset PANDASTACK_VERIFY_LOCK
+  take_verify_lock || { echo "Cannot acquire verification lock"; echo "VERIFY: FAIL"; exit 1; }
+fi
+
 VERIFY_SCRIPT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/verify.sh"
 ROOT="${1:-.}"
 cd "$ROOT" || { echo "VERIFY: FAIL"; echo "  cannot cd to $ROOT"; exit 1; }
