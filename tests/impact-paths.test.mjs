@@ -14,7 +14,7 @@ const H2 = 'b'.repeat(40);
 const tmp = () => mkdtempSync(join(tmpdir(), 'impact-paths-test-'));
 const EMPTY = { head: H1, paths: [], symbols: [] };
 const OLD = { head: H1, paths: ['old.js'], symbols: ['old'] };
-const intake = head => ({ key: 'pr-7', target: { head, label: 'x' } });
+const intake = (head, files) => ({ key: 'pr-7', target: { head, label: 'x' }, ...(files ? { files } : {}) });
 
 console.log('== impact-paths: the record built from the impact map');
 await test('impactRecord takes paths from changes, callers, protections, tests and contracts, and symbols from changes', () => {
@@ -53,13 +53,14 @@ await test('impactRecord takes every file out of caller and protection at values
     assert.deepEqual(impactRecord({ protections: [{ at, rule: 'r' }] }, H1).paths, want, at);
   }
 });
-await test('impactRecord keeps a clean changed file whole and reads a listed or line-suffixed one as text', () => {
+await test('impactRecord keeps a changed file whole and also reads it as text, so a listed or line-suffixed value loses nothing', () => {
+  const both = 'spec/contracts/codex-parity-cp-09.md; retro.md; acceptance/codex-parity/cp-09c-codex-dollars.test.mjs'
   const cases = [
     ['.gitignore', ['.gitignore']],
     ['Makefile', ['Makefile']],
-    ['spec/offering-capabilities.json:1431', ['spec/offering-capabilities.json']],
-    ['DECISIONS.md, retro.md', ['DECISIONS.md', 'retro.md']],
-    ['spec/contracts/codex-parity-cp-09.md; retro.md; acceptance/codex-parity/cp-09c-codex-dollars.test.mjs', ['acceptance/codex-parity/cp-09c-codex-dollars.test.mjs', 'retro.md', 'spec/contracts/codex-parity-cp-09.md']],
+    ['spec/offering-capabilities.json:1431', ['spec/offering-capabilities.json', 'spec/offering-capabilities.json:1431']],
+    ['DECISIONS.md, retro.md', ['DECISIONS.md', 'DECISIONS.md, retro.md', 'retro.md']],
+    [both, ['acceptance/codex-parity/cp-09c-codex-dollars.test.mjs', 'retro.md', 'spec/contracts/codex-parity-cp-09.md', both]],
   ];
   for (const [file, want] of cases) assert.deepEqual(impactRecord({ changes: [{ file, symbol: 's' }] }, H1).paths, want, file);
 });
@@ -74,8 +75,22 @@ await test('impactRecord keeps route-style paths with brackets, parentheses and 
   assert.deepEqual(impactRecord({ tests: [code] }, H1).paths, [], code);
   for (const [v, want] of cases) {
     assert.deepEqual(impactRecord({ callers: [{ symbol: 's', at: v }] }, H1).paths, want, v);
-    assert.deepEqual(impactRecord({ changes: [{ file: v, symbol: 's' }] }, H1).paths, want, v);
+    assert.deepEqual(impactRecord({ changes: [{ file: v, symbol: 's' }] }, H1).paths, [...new Set([...want, v])].sort(), v);
   }
+});
+await test('impactRecord keeps a changed file whole whatever its characters: catch-all and matcher routes, escaped dots, spaces (hunt F1)', () => {
+  for (const file of ['app/[[...slug]]/page.tsx', 'src/routes/blog/[slug=word]/+page.svelte', 'sitemap[.]xml.tsx']) {
+    assert.deepEqual(impactRecord({ changes: [{ file, symbol: 'Page' }] }, H1), { head: H1, paths: [file], symbols: ['Page'] }, file);
+  }
+  assert.ok(impactRecord({ changes: [{ file: 'docs/My Notes.md', symbol: 's' }] }, H1).paths.includes('docs/My Notes.md'));
+});
+await test('impactRecord takes the changed files git listed verbatim, even when the map misspells or omits them', () => {
+  const files = ['app/[[...slug]]/page.tsx', 'docs/My Notes.md', ' lead.js', 'bin/run', 'src/a.js']
+  const rec = impactRecord({ changes: [{ file: 'app/[...slug]/page.tsx', symbol: 's' }] }, H1, files)
+  for (const f of files) assert.ok(rec.paths.includes(f), f)
+  assert.deepEqual(impactRecord({}, H1, ['', '/etc/passwd', '../x', 'a/../b', null, 5, {}, 'ok.js']).paths, ['ok.js'])
+  assert.deepEqual(impactRecord({}, H1, 'src/a.js').paths, [])
+  assert.equal(impactRecord(null, H1, ['src/a.js']), null, 'no map stays no record')
 });
 await test('impactRecord reads a quoted or bracketed path followed by a line suffix as the path it names (hunt F1)', () => {
   for (const at of ['`src/b.js`:12', "'src/b.js':12", '"src/b.js":12-30', '(`src/b.js`:12).', '[src/b.js:12:5],', '`src/b.js:12`.']) {
@@ -127,6 +142,12 @@ await test('saveRun: a finished run stores the derived record, and it round-trip
   const path = join(tmp(), 'ledger.json');
   writeLedger(path, l);
   assert.deepEqual(readLedger(path, 'pr-7').impact, l.impact);
+});
+await test('saveRun: a finished run adds the intake\'s changed files to the record; an intake without files still saves', () => {
+  const done = { status: 'done', findings: [], impact: { changes: [{ file: 'src/a.js', symbol: 'total' }] } };
+  const files = [{ path: 'app/[[...slug]]/page.tsx', status: 'M' }, { path: 'docs/My Notes.md', status: 'A' }, null, { path: 7 }];
+  assert.deepEqual(saveRun(emptyLedger('pr-7'), intake(H1, files), done, 't').impact.paths, ['app/[[...slug]]/page.tsx', 'docs/My Notes.md', 'src/a.js']);
+  assert.deepEqual(saveRun(emptyLedger('pr-7'), intake(H1, 'x'), done, 't').impact.paths, ['src/a.js']);
 });
 await test('saveRun: a finished run with no map stores null over an older head\'s record', () => {
   const prior = { ...emptyLedger('pr-7'), impact: OLD };

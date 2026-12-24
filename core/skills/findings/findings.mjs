@@ -280,7 +280,7 @@ export function saveRun(ledger, intake, result, at, started = null) {
       coverage: Array.isArray(result.coverage) ? result.coverage : [], routing: result.routing || null,
       acceptance: Array.isArray(intake.acceptance?.flips) && intake.acceptance.flips.length
         ? intake.acceptance.flips.map(({ id, test }) => ({ id, test, verdict: null, reason: null })) : null,
-      impact: impactRecord(result.impact, intake.target.head),
+      impact: impactRecord(result.impact, intake.target.head, Array.isArray(intake.files) ? intake.files.map(f => f?.path) : []),
     }
     : { ...ledger, target: ledger.target || intake.target }
   next.status = result.status || null

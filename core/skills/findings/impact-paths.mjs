@@ -1,5 +1,6 @@
 // impact-paths.mjs - the small, inert record the findings ledger keeps of a
 // hunt's impact map: { head, paths, symbols }. Pure: no fs, no git, no imports.
+// paths = the changed files git listed (verbatim) + every file the map names.
 // impactRecord builds it from the raw map (IMPACT_SCHEMA in bughunt-flow.js);
 // impactRecordProblems is the one owner of its shape.
 
@@ -14,6 +15,11 @@ function normalizePath(s) {
   if (!p || p.startsWith('/') || p.split('/').includes('..')) return null
   return p
 }
+
+// A path exactly as git listed it (intake's `files`, from `--name-status -z`):
+// kept byte for byte, spaces and brackets included, only refused when it is
+// empty, absolute, or climbs out with '..'.
+const gitPath = s => (typeof s === 'string' && s !== '' && !s.startsWith('/') && !s.split('/').includes('..') ? s : null)
 
 // A path made of path characters. A segment may open with one route-style group,
 // '[id]' or '(shop)', so 'app/[id]/page.tsx' passes and code such as 'rows[].state',
@@ -49,9 +55,11 @@ function pathTokens(text) {
 
 function candidatePaths(impact) {
   const out = []
-  // A changed file is taken whole when it is one clean path ('.gitignore', 'Makefile'), else read as text.
+  // A changed file is taken whole, whatever its characters ('app/[[...slug]]/page.tsx',
+  // 'docs/My Notes.md'), and also read as text, so a listed or line-suffixed value
+  // ('a.md, b.md', 'x.json:12') still yields its files. The extra entries are harmless.
   for (const c of list(impact.changes)) {
-    if (isObject(c) && typeof c.file === 'string') out.push(...(PATH_SHAPE.test(c.file.trim()) ? [c.file] : pathTokens(c.file)))
+    if (isObject(c) && typeof c.file === 'string') out.push(c.file, ...pathTokens(c.file))
   }
   for (const e of [...list(impact.callers), ...list(impact.protections)]) {
     if (isObject(e) && typeof e.at === 'string') out.push(...pathTokens(e.at))
@@ -73,10 +81,13 @@ function candidateSymbols(impact) {
 // The record for one finished run, or null when there is no map or the head is
 // not a full lowercase sha-1 (as review-status.mjs requires). Null is the safe
 // direction: a run with no record can never let a later base merge carry its hunt over.
-export function impactRecord(impact, head) {
+// changedFiles is the hunted diff's file list as git gave it (intake's files[].path):
+// ground truth, so the record never depends on the model spelling a changed file right.
+export function impactRecord(impact, head, changedFiles = []) {
   if (!isObject(impact) || typeof head !== 'string' || !HEAD_SHA.test(head)) return null
-  const paths = candidatePaths(impact).map(normalizePath).filter(p => p !== null)
-  return { head, paths: [...new Set(paths)].sort(), symbols: [...new Set(candidateSymbols(impact))].sort() }
+  const fromMap = candidatePaths(impact).map(normalizePath).filter(p => p !== null)
+  const fromGit = list(changedFiles).map(gitPath).filter(p => p !== null)
+  return { head, paths: [...new Set([...fromGit, ...fromMap])].sort(), symbols: [...new Set(candidateSymbols(impact))].sort() }
 }
 
 // Problems with a stored record, as plain strings; empty means it is sound.
