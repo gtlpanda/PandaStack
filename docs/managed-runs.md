@@ -109,6 +109,42 @@ discovered by normal workflow CI. Coverage with fake providers establishes neith
 native provider support nor live readiness; supervisor-run acceptance and live
 dogfood evidence remain required.
 
+## Opt-in review burden journal
+
+Replace the script path below with its absolute path and run the
+example from the worktree you want to record. Use lowercase UUIDv4 values for
+actions, tasks, and attempts. Give each new event a fresh action ID and save it
+for retries. Retrying the same ID and normalized operands returns the original
+sequence and time. Reusing the ID with different operands returns `CONFLICT`.
+
+```sh
+rb() { node /absolute/path/to/PandaStack/scripts/review-burden.mjs "$@"; }
+uuid() { node -e 'console.log(require("node:crypto").randomUUID())'; }
+t=$(uuid)
+a=$(uuid)
+rb register "$(uuid)" "$t" "$a" bughunt codex
+rb start "$(uuid)" "$t" "$a"
+# Perform the active part of the review.
+stop_action=$(uuid)
+rb stop "$stop_action" "$t" "$a"
+rb correct "$(uuid)" "$t" "$a" tests
+rb close "$(uuid)" "$t" "$a" 1
+```
+
+Workflows are `dev`, `bughunt`, `autobuild`, `build-app`, and `session`.
+Backends are `claude` and `codex`. Correction reasons are `behavior`, `tests`,
+`scope`, `docs`, and `other`. Close with the attempt's exact correction count.
+Counts are nonnegative safe integers. Leading zeros normalize on replay.
+An interrupted timer stays open. Stop it with the same task and attempt IDs
+before starting another timer. If a stop may have succeeded, retry its action ID.
+
+The first write creates `pandastack-review` (0700) in that worktree's absolute
+Git directory. The journal and its event files (0600) belong to the caller.
+Use a trusted local POSIX filesystem with hard links. Power-loss durability has
+not been verified.
+Entries are local reviewer attestations. Identity and evidence authentication
+and authority over verification gates are outside the journal's scope.
+
 ## Opt-in managed decision waiting
 
 Autobuild can wait for explicitly assigned ordinary questions immediately before
