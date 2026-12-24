@@ -264,8 +264,9 @@ this table.
 
 ## Also in the box
 
-- **The kit.** 26 skills, 10 agents and 2 commands that belong to no graph:
+- **The kit.** 27 skills, 10 agents and 2 commands that belong to no graph:
   - **project setup:** `init-*`, `scaffold-app`, `dockerize`;
+  - **before you start:** `in-your-own-words`, which repeats your task back for you to confirm;
   - **audits:** `security`, `error-audit`, `dry`, `logging`, `seo`;
   - **investigation:** `deep`, `deep-fix`;
   - **git:** `commit`, `clean-gone`, `release`;
