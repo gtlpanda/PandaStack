@@ -21,7 +21,33 @@ const snapshot = (root, fs) => fs.readdirSync(root, { recursive: true }).sort().
     return [name, stat.mode, stat.isDirectory() ? null : stat.isSymbolicLink() ? fs.readlinkSync(path) : fs.readFileSync(path)];
   });
 await test('activity retains uncertain or active evidence and clears a complete negative observation', () => {
+  const noise = ['node', '-e', 'let x = 1;\nx++', 'x'.repeat(300), 'repo/file/child'];
+  function host(f, uid, args = ['/sbin/init']) {
+    const proc = join(f.root, 'proc');
+    for (const [pid, flags, cmdline] of [['1', 0, args.join('\0') + '\0'], ['2', 0x200000, '']]) {
+      put(join(proc, pid, 'stat'), pid + ' (task) S ' + '0 '.repeat(5) + flags + ' ' + '0 '.repeat(12) + '42\n');
+      put(join(proc, pid, 'cmdline'), cmdline);
+    }
+    put(join(proc, '1/status'), 'Uid:\t' + Array(4).fill(uid).join('\t') + '\n');
+    f.denied = '/proc/1/cwd';
+  }
+  const foreign = process.getuid() === 0 ? 1 : 0;
   const cases = [
+    ['kernel thread and foreign init', idle, f => { host(f, foreign); f.argv = noise; }],
+    ['same uid denied cwd', visibility, f => host(f, process.getuid())],
+    ['shared checkout denied cwd', visibility, f => { host(f, foreign); f.shared = true; }],
+    ['mixed credentials', visibility, f => {
+      host(f, foreign);
+      put(join(f.root, 'proc/1/status'), `Uid:\t${foreign}\t${process.getuid()}\t${foreign}\t${foreign}\n`);
+    }],
+    ['unknown uid denied cwd', visibility, f => host(f, '?')],
+    ['foreign absolute path', 'process-active', f => host(f, foreign, ['task', f.tree])],
+    ['foreign hunt', 'process-active', f => host(f, foreign, ['node', 'gate.mjs'])],
+    ['empty user cmdline', visibility, f => { host(f, foreign); put(join(f.root, 'proc/1/cmdline'), ''); }],
+    ['non-path words', idle, f => { f.argv = noise; }],
+    ['path after noise', 'process-active', f => { f.argv = [...noise, f.tree]; }],
+    ['command after noise', 'process-active', f => { f.argv = [...noise, 'gate.mjs']; }],
+    ['busy cwd despite noise', 'process-active', f => { f.cwd = f.tree; f.argv = noise; }],
     ...[['.0001', '.0002', '.0003', idle], ['.0002', '.0001', '.0003', 'run-active'], ['.0001', '.0003', '.0002', 'run-active'], ['', '.0', '.000', idle]].map(([a,b,c,want]) => ['chronology ' + [a,b,c], want, f => f.run('run', a, [b,c])]),
     ['empty', idle], ['absent candidate', 'binding-unavailable', f => { f.candidate = undefined; }], ['extra field', 'binding-unavailable', f => { f.candidate.stateDir = f.root; }],
     ...['path', 'adminDir', 'latestRun', 'status'].map(field => [field, 'binding-unavailable', f => { f.candidate[field] = 'KEEP'; }]),
@@ -83,6 +109,11 @@ await test('activity retains uncertain or active evidence and clears a complete 
       const mapped = path => typeof path === 'string' && path.startsWith('/proc') ? path.replace(/^\/proc\/self\/fd\/(\d+)/, (_, fd) => fdPaths.get(+fd)).replace(/^\/proc(?=\/|$)/, proc) : path;
       const denied = () => { throw Object.assign(new Error(sentinel), { code: 'EACCES' }); };
       for (const fn of ['readFileSync', 'readlinkSync', 'lstatSync', 'readdirSync']) fs[fn] = (path, ...args) => {
+        if (observing && f.shared && fn === 'lstatSync') {
+          const stat = original.lstatSync(mapped(path), ...args);
+          if (stat.isDirectory()) stat.mode |= 0o005;
+          return stat;
+        }
         if (observing && path === f.denied) denied(); return path === '/proc' && f.fault === 'inventory' ? [] : original[fn](mapped(path), ...args); };
       fs.statfsSync = () => ({ type: f.fault === 'unsupported' ? 0 : 0x9fa0 });
       fs.openSync = (path, ...args) => {

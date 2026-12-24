@@ -80,10 +80,12 @@ function procText(path, limit = 1 << 20) {
     check(used <= limit); return decoder.decode(bytes.subarray(0, used));
   } finally { closeSync(fd); }
 }
-function birth(pid) {
+function birth(pid, kernel = false) {
   check(process.platform === 'linux' && Number.isSafeInteger(pid) && pid > 0);
   const stat = procText(`/proc/${pid}/stat`, 8192), fields = stat.slice(stat.lastIndexOf(')') + 2).trimEnd().split(/\s+/);
   const boot = procText('/proc/sys/kernel/random/boot_id', 64).trim();
+  // Field 9 is flags. An empty cmdline alone does not identify a kernel thread.
+  if (kernel) check(/^\d+$/.test(fields[6]) && (Number(fields[6]) & 0x00200000)); // PF_KTHREAD
   check(stat.startsWith(pid + ' (') && stat.endsWith('\n') && /^[RSDTtPIKW]$/.test(fields[0]) && /^\d+$/.test(fields[19]) && /^[\da-f-]{36}$/.test(boot)); return boot + ':' + fields[19];
 }
 const registryId = /^[a-f0-9]{32}$/;
@@ -153,6 +155,24 @@ function alias(path) {
 }
 function lstatIfPresent(path) { try { return lstatSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
 const huntCommand = /(?:^|[\/\s'"])(?:bughunt|hunt|autobuild|intake\.mjs|native-(?:cli|runner|status)\.mjs|review-status\.mjs|gate\.mjs|(?:land|findings|evidence)(?:\.mjs)?)(?:$|[\s'"])/;
+function privatePath(path) {
+  for (; path !== '/'; path = dirname(path)) {
+    const stat = lstatSync(path);
+    if (stat.isDirectory() && stat.uid === process.geteuid() && !(stat.mode & 0o077)) return true;
+  }
+  return false;
+}
+function processCwd(path, protectedPaths) {
+  try { return decoder.decode(readlinkSync(join(path, 'cwd'), { encoding: 'buffer' })); }
+  catch (error) {
+    check(['EACCES', 'EPERM'].includes(error.code));
+    // Use all four credentials, not proc directory ownership (non-dumpable tasks).
+    const uids = /^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/m.exec(procText(join(path, 'status')));
+    check(uids && uids.slice(1).every(uid => ![process.getuid(), process.geteuid()].includes(Number(uid))));
+    check(protectedPaths.every(privatePath));
+    return null;
+  }
+}
 function processActive(protectedPaths) {
   check(process.platform === 'linux' && statfsSync('/proc').type === 0x9fa0);
   const mountinfo = procText('/proc/self/mountinfo'), mounts = mountinfo.split('\n').filter(row => row.split(' ')[4] === '/proc');
@@ -161,14 +181,25 @@ function processActive(protectedPaths) {
   const pids = inventory(), touches = path => protectedPaths.some(root => contains(root, path));
   check(pids.includes(String(process.pid)));
   for (const pid of pids) {
-    const first = birth(+pid), path = `/proc/${pid}`, cwd = decoder.decode(readlinkSync(join(path, 'cwd'), { encoding: 'buffer' })), argv = procText(join(path, 'cmdline'));
-    check(argv.endsWith('\0') && argv[0] !== '\0' && folder(cwd) && first === birth(+pid));
-    if (touches(cwd)) return true;
+    const first = birth(+pid), path = `/proc/${pid}`, argv = procText(join(path, 'cmdline'));
+    if (!argv) { check(first === birth(+pid, true)); continue; }
+    const cwd = processCwd(path, protectedPaths);
+    check(argv.endsWith('\0') && argv[0] !== '\0' && (cwd === null || folder(cwd)) && first === birth(+pid));
+    if (cwd && touches(cwd)) return true;
     const args = argv.slice(0, -1).split('\0'), commands = [...args];
     for (const arg of args) {
       const value = arg.replace(/^--?[^=]+=/, ''); if (!value) continue;
-      const literal = resolve(cwd, value), resolved = value.split('/').includes('..') ? realpathSync.native(isAbsolute(value) ? value : cwd + '/' + value) : alias(literal);
-      if (touches(literal) || touches(resolved)) return true; commands.push(resolved);
+      if (!cwd && !isAbsolute(value)) continue;
+      const literal = resolve(cwd ?? '/', value);
+      if (touches(literal)) return true;
+      if (/[\r\n]/.test(value)) continue;
+      try {
+        const resolved = value.split('/').includes('..') ? realpathSync.native(isAbsolute(value) ? value : cwd + '/' + value) : alias(literal);
+        if (touches(resolved)) return true;
+        commands.push(resolved);
+      } catch (error) {
+        if (!['ENAMETOOLONG', 'ENOTDIR'].includes(error.code)) throw error;
+      }
     }
     if (commands.some(arg => huntCommand.test(arg) || /(?:^|[\/\s'"])cli\.mjs['"]?\s+(?:status|next)(?:$|\s)/.test(arg) || /(?:^|\/)cli\.mjs$/.test(arg) && args.some(word => ['status', 'next'].includes(word)))) return true;
   }
