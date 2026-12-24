@@ -118,7 +118,8 @@ await test('clone markers and listing branches share strict ref validation', () 
     if (/^(a{40}|b{64}\n)$/.test(String(text))) assert.equal(row(r, bare).reason, 'report-only-clone'); else uncertain(r); }
   const alias = join(f.root, 'alias'); fs.symlinkSync(f.clones, alias);
   for (const [p, code] of [['relative'], [f.clones + '\0'], [f.clones + '/.'], [alias, 'root-unavailable'], [target, 'root-unavailable']]) {
-    f.mock(listing); const r = inventory(f.repo, p); gap(r, 'clones', code ?? 'root-invalid'); assert.ok(row(r, linked)); }
+    f.mock(listing); const r = inventory(f.repo, p); gap(r, 'clones', code ?? 'root-invalid'); assert.ok(row(r, linked));
+    assert.ok(!f.probes.some(q => q.startsWith(p + '/') || q === f.clone || (!code && q === p))); }
   fs.rmSync(f.clones, { recursive: true }); f.mock(listing); assert.equal(inventory(f.repo).incomplete, false);
   f.patch(os, 'homedir', () => target); f.mock(listing); const r = inventory(f.repo); gap(r, 'clones', 'root-unavailable'); assert.ok(row(r, linked)); }));
 await test('throwing fixtures restore hooks, built-ins, environment and temporary roots', async () => {
@@ -167,6 +168,7 @@ await test('reader failures and discovery budgets preserve independent rows', ()
       if (scenario === 'entries' && p === linked) return names(1_000_000);
       if (p === linked && ['depth', 'device'].includes(scenario) || scenario === 'depth' && virtual(p)) return names(1); return null; });
     const r = inventory(f.repo), item = row(r, linked); assert.deepEqual([busy.size, row(r, kit)?.kind, row(r, f.clone)?.kind], [0, 'installation', 'clone']);
+    assert.ok(!JSON.stringify(r, (_, v) => typeof v === 'bigint' ? String(v) : v).includes(sentinel));
     if (scenario === 'names') {
       gap(r, 'hunts', 'scan-name-invalid', hunts); gap(r, 'size', 'size-name-invalid', linked);
       assert.deepEqual(size(item), [null, 'unavailable']); assert.ok(huntPaths.every(p => row(r, p)) && !f.probes.some(p => basename(p) === replacement + 'x'));
@@ -175,3 +177,41 @@ await test('reader failures and discovery budgets preserve independent rows', ()
     else if (scenario === 'retained') { gap(r, 'retained-admin', 'scan-limit'); assert.ok(row(r, huntPaths[0])); }
     else { const reason = ['depth', 'entries'].includes(scenario) ? 'limit' : ['symlink', 'device'].includes(scenario) ? 'unsafe' : 'unavailable';
       assert.deepEqual(size(item), [null, reason]); gap(r, 'size', 'size-' + reason, linked); if (scenario === 'device') assert.ok(!opened.has(join(linked, '0'))); } } }));
+await test('only kit names are probed during installation discovery in both admin layouts', () => fixture(f => {
+  const ignored = [], expected = [f.clone];
+  for (const base of [f.common, join(f.common, 'worktrees/retained')]) {
+    const dev = dir(join(base, 'harness-dev'));
+    expected.push(dir(join(dev, 'kit-real')), dir(join(dev, 'native-runs/real')));
+    const alias = join(dev, 'other');
+    fs.symlinkSync(f.clone, alias);
+    ignored.push(alias, put(join(dev, 'unrelated'), ''));
+  }
+  f.mock();
+  f.track((path, ...args) => ignored.includes(path) && basename(path) === 'unrelated' ? denied() : f.probe(path, ...args), pathProbes);
+  const result = inventory(f.repo);
+  assert.deepEqual(result.diagnostics, []);
+  assert.deepEqual(paths(result), expected.sort());
+  assert.ok(!f.probes.some(path => ignored.includes(path)));
+}));
+await test('inventory refuses linked discovery paths and markers without visiting targets', () => fixture(f => {
+  const target = dir(join(f.root, 'outside')), linked = join(f.root, 'linked');
+  const aliases = [
+    ['hunts', 'bughunt/key'], ['hunts', 'bughunt/other/tree'],
+    ['common-admin', 'harness-dev/kit-link'], ['common-admin', 'harness-dev/native-runs/run'],
+    ['retained-admin', 'worktrees/alias'], ['retained-admin', 'worktrees/a/harness-dev'],
+    ['retained-admin', 'worktrees/b/harness-dev/kit-alias'], ['retained-admin', 'worktrees/b/harness-dev/native-runs'],
+  ].map(([scope, name]) => [scope, join(f.common, name)]);
+  aliases.push(['clones', join(f.clones, 'alias')]);
+  const marker = dir(join(f.clones, 'marker')), bare = dir(join(f.clones, 'bare'));
+  dir(join(bare, 'objects'));
+  const links = [...aliases.map(([, path]) => path), linked, join(marker, '.git'), join(bare, 'HEAD')];
+  for (const path of links) { dir(dirname(path)); fs.symlinkSync(target, path); }
+  f.mock(record(f.repo) + record(linked));
+  f.track(undefined, pathProbes);
+  const result = inventory(f.repo);
+  for (const [scope, path] of aliases) gap(result, scope, 'scan-unsafe', path);
+  for (const path of [marker, bare]) gap(result, 'clones', 'marker-uncertain', path);
+  gap(result, 'size', 'size-unsafe', linked);
+  assert.ok(!f.probes.some(p => p === target || links.some(link => p.startsWith(link + '/'))));
+  assert.ok(row(result, f.clone));
+}));

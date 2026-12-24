@@ -79,7 +79,7 @@ export function inventory(repo, clonesRoot) {
     const failed = (path, error) => gap(scope, path, 'scan-' + (['unsafe', 'limit'].includes(error.code) ? error.code : 'unavailable'));
     const ordinary = path => { try { const stat = marker(path); require(!stat?.isSymbolicLink(), 'unsafe'); return stat?.isDirectory(); }
       catch (error) { failed(path, error); return false; } };
-    return (path, visit) => {
+    return (path, visit, prefix = '') => {
       if (remaining < 0) return;
       try { directory(path); } catch (error) { if (error.code !== 'ENOENT') failed(path, error); return; }
       const names = []; let count = 0;
@@ -89,7 +89,10 @@ export function inventory(repo, clonesRoot) {
       } } catch (error) { failed(path, error); return; }
       for (const name of names.sort()) {
         if (remaining < 0) break;
-        const child = join(path, name); if (ordinary(child)) visit(child, name, ordinary);
+        // Filter before lstat. Only in-scope entries need a directory check.
+        if (!name.startsWith(prefix)) continue;
+        const child = join(path, name);
+        if (ordinary(child)) visit(child, name, ordinary);
       } }; };
   let common; if (!canonical(repo)) gap('repo', null, 'root-invalid');
   else try {
@@ -101,7 +104,7 @@ export function inventory(repo, clonesRoot) {
       const path = join(state, 'tree'); if (!ordinary(path)) return;
       add('hunt', path, { key, ...(linked.get(path) ?? { locked: false, prunable: false }) }); linked.delete(path); });
     const admin = (base, scan) => { const dev = join(base, 'harness-dev');
-      scan(dev, (path, name) => { if (name.startsWith('kit-')) add('installation', path); });
+      scan(dev, path => add('installation', path), 'kit-');
       scan(join(dev, 'native-runs'), path => add('run', path)); };
     admin(common, source('common-admin')); const retained = source('retained-admin');
     retained(join(common, 'worktrees'), base => admin(base, retained));
