@@ -13,6 +13,8 @@ import { codexExecArgs, readCodexResult } from '../../../autobuild/tool/lib/code
 import { classifyOutcome } from '../../../autobuild/tool/lib/limits.mjs';
 import { assertNativeHuntAdmission, nativeCommonDirectory, publishNativeRefusal, publishNativePartialStatus,
   nativeRefusalOutcome, nativeArtifactReference, readRefusalAtCommon, prepareRefusalAdoption, assertNativeInventoryCapacity, nativeRelativePath, refusalMessage } from './native-status.mjs';
+import { readHunt } from './land.mjs';
+import { isCleanupPublication } from './cleanup.mjs';
 import { types } from 'node:util';
 import { readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
 
@@ -221,6 +223,25 @@ export async function withNativeRepoLock(repo, fn) {
   } finally { lockOwners.delete(token); if (!owner.retained) rmSync(lock, { recursive: true }); }
 }
 
+export function considerNativeHuntCleanup(options, owner, result, expectedReport) {
+  try {
+    if (process.env.PANDASTACK_CLEAN_HUNT_TREE !== '1') return false;
+    const returnedLedger = result?.ledger;
+    if (result?.code !== 0 || returnedLedger?.status !== 'done'
+      || !owner || owner.retained || owner.refusalOutcome || result.outcome?.kind === 'provider_refusal'
+      || typeof expectedReport !== 'string' || !expectedReport) return false;
+    if (options.stopped?.() || readRefusalAtCommon(dirname(owner.lock))) return false;
+
+    const { stateDir } = options;
+    if (!lstatSync(join(stateDir, 'ledger.json')).isFile()) return false;
+    const published = readHunt({ stateDir, key: returnedLedger.key, head: returnedLedger.target.head });
+    const reportPath = join(stateDir, 'report.md');
+    const reportMatches = lstatSync(reportPath).isFile()
+      && readFileSync(reportPath).equals(Buffer.from(expectedReport, 'utf8'));
+    return isCleanupPublication({ ...published, returnedLedger, reportMatches });
+  } catch { return false; }
+}
+
 // An active run owns its state directory until all leaf and host checks finish.
 export async function runNativeHunt(options) {
   if (!ownerFor(options.repo, options.lockToken)) {
@@ -239,7 +260,10 @@ export async function runNativeHunt(options) {
   }
   try {
     writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
-    return await runPreparedHunt(options);
+    const publication = {};
+    const result = await runPreparedHunt(options, publication);
+    considerNativeHuntCleanup(options, owner, result, publication.report);
+    return result;
   } catch (error) {
     if (!owner.refusalOutcome) throw error;
     options.log?.(`${refusalMessage} provider_refusal/nonretryable; terminal publication unavailable; status=${owner.refusalOutcome.statusFile}; report=${owner.refusalOutcome.reportFile}`);
@@ -251,7 +275,7 @@ export async function runNativeHunt(options) {
  * The caller retains the existing landHunt checks and full project test gate.
  */
 async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', fixBranch, config,
-  log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, lockToken }) {
+  log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, lockToken }, publication) {
   const intakeFile = join(stateDir, 'intake.json');
   const intake = JSON.parse(readFileSync(intakeFile, 'utf8'));
   const ledgerFile = join(stateDir, 'ledger.json');
@@ -449,9 +473,11 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   completed.runs[completed.runs.length - 1].status = result.status;
   completed.runs[completed.runs.length - 1].reason = result.reason;
   try {
-    writeFileSync(join(stateDir, 'report.md'), renderReport(completed, readEvidence(join(stateDir, 'evidence'))));
+    const report = renderReport(completed, readEvidence(join(stateDir, 'evidence')));
+    writeFileSync(join(stateDir, 'report.md'), report);
     // Final atomic publication is LAST: no PR can see done before rechecks/report.
     writeLedger(ledgerFile, completed);
+    publication.report = report;
   } catch (e) {
     log(`Native hunt report/publication failed: ${e.message}`);
     return { code: 12, ledger: readLedger(ledgerFile, intake.key) };
