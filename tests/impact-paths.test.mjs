@@ -34,9 +34,9 @@ await test('impactRecord takes only the paths out of prose tests entries, as imp
     ['UNCOVERED: entrySha256 at spec/offering-capabilities.json:1431 is not maintained by sync. Only catalog.mjs:297 checks it, as ENTRY_SHA_MISMATCH.', ['catalog.mjs', 'spec/offering-capabilities.json']],
     ['acceptance/codex-parity/cp-02a-codex-exec.test.mjs: the amended ignore-user-config test, plus the existing drift test against autobuild codexArgs (lines 58-62).', ['acceptance/codex-parity/cp-02a-codex-exec.test.mjs']],
     ['Not covered: the guard scan misses some import forms. A comment containing `from \'../graphs/x\'` would be a false positive. A multi-line or odd-spaced form may be a false negative.', []],
-    ['Not covered: the guard scan reads only core/**/*.{mjs,cjs,js}. It would miss imports built from a variable, a template with an interpolation, or non-JS files such as .json or .sh.', []],
-    ['graphs/hunt/test-native/referee-model.test.mjs:1-44: new test for the referee model on the projectless config, with overrides, and for resolveSettings advisorModel/source. It only uses central = readAgentConfig() (the same file cachedAgentConfig reads), so it cannot detect that an injected central is ignored.', ['graphs/hunt/test-native/referee-model.test.mjs']],
-    ['Not covered: the single-definition test misses definitions written as object-literal methods or assignments such as `exports.readCodexResult =`.', []],
+    ['Not covered: the guard scan reads only core/**/*.{mjs,cjs,js}. It would miss imports built from a variable, a template with an interpolation, or non-JS files such as .json or .sh.', ['.json', '.sh']],
+    ['graphs/hunt/test-native/referee-model.test.mjs:1-44: new test for the referee model on the projectless config, with overrides, and for resolveSettings advisorModel/source. It only uses central = readAgentConfig() (the same file cachedAgentConfig reads), so it cannot detect that an injected central is ignored.', ['advisorModel/source', 'graphs/hunt/test-native/referee-model.test.mjs']],
+    ['Not covered: the single-definition test misses definitions written as object-literal methods or assignments such as `exports.readCodexResult =`.', ['exports.readCodexResult']],
   ];
   for (const [t, want] of cases) assert.deepEqual(impactRecord({ tests: [t] }, H1).paths, want, t);
 });
@@ -76,6 +76,18 @@ await test('impactRecord keeps route-style paths with brackets, parentheses and 
     assert.deepEqual(impactRecord({ callers: [{ symbol: 's', at: v }] }, H1).paths, want, v);
     assert.deepEqual(impactRecord({ changes: [{ file: v, symbol: 's' }] }, H1).paths, want, v);
   }
+});
+await test('impactRecord reads a quoted or bracketed path followed by a line suffix as the path it names (hunt F1)', () => {
+  for (const at of ['`src/b.js`:12', "'src/b.js':12", '"src/b.js":12-30', '(`src/b.js`:12).', '[src/b.js:12:5],', '`src/b.js:12`.']) {
+    assert.deepEqual(impactRecord({ callers: [{ symbol: 's', at }] }, H1).paths, ['src/b.js'], `caller at ${at}`);
+    assert.deepEqual(impactRecord({ protections: [{ at, rule: 'r' }] }, H1).paths, ['src/b.js'], `protection at ${at}`);
+  }
+  assert.deepEqual(impactRecord({ tests: ['see "src/b.js":12 for the case'] }, H1).paths, ['src/b.js'])
+});
+await test('impactRecord errs toward inclusion: dotfiles, upper-case extensions and well-known extensionless files in free text', () => {
+  const text = 'Builds from Dockerfile and docker/Dockerfile.dev, runs `Makefile`:3 and Procfile; see README.MD, .gitignore, .env.example, LICENSE, CODEOWNERS and bin/run. The other words stay out.'
+  assert.deepEqual(impactRecord({ contracts: [text] }, H1).paths,
+    ['.env.example', '.gitignore', 'CODEOWNERS', 'Dockerfile', 'LICENSE', 'Makefile', 'Procfile', 'README.MD', 'bin/run', 'docker/Dockerfile.dev'])
 });
 await test('impactRecord strips a leading ./ and rejects absolute, .. and empty paths', () => {
   const files = ['./src/e.js', '/etc/passwd', 'src/../x.js', '../x.js', '', '   '];
@@ -120,6 +132,10 @@ await test('saveRun: a finished run with no map stores null over an older head\'
   const prior = { ...emptyLedger('pr-7'), impact: OLD };
   assert.equal(saveRun(prior, intake(H2), { status: 'done', findings: [], impact: null }, 't').impact, null);
   assert.equal(saveRun(prior, intake(H2), { status: 'done', findings: [] }, 't').impact, null);
+});
+await test('saveRun: a finished run whose head is not a full lowercase sha stores null, never throws (null forbids any carry-over: the safe direction)', () => {
+  const done = { status: 'done', findings: [], impact: { changes: [{ file: 'src/a.js', symbol: 'total' }] } };
+  for (const head of ['abc', 'a'.repeat(64), 'A'.repeat(40)]) assert.equal(saveRun({ ...emptyLedger('pr-7'), impact: OLD }, intake(head), done, 't').impact, null, head);
 });
 await test('saveRun: an unfinished run keeps the existing record, and leaves an absent key absent', () => {
   const stopped = { status: 'escalate', reason: 'r', findings: [], impact: { changes: [{ file: 'new.js', symbol: 'n' }] } };

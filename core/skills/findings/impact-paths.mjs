@@ -20,19 +20,31 @@ function normalizePath(s) {
 // 'runners[kind].command' or 'isolation().pidns' does not.
 const SEGMENT = String.raw`(?:\[[\w.$-]+\]|\([\w.$-]+\))?[\w@+.$-]*`
 const PATH_SHAPE = new RegExp(String.raw`^${SEGMENT}(?:\/${SEGMENT})*$`)
-// A path token: only path characters, and a last segment with a stem and a
-// lowercase extension ('src/a.js', 'API.md'). Rejects 'exports.readCodexResult',
-// '.json', 'core/**/*.{mjs' and 'advisorModel/source'; a member access such as
-// 'process.env' still passes, as nothing in the text tells it from a file.
-const looksLikePath = token => PATH_SHAPE.test(token) && /(?:^|\/)[^./][^/]*\.[a-z][a-z0-9]*$/.test(token)
+// A path token: only path characters, and either a '/' or a file-shaped last
+// segment: one with a '.' anywhere ('src/a.js', 'README.MD', '.gitignore') or a
+// well-known extensionless name ('Makefile', 'LICENSE'). It errs toward
+// inclusion: a missed file is the unsafe direction for a reader that trusts
+// these paths, while a non-file token such as 'exports.readCodexResult', '.json'
+// or 'advisorModel/source' can only match a file nobody has.
+const EXTENSIONLESS = /^(?:[A-Z][a-z]*file|LICENSE|LICENCE|COPYING|NOTICE|CODEOWNERS|OWNERS|AUTHORS|VERSION|README|CHANGELOG)$/
+const looksLikePath = token => PATH_SHAPE.test(token) &&
+  (token.includes('/') || token.split('/').pop().includes('.') || EXTENSIONLESS.test(token))
+
+// One wrapping layer at a time, until nothing changes: quotes, brackets and
+// trailing punctuation, and ':N', ':N-M' or ':N:C' line suffixes, in any order,
+// so '`src/b.js`:12' and '(src/b.js:12).' both name 'src/b.js'.
+const unwrapOnce = t => t.replace(/^[`'"([{<]+/, '').replace(/[`'")\]}>.,;:!?]+$/, '').replace(/(?::\d+(?:-\d+)?)+$/, '')
+function unwrap(token) {
+  let t = token, prev
+  do { prev = t; t = unwrapOnce(prev) } while (t !== prev)
+  return t
+}
 
 // The file paths named in free text. 'src/b.js:12', 'src/b.js:12-30,40',
-// 'src/b.js:12:5', '`src/b.js`', '(src/b.js)' and 'src/b.js:12:' all name 'src/b.js'; a value may
-// name several files ('a.mjs:15,92; b.mjs:48'), and everything else is dropped.
+// 'src/b.js:12:5', '`src/b.js`', '`src/b.js`:12', '(src/b.js)' and 'src/b.js:12:'
+// all name 'src/b.js'; a value may name several files ('a.mjs:15,92; b.mjs:48').
 function pathTokens(text) {
-  return text.split(/[\s,;]+/)
-    .map(t => t.replace(/^[`'"([{<]+/, '').replace(/[`'")\]}>.,;:!?]+$/, '').replace(/(?::\d+(?:-\d+)?)+$/, ''))
-    .filter(looksLikePath)
+  return text.split(/[\s,;]+/).map(unwrap).filter(looksLikePath)
 }
 
 function candidatePaths(impact) {
@@ -58,7 +70,9 @@ function candidateSymbols(impact) {
   return out
 }
 
-// The record for one finished run, or null when there is no map or the head is not a full sha.
+// The record for one finished run, or null when there is no map or the head is
+// not a full lowercase sha-1 (as review-status.mjs requires). Null is the safe
+// direction: a run with no record can never let a later base merge carry its hunt over.
 export function impactRecord(impact, head) {
   if (!isObject(impact) || typeof head !== 'string' || !HEAD_SHA.test(head)) return null
   const paths = candidatePaths(impact).map(normalizePath).filter(p => p !== null)
