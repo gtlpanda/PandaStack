@@ -1,9 +1,12 @@
 // Contract of the host acceptance helpers: the shared temp-root predicate and digest from host-verify.mjs.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync }
+  from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { digest, outsideTempRoots } from '../graphs/dev/skills/dev/host-verify.mjs'
 import { candidates } from '../graphs/dev/skills/dev/host-accept.mjs'
@@ -58,6 +61,8 @@ cpSync(join(MAIN, 'sub'), join(BOX, 'sub-copy'), { recursive: true })
 rmSync(join(MAIN, 'sub'), { recursive: true }); symlinkSync(join(BOX, 'sub-copy'), join(MAIN, 'sub'))
 rmSync(join(MAIN, 'tests/dir.test.mjs')); mkdirSync(join(MAIN, 'tests/dir.test.mjs'))
 const gitRefused = { message: 'Host acceptance refused', code: 'HOST_ACCEPT_GIT' }
+// A script marks that it ran beside itself: "$0" expands once, so a '$' in the checkout path stays literal.
+const MARK = '#!/bin/sh\ntouch "$0.ran"\n'
 
 await test('tracked, untracked and mixed test files are served with exact fields in first-citation order, once each', async () => {
   const entry = (path, kind, source) => ({ path, abs: join(MAIN, path), kind, source })
@@ -80,8 +85,8 @@ await test('a 1 MiB test file is served and an empty paths list returns nothing'
 })
 
 await test('a repository core.fsmonitor program never runs', async () => {
-  const repo = repoWith({ 'tests/n.test.mjs': NODE }), marker = join(BOX, 'fsmonitor-ran'), hook = join(BOX, 'fsmonitor.sh')
-  writeFileSync(hook, '#!/bin/sh\ntouch ' + JSON.stringify(marker) + '\n', { mode: 0o755 })
+  const repo = repoWith({ 'tests/n.test.mjs': NODE }), hook = join(BOX, 'fsmonitor.sh'), marker = hook + '.ran'
+  writeFileSync(hook, MARK, { mode: 0o755 })
   git(repo, 'config', 'core.fsmonitor', hook)
   spawnSync('git', ['-C', repo, '--literal-pathspecs', 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
     '--', 'tests/n.test.mjs'], { env: noGitEnv(), stdio: 'ignore' })
@@ -92,8 +97,8 @@ await test('a repository core.fsmonitor program never runs', async () => {
 })
 
 await test('a git program inside the repository on PATH never runs', async () => {
-  const repo = repoWith({ 'tests/n.test.mjs': NODE }), marker = join(BOX, 'repo-git-ran'), saved = process.env.PATH
-  put(repo, { 'bin/git': '#!/bin/sh\ntouch ' + JSON.stringify(marker) + '\nexit 1\n' })
+  const repo = repoWith({ 'tests/n.test.mjs': NODE }), marker = join(repo, 'bin/git.ran'), saved = process.env.PATH
+  put(repo, { 'bin/git': MARK + 'exit 1\n' })
   spawnSync('chmod', ['755', join(repo, 'bin/git')])
   let got
   try {
@@ -101,6 +106,29 @@ await test('a git program inside the repository on PATH never runs', async () =>
     got = await candidates({ repo, paths: ['tests/n.test.mjs'] })
   } finally { process.env.PATH = saved }
   assert.deepEqual([got.map(e => e.path), existsSync(marker)], [['tests/n.test.mjs'], false])
+})
+
+await test('a test file that grows past 1 MiB after it is listed is not served', async () => {
+  const repo = repoWith({ 'tests/g.test.mjs': NODE }), abs = join(repo, 'tests/g.test.mjs'), original = fs.realpathSync
+  try { // grow the file between the listing and the read
+    fs.realpathSync = (p, ...rest) => { if (p === abs) appendFileSync(abs, '//' + 'x'.repeat(1048576) + '\n'); return original(p, ...rest) }
+    syncBuiltinESMExports()
+    assert.deepEqual(await candidates({ repo, paths: ['tests/g.test.mjs'] }), [])
+  } finally { fs.realpathSync = original; syncBuiltinESMExports() }
+})
+
+await test('a partial clone is refused before ls-files, so its configured fetch program never runs', async () => {
+  const origin = repoWith({ 'sub/.gitignore': 'ign.test.mjs\n', 'sub/x.test.mjs': NODE, 'top.txt': 'y\n' })
+  for (const key of ['uploadpack.allowFilter', 'uploadpack.allowAnySHA1InWant']) git(origin, 'config', key, 'true')
+  const clone = join(mkdtempSync(join(BOX, 'partial-')), 'clone'), pack = join(BOX, 'upload-pack.sh'), marker = pack + '.ran'
+  git(BOX, 'clone', '-q', '--filter=blob:none', '--sparse', pathToFileURL(origin).href, clone)
+  writeFileSync(pack, MARK + 'exec git-upload-pack "$@"\n', { mode: 0o755 })
+  git(clone, 'config', 'remote.origin.uploadpack', pack); put(clone, { 'sub/u.test.mjs': NODE })
+  await assert.rejects(candidates({ repo: clone, paths: ['sub/u.test.mjs'] }), gitRefused)
+  assert.equal(existsSync(marker), false)
+  // Positive control: plain ls-files lazily fetches the omitted sub/.gitignore through that program.
+  spawnSync('git', ['-C', clone, 'ls-files', '--others', '--exclude-standard', '--', 'sub/u.test.mjs'], { env: noGitEnv(), stdio: 'ignore' })
+  assert.equal(existsSync(marker), true)
 })
 
 await test('inherited GIT_DIR and GIT_WORK_TREE do not change the result and are restored', async () => {

@@ -1,7 +1,7 @@
 // Host acceptance: run already-validated test files on the host, one pinned child per file, sequentially,
 // and return raw results. Later parts validate the file list and interpret the events.
 import { spawnSync } from 'node:child_process'
-import { lstatSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -25,12 +25,30 @@ function exactEvent(e) {
     (e.type === 'pass' || e.type === 'fail') && typeof e.file === 'string' && Number.isInteger(e.line) &&
     Number.isInteger(e.nesting) && typeof e.skip === 'boolean' && typeof e.todo === 'boolean'
 }
+// A regular file's text, or null when it is missing, a symlink, not a regular file or over max bytes. One
+// descriptor serves the type check and a read that stops past max, so a file that grows or is swapped for
+// another kind after an earlier check is never read whole. O_NONBLOCK: opening a FIFO never waits.
+function readBounded(path, max) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    if (!fstatSync(fd).isFile()) return null
+    const chunks = []
+    let total = 0
+    for (;;) {
+      const chunk = Buffer.alloc(65536), n = readSync(fd, chunk, 0, chunk.length, null)
+      if (n === 0) return Buffer.concat(chunks).toString('utf8')
+      total += n
+      if (total > max) return null
+      chunks.push(chunk.subarray(0, n))
+    }
+  } catch { return null } finally { if (fd !== undefined) closeSync(fd) }
+}
 // Null unless every line is one exact reporter event. Never throws: the children have already run.
-// lstat, not exists: a symlink, dangling or not, or a directory, is never read.
 function readEvents(dest) {
   try {
-    if (!lstatSync(dest, { throwIfNoEntry: false })?.isFile()) return null
-    const text = readFileSync(dest, 'utf8')
+    const text = readBounded(dest, 16 * 1048576)
+    if (text === null) return null
     if (text === '') return []
     const lines = text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n')
     const events = lines.map(line => JSON.parse(line))
@@ -72,8 +90,9 @@ export async function runAcceptance({ root, repo, runDir, files, signal, deadlin
         out = await launch(argv, { cwd: repo, env: { PATH, HOME, TMPDIR, npm_config_update_notifier: 'false' },
           deadline, signal, fd3: harness === true })
       } catch (error) {
-        // Only a child's own failure becomes a record. An abort, the run deadline and an uncertain cleanup propagate.
-        if (error?.uncertain || signal?.aborted || Date.now() >= deadline || error?.message !== 'Verifier failed') throw error
+        // Only the child's own exit code or output overflow becomes a record. Every other rejection propagates:
+        // abort, deadline, a host spawn or stream error, an uncertain cleanup, a refusal before spawn.
+        if (error?.reason !== 'exit' && error?.reason !== 'overflow') throw error
         results.push({ path, code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })
         continue
       }
@@ -85,19 +104,21 @@ export async function runAcceptance({ root, repo, runDir, files, signal, deadlin
 }
 
 const refused = code => Object.assign(Error('Host acceptance refused'), { code })
-// Hardened git: no repository fsmonitor program or hooks, no inherited GIT_* redirection, and git itself found
-// only on toolPath (no PATH entry inside the repo). Any failure refuses, including a synchronous throw
-// (an argument holding a NUL byte, or no trusted PATH entry).
-function git(repo, args) {
+// Hardened git, local data only: no repository fsmonitor program or hooks, no transport (protocol.allow=never)
+// and no lazy fetch of omitted objects, no inherited GIT_* redirection, and git itself found only on toolPath
+// (no PATH entry inside the repo). A status outside `allowed`, or any failure, refuses, including a synchronous
+// throw (an argument holding a NUL byte, or no trusted PATH entry).
+function git(repo, args, allowed = [0]) {
   let r
   try {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
-    env.PATH = toolPath(repo)
-    r = spawnSync('git', ['-C', repo, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '--literal-pathspecs',
-      ...args], { shell: false, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000, maxBuffer: 16 * 1048576, env, encoding: 'utf8' })
+    Object.assign(env, { PATH: toolPath(repo), GIT_NO_LAZY_FETCH: '1' })
+    r = spawnSync('git', ['-C', repo, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+      '-c', 'protocol.allow=never', '--literal-pathspecs', ...args],
+    { shell: false, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000, maxBuffer: 16 * 1048576, env, encoding: 'utf8' })
   } catch { throw refused('HOST_ACCEPT_GIT') }
-  if (r.error || r.signal || r.status !== 0) throw refused('HOST_ACCEPT_GIT')
-  return r.stdout
+  if (r.error || r.signal || !allowed.includes(r.status)) throw refused('HOST_ACCEPT_GIT')
+  return r
 }
 
 // The cited paths git tracks or sees as untracked and unignored that are servable test files, as
@@ -106,21 +127,25 @@ function git(repo, args) {
 export async function candidates({ repo, paths }) {
   check(typeof repo === 'string' && realpathSync(repo) === repo && Array.isArray(paths) && paths.every(p => typeof p === 'string'))
   const { isTestFile, testKind } = await import('./host-accept-cite.mjs')
-  const top = git(repo, ['rev-parse', '--show-toplevel'])
+  const top = git(repo, ['rev-parse', '--show-toplevel']).stdout
   if ((top.endsWith('\n') ? top.slice(0, -1) : top) !== repo) throw refused('HOST_ACCEPT_GIT')
+  // A partial clone can omit a .gitignore blob; without lazy fetch git would silently skip its rules. Refuse.
+  // Exit 1 means no such key is set.
+  if (git(repo, ['config', '--get-regexp', String.raw`^(extensions\.partialclone|remote\..+\.promisor)$`], [0, 1]).status !== 1) {
+    throw refused('HOST_ACCEPT_GIT')
+  }
   const distinct = [...new Set(paths)]
   if (distinct.length === 0) return []
-  const listed = new Set(git(repo, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...distinct]).split('\0'))
+  const listed = new Set(git(repo, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...distinct]).stdout.split('\0'))
   const served = []
   for (const path of distinct) {
     if (!listed.has(path) || !isTestFile(path)) continue
     const abs = join(repo, path)
     try {
-      const stat = lstatSync(abs)
-      if (realpathSync(abs) !== abs || !stat.isFile() || stat.size > 1048576) continue
-      const source = readFileSync(abs, 'utf8'), kind = testKind(path, source)
+      if (realpathSync(abs) !== abs) continue
+      const source = readBounded(abs, 1048576), kind = source === null ? null : testKind(path, source)
       if (kind !== null) served.push({ path, abs, kind, source })
-    } catch { continue } // gone, or swapped, since git listed it: not served
+    } catch { continue } // gone since git listed it: not served
     if (served.length > MAX_FILES) throw refused('HOST_ACCEPT_TOO_MANY') // stop reading at the first file over
   }
   return served

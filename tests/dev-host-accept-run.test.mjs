@@ -220,4 +220,15 @@ await test('a child whose cleanup is uncertain rejects with uncertain true', asy
     assert.equal(calls.length, 1)
   })
 })
+await test('an asynchronous spawn error rejects the batch before the next file launches', async () => {
+  const erroring = () => {
+    const child = fakeChild(c => setImmediate(() => c.emit('close', null)))
+    setImmediate(() => child.emit('error', Object.assign(Error('spawn EAGAIN'), { code: 'EAGAIN' })))
+    return child
+  }
+  await withSpawn(erroring, async calls => {
+    await assert.rejects(call([entry('node.test.mjs'), entry('env.test.mjs')]), { ...failed, reason: 'spawn' })
+    assert.equal(calls.length, 1)
+  })
+})
 if (summary().fail) process.exitCode = 1

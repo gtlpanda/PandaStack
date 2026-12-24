@@ -112,4 +112,21 @@ await test('a spawn that fails before its pipes exist rejects with the spawn err
     })
   }
 })
+await test('every verifier failure names its reason: exit, overflow, deadline, abort, spawn or stream', async () => {
+  const aborted = () => { const c = new AbortController(); setTimeout(() => c.abort(), 200); return { signal: c.signal } }
+  for (const [script, opts, reason] of [['process.exitCode = 2', () => ({}), 'exit'],
+    ["process.stdout.write('x'.repeat(1048577))", () => ({}), 'overflow'],
+    ['setTimeout(() => {}, 30000)', () => ({ deadline: Date.now() + 300 }), 'deadline'],
+    ['setTimeout(() => {}, 30000)', aborted, 'abort']]) await assert.rejects(run(script, opts()), { ...failed, reason }, reason)
+  for (const [emit, reason] of [[c => c.emit('error', Error('spawn EAGAIN')), 'spawn'],
+    [c => c.stdout.emit('error', Error('read EIO')), 'stream']]) {
+    const makeChild = () => {
+      const c = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), unref() {} })
+      c.kill = () => setImmediate(() => c.emit('close', null))
+      setImmediate(() => emit(c))
+      return c
+    }
+    await withSpawn(makeChild, () => assert.rejects(run(''), { ...failed, reason }, reason))
+  }
+})
 if (summary().fail) process.exitCode = 1

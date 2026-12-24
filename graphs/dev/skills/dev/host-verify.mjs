@@ -52,10 +52,12 @@ export function launch(argv, { cwd, env, deadline, signal, fd3 = false }) {
     // stderr is counted but never kept.
     const kept = new Map([[child.stdout, []]])
     if (fd3) kept.set(child.stdio[3], [])
-    let stopped = false, cleanup
-    function stop() {
+    // Every 'Verifier failed' carries the first reason it stopped: exit, overflow, deadline, abort, spawn or stream.
+    let stopped = false, cleanup, why
+    function stop(reason) {
       if (stopped) return
       stopped = true
+      why = reason
       clearTimeout(timer)
       child.kill('SIGKILL')
       cleanup = setTimeout(() => {
@@ -64,23 +66,23 @@ export function launch(argv, { cwd, env, deadline, signal, fd3 = false }) {
         reject(Object.assign(Error('Verifier cleanup uncertain'), { uncertain: true }))
       }, 500)
     }
-    const timer = setTimeout(stop, ms)
-    signal?.addEventListener('abort', stop, { once: true })
-    child.on('error', stop)
+    const timer = setTimeout(() => stop('deadline'), ms), onAbort = () => stop('abort')
+    signal?.addEventListener('abort', onAbort, { once: true })
+    child.on('error', () => stop('spawn'))
     for (const stream of streams) {
       let bytes = 0
-      stream.on('error', stop)
+      stream.on('error', () => stop('stream'))
       stream.on('data', chunk => {
         bytes += chunk.length
-        if (bytes > 1048576) stop()
+        if (bytes > 1048576) stop('overflow')
         else kept.get(stream)?.push(chunk)
       })
     }
     child.once('close', code => {
       clearTimeout(timer)
       clearTimeout(cleanup)
-      signal?.removeEventListener('abort', stop)
-      if (stopped || (code !== 0 && code !== 1)) reject(Error('Verifier failed'))
+      signal?.removeEventListener('abort', onAbort)
+      if (stopped || (code !== 0 && code !== 1)) reject(Object.assign(Error('Verifier failed'), { reason: stopped ? why : 'exit' }))
       else {
         const stdout = Buffer.concat(kept.get(child.stdout)).toString()
         accept(fd3 ? { code, stdout, fd3: Buffer.concat(kept.get(child.stdio[3])).toString('utf8') } : { code, stdout })
