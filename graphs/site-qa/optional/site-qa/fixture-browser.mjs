@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path'
 import { markerFor } from '../../../hunt/skills/bughunt/evidence.mjs'
+import { isFixtureOrigin } from './origin.mjs'
 
 // The standalone test "fixture help status" embeds the loader source verbatim, without closure bindings.
 // The loader supplies a trusted fixture and deadline.
@@ -34,10 +35,8 @@ export async function probeFixture(executablePath, loadFixture) {
     closures.push(() => fixture.close())
     if (typeof fixture.deadline !== 'function') throw Error()
     const { origin, chromium } = fixture
-    // S1a decision 26 forbids editing plan.mjs. Keep this serialized check local with parity tests until S1b.
     const url = new URL(origin)
-    if (typeof origin !== 'string' || url.origin !== origin || url.protocol !== 'http:' ||
-        !['127.0.0.1', '[::1]'].includes(url.hostname) || !url.port) throw Error()
+    if (!isFixtureOrigin(url, () => origin)) throw Error()
     const home = origin + '/', help = origin + '/help'
 
     await fixture.deadline(timeout, async () => {
@@ -109,6 +108,8 @@ export async function probeFixture(executablePath, loadFixture) {
 export function renderFixtureTest(executablePath, loadFixture) {
   return `import test from 'node:test'
 import { isAbsolute } from 'node:path'
+
+${isFixtureOrigin.toString()}
 
 ${probeFixture.toString()}
 
