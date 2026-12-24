@@ -3,13 +3,12 @@
 // approves it from a terminal (`! pandastack approve <id>`), which writes <sha256>.approved. Editing a plan
 // changes its sha256, which has no approval. This stops confused agents, not one that writes the file itself.
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { closeSync, constants, existsSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
-import { gitEnv } from './git-env.mjs'
+import { safeGit } from './git-env.mjs'
+import { pathProblem } from './repo-path.mjs' // the one path rule, shared with repo-policy.mjs
 
-const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const MAX_BYTES = 1024 * 1024
 const HEADER = 'Protected changes:'
 const SHA = /^[0-9a-f]{64}$/
@@ -19,17 +18,8 @@ const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x)
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }) }
 const shellQuote = s => `'${s.replace(/'/g, "'\\''")}'`
 
-// A repo-relative literal path: no C0 or C1 control character, '\', '*', '?', '[' or
-// ']', no leading '/' or ':' (pathspec magic), and no empty, '.' or '..' segment. ONE trailing '/'
-// marks a directory prefix.
-function entryProblem(entry) {
-  if (typeof entry !== 'string' || entry === '') return 'is empty'
-  if (/[\u0000-\u001f\u007f-\u009f\\*?[\]]/.test(entry)) return 'has a control, backslash or glob character'
-  if (entry.startsWith('/') || entry.startsWith(':')) return 'is absolute or pathspec magic'
-  return entry.replace(/\/$/, '').split('/').every(s => !['', '.', '..'].includes(s)) ? null : "has an empty, '.' or '..' segment"
-}
-
-// Text plans list entries as '- path' bullets after a line that is exactly 'Protected changes:'.
+// Text plans list entries as '- path' bullets after a line that is exactly 'Protected changes:'. The entry is
+// everything after '- ', untrimmed (one pair of backticks around it is markup), so pathProblem judges what is shown.
 function textEntries(text) {
   const lines = text.split('\n').map(l => l.replace(/\r$/, ''))
   const at = lines.flatMap((l, i) => (l === HEADER ? [i] : []))
@@ -37,10 +27,31 @@ function textEntries(text) {
   const out = []
   for (const line of at.length ? lines.slice(at[0] + 1) : []) {
     if (!line.startsWith('- ')) break
-    const e = line.slice(2).trim()
+    const e = line.slice(2)
     out.push(e.length >= 2 && e.startsWith('`') && e.endsWith('`') ? e.slice(1, -1) : e)
   }
   return { entries: out }
+}
+
+// The first key repeated within one JSON object, decoded, else null. text is valid JSON. One pass that knows
+// strings and nesting, so a string VALUE that spells a key is never counted as one.
+function duplicateKey(text) {
+  const open = [] // per open container: a Set of its keys, or null for an array
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '"') {
+      let j = i + 1
+      while (text[j] !== '"') j += text[j] === '\\' ? 2 : 1
+      let k = j + 1
+      while (' \t\r\n'.includes(text[k])) k++
+      const keys = open.at(-1)
+      if (keys && text[k] === ':') { const key = JSON.parse(text.slice(i, j + 1)); if (keys.has(key)) return key; keys.add(key) }
+      i = j
+    } else if (c === '{') open.push(new Set())
+    else if (c === '[') open.push(null)
+    else if (c === '}' || c === ']') open.pop()
+  }
+  return null
 }
 
 // { ok, kind, protectedChanges } or { ok: false, reason }. Never throws.
@@ -60,7 +71,8 @@ export function parsePlan(input) {
     kind = 'json'
     // What the owner reads must be what is parsed: no escaped keys, no duplicate key (JSON.parse keeps the last).
     if (/\\u/.test(text)) return { ok: false, reason: 'a JSON plan may not use \\u escapes' }
-    if (text.split('"protectedChanges"').length > 2) return { ok: false, reason: 'protectedChanges appears more than once' }
+    const dup = duplicateKey(text)
+    if (dup !== null) return { ok: false, reason: `the key ${JSON.stringify(dup)} appears more than once in one object` }
     entries = Object.hasOwn(json, 'protectedChanges') ? json.protectedChanges : []
     if (!Array.isArray(entries) || !entries.every(e => typeof e === 'string')) return { ok: false, reason: 'protectedChanges must be an array of strings' }
   } else {
@@ -68,39 +80,66 @@ export function parsePlan(input) {
     if (listed.reason) return { ok: false, reason: listed.reason }
     entries = listed.entries
   }
-  for (const e of entries) { const why = entryProblem(e); if (why) return { ok: false, reason: `protected change ${JSON.stringify(e)} ${why}` } }
+  for (const e of entries) { const why = pathProblem(e); if (why) return { ok: false, reason: `protected change ${JSON.stringify(e)} ${why}` } }
   return { ok: true, kind, protectedChanges: entries }
 }
 
 function storeDir(repo) {
-  if (typeof repo !== 'string' || repo === '') refuse('NOT_A_REPO', 'a repo path is required')
-  const r = rawGit(repo, [...SAFE_GIT, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { timeoutMs: 15_000, env: gitEnv() })
-  if (!r.ok || !r.stdout.trim()) refuse('NOT_A_REPO', `${repo} is not a git repository`)
-  return join(r.stdout.trim(), 'pandastack', 'plans')
+  // A relative path would be read against the current directory (`git -C ''` reads whatever repo holds it).
+  if (typeof repo !== 'string' || !isAbsolute(repo)) refuse('NOT_A_REPO', 'an absolute repo path is required')
+  const r = safeGit(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  const common = r.stdout.endsWith('\n') ? r.stdout.slice(0, -1) : r.stdout // only git's terminator: a name may end in a space
+  if (!r.ok || !isAbsolute(common)) refuse('NOT_A_REPO', `${repo} is not a git repository${r.error ? ` (${r.error})` : ''}`)
+  return join(common, 'pandastack', 'plans')
 }
 
-// Writes bytes to a private temp file beside the target, then publishes it with place(tmp).
+// Writes bytes to a private temp file beside the target, publishes it with place(tmp), then removes the temp.
+// Returns { result, warning }: once published, a failed removal is a warning, never a failure.
 function viaTemp(dir, bytes, place) {
   const tmp = join(dir, `.tmp-${process.pid}-${randomUUID()}`)
-  try { writeFileSync(tmp, bytes, { mode: 0o600, flag: 'wx' }); return place(tmp) } finally { rmSync(tmp, { force: true }) }
+  let result
+  try { writeFileSync(tmp, bytes, { mode: 0o600, flag: 'wx' }); result = place(tmp) } catch (e) {
+    try { rmSync(tmp, { force: true }) } catch { /* the first error is the one to report */ }
+    throw e
+  }
+  try { rmSync(tmp, { force: true }) } catch (e) { return { result, warning: `could not remove ${tmp}: ${String(e?.message || e)}` } }
+  return { result, warning: null }
 }
+const withWarning = (out, warning) => (warning ? { ...out, warning } : out)
+
+// The one file reader: a regular file, opened once without blocking (a FIFO or device never hangs it), of
+// which at most max + 1 bytes are read, so an over-limit file is seen as such. Anything else refuses with code.
+function readCapped(path, max, code, what) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    if (!fstatSync(fd).isFile()) refuse(code, `${what} must be a regular file`)
+    const buf = Buffer.alloc(max + 1)
+    let n = 0, got
+    while (n < buf.length && (got = readSync(fd, buf, n, buf.length - n, null)) > 0) n += got
+    return buf.subarray(0, n)
+  } finally { closeSync(fd) }
+}
+const readStoredPlan = file => readCapped(file, MAX_BYTES, 'CORRUPT', `stored plan ${file}`) // over MAX_BYTES: parsePlan refuses it
+// The stored bytes, or null when there is no such file.
+const storedOrNull = file => { try { return readStoredPlan(file) } catch (e) { if (e.code === 'ENOENT') return null; throw e } }
 
 // The approval record of sha in dir, if it is sound: { sha256, approvedAt } or null.
 function recordOf(dir, sha) {
   try {
-    const rec = JSON.parse(readFileSync(join(dir, `${sha}.approved`), 'utf8'))
+    const rec = JSON.parse(readCapped(join(dir, `${sha}.approved`), 4096, 'CORRUPT', 'an approval record').toString('utf8'))
     return isObject(rec) && rec.sha256 === sha && typeof rec.approvedAt === 'string' ? rec : null
   } catch { return null }
 }
 
 export function requestApproval({ repo, planPath }) {
-  const bytes = readFileSync(planPath)
+  const bytes = readCapped(planPath, MAX_BYTES, 'INVALID', 'invalid plan: the plan')
   const parsed = parsePlan(bytes)
   if (!parsed.ok) refuse('INVALID', `invalid plan: ${parsed.reason}`)
   const dir = storeDir(repo), sha = sha256(bytes), file = join(dir, `${sha}.plan`)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  if (!existsSync(file) || !readFileSync(file).equals(bytes)) viaTemp(dir, bytes, tmp => renameSync(tmp, file))
-  return { sha256: sha, shortId: sha.slice(0, 6), kind: parsed.kind, protectedChanges: parsed.protectedChanges, approved: recordOf(dir, sha) !== null }
+  const stored = storedOrNull(file)
+  const { warning } = stored === null || !stored.equals(bytes) ? viaTemp(dir, bytes, tmp => renameSync(tmp, file)) : {}
+  return withWarning({ sha256: sha, shortId: sha.slice(0, 6), kind: parsed.kind, protectedChanges: parsed.protectedChanges, approved: recordOf(dir, sha) !== null }, warning)
 }
 
 export function approvePlan({ repo, id, now = new Date() }) {
@@ -110,19 +149,19 @@ export function approvePlan({ repo, id, now = new Date() }) {
   const candidates = names.filter(n => /^[0-9a-f]{64}\.plan$/.test(n)).map(n => n.slice(0, 64)).filter(s => s.startsWith(prefix)).sort()
   if (!candidates.length) refuse('NOT_FOUND', `no stored plan matches ${prefix}`)
   if (candidates.length > 1) throw Object.assign(new Error(`${prefix} matches ${candidates.length} plans, type a longer id: ${candidates.join(', ')}`), { code: 'AMBIGUOUS', candidates })
-  const [sha] = candidates, bytes = readFileSync(join(dir, `${sha}.plan`))
+  const [sha] = candidates, bytes = readStoredPlan(join(dir, `${sha}.plan`))
   if (sha256(bytes) !== sha) refuse('CORRUPT', `stored plan ${sha} was changed after it was requested`)
   const parsed = parsePlan(bytes)
   if (!parsed.ok) refuse('INVALID', `stored plan ${sha} is invalid: ${parsed.reason}`)
   const result = alreadyApproved => ({ sha256: sha, shortId: sha.slice(0, 6), protectedChanges: parsed.protectedChanges, alreadyApproved })
   const approvedAt = now.toISOString()
-  const created = viaTemp(dir, JSON.stringify({ sha256: sha, approvedAt }), tmp => {
+  const { result: created, warning } = viaTemp(dir, JSON.stringify({ sha256: sha, approvedAt }), tmp => {
     try { linkSync(tmp, join(dir, `${sha}.approved`)); return true } catch (e) { if (e.code === 'EEXIST') return false; throw e }
   })
-  if (created) return { ...result(false), approvedAt }
+  if (created) return withWarning({ ...result(false), approvedAt }, warning)
   const rec = recordOf(dir, sha)
   if (!rec) refuse('CORRUPT', `the approval record of ${sha} is unreadable`)
-  return { ...result(true), approvedAt: rec.approvedAt }
+  return withWarning({ ...result(true), approvedAt: rec.approvedAt }, warning)
 }
 
 // { ok: true, sha256, protectedChanges, approvedAt } only for an approved, unedited plan. Never throws.
@@ -131,7 +170,7 @@ export function readApprovedPlan(repo, sha) {
     if (typeof sha !== 'string' || !SHA.test(sha)) return { ok: false, reason: 'not a lowercase sha256' }
     const dir = storeDir(repo), file = join(dir, `${sha}.plan`)
     if (!existsSync(file)) return { ok: false, reason: `no stored plan ${sha}` }
-    const bytes = readFileSync(file)
+    const bytes = readStoredPlan(file)
     if (sha256(bytes) !== sha) return { ok: false, reason: `stored plan ${sha} was edited` }
     const parsed = parsePlan(bytes)
     if (!parsed.ok) return { ok: false, reason: parsed.reason }
@@ -157,7 +196,7 @@ function parseArgs(argv) {
     else usage()
   }
   if ((command === 'request' && !options.plan) || (command === 'approve' && !options.id)) usage()
-  return { command, ...options, repo: resolve(options.repo ?? '.') }
+  return { command, ...options, repo: options.repo ?? '.' }
 }
 
 const listing = list => (list.length ? [HEADER, ...list.map(e => `- ${e}`)] : [`${HEADER} none`])
@@ -166,17 +205,21 @@ const listing = list => (list.length ? [HEADER, ...list.map(e => `- ${e}`)] : [`
 export function approvalMain(argv) {
   try {
     const a = parseArgs(argv)
-    let lines
+    // Resolved once, physically: '..' after a symlink means what the filesystem says. realpathSync.native, since
+    // the JS realpathSync normalizes '..' as text before it follows links.
+    try { a.repo = realpathSync.native(a.repo) } catch (e) { refuse('NOT_A_REPO', `${a.repo} is not a directory: ${e.code || e.message}`) }
+    let lines, warning
     if (a.command === 'request') {
-      const r = requestApproval({ repo: a.repo, planPath: a.plan })
+      const r = requestApproval({ repo: a.repo, planPath: a.plan }); warning = r.warning
       const self = realpathSync(fileURLToPath(import.meta.url))
       lines = [`Plan ${r.shortId} stored (${r.sha256})`, ...listing(r.protectedChanges), r.approved ? `Plan ${r.shortId} is already approved (${r.sha256})`
-        : `Ask the owner to run: ! node ${shellQuote(self)} approve ${r.shortId} --repo ${shellQuote(a.repo)}`]
+        : `Ask the owner to run: ! node ${shellQuote(self)} approve ${r.sha256} --repo ${shellQuote(a.repo)}`] // the full id stays unique
     } else {
-      const r = approvePlan({ repo: a.repo, id: a.id })
+      const r = approvePlan({ repo: a.repo, id: a.id }); warning = r.warning
       lines = [r.alreadyApproved ? `Plan ${r.shortId} was already approved at ${r.approvedAt} (${r.sha256})` : `Approved plan ${r.shortId} (${r.sha256})`, ...listing(r.protectedChanges)]
     }
     process.stdout.write(`${lines.join('\n')}\n`)
+    if (warning) process.stderr.write(`plan-approval: warning: ${warning}\n`)
     return 0
   } catch (e) {
     process.stderr.write(`plan-approval: ${String(e?.message || e).replace(/\s*\n\s*/g, ' ')}\n`)
@@ -184,6 +227,7 @@ export function approvalMain(argv) {
   }
 }
 
-// Direct run, also through a symlinked skill dir; an argv[1] that is not a file (node -e) is not one.
-const isMain = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false } }
-if (process.argv[1] && isMain()) process.exitCode = approvalMain(process.argv.slice(2))
+// Direct run only, also through a symlinked skill dir: import.meta.main (Node 24.2+) is never true for an
+// import, whatever argv holds. Older Node falls back to comparing real paths, which `node -e` can fool.
+const legacyMain = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false } }
+if (import.meta.main ?? (process.argv[1] && legacyMain())) process.exitCode = approvalMain(process.argv.slice(2))
