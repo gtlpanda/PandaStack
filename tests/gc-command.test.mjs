@@ -5,7 +5,7 @@ import os from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { test as nodeTest } from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test as workflowTest } from '../scripts/workflow-harness.mjs';
 const test = pathToFileURL(process.argv[1]).href === import.meta.url ? nodeTest : workflowTest;
 const sentinel = 'fixture-sentinel', denied = () => { throw Object.assign(Error(sentinel), { code: 'EACCES' }); };
@@ -442,4 +442,116 @@ await test('kit reader preserves complete names received before a timeout', () =
   const result = inventory(f.repo);
   gap(result, 'common-admin', 'scan-unavailable', dev);
   assert.equal(row(result, kit)?.kind, 'installation');
+}));
+
+const usage = 'Usage: pandastack gc --repo ABS [--clones-root ABS]';
+const cli = fileURLToPath(new URL('../scripts/pandastack.mjs', import.meta.url));
+await test('gc executable reports the selected clone root in either order without changing fixtures', () => fixture(f => {
+  cp.execFileSync('git', ['-C', f.repo, 'init', '-q', '--template='], { env: f.gitEnv });
+  const root = dir(join(f.root, 'override')), path = dirname(dir(join(root, 'KEEP "\n\u001b\u0085\u2028/.git')));
+  const before = snapshot(f.root), repo = ['--repo', f.repo], clones = ['--clones-root', root];
+  const run = (...args) => cp.spawnSync(process.execPath, [cli, 'gc', ...args],
+    { encoding: 'utf8', env: f.gitEnv, timeout: 10000 });
+  for (const [args, expected] of [[repo, f.clone], [[...repo, ...clones], path], [[...clones, ...repo], path]]) {
+    const r = run(...args), bytes = (blocks(f, expected) + blocks(f, join(expected, '.git'))) * 512n;
+    const label = JSON.stringify(expected).replace('\u0085', '\\u0085').replace('\u2028', '\\u2028');
+    assert.deepEqual([r.status, r.stderr, r.stdout], [0, '', 'KEEP clone bytes=' + bytes + ' ' + label + ' report-only-clone\n']);
+  }
+  const rejected = run(...repo, '--apply');
+  assert.deepEqual([rejected.status, rejected.stdout, rejected.stderr], [1, '', usage + '\n']);
+  const absent = run(...repo, '--clones-root', join(root, 'absent'));
+  assert.equal(absent.status, 2); assert.match(absent.stderr, /^GC_INCOMPLETE clones .* root-unavailable\n$/);
+  assert.deepEqual(snapshot(f.root), before);
+}));
+async function report(args, options = {}) {
+  const { gcMain } = await import('../scripts/gc.mjs');
+  const out = [], err = [], { log, error } = console;
+  console.log = line => out.push(line); console.error = line => err.push(line);
+  try { return { status: await gcMain(args, options), out, err }; }
+  finally { console.log = log; console.error = error; }
+}
+await test('gc validates the complete argument list before discovery and preserves legacy dispatch', async () => {
+  const repo = ['--repo', '/repo'], clones = ['--clones-root', '/other'];
+  let calls = 0;
+  for (const args of [[], clones, ['--repo'], ['--repo', 'relative'], ['--repo', '/a/../b'], ['--repo', '/a\0b'],
+    [...repo, ...repo], [...repo, ...clones, ...clones], [...repo, '--clones-root'], [...repo, '--clones-root', '.'],
+    [...repo, '--apply'], [...repo, 'extra'], [...repo, '--unknown', '/x']]) {
+    assert.deepEqual(await report(args, { inventory: () => calls++ }), { status: 1, out: [], err: [usage] });
+  }
+  assert.equal(calls, 0);
+  for (const [command, message] of [['doctor', /^Usage: pandastack doctor /], ['decision', /INVALID_DECISION/]]) {
+    const result = cp.spawnSync(process.execPath, [cli, command], { encoding: 'utf8' });
+    assert.equal(result.status, 1); assert.match(result.stderr, message);
+  }
+});
+const huntItem = { kind: 'hunt', key: 'h', path: '/common/bughunt/h/tree', bytes: 256n, reason: 'report-only-hunt' };
+const sample = (...items) => ({ items, diagnostics: [], incomplete: false });
+await test('preview requires matching Linux proof and IDLE, and masks raw failure text', async () => {
+  const candidate = { status: 'CANDIDATE', path: huntItem.path }, idle = { status: 'IDLE' };
+  const keep = reason => ({ status: 'KEEP', reason });
+  for (const [platform, tree, activity, reason] of [
+    ['linux', candidate, idle, 'verified-idle'], ['darwin', candidate, idle, 'process-visibility'],
+    ['win32', candidate, idle, 'process-visibility'], ['linux', candidate, keep('process-active'), 'process-active'],
+    ['linux', candidate, keep(sentinel), 'activity-unavailable'], ['linux', candidate, null, 'activity-unavailable'],
+    ['linux', keep('Git proof failed for show-ref'), null, 'git-proof-show-ref'],
+    ['linux', keep('Intake identity mismatch'), null, 'intake-identity-mismatch'],
+    ['linux', keep(sentinel), null, 'tree-proof-unavailable'], ['linux', null, null, 'tree-proof-unavailable'],
+    ['linux', { ...candidate, path: '/other' }, null, 'candidate-path-mismatch'],
+  ]) {
+    const calls = [];
+    const result = await report(['--repo', '/repo'], { platform, inventory: () => sample(huntItem),
+      inspectHuntTree(...args) { calls.push(args); return tree ?? denied(); },
+      inspectHuntActivity(...args) { calls.push(args); return activity ?? denied(); } });
+    const action = reason === 'verified-idle' ? 'WOULD_REMOVE' : 'KEEP';
+    assert.deepEqual(result, { status: 0, err: [], out: [action + ' hunt bytes=256 "' + huntItem.path + '" ' + reason] });
+    assert.deepEqual(calls, tree === candidate ? [['/repo', 'h'], ['/repo', candidate]] : [['/repo', 'h']]);
+  }
+});
+await test('gc reports all partial and retained rows without probing labels or previewing early', async () => {
+  const items = ['source', 'hunt-state', 'admin', 'hunt'].map(kind => ({
+    kind, displayOnly: true, bytes: null, path: '/bad\n' + kind, reason: 'scan-name-invalid', sizeReason: 'scan-name-invalid',
+  }));
+  const retained = ['installation', 'run', 'clone', 'worktree'].map(kind => ({
+    kind, path: '/' + kind, reason: 'report-only-' + kind, bytes: 0n,
+  }));
+  Object.assign(retained[3], { locked: true, prunable: true, bytes: null, sizeReason: 'missing' });
+  const changed = { ...huntItem, bytes: null, sizeReason: 'changed' };
+  const locked = { ...huntItem, locked: true }, prunable = { ...huntItem, prunable: true };
+  const data = sample(huntItem, ...retained, locked, prunable, changed, ...items);
+  data.incomplete = true;
+  data.diagnostics.push({ scope: 'size', path: '/bad\npath', code: 'size-changed' }, { scope: 'repo', path: null, code: 'root-invalid' });
+  let calls = 0;
+  const result = await report(['--repo', '/repo'], { inventory: () => data, platform: 'linux',
+    inspectHuntTree() { calls++; return { status: 'CANDIDATE', path: huntItem.path }; }, inspectHuntActivity: () => ({ status: 'IDLE' }) });
+  assert.equal(result.status, 2); assert.equal(result.out.length, data.items.length);
+  assert.deepEqual(result.err, ['GC_INCOMPLETE size "/bad\\npath" size-changed', 'GC_INCOMPLETE repo null root-invalid']);
+  assert.ok(result.out.every(line => line.startsWith('KEEP ') && !line.includes('\n')));
+  assert.match(result.out[0], /inventory-incomplete$/); assert.match(result.out[4], /locked.*prunable.*missing/);
+  assert.match(result.out[5], /locked/); assert.match(result.out[6], /prunable/); assert.match(result.out[7], /size-changed/);
+  assert.ok(result.out.slice(-4).every(line => line.includes('bytes=unknown') && line.endsWith('scan-name-invalid display-only')));
+  assert.equal(calls, 0);
+  for (const item of [...items, ...retained, changed, locked, prunable]) {
+    const single = await report(['--repo', '/repo'], { inventory: () => sample(item), inspectHuntTree: () => calls++ });
+    assert.match(single.out[0], /^KEEP /);
+  }
+  assert.equal(calls, 0);
+});
+await test('gc retains an orphan hunt and every sibling when a later source fails', () => fixture(async f => {
+  const tree = dir(join(f.common, 'bughunt/orphan/tree')), kit = dir(join(f.common, 'harness-dev/kit-ok'));
+  const args = ['--repo', f.repo], before = snapshot(f.root);
+  f.mock();
+  const result = await report(args);
+  assert.deepEqual([result.status, result.err, result.out.length], [0, [], 3]);
+  assert.ok(result.out.some(line => line.startsWith('KEEP hunt ') && line.includes(JSON.stringify(tree))));
+  assert.ok(result.out.some(line => line.startsWith('KEEP installation ') && line.includes(JSON.stringify(kit))));
+  f.mock();
+  const missing = join(f.root, 'missing');
+  const partial = await report([...args, '--clones-root', missing]);
+  assert.deepEqual(partial.err, ['GC_INCOMPLETE clones ' + JSON.stringify(missing) + ' root-unavailable']);
+  assert.equal(partial.status, 2); assert.equal(partial.out.length, 2);
+  assert.ok(partial.out.some(line => line.endsWith('inventory-incomplete')));
+  assert.deepEqual(snapshot(f.root), before);
+  assert.deepEqual(await report(args, { inventory: denied }), {
+    status: 2, out: [], err: ['GC_INCOMPLETE inventory null inventory-unavailable'],
+  });
 }));

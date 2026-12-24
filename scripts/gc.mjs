@@ -280,3 +280,77 @@ export function inventory(repo, clonesRoot) {
   }
   const ordered = [...diagnostics.values()].sort((a, b) => compare(a.scope, b.scope) || compare(a.path, b.path) || compare(a.code, b.code));
   return { items: measured, diagnostics: ordered, incomplete: diagnostics.size > 0 }; }
+
+const usage = 'Usage: pandastack gc --repo ABS [--clones-root ABS]';
+const label = path => JSON.stringify(path).replace(/[\x7f-\x9f\u2028\u2029]/g,
+  c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+
+// The proof can include filesystem errors, exception messages or untrusted JSON.
+const treeReasons = new Set([
+  'Invalid repository or hunt key', 'Incomplete proof output', 'Invalid mountinfo', 'Invalid mount escape',
+  'Mount evidence unavailable', 'Mount listing unavailable', 'Ambiguous mount listing', 'Invalid mount paths',
+  'Proof directory is not ordinary', 'Proof entry crosses a mount or has the wrong type', 'Wrong repository root',
+  'Invalid Git common directory', 'Intake identity mismatch', 'Incomplete or mismatched publication',
+  'Invalid checkout registration', 'Checkout registration mismatch', 'Invalid checkout gitfile',
+  'Unexpected checkout admin directory contents', 'Unexpected checkout admin entry', 'Unexpected ORIG_HEAD',
+  'Checkout admin identity mismatch', 'Git checkout identity mismatch', 'Unsupported Git configuration or history',
+  'Unsupported Git history metadata', 'Partial Git history', 'Invalid default branch hint', 'Missing or ambiguous local default branch',
+  'Invalid local default tip', 'Unverified local history', 'Unsupported tracked entry', 'Invalid tracked path',
+  'Index differs from HEAD', 'Cached changes or intent to add', 'Checkout contents differ from HEAD', 'Missing checkout entries',
+]);
+const activityReasons = new Set([
+  'binding-unavailable', 'hunt-lock', 'refusal-retained', 'local-unavailable', 'local-marker', 'flock-uncertain', 'host-registry',
+  'supervisor-unavailable', 'supervisor-no-deserialize', 'supervisor-active', 'run-store-unavailable', 'run-store-orphan-events',
+  'run-active', 'process-visibility', 'process-active',
+]);
+function treeReason(reason) {
+  if (treeReasons.has(reason)) return reason.toLowerCase().replaceAll(' ', '-');
+  const git = /^Git proof failed for (rev-parse|worktree|config|symbolic-ref|show-ref|cat-file|rev-list|merge-base|ls-tree|ls-files|diff-index)$/.exec(reason);
+  if (git) return 'git-proof-' + git[1];
+  if (/^ENOENT:/.test(reason)) return 'proof-entry-missing';
+  if (/^(?:EPERM|EACCES):/.test(reason)) return 'proof-entry-inaccessible';
+  return 'tree-proof-unavailable';
+}
+async function preview(repo, item, options) {
+  let unavailable = 'tree-proof-unavailable';
+  try {
+    const tree = options.inspectHuntTree ?? (await import('../graphs/hunt/skills/bughunt/tree-proof.mjs')).inspectHuntTree;
+    const candidate = tree(repo, item.key);
+    if (candidate.status !== 'CANDIDATE') return treeReason(candidate.reason);
+    if (candidate.path !== item.path) return 'candidate-path-mismatch';
+    unavailable = 'activity-unavailable';
+    const activity = options.inspectHuntActivity ?? (await import('../graphs/hunt/skills/bughunt/activity.mjs')).inspectHuntActivity;
+    const result = activity(repo, candidate);
+    if (result.status !== 'IDLE') return activityReasons.has(result.reason) ? result.reason : unavailable;
+    return (options.platform ?? process.platform) === 'linux' ? 'verified-idle' : 'process-visibility';
+  } catch { return unavailable; }
+}
+export async function gcMain(args, options = {}) {
+  const flags = new Map();
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i], path = args[i + 1];
+    if (!['--repo', '--clones-root'].includes(flag) || flags.has(flag) || !canonical(path)) break;
+    flags.set(flag, path);
+  }
+  const repo = flags.get('--repo');
+  if (!repo || 2 * flags.size !== args.length) { console.error(usage); return 1; }
+  let report;
+  try { report = (options.inventory ?? inventory)(repo, flags.get('--clones-root')); }
+  catch { console.error('GC_INCOMPLETE inventory null inventory-unavailable'); return 2; }
+
+  for (const item of report.items) {
+    const { kind, path, bytes, locked, prunable, sizeReason, displayOnly } = item;
+    let reason = item.reason;
+    if (kind === 'hunt' && !displayOnly && !locked && !prunable && !sizeReason && typeof bytes === 'bigint') {
+      reason = report.incomplete ? 'inventory-incomplete' : await preview(repo, item, options);
+    }
+    const action = reason === 'verified-idle' ? 'WOULD_REMOVE' : 'KEEP';
+    const details = [reason, locked && 'locked', prunable && 'prunable',
+      sizeReason && sizeReason !== reason && 'size-' + sizeReason, displayOnly && 'display-only'];
+    console.log([action, kind, 'bytes=' + (bytes ?? 'unknown'), label(path), ...details.filter(Boolean)].join(' '));
+  }
+  for (const { scope, path, code } of report.diagnostics) {
+    console.error(['GC_INCOMPLETE', scope, label(path), code].join(' '));
+  }
+  return report.incomplete ? 2 : 0;
+}
