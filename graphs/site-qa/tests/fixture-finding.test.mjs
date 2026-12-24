@@ -4,7 +4,7 @@ import { ledgerProblems, REPRODUCED_CONFIDENCE, UNREPRODUCED_CAP } from '../../.
 import { validateFixtureSnapshots } from '../optional/site-qa/fixture-evidence.mjs'
 import { confirmFixtureRegression, promoteFixtureFinding } from '../optional/site-qa/fixture-finding.mjs'
 
-const headLine = 'export default (_request, response) => response.writeHead(404).end()'
+const headLine = "export default (_request, response) => response.writeHead(404, { 'Content-Type': 'text/html' }).end('<!doctype html><p>Not found</p>')"
 const baseLine = 'export default (_request, response) => response.writeHead(200).end()'
 const target = { head: 'a'.repeat(40), mergeBase: 'b'.repeat(40) }
 const expected = { ...target, testFile: 'tests/help.test.mjs' }
@@ -60,6 +60,8 @@ test('confirmation rejects ambiguous observations and inexact source or diff evi
     ['extra handler text', input => { input.sources.head += '// extra\n' }],
     ['absent final LF', input => { input.sources.mergeBase = baseLine }],
     ['wrong handler change', input => { input.sources.head = baseLine + '\n' }],
+    ['former empty 404', input => { const empty = 'export default (_request, response) => response.writeHead(404).end()';
+      input.sources.head = empty + '\n'; input.diff.files[1].addedLines = [[1, empty]] }],
     ['wrong head range', input => { input.diff.head = 'c'.repeat(40) }],
     ['wrong base range', input => { input.diff.mergeBase = 'c'.repeat(40) }],
     ['unrelated change', input => { input.diff.files.pop() }],
