@@ -5510,3 +5510,13 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests:** one new agent-config test (the catalog re-pin, and check on a stale pin) and four referee-model
   tests. CI's full gate (`node graphs/autobuild/tool/lib/cli.mjs check --phase full`) on the final tree: GATE:
   PASS, every step green; main: GATE: PASS.
+
+## 120. `in-your-own-words`: the agent repeats a task back before it starts (2026-12-23)
+
+- **What changed:** a prose-only kit skill (owner request). On the human's request the agent restates the task, changes
+  nothing until a yes, then uses the confirmed restatement as the task brief. It ships to Claude Code and Codex through
+  the catalog (48 offerings, 46 entry skills). On demand only: a test fails if a graph, core skill, agent, command or
+  global rule file names it. The wait is an instruction, not a guard, and no live session has exercised it.
+- **Tests:** `tests/in-your-own-words.test.mjs`, 7 tests. Each of the 39 body phrases was removed on its own, and the
+  test failed each time. Two pins first matched a second place in the body too, so they were tightened. The last test
+  checks the README and `docs/install.md` counts against `kit/skills` and the catalog.
