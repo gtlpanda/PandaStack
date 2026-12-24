@@ -8,6 +8,7 @@ import { test as nodeTest } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { test as workflowTest } from '../../../scripts/workflow-harness.mjs'
 import { buildPolicy, classifyPath, readRepoPolicy } from '../skills/bughunt/repo-policy.mjs'
+import { DEFAULTS as AUTOBUILD } from '../../autobuild/tool/lib/config.mjs'
 
 const test = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url ? nodeTest : workflowTest
 const J = JSON.stringify
@@ -33,7 +34,7 @@ await test('every allowed policy key is honoured and lists follow the built-ins 
   assert.equal(policyOf({ policyText: P({ mergeMethod: null }) }).mergeMethod, null)
 })
 await test('invalid policy text and mistyped inputs fail closed (AC3)', () => {
-  const pins = hashPins => ({ policyText: P({ hashPins }), manifestTexts: { 'm.json': '{}' } })
+  const pins = hashPins => ({ policyText: P({ hashPins }), manifestTexts: { 'm.json': J([{ path: 'a.js', sha256: 'h' }]) } })
   assert.equal(build(pins([{ manifest: 'm.json', pathField: 'path' }])).ok, true, 'a well-formed pin with this manifest passes')
   const rows = [
     ['empty file', { policyText: '' }], ['bad JSON', { policyText: '{' }], ['null root', { policyText: 'null' }],
@@ -73,10 +74,41 @@ await test('an invalid autobuild.json at either ref fails closed (AC5)', () => {
   ]) refuse(label, () => build(o))
 })
 await test('hash pins come from sha256-pinned objects at any depth, plus the manifest itself (AC6)', () => {
-  const files = [{ path: 'a.js', sha256: 'h' }, { path: 'b.js' }, { deep: [{ inner: { path: 'c.js', sha256: 'h' } }] }, { path: 5, sha256: 'h' }, { path: 'd.js', sha256: 1 }]
+  const files = [{ path: 'a.js', sha256: 'h' }, { path: 'b.js' }, { deep: [{ inner: { path: 'c.js', sha256: 'h' } }] }]
   const prot = policyOf({ policyText: P({ hashPins: [{ manifest: 'pins/m.json', pathField: 'path' }] }), manifestTexts: { 'pins/m.json': J({ files }) } }).protected
   for (const p of ['a.js', 'c.js', 'pins/m.json']) assert.ok(prot.includes(p), `${p} is pinned`)
-  for (const p of ['b.js', 'd.js', 5]) assert.ok(!prot.includes(p), `${p} is not pinned`)
+  assert.ok(!prot.includes('b.js'), 'b.js is not pinned')
+})
+// Hunt family F1-F4, F6: every path, at every source, has one canonical form, and a present-but-wrong field is refused.
+await test('every path is canonical and git-listable, and present-but-wrong fields are refused (hunt F1, F2, F4)', () => {
+  const pin = (path, extra = {}) => ({ policyText: P({ hashPins: [{ manifest: 'm.json', pathField: 'path' }] }), manifestTexts: { 'm.json': J([{ path, sha256: 'h', ...extra }]) } })
+  const bad = ['infra\u0000', 'a\u0001b', 'x\n', 'a\u007f', 'docs//', 'a\ud800b']
+  for (const [label, o] of [
+    ['featuresFile null', { baseAutobuildText: J({ featuresFile: null }) }], ['stateDir null', { headAutobuildText: J({ stateDir: null }) }],
+    ['stateDir a//', { baseAutobuildText: J({ stateDir: 'a//' }) }], ['writable null', { baseAutobuildText: J({ writable: null }) }],
+    ...bad.map(v => [`protected ${J(v)}`, { policyText: P({ protected: [v] }) }]), ...bad.map(v => [`guarded ${J(v)}`, { policyText: P({ guarded: [v] }) }]),
+    ...bad.map(v => [`frozen ${J(v)}`, { baseAutobuildText: J({ frozen: [v] }) }]),
+    ...['./src/app.js', '../x', '/abs', 'a/*.js', 'dir/', 'a\u0000', 5, null].map(v => [`pinned path ${J(v)}`, pin(v)]),
+    ...[null, 1, {}].map(v => [`pin sha256 ${J(v)}`, pin('a.js', { sha256: v })]),
+    ['pathField matching no pin', { policyText: P({ hashPins: [{ manifest: 'm.json', pathField: 'file' }] }), manifestTexts: { 'm.json': J([{ path: 'a.js', sha256: 'h' }]) } }],
+    ['manifest m.json/', { policyText: P({ hashPins: [{ manifest: 'm.json/', pathField: 'path' }] }), manifestTexts: { 'm.json/': '{}' } }],
+  ]) refuse(label, () => build(o))
+  assert.ok(policyOf(pin('src/app.js')).protected.includes('src/app.js'))
+  assert.equal(classifyPath(policyOf({ policyText: P({ protected: ['docs/'] }) }), 'docs/a.md'), 'protected')
+})
+await test("an omitted writable takes autobuild's own default exceptions; an explicit [] keeps none (hunt F6)", () => {
+  assert.ok(AUTOBUILD.writable.length > 0, 'autobuild has default writable entries')
+  const frozen = [...AUTOBUILD.writable, 'X']
+  const omitted = policyOf({ baseAutobuildText: J({ frozen }) }).protected
+  for (const p of AUTOBUILD.writable) assert.ok(!omitted.includes(p), `${p} is writable by default, as autobuild has it`)
+  assert.ok(omitted.includes('X'))
+  const explicit = policyOf({ baseAutobuildText: J({ frozen, writable: [] }) }).protected
+  for (const p of frozen) assert.ok(explicit.includes(p), `${p} stays frozen with writable []`)
+  for (const p of [AUTOBUILD.featuresFile, AUTOBUILD.stateDir]) assert.ok(omitted.includes(p), `implicit ${p}`)
+  // autobuild's gate and guard still freeze these whatever writable says (gate.mjs:52-55, guard.mjs:59-60)
+  const implicit = policyOf({ baseAutobuildText: J({ writable: [AUTOBUILD.featuresFile, AUTOBUILD.stateDir] }) })
+  for (const p of [AUTOBUILD.featuresFile, AUTOBUILD.stateDir]) assert.equal(classifyPath(implicit, p), 'protected', `writable never un-freezes implicit ${p}`)
+  assert.equal(classifyPath(policyOf({ baseAutobuildText: J({ frozen: ['spec/'], writable: ['spec/'] }) }), 'spec/a.md'), 'protected', 'a writable dir/ never un-freezes')
 })
 await test('an absent, invalid or inherited-key manifest fails closed (AC7)', () => {
   const pin = manifest => P({ hashPins: [{ manifest, pathField: 'path' }] })
@@ -152,6 +184,28 @@ await test('bad refs and malformed base policies fail closed without throwing (A
     ...['', 'null', '{', P({ hashPins: [null] })].map(text => [`base policy ${J(text)}`, () => readRepoPolicy(repo, { baseRef: commit({ [POLICY]: text }), defaultBranch: 'main' })]),
   ]
   for (const [label, fn] of rows) refuse(label, fn)
+}))
+// Hunt F3: bytes are decoded strictly; hunt F5: replacement refs never change what the base commit means.
+await test('a policy blob that is not strict UTF-8, or starts with a BOM, fails closed (hunt F3)', () => {
+  for (const [label, bytes] of [['Latin-1 e-acute', Buffer.from('{"version":1,"requiredChecks":["caf\xe9"]}', 'latin1')],
+    ['BOM', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(P({}))])]]) repoFixture(({ repo, commit }) => {
+    const base = commit({ [POLICY]: bytes })
+    refuse(label, () => readRepoPolicy(repo, { baseRef: base, defaultBranch: 'main' }))
+  })
+  repoFixture(({ repo, commit }) => {
+    const base = commit({ [POLICY]: P({ requiredChecks: ['café'] }) })
+    assert.deepEqual(readOk(repo, { baseRef: base, defaultBranch: 'main' }).requiredChecks, ['café'], 'valid UTF-8 still reads')
+  })
+})
+await test('a replacement ref for the base commit is ignored: policy, manifests and autobuild.json come from its own tree (hunt F5)', () => repoFixture(({ repo, git, commit }) => {
+  const files = (autoMerge, pinned) => ({ [POLICY]: P({ autoMerge, hashPins: [{ manifest: 'pins.json', pathField: 'path' }] }), 'pins.json': J([{ path: pinned, sha256: 'h' }]), 'autobuild.json': J({ frozen: [`${pinned}.frozen`] }) })
+  const base = commit(files(false, 'orig.js'))
+  const other = commit(files(true, 'swap.js'))
+  git('replace', base, other)
+  const policy = readOk(repo, { baseRef: base, defaultBranch: 'main' })
+  assert.equal(policy.autoMerge, false)
+  for (const p of ['orig.js', 'orig.js.frozen']) assert.ok(policy.protected.includes(p), p)
+  for (const p of ['swap.js', 'swap.js.frozen']) assert.ok(!policy.protected.includes(p), p)
 }))
 await test('a missing policy blob or tree object is a failure, not an absent policy (AC14)', () => {
   for (const object of [POLICY, '.pandastack']) repoFixture(({ repo, git, commit }) => {
