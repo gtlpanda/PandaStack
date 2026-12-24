@@ -1,14 +1,15 @@
 // Contract of the host acceptance helpers: the shared temp-root predicate and digest from host-verify.mjs.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import fs, { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync }
+import fs, { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync,
+  writeFileSync }
   from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
-import { digest, outsideTempRoots } from '../graphs/dev/skills/dev/host-verify.mjs'
+import { digest, outsideTempRoots, readNoLinks } from '../graphs/dev/skills/dev/host-verify.mjs'
 import { candidates } from '../graphs/dev/skills/dev/host-accept.mjs'
 
 const SOURCE = realpathSync(resolve(import.meta.dirname, '..'))
@@ -60,7 +61,7 @@ symlinkSync('tests/n.test.mjs', join(MAIN, 'link.test.mjs'))
 cpSync(join(MAIN, 'sub'), join(BOX, 'sub-copy'), { recursive: true })
 rmSync(join(MAIN, 'sub'), { recursive: true }); symlinkSync(join(BOX, 'sub-copy'), join(MAIN, 'sub'))
 rmSync(join(MAIN, 'tests/dir.test.mjs')); mkdirSync(join(MAIN, 'tests/dir.test.mjs'))
-const gitRefused = { message: 'Host acceptance refused', code: 'HOST_ACCEPT_GIT' }
+const gitRefused = { message: /^Host acceptance refused/, code: 'HOST_ACCEPT_GIT' }
 // A script marks that it ran beside itself: "$0" expands once, so a '$' in the checkout path stays literal.
 const MARK = '#!/bin/sh\ntouch "$0.ran"\n'
 
@@ -108,13 +109,78 @@ await test('a git program inside the repository on PATH never runs', async () =>
   assert.deepEqual([got.map(e => e.path), existsSync(marker)], [['tests/n.test.mjs'], false])
 })
 
-await test('a test file that grows past 1 MiB after it is listed is not served', async () => {
-  const repo = repoWith({ 'tests/g.test.mjs': NODE }), abs = join(repo, 'tests/g.test.mjs'), original = fs.realpathSync
-  try { // grow the file between the listing and the read
-    fs.realpathSync = (p, ...rest) => { if (p === abs) appendFileSync(abs, '//' + 'x'.repeat(1048576) + '\n'); return original(p, ...rest) }
+// Run fn while act() fires once around discovery's open of abs: just before it, or just after it returns.
+async function aroundOpen(abs, when, act, fn) {
+  const original = fs.openSync
+  let fired = false
+  try {
+    fs.openSync = (p, ...rest) => {
+      const first = p === abs && !fired
+      if (first) fired = true
+      if (first && when === 'before') act()
+      const fd = original(p, ...rest)
+      if (first && when === 'after') act()
+      return fd
+    }
     syncBuiltinESMExports()
-    assert.deepEqual(await candidates({ repo, paths: ['tests/g.test.mjs'] }), [])
-  } finally { fs.realpathSync = original; syncBuiltinESMExports() }
+    return await fn()
+  } finally { fs.openSync = original; syncBuiltinESMExports() }
+}
+
+await test('readNoLinks reads a regular file through one handle and refuses a link anywhere in the path', () => {
+  const dir = mkdtempSync(join(BOX, 'read-'))
+  put(dir, { 'd/f': 'abc' }); symlinkSync(join(dir, 'd'), join(dir, 'ld')); symlinkSync(join(dir, 'd/f'), join(dir, 'lf'))
+  assert.deepEqual(readNoLinks(join(dir, 'd/f'), 3), Buffer.from('abc'))
+  for (const [p, max] of [['ld/f', 3], ['lf', 3], ['d', 3], ['d/f', 2], ['none', 3], ['d/f/x', 3]]) {
+    assert.equal(readNoLinks(join(dir, p), max), null, p)
+  }
+  chmodSync(join(dir, 'd/f'), 0)
+  assert.throws(() => readNoLinks(join(dir, 'd/f'), 3), { code: 'EACCES' })
+})
+
+await test('a test file that grows past 1 MiB after it is opened is not served', async () => {
+  const repo = repoWith({ 'tests/g.test.mjs': NODE }), abs = join(repo, 'tests/g.test.mjs')
+  const grow = () => appendFileSync(abs, '//' + 'x'.repeat(1048576) + '\n')
+  assert.deepEqual(await aroundOpen(abs, 'after', grow, () => candidates({ repo, paths: ['tests/g.test.mjs'] })), [])
+})
+
+await test('a parent directory swapped for a symlink just before the open is not served', async () => {
+  const repo = repoWith({ 'tests/s.test.mjs': NODE }), abs = join(repo, 'tests/s.test.mjs'), other = mkdtempSync(join(BOX, 'other-'))
+  put(other, { 's.test.mjs': NODE + '// replacement\n' })
+  const swap = () => { renameSync(join(repo, 'tests'), join(repo, 'tests-orig')); symlinkSync(other, join(repo, 'tests')) }
+  assert.deepEqual(await aroundOpen(abs, 'before', swap, () => candidates({ repo, paths: ['tests/s.test.mjs'] })), [])
+  rmSync(join(repo, 'tests')); renameSync(join(repo, 'tests-orig'), join(repo, 'tests'))
+  assert.deepEqual((await candidates({ repo, paths: ['tests/s.test.mjs'] })).map(e => e.source), [NODE], 'control: restored')
+})
+
+await test('a cited test file the host cannot read voids discovery with HOST_ACCEPT_READ', async () => {
+  const repo = repoWith({ 'tests/a.test.mjs': NODE, 'tests/r.test.mjs': NODE })
+  chmodSync(join(repo, 'tests/r.test.mjs'), 0)
+  await assert.rejects(candidates({ repo, paths: ['tests/a.test.mjs', 'tests/r.test.mjs'] }),
+    { message: 'Host acceptance refused: tests/r.test.mjs: EACCES', code: 'HOST_ACCEPT_READ' })
+})
+
+await test('an ignore file git cannot read refuses with HOST_ACCEPT_GIT', async () => {
+  const repo = repoWith({ 'sub/.gitignore': 'x.test.mjs\n' }, { 'sub/x.test.mjs': NODE })
+  chmodSync(join(repo, 'sub/.gitignore'), 0)
+  const plain = spawnSync('git', ['-C', repo, 'ls-files', '--others', '--exclude-standard', '--', 'sub/x.test.mjs'],
+    { env: noGitEnv(), encoding: 'utf8' })
+  assert.deepEqual([plain.status, plain.stdout, /unable to access/.test(plain.stderr)], [0, 'sub/x.test.mjs\n', true], 'control')
+  await assert.rejects(candidates({ repo, paths: ['sub/x.test.mjs'] }),
+    { code: 'HOST_ACCEPT_GIT', message: "Host acceptance refused: warning: unable to access 'sub/.gitignore': Permission denied" })
+})
+
+await test('git stderr that is not a read failure, such as a notice from user config, does not refuse', async () => {
+  const repo = repoWith({ 'tests/n.test.mjs': NODE }), bin = mkdtempSync(join(BOX, 'bin-')), saved = process.env.PATH
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+  writeFileSync(join(bin, 'git'), '#!/bin/sh\necho "warning: a notice from user config" >&2\nexec ' + JSON.stringify(real) + ' "$@"\n',
+    { mode: 0o755 })
+  let got
+  try {
+    process.env.PATH = bin + ':' + saved
+    got = await candidates({ repo, paths: ['tests/n.test.mjs'] })
+  } finally { process.env.PATH = saved }
+  assert.deepEqual(got.map(e => e.path), ['tests/n.test.mjs'])
 })
 
 await test('a partial clone is refused before ls-files, so its configured fetch program never runs', async () => {

@@ -1,7 +1,7 @@
 // Contract of host-accept.mjs runAcceptance: one pinned child per file, raw events and counts, refusals before spawn.
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
-import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
+import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync,
   writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -228,6 +228,48 @@ await test('an asynchronous spawn error rejects the batch before the next file l
   }
   await withSpawn(erroring, async calls => {
     await assert.rejects(call([entry('node.test.mjs'), entry('env.test.mjs')]), { ...failed, reason: 'spawn' })
+    assert.equal(calls.length, 1)
+  })
+})
+await test('a final child that overflows, then is aborted or passes the deadline before it closes, rejects the batch', async () => {
+  const flooding = () => {
+    const child = fakeChild(c => setTimeout(() => c.emit('close', null, 'SIGKILL'), 200))
+    setImmediate(() => child.stdout.write(Buffer.alloc(1048577)))
+    return child
+  }
+  const controller = new AbortController()
+  await withSpawn(() => { setTimeout(() => controller.abort(), 50); return flooding() }, async calls => {
+    await assert.rejects(call([entry('node.test.mjs')], { signal: controller.signal }), { ...failed, reason: 'abort' })
+    assert.equal(calls.length, 1)
+  })
+  // The run deadline is deadlineMs - 1000: 450 ms out leaves setup room, and the close lands 30 ms after it,
+  // inside launch's 500 ms cleanup window.
+  const deadlineMs = Date.now() + 1450
+  const closingLate = () => {
+    const child = fakeChild(c => setTimeout(() => c.emit('close', null, 'SIGKILL'), deadlineMs - 1000 - Date.now() + 30))
+    setImmediate(() => child.stdout.write(Buffer.alloc(1048577)))
+    return child
+  }
+  await withSpawn(closingLate, async calls => {
+    await assert.rejects(call([entry('node.test.mjs')], { deadlineMs }), { ...failed, reason: 'deadline' })
+    assert.equal(calls.length, 1)
+  })
+})
+await test('a run dir reached through a symlink still returns the reporter events', async () => {
+  const link = join(BOX, 'run-link')
+  symlinkSync(RUN, link)
+  const [viaLink] = await call([entry('node.test.mjs')], { runDir: link }), [direct] = await only([entry('node.test.mjs')])
+  assert.notEqual(direct.events, null)
+  assert.deepEqual(viaLink.events, direct.events)
+})
+await test('a child killed by an outside signal rejects the batch before the next file launches', async () => {
+  const terminated = () => {
+    const child = fakeChild(() => {})
+    setImmediate(() => child.emit('close', null, 'SIGTERM'))
+    return child
+  }
+  await withSpawn(terminated, async calls => {
+    await assert.rejects(call([entry('node.test.mjs'), entry('env.test.mjs')]), { ...failed, reason: 'signal' })
     assert.equal(calls.length, 1)
   })
 })

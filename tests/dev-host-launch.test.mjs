@@ -129,4 +129,29 @@ await test('every verifier failure names its reason: exit, overflow, deadline, a
     await withSpawn(makeChild, () => assert.rejects(run(''), { ...failed, reason }, reason))
   }
 })
+await test('a launch has one outcome by fixed precedence: abort, deadline, signal, spawn, stream, overflow, exit', async () => {
+  // A real child killed by a signal it did not get from launch.
+  await assert.rejects(run("process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 30000)"), { ...failed, reason: 'signal' })
+  // Fake children: the events fire in rising precedence, and the child closes only after the last one.
+  const steps = {
+    overflow: c => c.stdout.write(Buffer.alloc(1048577)), stream: c => c.stdout.emit('error', Error('read EIO')),
+    spawn: c => c.emit('error', Error('spawn EAGAIN')), abort: (c, controller) => controller.abort(),
+  }
+  // [events in order, expected reason, deadline ms or null, the signal the child closes with]
+  for (const [order, reason, deadlineMs = null, by = 'SIGKILL'] of [[['overflow', 'stream'], 'stream'],
+    [['stream', 'spawn'], 'spawn'], [['overflow', 'abort'], 'abort'], [['overflow'], 'deadline', 100],
+    [['spawn', 'abort'], 'abort'], [['overflow'], 'signal', null, 'SIGTERM']]) {
+    const controller = new AbortController()
+    const makeChild = () => {
+      const c = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), unref() {}, kill() {} })
+      setImmediate(() => {
+        for (const name of order) steps[name](c, controller)
+        setTimeout(() => c.emit('close', null, by), deadlineMs ? deadlineMs + 100 : 20)
+      })
+      return c
+    }
+    const opts = { signal: controller.signal, deadline: Date.now() + (deadlineMs ?? 10000) }
+    await withSpawn(makeChild, () => assert.rejects(run('', opts), { ...failed, reason }, order.join('+') + ' ' + by))
+  }
+})
 if (summary().fail) process.exitCode = 1
