@@ -907,6 +907,42 @@
       "proofRefs": []
     },
     {
+      "id": "in-your-own-words",
+      "kind": "guided-offering",
+      "source": "kit/skills/in-your-own-words",
+      "entrySkill": true,
+      "installTargets": [
+        "skills/in-your-own-words"
+      ],
+      "nativeReadiness": "unknown",
+      "dependencies": [],
+      "evidenceOwners": [
+        "kit/skills/in-your-own-words/SKILL.md"
+      ],
+      "requiredRuntimes": [],
+      "aliases": [],
+      "requirementsComplete": false,
+      "entrySha256": "498b093e5b5196ed0abcb4c1bc597479d7cad862eced79247300ba0f98fe6f03",
+      "providers": {
+        "claude": {
+          "implementation": "partial",
+          "transportId": "claude-code",
+          "limitations": [
+            "REQUIREMENTS_INCOMPLETE"
+          ]
+        },
+        "codex": {
+          "implementation": "partial",
+          "transportId": "codex-skill",
+          "limitations": [
+            "REQUIREMENTS_INCOMPLETE"
+          ]
+        }
+      },
+      "permissionProfile": null,
+      "proofRefs": []
+    },
+    {
       "id": "init-agents",
       "kind": "guided-offering",
       "source": "kit/skills/init-agents",
@@ -2293,6 +2329,12 @@
     {
       "target": "skills/frontend-design",
       "source": "kit/skills/frontend-design",
+      "codexInstaller": false,
+      "kind": "skills"
+    },
+    {
+      "target": "skills/in-your-own-words",
+      "source": "kit/skills/in-your-own-words",
       "codexInstaller": false,
       "kind": "skills"
     },
