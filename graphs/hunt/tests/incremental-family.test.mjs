@@ -1,4 +1,4 @@
-import test from 'node:test'
+import { test } from '../../../scripts/workflow-harness.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { emptyLedger, ledgerProblems, mergeFindings, renderReport } from '../../../core/skills/findings/findings.mjs'
@@ -55,7 +55,7 @@ function findingBlock(report, id) {
   return block
 }
 
-test('each live confirmed or reproduced finding gets one family request in its own block', () => {
+await test('each live confirmed or reproduced finding gets one family request in its own block', () => {
   const ledger = familyLedger()
   const report = renderReport(ledger)
   for (const id of ['F1', 'F2']) {
@@ -67,7 +67,7 @@ test('each live confirmed or reproduced finding gets one family request in its o
   assert.equal((report.match(/Fix the family/g) || []).length, 2)
 })
 
-test('excluded findings keep their sections and counts without family guidance', () => {
+await test('excluded findings keep their sections and counts without family guidance', () => {
   const ledger = familyLedger()
   const cases = [
     [ledger, [2, 3, 1, 1, 2]],
@@ -90,7 +90,7 @@ test('excluded findings keep their sections and counts without family guidance',
   }
 })
 
-test('family guidance preserves evidence, fix, disposition, root cause, and coverage', () => {
+await test('family guidance preserves evidence, fix, disposition, root cause, and coverage', () => {
   const ledger = familyLedger()
   const [confirmed, reproduced] = ledger.findings
   const confirmedTest = confirmed.reproduction_artifact.test_file
@@ -123,7 +123,7 @@ function methodSteps(instructions) {
   return instructions.split(/^## Method$/m)[1].split(/^\d+\. |^## /m).map(step => step.replace(/\s+/g, ' ').trim())
 }
 
-test('the hunter traces same-cause siblings from the current change even without prior hints', () => {
+await test('the hunter traces same-cause siblings from the current change even without prior hints', () => {
   const hunter = readFileSync(new URL('../agents/hunter.md', import.meta.url), 'utf8')
   const [, lens, currentHead, siblings, disproof] = methodSteps(hunter)
   assert.match(hunter, /one lens/)
@@ -138,7 +138,7 @@ test('the hunter traces same-cause siblings from the current change even without
     'tracing same-cause siblings, including during fix reviews, requires no prior report or hints')
 })
 
-test('the hunter keeps sibling gaps in coverage and submits sibling defects for ordinary validation', () => {
+await test('the hunter keeps sibling gaps in coverage and submits sibling defects for ordinary validation', () => {
   const hunter = readFileSync(new URL('../agents/hunter.md', import.meta.url), 'utf8')
   const [, , , siblings, , evidence] = methodSteps(hunter)
   assert.match(evidence, /`evidence` quotes code/)
@@ -149,7 +149,7 @@ test('the hunter keeps sibling gaps in coverage and submits sibling defects for 
     'siblings must meet the ordinary defect and evidence bar with no routing exception')
 })
 
-test('the repairer confirms scope before editing same-defect siblings and reports out-of-scope paths', () => {
+await test('the repairer confirms scope before editing same-defect siblings and reports out-of-scope paths', () => {
   const repairer = readFileSync(new URL('../agents/repairer.md', import.meta.url), 'utf8')
   const [, , , , , scope] = methodSteps(repairer)
   assert.match(scope, /^\*\*Look for siblings\.\*\* The same mistake often sits in a sibling path \([^)]+\)\. Inspect sibling paths for the same root cause within the authorized repair scope\. Confirm that scope before editing a sibling\. Fix a sibling only when it has the same defect and the change is within that scope, and say so\./,
@@ -158,7 +158,7 @@ test('the repairer confirms scope before editing same-defect siblings and report
     'known out-of-scope siblings are reported by location and left untouched')
 })
 
-test('the repairer retains the worktree, test, and supplied-check rules for sibling repairs', () => {
+await test('the repairer retains the worktree, test, and supplied-check rules for sibling repairs', () => {
   const repairer = readFileSync(new URL('../agents/repairer.md', import.meta.url), 'utf8')
   const [, , , , , , check] = methodSteps(repairer)
   const [, worktreeSection] = repairer.split(/^## Where you work$|^## Method$/m)
@@ -173,4 +173,21 @@ test('the repairer retains the worktree, test, and supplied-check rules for sibl
   assert.match(repairer, /independent verifier.*rejects these/s)
   assert.match(check, /^\*\*Check once\.\*\* You may run the check command you are given, at most twice\. It runs the reproduction and the suite in a sandbox\. Do not run anything else that writes\.$/,
     'the supplied check retains its run limit and no sibling exception')
+})
+
+await test('the draft body fits even when family guidance pushes a previously fitting report over the limit', async () => {
+  const { draftBody } = await import('../../../core/skills/findings/findings.mjs')
+  const ledger = familyLedger()
+  const before = renderReport(ledger).replace(/^- \*\*Fix the family .*?\n/gm, '')
+  ledger.findings[1].expected_behavior += 'x'.repeat(65500 - before.length)
+  const report = renderReport(ledger)
+  assert.ok(report.length > 65536)
+  const body = draftBody(report)
+  assert.ok(body.length <= 65536)
+  assert.match(body, /Disposition:/)
+  assert.match(body, /truncated.*report\.md/i)
+  assert.equal(draftBody('x'.repeat(65536)), 'x'.repeat(65536))
+  assert.ok(draftBody('😀'.repeat(40000)).isWellFormed())
+  const skill = readFileSync(new URL('../skills/bughunt/SKILL.md', import.meta.url), 'utf8')
+  assert.match(skill, /findings\.mjs" draft-body [^\n]+draft-body\.md"[\s\S]*push -u origin[\s\S]*--body-file <state dir>\/draft-body\.md/)
 })

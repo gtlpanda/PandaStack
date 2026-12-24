@@ -9,6 +9,8 @@ import { createRequire } from 'node:module'
 const require_ = createRequire(import.meta.url)
 import { test, load, run, agentField, REPO } from '../../../scripts/workflow-harness.mjs'
 
+import { emptyLedger, renderReport, saveRun } from '../../../core/skills/findings/findings.mjs'
+
 const here = dirname(fileURLToPath(import.meta.url))
 const wfFile = join(here, '..', 'workflows', 'bughunt-flow.js')
 const { meta, fn, src } = load(wfFile)
@@ -424,13 +426,26 @@ await test('propose: a repair that passes its check is committed in the fix work
   const { result, calls } = await run(fn, REPRODUCED({ runner: RUNNER({ repro: [['REPRODUCED']], fix: [['PASS', 'the suite passes']], commit: [['DONE', 'committed', SHA]] }), repairer: [REP()] }), ARGS({ mode: 'propose' }))
   assert.equal(f1(result).fix_status, 'proposed')
   assert.equal(f1(result).root_cause, 'sum subtracts instead of adding')
-  assert.deepEqual(f1(result).fix_artifact, { mode: 'propose', branch: null, commit: SHA, attempts: 1, check: 'the suite passes' })
+  assert.deepEqual(f1(result).fix_artifact, { mode: 'propose', summaries: [{ attempt: 1, text: 's' }], branch: null, commit: SHA, attempts: 1, check: 'the suite passes' })
   assert.ok(!calls.some(c => c.agentType === 'fix-verifier'))
   assert.match(result.reason, /repair \(propose\): 0 verified, 1 proposed, 0 unresolved/)
 })
+const published = result => renderReport(saveRun(emptyLedger('pr-7'), INTAKE(), result, '2026-12-24'))
+await test('published sibling coverage distinguishes examined locations from gaps', async () => {
+  const coverage = [
+    { area: 'src/update.mjs:24', status: 'clean', note: '' },
+    { area: 'remove', status: 'not_covered', note: 'src/remove.mjs:41\nuntouched' },
+  ]
+  const { result } = await go({ 'impact-mapper': [IMPACT()], hunter: [HUNT('logic', [], { coverage })] }, ARGS({ intake: INTAKE(['logic']) }))
+  const report = published(result)
+  assert.match(report, /logic: partial/)
+  assert.match(report, /clean: src\/update.mjs:24/)
+  assert.match(report, /not_covered: remove .*src\/remove.mjs:41 untouched/)
+})
 await test('fix: check passes, the verifier accepts, adversarial tests pass -> committed and verified on the fix branch', async () => {
-  const { result, calls } = await run(fn, REPRODUCED({ runner: RUNNER({ repro: [['REPRODUCED']], fix: [['PASS']], adversarial: [['PASS', '2 adversarial test(s) pass']], commit: [['DONE', 'c', SHA]] }), repairer: [REP()], 'fix-verifier': [ACCEPT({ remaining_risks: ['none seen'] })] }), ARGS({ mode: 'fix', fixBranch: 'bughunt/pr-7' }))
+  const { result, calls } = await run(fn, REPRODUCED({ runner: RUNNER({ repro: [['REPRODUCED']], fix: [['PASS']], adversarial: [['PASS', '2 adversarial test(s) pass']], commit: [['DONE', 'c', SHA]] }), repairer: [REP({ summary: 'Out of scope:\nsrc/legacy-update.mjs:42' })], 'fix-verifier': [ACCEPT({ remaining_risks: ['none seen'] })] }), ARGS({ mode: 'fix', fixBranch: 'bughunt/pr-7' }))
   assert.equal(f1(result).fix_status, 'verified')
+  assert.match(published(result), /Repairer.*Out of scope: src\/legacy-update.mjs:42/)
   assert.equal(f1(result).fix_artifact.commit, SHA)
   assert.equal(f1(result).fix_artifact.branch, 'bughunt/pr-7')
   assert.deepEqual(f1(result).history.filter(h => h.field === 'fix_status').map(h => h.to), ['proposed', 'verified'])
@@ -454,7 +469,7 @@ await test('attempts used up: each failed attempt is reverted, then the finding 
     repairer: [REP(), REP()],
   }), ARGS({ mode: 'fix' }))
   assert.equal(f1(result).fix_status, 'unresolved')
-  assert.deepEqual(f1(result).fix_artifact, { mode: 'fix', branch: null, commit: null, attempts: 2, last_feedback: 'the fix check failed: breaks the suite: npm test' })
+  assert.deepEqual(f1(result).fix_artifact, { mode: 'fix', summaries: [{ attempt: 1, text: 's' }, { attempt: 2, text: 's' }], branch: null, commit: null, attempts: 2, last_feedback: 'the fix check failed: breaks the suite: npm test' })
   assert.equal(calls.filter(c => c.label === 'revert: F1').length, 2)
   assert.deepEqual(f1(result).history.filter(h => h.field === 'fix_status').map(h => h.to), ['proposed', 'rejected', 'proposed', 'rejected', 'unresolved'])
 })

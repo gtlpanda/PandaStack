@@ -212,19 +212,25 @@ PandaStack checkout and restart Claude Code, then stop.
      If it fails (a local-only branch, or a PR from a fork), say the draft PR
      cannot open there, and push nothing.
 
+   Before asking, save the full report and prepare the draft body:
+   `node "$CONFIG/skills/findings/findings.mjs" report "$D/ledger.json" "$D/evidence" > "$D/report.md"`, then
+   `node "$CONFIG/skills/findings/findings.mjs" draft-body "$D/report.md" > "$D/draft-body.md"`.
+   If either step fails, stop without pushing. Show the proposed body and point
+   out any truncation. The full report stays in `$D/report.md`.
+
    This is the one outward step, so then ask the human with AskUserQuestion,
    naming exactly what happens:
    - pushing `bughunt/<KEY>` to `origin`;
    - opening a draft PR from it into the reviewed branch (the PR's head branch,
      or the branch you hunted), titled `bughunt: fixes for <label>`, with the
-     report as its body.
+     displayed draft body.
 
    Only on a yes, with the literal repo path and key written in (the review
    gate reads a command before the shell expands it, so it refuses `$REPO` and
    `$KEY`):
    `git -C <repo path> push -u origin bughunt/<KEY>`, then
-   `gh pr create --draft --base <reviewed branch> --head bughunt/<KEY> --title "bughunt: fixes for <label>" --body-file <state dir>/report.md`
-   (write the report there first). Give the human the URL. Never merge it, and
+   `gh pr create --draft --base <reviewed branch> --head bughunt/<KEY> --title "bughunt: fixes for <label>" --body-file <state dir>/draft-body.md`
+   Give the human the URL. Never merge it, and
    never push anything else. On anything but a yes, push nothing and say so.
 
 Never edit the branch under review, merge, or post a comment, and never push,

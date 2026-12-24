@@ -686,8 +686,15 @@ lenses.forEach((lens, i) => {
     settled ? `${settled} area(s) settled by acceptance runs` : '',
     questions.length ? `${questions.length} area(s) need a run to confirm` : '',
   ].filter(Boolean).join('; ')
+  // Keep file:line annotations from either field. Questions already carry both.
+  const locations = h.coverage.filter(c => /:\d+/.test(c.area) || /:\d+/.test(c.note))
+    .filter(c => c.status !== 'needs_run' || !oneLine(c.note))
+    .map(c => ({
+      status: notCovered.includes(c) ? (acceptanceArea(c.area) ? 'settled by acceptance' : 'not_covered') : c.status,
+      area: oneLine(c.area), note: oneLine(c.note),
+    }))
   ledger.coverage.push({ lens, status: open || empty ? 'partial' : 'covered', note, areas: h.coverage.length,
-    ...(settled ? { settled } : {}), ...(questions.length ? { questions } : {}) })
+    ...(locations.length ? { locations } : {}), ...(settled ? { settled } : {}), ...(questions.length ? { questions } : {}) })
   let kept = 0
   for (const c of h.findings) {
     const problems = candidateProblems(c)
@@ -854,13 +861,14 @@ if (MODE !== 'discover') {
 // fix worktree is unusable), or null.
 async function repairOne(f) {
   const id = f.finding_id
+  const summaries = []
   let feedback = null
   for (let attempt = 1; attempt <= MAX_REPAIR_ATTEMPTS; attempt += 1) {
     if (f.fix_status !== 'proposed') transition(f, 'fix_status', 'proposed', `repair attempt ${attempt}`)
     const giveUp = why => {
       if (f.fix_status === 'proposed') transition(f, 'fix_status', 'rejected', `attempt ${attempt}: ${why}`)
       transition(f, 'fix_status', 'unresolved', why)
-      f.fix_artifact = { mode: MODE, branch: FIX_BRANCH, commit: null, attempts: attempt, last_feedback: why }
+      f.fix_artifact = { mode: MODE, summaries, branch: FIX_BRANCH, commit: null, attempts: attempt, last_feedback: why }
     }
     // A rejected attempt is reverted before anything else runs; a revert that
     // fails stops all repair, so no leftover is swept into the next commit.
@@ -873,6 +881,7 @@ async function repairOne(f) {
     const rep = await runNode('repair', `repair: ${id} #${attempt}`, repairPrompt(f, feedback, attempt), REPAIR_SCHEMA)
     if (!rep) { const stop = await rejectAttempt('the repairer returned nothing'); if (stop) return stop; continue }
     f.root_cause = rep.root_cause
+    if (oneLine(rep.summary)) summaries.push({ attempt, text: oneLine(rep.summary) })
     const checked = await runEvidence(f, 'fix')
     // ERROR: the check cannot run at all, so all repair stops. BLOCKED: no
     // attempt can pass as things stand, so this finding stops without a retry.
@@ -886,7 +895,7 @@ async function repairOne(f) {
     if (MODE === 'propose') {
       const c = await runEvidence(f, 'commit')
       if (c.verdict !== 'DONE') { const stop = await rejectAttempt(`the commit failed: ${c.reason}`); if (stop) return stop; continue }
-      f.fix_artifact = { mode: MODE, branch: null, commit: c.commit, attempts: attempt, check: checked.reason }
+      f.fix_artifact = { mode: MODE, summaries, branch: null, commit: c.commit, attempts: attempt, check: checked.reason }
       return null
     }
     phase('Verify fix')
@@ -899,7 +908,7 @@ async function repairOne(f) {
       const c = await runEvidence(f, 'commit')
       if (c.verdict !== 'DONE') { const stop = await rejectAttempt(`the commit failed: ${c.reason}`); if (stop) return stop; continue }
       transition(f, 'fix_status', 'verified', `attempt ${attempt}: the check passed, the verifier accepted, ${adv.reason}`)
-      f.fix_artifact = { mode: MODE, branch: FIX_BRANCH, commit: c.commit, attempts: attempt, check: checked.reason, adversarial: adv.reason, remaining_risks: v.remaining_risks }
+      f.fix_artifact = { mode: MODE, summaries, branch: FIX_BRANCH, commit: c.commit, attempts: attempt, check: checked.reason, adversarial: adv.reason, remaining_risks: v.remaining_risks }
       return null
     }
     const why = [
@@ -913,7 +922,7 @@ async function repairOne(f) {
     if (stop) return stop
   }
   transition(f, 'fix_status', 'unresolved', `no repair passed in ${MAX_REPAIR_ATTEMPTS} attempt(s)`)
-  f.fix_artifact = { mode: MODE, branch: FIX_BRANCH, commit: null, attempts: MAX_REPAIR_ATTEMPTS, last_feedback: feedback }
+  f.fix_artifact = { mode: MODE, summaries, branch: FIX_BRANCH, commit: null, attempts: MAX_REPAIR_ATTEMPTS, last_feedback: feedback }
   return null
 }
 
