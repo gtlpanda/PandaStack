@@ -1,13 +1,15 @@
+import { spawn as nodeSpawn } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, sep } from 'node:path'
+import { dirname, isAbsolute, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { git } from '../../../build/skills/build-app/driver/proc.mjs'
-import { sandboxEnv } from '../../../hunt/skills/bughunt/evidence.mjs'
+import { sandboxEnv, wrapIsolation as huntIsolation } from '../../../hunt/skills/bughunt/evidence.mjs'
 import { changedFiles } from '../../../hunt/skills/bughunt/intake.mjs'
-import { baseLine, headLine } from './fixture-finding.mjs'
+import { baseLine, confirmFixtureRegression, headLine } from './fixture-finding.mjs'
+import { runIsolatedDiscovery } from './fixture-evidence.mjs'
 const manifest = '{"private":true,"type":"module"}\n'
 const inside = (parent, path) => path.startsWith(parent + sep)
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -92,4 +94,99 @@ export async function withFixtureDiscovery(options, consume) {
     linkPlaywright(nodeModules, [repo, headCwd, baseCwd])
     return await consume({ repo, head, mergeBase, sources, diff: { head, mergeBase, ...measured }, headCwd, baseCwd })
   } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+const outputLimit = 16 * 1024
+const fixtureUrl = name => JSON.stringify(new URL(name, import.meta.url).href)
+const sampleProgram = `import { probeFixture } from ${fixtureUrl('./fixture-browser.mjs')}
+import { loadFixture } from ${fixtureUrl('./fixture-loader.mjs')}
+process.stdout.write(JSON.stringify(await probeFixture(process.argv[1], loadFixture)) + '\\n')`
+
+function invokeSample(spawn, [command, ...args], cwd, env, signal) {
+  return new Promise(resolve => {
+    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], shell: false })
+    let failed = false, running = true, killRequested = false, stderrBytes = 0, stdoutBytes = 0
+    const output = []
+    function cancel() {
+      failed = true
+      if (!running || killRequested) return
+      killRequested = true
+      try { child.kill('SIGKILL') } catch { /* Still wait for close. */ }
+    }
+    child.on('error', () => { failed = true })
+    child.once('exit', () => { running = false })
+    child.once('close', (status, exitSignal) => {
+      running = false
+      signal.removeEventListener('abort', cancel)
+      resolve(!failed && status === 0 && exitSignal === null && stderrBytes === 0
+        ? { ok: true, status, error: null, stdout: Buffer.concat(output, stdoutBytes).toString('utf8') }
+        : { ok: false })
+    })
+    child.stdout.on('error', cancel).on('data', chunk => {
+      if (failed || !chunk.length) return
+      stdoutBytes += chunk.length
+      if (stdoutBytes > outputLimit) cancel()
+      else output.push(chunk)
+    })
+    child.stderr.on('error', cancel).on('data', chunk => {
+      if (failed) return
+      stderrBytes += chunk.length
+      if (stderrBytes > outputLimit) cancel()
+    })
+    signal.addEventListener('abort', cancel, { once: true })
+    if (signal.aborted) cancel()
+  })
+}
+
+function parseSample(stdout) {
+  try {
+    const { helpStatus } = JSON.parse(stdout)
+    const sample = { ready: true, path: '/help', homeStatus: 200, helpStatus }
+    if ((helpStatus === 200 || helpStatus === 404) && stdout === JSON.stringify(sample) + '\n') return sample
+  } catch { /* All invalid records share the same error. */ }
+  throw Error('Fixture discovery evidence rejected')
+}
+
+export async function withFixtureSamples(options, consume, dependencies) {
+  const { mode, nodeModules, executablePath, skeptic } = options ?? {}
+  const { wrapIsolation, spawn, setTimeout: arm = setTimeout, clearTimeout: clear = clearTimeout } = dependencies ?? {}
+  if (!['healthy', 'regression'].includes(mode) || typeof consume !== 'function' ||
+      typeof executablePath !== 'string' || !isAbsolute(executablePath) || executablePath.includes('\0') ||
+      ((mode === 'regression' || 'skeptic' in Object(options)) && typeof skeptic !== 'function') ||
+      (('wrapIsolation' in Object(dependencies) || 'spawn' in Object(dependencies)) &&
+        (typeof wrapIsolation !== 'function' || typeof spawn !== 'function'))) {
+    throw TypeError('Invalid fixture sampling options')
+  }
+
+  const argv = [process.execPath, '--unhandled-rejections=strict', '--input-type=module', '--eval', sampleProgram, '--', executablePath]
+  return withFixtureDiscovery({ mode, nodeModules }, async ({ repo, head, mergeBase, sources, diff, headCwd, baseCwd }) => {
+    const samples = []
+    for (const [i, cwd] of [headCwd, headCwd, baseCwd, baseCwd].entries()) {
+      const root = join(dirname(repo), 'sample-' + (i + 1)), HOME = join(root, 'home'), TMPDIR = join(root, 'tmp')
+      try {
+        for (const dir of [root, HOME, TMPDIR]) {
+          mkdirSync(dir, { mode: 0o700 })
+          chmodSync(dir, 0o700)
+        }
+      } catch { throw Error('Fixture sample setup failed') }
+      const controller = new AbortController()
+      const stdout = await runIsolatedDiscovery({ argv, baseEnv: { PATH: process.env.PATH ?? '', HOME, TMPDIR, LANG: 'C' }, timeoutMs: 25_000 }, {
+        wrapIsolation: wrapIsolation ?? huntIsolation,
+        invoke: (wrapped, { env }) => invokeSample(spawn ?? nodeSpawn, wrapped, cwd, env, controller.signal),
+        deadline: async (ms, operation) => {
+          const timer = arm(() => controller.abort(), ms)
+          try { return await operation() }
+          finally { clear(timer) }
+        }
+      })
+      samples.push(parseSample(stdout))
+    }
+    const headSamples = samples.slice(0, 2), baseSamples = samples.slice(2)
+    const ledger = mode === 'regression' ? await confirmFixtureRegression({ head, mergeBase, sources, diff, headSamples, baseSamples }, skeptic) : null
+    if (mode === 'regression' ? !ledger : samples.some(sample => sample.helpStatus !== 200)) {
+      throw Error('Fixture discovery evidence rejected')
+    }
+    return await consume({ repo, head, mergeBase, headSamples, baseSamples, fixtureId: 'site-qa-fixture',
+      assertion: { method: 'GET', path: '/help', expectedStatus: 200 }, ledger })
+  })
 }
