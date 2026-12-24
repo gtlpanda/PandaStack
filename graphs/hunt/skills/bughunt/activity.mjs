@@ -3,8 +3,7 @@ import { closeSync, constants, lstatSync, openSync, readdirSync, readlinkSync, r
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { catalogPathContains as contains } from '../../../../core/skills/native-runtime/catalog-paths.mjs';
-import { createRunStore } from '../../../../core/skills/run-records/store.mjs';
+import { catalogPathContains as contains, createRunStore } from '../../../autobuild/tool/activity-sources.mjs';
 import { CONFIG_FILE, DEFAULTS, resolveManagedConfig, statePath } from '../../../autobuild/tool/lib/config.mjs';
 import { SAFE_GIT } from '../../../autobuild/tool/lib/proc.mjs';
 import { assertNativeData, readNativeArtifact, readRefusalAtCommon } from './native-status.mjs';
@@ -41,7 +40,15 @@ function binding(repo, candidate) {
   check(listing.endsWith('\0\0') && state === join(common, 'bughunt', basename(state)));
   const rows = listing.slice(0, -2).split('\0\0'), roots = new Map();
   for (const row of rows) {
-    check(row.startsWith('worktree ')); const root = row.split('\0', 1)[0].slice(9), checkout = metadata(root);
+    check(row.startsWith('worktree ')); const root = row.split('\0', 1)[0].slice(9);
+    if (/\0prunable(?: |$)/.test(row) && root !== repo && root !== candidate.path && !entry(join(root, '.git'))) {
+      // The checkout vanished, but its private metadata can still hold a lock or run.
+      const parent = join(common, 'worktrees');
+      const admins = names(parent).map(name => join(parent, name)).filter(dir =>
+        folder(dir) && decoder.decode(readNativeArtifact(dir, 'gitdir', 8192)) === join(root, '.git') + '\n');
+      check(admins.length === 1); roots.set(root, admins[0]); continue;
+    }
+    const checkout = metadata(root);
     check(checkout.common === common && (checkout.admin === common || dirname(checkout.admin) === join(common, 'worktrees')
       && decoder.decode(readNativeArtifact(checkout.admin, 'gitdir', 8192)) === join(root, '.git') + '\n'));
     roots.set(root, checkout.admin);
@@ -104,8 +111,9 @@ function supervisorActive(base, matches) {
   clear(); const bytes = readNativeArtifact(base, 'runs.db', 16 << 20, { absent: true });
   if (!bytes) return false;
   check(bytes[18] === 1 && bytes[19] === 1); // Reject WAL images before opening the in-memory reader.
-  const sql = 'import json,sqlite3,sys\nd=sqlite3.connect(":memory:")\nd.deserialize(sys.stdin.buffer.read())\nd.execute("PRAGMA trusted_schema=OFF")\nd.execute("PRAGMA query_only=ON")\nd.row_factory=sqlite3.Row\ntables={"runs":"id,root,supervisor,birth","loops":"id,status","paths":"id,base,name,frozen","reservations":"id,gib","members":"id,account","budgets":"account,kind"}\nassert set(tables)<=set(r[0] for r in d.execute("SELECT name FROM sqlite_master WHERE type=\'table\'"))\nprint(json.dumps({t:[dict(r) for r in d.execute("SELECT "+tables[t]+" FROM "+t)] for t in tables}))';
+  const sql = 'import json,sqlite3,sys\nd=sqlite3.connect(":memory:")\nif not hasattr(d,"deserialize"): print("null"); sys.exit(0)\nd.deserialize(sys.stdin.buffer.read())\nd.execute("PRAGMA trusted_schema=OFF")\nd.execute("PRAGMA query_only=ON")\nd.row_factory=sqlite3.Row\ntables={"runs":"id,root,supervisor,birth","loops":"id,status","paths":"id,base,name,frozen","reservations":"id,gib","members":"id,account","budgets":"account,kind"}\nassert set(tables)<=set(r[0] for r in d.execute("SELECT name FROM sqlite_master WHERE type=\'table\'"))\nprint(json.dumps({t:[dict(r) for r in d.execute("SELECT "+tables[t]+" FROM "+t)] for t in tables}))';
   const data = JSON.parse(capture('python3', ['-I', '-c', sql], bytes));
+  if (data === null) return 'supervisor-no-deserialize';
   clear(); check(bytes.equals(readNativeArtifact(base, 'runs.db', 16 << 20)));
   const roots = new Map(data.runs.map(row => {
     check(registryId.test(row.id) && folder(row.root) && birth(row.supervisor) === row.birth); return [row.id, row.root];
@@ -183,9 +191,13 @@ function processActive(protectedPaths) {
   for (const pid of pids) {
     const first = birth(+pid), path = `/proc/${pid}`, argv = procText(join(path, 'cmdline'));
     if (!argv) { check(first === birth(+pid, true)); continue; }
-    const cwd = processCwd(path, protectedPaths);
-    check(argv.endsWith('\0') && argv[0] !== '\0' && (cwd === null || folder(cwd)) && first === birth(+pid));
+    let cwd = processCwd(path, protectedPaths);
+    check(argv.endsWith('\0') && argv[0] !== '\0' && first === birth(+pid));
     if (cwd && touches(cwd)) return true;
+    if (cwd !== null && !folder(cwd)) {
+      check(cwd.endsWith(' (deleted)') && !entry(cwd));
+      cwd = null; // No live base for relative paths. Still inspect absolute arguments and commands.
+    }
     const args = argv.slice(0, -1).split('\0'), commands = [...args];
     for (const arg of args) {
       const value = arg.replace(/^--?[^=]+=/, ''); if (!value) continue;
@@ -198,7 +210,7 @@ function processActive(protectedPaths) {
         if (touches(resolved)) return true;
         commands.push(resolved);
       } catch (error) {
-        if (!['ENAMETOOLONG', 'ENOTDIR'].includes(error.code)) throw error;
+        if (!['ENOENT', 'ENAMETOOLONG', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error;
       }
     }
     if (commands.some(arg => huntCommand.test(arg) || /(?:^|[\/\s'"])cli\.mjs['"]?\s+(?:status|next)(?:$|\s)/.test(arg) || /(?:^|\/)cli\.mjs$/.test(arg) && args.some(word => ['status', 'next'].includes(word)))) return true;
@@ -214,7 +226,8 @@ export function inspectHuntActivity(repo, candidate) {
     reason = 'refusal-retained'; if (readRefusalAtCommon(common)) return { status: 'KEEP', reason };
     reason = 'local-unavailable'; const local = localMarkers(evidence); if (local) return { status: 'KEEP', reason: local };
     reason = 'host-registry'; const base = join(homedir(), '.local/state/pandastack/autobuild'); if (hostActive(base, matches)) return { status: 'KEEP', reason };
-    reason = 'supervisor-unavailable'; if (supervisorActive(base, matches)) return { status: 'KEEP', reason: 'supervisor-active' };
+    reason = 'supervisor-unavailable'; const supervisor = supervisorActive(base, matches);
+    if (supervisor) return { status: 'KEEP', reason: supervisor === true ? 'supervisor-active' : supervisor };
     reason = 'run-store-unavailable'; const stores = [...roots.values()].map(admin => join(admin, 'pandastack-runs')), override = process.env.PANDASTACK_RUNS_DIR;
     if (override !== undefined) { check(override && folder(resolve(override))); stores.push(resolve(override)); }
     const store = storeActivity(stores, matches); if (store) return { status: 'KEEP', reason: store };

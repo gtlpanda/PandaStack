@@ -33,6 +33,23 @@ await test('activity retains uncertain or active evidence and clears a complete 
   }
   const foreign = process.getuid() === 0 ? 1 : 0;
   const cases = [
+    ...[false, true].map(active => ['prunable ' + active, active ? 'local-marker' : idle, f => {
+      const sibling = join(f.root, 'gone');
+      cp.execFileSync('git', ['-C', f.repo, 'worktree', 'add', '-q', '--detach', sibling, 'HEAD']);
+      const admin = fs.readFileSync(join(sibling, '.git'), 'utf8').trim().slice(8);
+      fs.renameSync(sibling, sibling + '-moved');
+      if (active) put(join(admin, 'harness-build/app/driver.pid'), '123');
+    }]),
+    ['legacy python', 'supervisor-no-deserialize', f => {
+      const image = Buffer.alloc(100); image[18] = image[19] = 1; fs.mkdirSync(f.registry, { recursive: true });
+      fs.writeFileSync(join(f.registry, 'runs.db'), image); f.legacy = true;
+    }],
+    ...['deleted', 'missing parent', 'dangling link'].flatMap(kind => [false, true].map(active => [kind + ' ' + active, active ? 'process-active' : idle, f => {
+      if (kind === 'deleted') f.cwd = join(f.root, 'gone (deleted)');
+      if (kind === 'missing parent') f.argv.push('child/../missing.txt');
+      if (kind === 'dangling link') { fs.symlinkSync('absent', join(f.root, 'dangling')); f.argv.push('dangling'); }
+      if (active) f.argv.push(f.tree);
+    }])),
     ['kernel thread and foreign init', idle, f => { host(f, foreign); f.argv = noise; }],
     ['same uid denied cwd', visibility, f => host(f, process.getuid())],
     ['shared checkout denied cwd', visibility, f => { host(f, foreign); f.shared = true; }],
@@ -125,6 +142,8 @@ await test('activity retains uncertain or active evidence and clears a complete 
       for (const [suffix, ticks] of [['', 42], ['-reused', 43]]) put(join(proc, String(process.pid), 'stat' + suffix), process.pid + ' (node) S ' + '0 '.repeat(18) + ticks + '\n');
       put(join(proc, String(process.pid), 'cmdline'), f.argv.join('\0') + (f.fault === 'truncated' ? '' : '\0')); fs.symlinkSync(f.cwd, join(proc, String(process.pid), 'cwd'));
       cp.spawnSync = (command, ...args) => command === 'python3' ? { status: f.sql ? 0 : 1, stdout: Buffer.from(JSON.stringify(f.sql ?? {})), stderr: Buffer.alloc(0) } : original.spawn(command, ...args);
+      if (f.legacy) cp.spawnSync = (command, args, options) => original.spawn(command, command !== 'python3' ? args :
+        ['-I', '-c', 'import sqlite3\nsqlite3.connect=lambda *a:object()\n' + args.at(-1)], options);
       syncBuiltinESMExports(); const before = snapshot(root, original); process.stdout.write = process.stderr.write = chunk => { output += chunk; return true; };
       try { observing = true; const result = inspectHuntActivity(f.repo, f.candidate); assert.deepEqual(result, typeof expected === 'string' ? keep(expected) : expected, name); if (name === 'empty') assert.deepEqual(inspectHuntActivity(f.repo, f.candidate), result); }
       finally { observing = false; process.stdout.write = original.out; process.stderr.write = original.err; }
