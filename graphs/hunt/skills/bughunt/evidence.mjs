@@ -35,7 +35,7 @@
 // committed. Every git call in the fix worktree runs without hooks or
 // fsmonitor, in the sandbox environment.
 // Exit 0 when it ran, 1 on an error it could not run past, 2 on usage.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync } from 'node:fs'
+import { accessSync, constants, statSync, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync } from 'node:fs'
 import { join, dirname, extname, normalize, relative, basename, resolve, isAbsolute } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -84,13 +84,27 @@ export function sandboxEnv(base = process.env) {
 // - GNU timeout -s KILL ends the whole group at the limit.
 // Without the namespace, killing only the runner left a node --test child
 // spinning forever, and a detached grandchild survived the run.
-let probed = null
-const namespaceArgv = (argv, seconds) => ['unshare', '-cnpf', '--keep-caps', '--kill-child', '--mount-proc', 'sh', '-c',
+// Resolve once before probing. A caller may later change PATH or run from a different export.
+function namespaceLauncher() {
+  for (const dir of (process.env.PATH ?? '').split(':')) {
+    if (!isAbsolute(dir)) continue
+    try {
+      const path = realpathSync(join(dir, 'unshare'))
+      if (!statSync(path).isFile()) continue
+      accessSync(path, constants.X_OK)
+      return path
+    } catch { /* Continue to the next absolute PATH entry. */ }
+  }
+  return null
+}
+let probed = null, launcher = null
+const namespaceArgv = (argv, seconds) => [launcher, '-cnpf', '--keep-caps', '--kill-child', '--mount-proc', 'sh', '-c',
   'ip link set lo up || exit 125; exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all timeout -s KILL "$@"', 'sh', String(seconds), ...argv]
 export function isolation() {
   if (probed) return probed
   let supported = false
-  if (process.platform === 'linux' && process.getuid?.() > 0) {
+  if (process.platform === 'linux' && process.getuid?.() > 0) launcher = namespaceLauncher()
+  if (launcher) {
     const check = String.raw`const fs=require('fs'),cp=require('child_process');const a=process.argv.slice(1);let ok=process.getuid()===+a[0]&&process.getgid()===+a[1];const caps=fs.readFileSync('/proc/self/status','utf8').split('\n').filter(x=>/^Cap(Inh|Prm|Eff|Bnd|Amb):/.test(x));ok&&=caps.length===5&&caps.every(x=>/:\s*0+$/.test(x));for(const [i,n] of ['pid','net','user'].entries())ok&&=fs.readlinkSync('/proc/self/ns/'+n)!==a[i+2];const r=cp.spawnSync('ip',['-j','link','show'],{encoding:'utf8'});const links=r.status===0?JSON.parse(r.stdout):[];ok&&=links.length===1&&links[0].ifname==='lo'&&links[0].flags.includes('UP');process.exit(ok?0:1)`
     const argv = namespaceArgv([process.execPath, '-e', check, String(process.getuid()), String(process.getgid()), ...['pid','net','user'].map(n=>readlinkSync('/proc/self/ns/'+n))], 5)
     supported = spawnSync(argv[0], argv.slice(1), {stdio:'ignore', timeout:8000, killSignal:'SIGKILL', env:sandboxEnv()}).status === 0
