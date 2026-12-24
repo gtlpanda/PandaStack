@@ -1,7 +1,7 @@
 // merge-policy.mjs - the pure merge-policy evaluator (merge-policy P4, inert: nothing calls it yet). It has no
 // imports and touches no file, process, git or clock: P5 collects the facts from GitHub and git, and
-// repo-policy.mjs buildPolicy supplies the policy result. This part checks the shape of both inputs; the
-// rules that judge their values come next (P4b). Neither function throws, for any input.
+// repo-policy.mjs buildPolicy supplies the policy result. factsProblem and policyProblem check the shape of
+// both inputs; evaluate applies the rules. None of them throws, for any input.
 
 const HEX40 = /^[0-9a-f]{40}$/
 const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x)
@@ -76,3 +76,75 @@ export function policyProblem(policyResult) {
   } catch (e) { return `the policy result could not be read: ${errorOf(e)}` }
 }
 
+const SHA256 = /^[0-9a-f]{64}$/
+const MERGEABLE = ['CLEAN', 'HAS_HOOKS'] // GitHub's mergeStateStatus values that need nothing else
+const short = s => s.slice(0, 12)
+
+// The rules, in order. Each returns the messages of its failures ([] when it passes). policy is null when
+// the policy result is unusable: then the sub-checks that need it are skipped and the rest still run.
+function rules(facts, policy) {
+  const { pr, hunt } = facts
+  const needTrace = facts.commits.filter(c => !c.merge && !c.docsOnly)
+  const traced = [...new Set(needTrace.flatMap(c => c.plans))]
+  const approvalOf = plan => (SHA256.test(plan) && Object.hasOwn(facts.approvals, plan) ? facts.approvals[plan] : null)
+  // Permission never folds: a protected file is covered only by an entry spelled exactly like it (or its directory).
+  const allowed = traced.map(approvalOf).filter(a => a?.ok).flatMap(a => a.protectedChanges)
+  const covered = path => allowed.some(e => (e.endsWith('/') ? path.startsWith(e) : path === e))
+  const required = [...new Set(facts.requiredChecks.names)]
+  const method = policy && policy.mergeMethod !== null ? policy.mergeMethod : facts.deployMergeMethod
+  return [
+    ['state', [
+      pr.state !== 'OPEN' && `the PR is ${pr.state}, not OPEN`,
+      pr.isDraft && 'the PR is a draft',
+      !MERGEABLE.includes(pr.mergeStateStatus) && `GitHub reports ${pr.mergeStateStatus}, not CLEAN or HAS_HOOKS`]],
+    ['head', [pr.headRefOidAfter !== pr.headRefOid && `the head moved from ${short(pr.headRefOid)} to ${short(pr.headRefOidAfter)} while the facts were read`]],
+    ['base', [
+      facts.localBaseOid !== pr.baseRefOid && `the local origin/${pr.baseRefName} is not the PR base ${short(pr.baseRefOid)}: fetch origin/${pr.baseRefName}`,
+      policy !== null && policy.productionBranches.includes(pr.baseRefName) && `${pr.baseRefName} is a production branch: a person merges into it`]],
+    ['hunt', hunt.docsOnly ? [] : [
+      !hunt.hunted && 'no finished /bughunt covers this PR',
+      hunt.hunted && hunt.disposition !== 'pass' && `the /bughunt disposition is ${hunt.disposition}, not pass`,
+      hunt.hunted && hunt.head !== pr.headRefOid && `the /bughunt ran at ${hunt.head === null ? 'no recorded head' : short(hunt.head)}, not the head ${short(pr.headRefOid)}`]],
+    ['checks', required.length === 0 ? ['no required checks: zero required checks is never a pass'] : required.map(name => {
+      const runs = facts.checks.filter(c => c.name === name)
+      if (!runs.length) return `required check ${name} has not run on the head`
+      const off = runs.filter(c => c.bucket !== 'pass')
+      return off.length > 0 && `required check ${name} is ${off.map(c => c.bucket).join(', ')}`
+    })],
+    ['files', facts.files.length === 0 ? ['the PR changes no files'] : facts.files.map(f =>
+      (f.class === 'guarded' && `${f.path} is guarded: a person merges it`) ||
+      (f.class === 'protected' && !covered(f.path) && `${f.path} is protected and no approved plan of this PR lists it`))],
+    ['trace', [
+      facts.commits.length === 0 && 'the PR has no commits',
+      // Merge and docs-only commits carry no plan; a PR that is not docs-only must still trace some commit.
+      !hunt.docsOnly && facts.commits.length > 0 && needTrace.length === 0 && 'every commit is a merge or docs-only, but the PR is not docs-only: nothing traces to a plan',
+      ...needTrace.map(c => c.plans.length === 0 && `commit ${short(c.sha)} carries no PandaStack-Plan trailer`),
+      ...traced.map(plan => {
+        if (!SHA256.test(plan)) return `plan ${JSON.stringify(plan)} is not a lowercase sha256`
+        const a = approvalOf(plan)
+        return (!a && `plan ${short(plan)} has no approval record`) || (!a.ok && `plan ${short(plan)} is not approved: ${a.reason}`)
+      })]],
+    ['method', [!['merge', 'squash'].includes(method) && 'no merge method: set mergeMethod in .pandastack/merge-policy.json or merge_method in CLAUDE.md Deploy Configuration']],
+  ]
+}
+
+// { eligible, reasons: [{ rule, message }] }: eligible only when no rule fails. Every failing rule is listed,
+// in rule order. Malformed facts stop at 'facts' (after any 'policy' reason): no other rule can judge them.
+export function evaluate(facts, policyResult) {
+  const reasons = []
+  const policyWhy = policyProblem(policyResult)
+  const policy = policyWhy === null ? policyResult.policy : null
+  if (policyWhy !== null) reasons.push({ rule: 'policy', message: policyWhy })
+  else if (!policy.autoMerge) reasons.push({ rule: 'policy', message: 'auto-merge is turned off in .pandastack/merge-policy.json' })
+  const factsWhy = factsProblem(facts)
+  if (factsWhy !== null) reasons.push({ rule: 'facts', message: factsWhy })
+  else {
+    try {
+      for (const [rule, messages] of rules(facts, policy)) {
+        const failed = messages.filter(m => typeof m === 'string')
+        if (failed.length) reasons.push({ rule, message: failed.join('; ') })
+      }
+    } catch (e) { reasons.push({ rule: 'facts', message: `the facts could not be judged: ${errorOf(e)}` }) }
+  }
+  return { eligible: reasons.length === 0, reasons }
+}
