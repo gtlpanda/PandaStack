@@ -335,7 +335,7 @@ await test('AC8 and AC13 isolate worktree journals and the Git processes that se
   }
 })))
 
-await test('F1 allows setgid only on a private journal directory', () => fixture(({ dir, args, register, reject }) => {
+await test('F1 rejects group access, sticky and setuid on the journal directory', () => fixture(({ dir, args, reject }) => {
   fs.mkdirSync(dir)
   const argv = args('register', task, attempt, 'dev', 'codex')
   for (const unsafe of [0o750, 0o1700, 0o4700]) {
@@ -343,12 +343,29 @@ await test('F1 allows setgid only on a private journal directory', () => fixture
     assert.equal(mode(fs.lstatSync(dir)), unsafe)
     reject(argv, 'UNSAFE_STORAGE')
   }
+}))
+
+// macOS can inherit a group the caller does not belong to (wheel in /private/tmp).
+function setgidSkipReason() {
+  const probe = fs.mkdtempSync(join(tmpdir(), 'review-burden-setgid-'))
+  try {
+    fs.chmodSync(probe, 0o2700)
+    const info = fs.lstatSync(probe)
+    return mode(info) === 0o700 && `${tmpdir()} strips setgid on directories with gid ${info.gid}`
+  } finally {
+    fs.rmdirSync(probe)
+  }
+}
+
+await test('F1 allows setgid only on a private journal directory', { skip: setgidSkipReason() }, () => fixture(({ dir, args, register, reject }) => {
+  fs.mkdirSync(dir)
   fs.chmodSync(dir, 0o2700)
   assert.equal(mode(fs.lstatSync(dir)), 0o2700)
   register()
   const event = join(dir, '1.json')
   assert.equal(mode(fs.lstatSync(event)), 0o600)
   fs.chmodSync(event, 0o2600)
+  assert.equal(mode(fs.lstatSync(event)), 0o2600)
   reject(args('start', task, attempt), 'UNSAFE_STORAGE')
 }))
 
