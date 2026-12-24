@@ -2,13 +2,15 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
+import nodeTest, { mock } from 'node:test'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, sep } from 'node:path'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readLedger, REPRODUCED_CONFIDENCE, UNREPRODUCED_CAP, writeLedger } from '../../../core/skills/findings/findings.mjs'
-import { reference } from '../../../core/skills/verify/retention.mjs'
+import { noSymlinks, reference, STEP_LIMIT } from '../../../core/skills/verify/retention.mjs'
+import { test as workflowTest } from '../../../scripts/workflow-harness.mjs'
 import { git } from '../../build/skills/build-app/driver/proc.mjs'
 import { isolation, markerFor, readEvidenceRecord, recheck, repro, sandboxEnv, wrapIsolation } from '../../hunt/skills/bughunt/evidence.mjs'
 import { runFixtureAudit } from '../optional/site-qa/fixture-audit.mjs'
@@ -20,26 +22,29 @@ import { loadFixture } from '../optional/site-qa/fixture-loader.mjs'
 const fixtureId = 'site-qa-fixture', marker = markerFor('F1'), sentinel = 'C5 fixture merge-base dependency import failed'
 const checkout = fileURLToPath(new URL('../../..', import.meta.url)), read = path => fs.readFileSync(path, 'utf8')
 export const flags = ['pidns', 'network', 'loopback', 'timeout']
+const workflowCase = (name, run) => workflowTest(name, () => run({ diagnostic: message => console.log('# ' + message) }))
 export async function runCases(cases, register) {
-  const names = cases.map(([name]) => name), completed = []
+  const entry = process.argv[1] && resolve(process.argv[1])
+  register ??= ['test-workflow.mjs', 'workflow-file-runner.mjs'].some(name => entry === join(checkout, 'scripts', name)) ? workflowCase : nodeTest
+  const names = cases.map(([name]) => name), invoked = []
   assert.ok(names.length && new Set(names).size === names.length, 'Invalid selected fixture cases')
-  let failed = false
   for (const [name, run] of cases) await register(name, async t => {
+    invoked.push(name)
     t.skip = t.todo = () => assert.fail('Fixture case cannot be skipped')
-    try { await run(t); completed.push(name) } catch (error) { failed = true; throw error }
+    await run(t)
   })
-  if (!failed) assert.deepEqual(completed, names, 'Incomplete fixture case results')
+  assert.deepEqual(invoked, names, 'Incomplete fixture case results')
 }
 export async function preflight(platform, uid, prepare, probe) {
   assert.ok(platform === 'linux' && uid > 0, 'Live fixture tests require non-root Linux')
+  const native = probe(); for (const flag of flags) assert.equal(native[flag], true, 'Missing native fixture isolation: ' + flag)
   const kit = await prepare(), { executablePath } = kit
   try { assert.ok(isAbsolute(executablePath) && fs.statSync(executablePath).isFile()); fs.accessSync(executablePath, fs.constants.X_OK) }
   catch { throw Error('Missing or invalid Chromium executable') }
-  const native = probe(); for (const flag of flags) assert.equal(native[flag], true, 'Missing native fixture isolation: ' + flag)
   return kit
 }
-export function runChild(command, args, options, failure = false) {
-  const { status, signal, error, stdout, stderr } = spawnSync(command, args, { timeout: 15_000, ...options, encoding: 'utf8', killSignal: 'SIGKILL' })
+export function runChild(command, args, options, failure = false, launch = spawnSync) {
+  const { status, signal, error, stdout, stderr } = launch(command, args, { timeout: 15_000, ...options, encoding: 'utf8', killSignal: 'SIGKILL' })
   assert.ok(!error && !signal && !stderr && (failure ? Number.isInteger(status) && status > 0 : status === 0),
     `Unexpected child exit ${status} (${signal ?? error ?? 'normal'})\n${stdout}\n${stderr}`)
   return stdout
@@ -49,18 +54,43 @@ function gitRead(repo, ...args) {
   const result = git(repo, args, { timeoutMs: 5000, env })
   assert.ok(result.ok, result.out || result.error); return result.stdout
 }
+const absolutePath = path => typeof path === 'string' && isAbsolute(path) && !path.includes('\0')
+const resolverProgram = `import { pathToFileURL } from 'node:url'
+  const [, entry, browserStore] = process.argv
+  if (browserStore !== undefined) process.env.PLAYWRIGHT_BROWSERS_PATH = browserStore
+  const playwright = await import(pathToFileURL(entry))
+  process.stdout.write(JSON.stringify((playwright.chromium ?? playwright.default?.chromium).executablePath()) + '\\n')`
+function resolveChromium(entry, cwd, environment = process.env, { wrap = wrapIsolation, launch = spawnSync } = {}) {
+  const { PATH, HOME, TMPDIR, PLAYWRIGHT_BROWSERS_PATH: browserStore } = environment, timeout = 5000
+  assert.ok(browserStore === undefined || absolutePath(browserStore), 'Invalid PLAYWRIGHT_BROWSERS_PATH')
+  const argv = [process.execPath, '--unhandled-rejections=strict', '--input-type=module', '--eval', resolverProgram, '--', entry]
+  if (browserStore !== undefined) argv.push(browserStore)
+  const [command, ...args] = wrap(argv, timeout)
+  const stdout = runChild(command, args, { cwd, env: sandboxEnv({ PATH, HOME, TMPDIR }), timeout, maxBuffer: 16 * 1024 }, false, launch)
+  let path
+  try { path = JSON.parse(stdout) } catch { /* Reject malformed output below. */ }
+  if (absolutePath(path) && stdout === JSON.stringify(path) + '\n') return path
+  throw Error('Invalid Chromium resolver output')
+}
+function fixtureParent(parent, repo = checkout, query = gitRead) {
+  const tmp = fs.realpathSync(parent), metadata = ['--git-dir', '--git-common-dir'].map(flag => {
+    const reply = query(repo, 'rev-parse', '--path-format=absolute', flag), path = reply.slice(0, -1)
+    assert.ok(reply.endsWith('\n') && absolutePath(path), 'Invalid fixture Git path')
+    return path
+  })
+  assert.ok(!tmp.split(sep).includes('.git') && [repo, ...metadata].map(path => fs.realpathSync(path))
+    .every(path => tmp !== path && !tmp.startsWith(join(path, sep))), 'Fixture parent overlaps the checkout or Git metadata')
+  return tmp
+}
 export async function liveCase(name, diagnostic) {
   const saved = process.env.TMPDIR; let root
   try {
     const kit = await preflight(process.platform, process.getuid?.(), () => {
-      const tmp = fs.realpathSync(tmpdir()), metadata = gitRead(checkout, 'rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir').trimEnd().split('\n')
-      assert.ok(!tmp.split(sep).includes('.git') && [checkout, ...metadata].map(path => fs.realpathSync(path))
-        .every(path => tmp !== path && !tmp.startsWith(path + sep)), 'Fixture parent overlaps the checkout or Git metadata')
+      const tmp = fixtureParent(tmpdir())
       process.env.TMPDIR = root = fs.mkdtempSync(join(tmp, 'site-qa-live-'))
       return withFixtureDiscovery({ mode: 'healthy' }, async ({ headCwd }) => {
         const entry = createRequire(join(headCwd, 'help.mjs')).resolve('./node_modules/playwright/')
-        const playwright = await import(pathToFileURL(entry)), chromium = playwright.chromium ?? playwright.default?.chromium
-        return { entry, nodeModules: fs.realpathSync(join(headCwd, 'node_modules')), executablePath: chromium.executablePath() }
+        return { entry, nodeModules: fs.realpathSync(join(headCwd, 'node_modules')), executablePath: resolveChromium(entry, headCwd) }
       })
     }, isolation)
     await audit(name, kit, diagnostic)
@@ -69,13 +99,29 @@ export async function liveCase(name, diagnostic) {
     if (root) try { fs.rmdirSync(root) } catch (error) { fs.rmSync(root, { recursive: true, force: true }); throw error }
   }
 }
-function observeEvidence(state, run, snapshots) {
-  const startedAt = Date.now(), result = run(), record = readEvidenceRecord(state, 'F1')
-  const bytes = record.runs.map(({ log, marker: marked }) => {
-    const path = join(state, log.path), bytes = read(path)
-    assert.deepEqual([reference(state, path), bytes.includes(marker)], [log, marked])
-    return bytes
+function observeEvidence(state, run, snapshots, {
+  readRecord = readEvidenceRecord, noLinks = noSymlinks, stat = fs.lstatSync, ref = reference, readText = read
+} = {}) {
+  const startedAt = Date.now(), result = run(), record = readRecord(state, 'F1'), runs = record?.runs, invalid = 'Fixture evidence log rejected'
+  assert.ok(Array.isArray(runs) && runs.length === 2, invalid)
+  const captures = new Set(snapshots.flatMap(({ record }) => record.runs.map(({ log }) => dirname(log.path))))
+  const paths = ['head', 'merge-base'].map((arm, i) => {
+    const run = runs[i], log = run?.log
+    const match = typeof log?.path === 'string' && /^(evidence\/logs\/run-[a-zA-Z0-9]+)\/(head|merge-base)\.out$/.exec(log.path)
+    assert.ok(run?.kind === 'repro' && run.arm === arm && typeof run.marker === 'boolean' &&
+      match && match[0] === log.path && match[2] === arm &&
+      !captures.has(match[1]) && log.complete === true && Number.isInteger(log.bytes) && log.bytes > 0 &&
+      log.bytes <= STEP_LIMIT && typeof log.sha256 === 'string' && /^[a-f0-9]{64}$/.test(log.sha256), invalid)
+    assert.deepEqual(Object.keys(log).sort(), ['bytes', 'complete', 'path', 'sha256'], invalid)
+    captures.add(match[1])
+    return join(state, log.path)
   })
+  paths.forEach((path, i) => {
+    noLinks(path); const file = stat(path)
+    assert.ok(file.isFile() && file.nlink === 1 && (file.mode & 0o7777) === 0o600 && file.size === runs[i].log.bytes, invalid)
+  })
+  paths.forEach((path, i) => assert.deepEqual(ref(state, path), runs[i].log, invalid))
+  const bytes = paths.map(readText); bytes.forEach((text, i) => assert.equal(text.includes(marker), runs[i].marker, invalid))
   snapshots.push({ record, startedAt, completedAt: Date.now(), bytes }); return result
 }
 function withBaseFailure(repo, kit, run) {
@@ -166,6 +212,31 @@ function isolatedDiagnostics(parent, { nodeModules, executablePath }) {
   } finally { fs.rmSync(cwd, { recursive: true, force: true }) }
 }
 const wrap = (object, key, intercept) => { object[key] = intercept.bind(null, object[key].bind(object)) }
+function assertPrefetch({ origin, error, result, routes, hits, aborts, fetches, navigations }) {
+  const invalid = 'Fixture prefetch accounting rejected', prefetch = '/prefetch-control'
+  const optionalHelp = (actual, required, help) => {
+    const extra = actual.length === required.length + 1
+    assert.deepEqual(actual.toSorted(), (extra ? [...required, help] : required).toSorted(), invalid)
+    return extra
+  }
+  assert.equal(routes[0], 'GET /', invalid)
+  const route = optionalHelp(routes, ['GET /', 'GET ' + prefetch], 'GET /help'), hit = hits.length === 2
+  assert.deepEqual([error?.message, result, hits, navigations[0]],
+    ['Fixture browser policy failed', undefined, hit ? ['GET /', 'GET /help'] : ['GET /'], [origin + '/', 200]], invalid)
+  const abort = optionalHelp(aborts, [prefetch], '/help')
+  const fetch = optionalHelp(fetches, [['/', 0, 200]], ['/help', 0, 200])
+  assert.ok((route || !(hit || abort || fetch)) && (hit || !fetch), invalid)
+  const [url, status] = navigations[1] ?? []
+  assert.ok(navigations.length === 1 || navigations.length === 2 && url === origin + '/help' &&
+    (status === 'failed' || (status === 200 && fetch && !abort)), invalid)
+}
+function diagnosticBlocking(mode, observations) {
+  const { error, hits, routes, aborts, result } = observations, normal = ['GET /', 'GET /help']
+  if (mode === 'prefetch' && routes.includes('GET /prefetch-control')) { assertPrefetch(observations); return 'observed' }
+  assert.deepEqual([error, hits, routes, aborts, result], [undefined, normal, normal, [],
+    { ready: true, path: '/help', homeStatus: 200, helpStatus: mode === 'missing' ? 404 : 200 }])
+  return mode === 'prefetch' ? 'inconclusive' : undefined
+}
 export async function diagnostics(nodeModules, executablePath) {
   const report = [], parent = process.cwd(), createServer = http.createServer
   for (const [mode, handler = baseLine] of [['healthy'], ['missing', headLine], ['prefetch'],
@@ -223,18 +294,123 @@ export async function diagnostics(nodeModules, executablePath) {
     assert.deepEqual([closed, server?.listening, browser?.isConnected(), sandbox, navigations[0]],
       [['context', 'browser', 'server'], false, false, true, [origin + '/', 200]], error?.stack)
     assert.match(version, /^\d+\.\d+/); assert.ok(args.length && !args.some(arg => arg === '--no-sandbox' || arg.startsWith('--no-sandbox=')))
-    const normal = ['GET /', 'GET /help'], attempted = routes.includes('GET /prefetch-control')
-    if (mode === 'prefetch' && attempted) {
-      assert.deepEqual([error?.message, result, aborts], ['Fixture browser policy failed', undefined, ['/prefetch-control']])
-      assert.deepEqual(routes.filter(x => x !== 'GET /prefetch-control'), hits)
-      assert.ok(routes.length === hits.length + 1 && hits.every((hit, i) => hit === normal[i]) && navigations.every(([, status]) => status === 200))
-    } else if (mode === 'redirect') assert.deepEqual([error?.message, hits, routes, aborts, fetches],
+    const normal = ['GET /', 'GET /help']; let blocking
+    if (mode === 'redirect') assert.deepEqual([error?.message, hits, routes, aborts, fetches],
       ['Fixture browser policy failed', normal, normal, ['/help'], [['/', 0, 200], ['/help', 0, 302]]])
     else if (mode === 'expiry') assert.deepEqual([error?.message, hits, routes, aborts, events],
       ['Fixture browser navigation failed', ['GET /'], ['GET /'], [], ['Fixture deadline expired', 'delayed navigation rejected']])
-    else assert.deepEqual([error, hits, routes, aborts, result], [undefined, normal, normal, [],
-      { ready: true, path: '/help', homeStatus: 200, helpStatus: mode === 'missing' ? 404 : 200 }])
-    report.push({ mode, version, sandbox, args, hits, routes, aborts, fetches, events, blocking: mode === 'prefetch' ? (attempted ? 'observed' : 'inconclusive') : undefined })
+    else blocking = diagnosticBlocking(mode, { origin, error, result, routes, hits, aborts, fetches, navigations })
+    report.push({ mode, version, sandbox, args, hits, routes, aborts, fetches, events, blocking })
   }
   return report
+}
+export function checkResolver() {
+  const entry = '/kit/playwright entry.js', cwd = '/fixture', browserStore = '/browser store\nCI', executable = '/browser store/chromium'
+  const env = { PATH: '/bin', HOME: '/home/user', TMPDIR: cwd, PLAYWRIGHT_BROWSERS_PATH: browserStore, NODE_PATH: '/unrelated' }
+  const stdout = JSON.stringify(executable) + '\n', calls = []
+  const invoke = (patch = {}, overrides = {}, config = env) => resolveChromium(entry, cwd, config, {
+    wrap(argv, timeout) { calls.push([argv, timeout]); return ['wrapper', ...argv] },
+    launch(command, args, options) { calls.push([command, args, options]); return { status: 0, stdout, ...patch } },
+    ...overrides
+  })
+  assert.equal(invoke(), executable)
+  const [[argv, timeout], [command, args, options]] = calls
+  assert.deepEqual([argv.slice(0, 4), argv.slice(-3), timeout, command, args],
+    [[process.execPath, '--unhandled-rejections=strict', '--input-type=module', '--eval'], ['--', entry, browserStore], 5000, 'wrapper', argv])
+  assert.deepEqual(options, { cwd, timeout: 5000, maxBuffer: 16 * 1024, encoding: 'utf8', killSignal: 'SIGKILL',
+    env: { PATH: '/bin', HOME: '/home/user', TMPDIR: cwd, CI: 'true', NO_COLOR: '1' } })
+  const preload = 'data:text/javascript,' + encodeURIComponent(`import { registerHooks } from 'node:module';
+    registerHooks({ resolve: (url, ctx, next) => next(url === ${JSON.stringify(pathToFileURL(entry).href)} ? 'data:text/javascript,' +
+      encodeURIComponent('const store = process.env.PLAYWRIGHT_BROWSERS_PATH; export const chromium = { executablePath: () => store + "/chromium" }') : url, ctx) })`)
+  assert.equal(runChild(argv[0], ['--import', preload, ...args.slice(1)], { ...options, cwd: checkout }),
+    JSON.stringify(browserStore + '/chromium') + '\n')
+  assert.equal(invoke({}, {}, { ...env, PLAYWRIGHT_BROWSERS_PATH: undefined }), executable)
+  assert.deepEqual(calls.at(-2)[0].slice(-2), ['--', entry])
+  calls.length = 0
+  assert.throws(() => invoke({}, { wrap() { throw Error('isolation denied') } }), /isolation denied/)
+  for (const invalid of ['', 'relative', '/bad\0path']) assert.throws(
+    () => invoke({}, {}, { ...env, PLAYWRIGHT_BROWSERS_PATH: invalid }), /PLAYWRIGHT_BROWSERS_PATH/)
+  assert.deepEqual(calls, [])
+  for (const patch of [{ error: Error('launch error') }, { status: 1 }, { signal: 'SIGKILL' }, { stderr: 'warning' },
+    ...['', stdout + '\n', '"relative"\n', '"/missing-LF"', stdout + stdout, '{}\n', '"/bad\\u0000path"\n'].map(stdout => ({ stdout }))])
+    assert.throws(() => invoke(patch), /child exit|Chromium resolver output/)
+}
+export function checkGitParent() {
+  const [repo, gitDir, commonDir] = ['/checkout', '/git data\n', '/common\ndata\n'], sibling = commonDir + '-sibling'
+  const metadata = { '--git-dir': gitDir, '--git-common-dir': commonDir }
+  const realpath = mock.method(fs, 'realpathSync', path => path), query = mock.fn((_, ...args) => metadata[args.at(-1)] + '\n')
+  try {
+    assert.equal(fixtureParent(sibling, repo, query), sibling)
+    assert.deepEqual(realpath.mock.calls.map(call => call.arguments[0]), [sibling, repo, gitDir, commonDir], 'Git path spelling changed')
+    assert.deepEqual(query.mock.calls.map(call => call.arguments), Object.keys(metadata).map(flag => [repo, 'rev-parse', '--path-format=absolute', flag]))
+    for (const path of [repo, gitDir, commonDir].flatMap(path => [path, join(path, 'nested')]).concat('/.git/ordinary'))
+      assert.throws(() => fixtureParent(path, repo, query), /overlaps/)
+    for (const reply of [sibling, 'relative\n', '/nul\0\n', '\n']) assert.throws(
+      () => fixtureParent(sibling, repo, (...args) => args.at(-1) === '--git-dir' ? query(...args) : reply), /Invalid fixture Git path/)
+    assert.throws(() => fixtureParent(sibling, repo, () => { throw Error('Git failed') }), /Git failed/)
+  } finally { realpath.mock.restore() }
+}
+export function checkObserver() {
+  const record = { runs: ['head', 'merge-base'].map((arm, i) => ({ kind: 'repro', arm, marker: !i,
+    log: { path: 'evidence/logs/run-X' + i + '/' + arm + '.out', complete: true, bytes: 16, sha256: 'a'.repeat(64) } })) }
+  const events = [], snapshots = [], result = {}, state = '/fixture-state'
+  const file = { isFile: () => true, nlink: 1, size: 16, mode: 0o600 }
+  const observe = (input = record, overrides = {}, saved = []) => observeEvidence(state, () => { events.push('run'); return result }, saved, {
+    readRecord(dir, id) { assert.deepEqual([dir, id], [state, 'F1']); events.push('record'); return input },
+    noLinks(path) { events.push('links ' + path) },
+    stat(path) { events.push('stat ' + path); return { ...file, size: input.runs[path === paths[0] ? 0 : 1].log.bytes } },
+    ref(dir, path) { assert.equal(dir, state); events.push('ref ' + path); return input.runs[path === paths[0] ? 0 : 1].log },
+    readText(path) { events.push('text ' + path); return path === paths[0] ? marker : 'no match' },
+    ...overrides
+  })
+  const paths = record.runs.map(({ log }) => join(state, log.path))
+  assert.equal(observe(record, {}, snapshots), result)
+  assert.deepEqual(events, ['run', 'record', ...paths.flatMap(path => ['links ' + path, 'stat ' + path]),
+    ...paths.map(path => 'ref ' + path), ...paths.map(path => 'text ' + path)])
+  assert.deepEqual(snapshots.map(({ record, bytes }) => [record, bytes]), [[record, [marker, 'no match']]])
+  const [head, base] = record.runs, reject = (input, overrides = {}, saved = [], readsText = false) => {
+    const before = saved.length; events.length = 0
+    assert.throws(() => observe(input, overrides, saved), /Fixture evidence|log inaccessible|symlink/)
+    assert.equal(saved.length, before)
+    if (!readsText) assert.ok(events.every(event => !event.startsWith('text ')), 'Read text from an invalid evidence pair')
+  }
+  for (const runs of [[], [head], [head, base, base], [base, head],
+    [head, { ...base, kind: 'other' }], [head, { ...base, marker: undefined }]]) reject({ runs })
+  reject(null); reject(record, {}, snapshots)
+  for (const log of [null, { path: base.log.path, complete: true, bytes: 16 }, ...[{ extra: true },
+    { path: 'evidence/logs/run-X1/head.out' }, { path: 'evidence/logs/run-X0/merge-base.out' }, { path: 'evidence/logs/../run-X1/merge-base.out' },
+    { path: 'evidence/logs/run-X.1/merge-base.out' },
+    { complete: false }, { bytes: 0 }, { bytes: STEP_LIMIT + 1 }, { sha256: 'A'.repeat(64) }
+  ].map(patch => ({ ...base.log, ...patch }))]) reject({ runs: [head, { ...base, log }] })
+  reject(record, { noLinks() { throw Error('symlink') } })
+  for (const patch of [{ isFile: () => false }, { nlink: 2 }, { mode: 0o644 }, { size: 17 }])
+    reject(record, { stat: path => path === paths[0] ? file : { ...file, ...patch } })
+  reject(record, { stat() { throw Error('log inaccessible') } })
+  for (const patch of [{ bytes: 17 }, { sha256: 'b'.repeat(64) }])
+    reject(record, { ref: (_, path) => path === paths[0] ? head.log : { ...base.log, ...patch } })
+  reject(record, { readText: () => marker }, [], true)
+}
+export function checkPolicy() {
+  const origin = 'http://localhost:1234', prefetch = '/prefetch-control'
+  const valid = { origin, error: Error('Fixture browser policy failed'), routes: ['GET /', 'GET ' + prefetch], hits: ['GET /'],
+    aborts: [prefetch], fetches: [['/', 0, 200]], navigations: [[origin + '/', 200]] }
+  const help = { ...valid, routes: [...valid.routes, 'GET /help'] }, normal = ['GET /', 'GET /help']
+  const helpNav = status => [...valid.navigations, [origin + '/help', status]]
+  assertPrefetch({ ...help, aborts: [prefetch, '/help'], navigations: helpNav('failed') })
+  assertPrefetch({ ...help, hits: normal, fetches: [...valid.fetches, ['/help', 0, 200]], navigations: helpNav(200) })
+  for (const patch of [{ routes: ['GET /'] }, { routes: [...valid.routes, 'GET ' + prefetch] }, { aborts: [] },
+    { aborts: [prefetch, prefetch] }, { hits: ['GET /', 'GET ' + prefetch] }, { fetches: [...valid.fetches, [prefetch, 0, 200]] },
+    { routes: [...valid.routes, 'GET /other'] }, { hits: [] }, { navigations: [[origin + '/', 404]] },
+    { fetches: [['/', 1, 200]] }, { error: Error('other') }, { result: {} }, { hits: ['GET /', 'GET /help'] },
+    { fetches: [...valid.fetches, ['/help', 0, 200]] }, { aborts: [prefetch, '/help'] },
+    { ...help, hits: normal, fetches: [...valid.fetches, ['/help', 0, 200]], navigations: helpNav(200), aborts: [prefetch, '/help'] },
+    { routes: [...valid.routes].reverse() }, { routes: ['GET /help', ...valid.routes], hits: normal },
+    { routes: help.routes, hits: ['GET /help', 'GET /'] }, { routes: help.routes, aborts: [prefetch, '/help'], navigations: helpNav(200) }
+  ]) assert.throws(() => assertPrefetch({ ...valid, ...patch }), /Fixture prefetch accounting/)
+  const ordinary = { ...valid, error: undefined, routes: normal, hits: normal, aborts: [],
+    result: { ready: true, path: '/help', homeStatus: 200, helpStatus: 200 } }
+  for (const [input, label] of [[valid, 'observed'], [ordinary, 'inconclusive']])
+    assert.equal(diagnosticBlocking('prefetch', input), label)
+  for (const patch of [{ error: Error('failed') }, { routes: ['GET /'] }, { hits: ['GET /'] }, { aborts: ['/help'] }, { result: undefined }])
+    assert.throws(() => diagnosticBlocking('prefetch', { ...ordinary, ...patch }), { code: 'ERR_ASSERTION' })
 }
