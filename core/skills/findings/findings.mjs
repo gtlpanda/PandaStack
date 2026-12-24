@@ -494,7 +494,10 @@ export function renderReport(ledger, evidence = {}) {
   }
   const fs = ledger.findings || []
   const live = fs.filter(f => !f.stale)
-  section('Confirmed bugs', live.filter(f => ['confirmed', 'reproduced'].includes(f.verification_status)), full)
+  section('Confirmed bugs', live.filter(f => ['confirmed', 'reproduced'].includes(f.verification_status)), f => {
+    full(f)
+    L.push(`- **Fix the family (${f.finding_id}):** State the shared invariant or root cause, list the sibling paths checked, and give regression examples with inputs and expected behavior.`)
+  })
   section('Unverified findings: not experimentally confirmed', live.filter(f => ['candidate', 'contested', 'not_reproduced'].includes(f.verification_status)), full)
   section('Pre-existing: not introduced by this PR', live.filter(f => f.verification_status === 'preexisting'), f => L.push(`- ${f.finding_id} [${f.severity}] ${f.title} (\`${f.file_path}:${f.line_range[0]}\`)`))
   section('Refuted', live.filter(f => f.verification_status === 'refuted'), f => {

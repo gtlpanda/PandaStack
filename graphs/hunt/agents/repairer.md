@@ -45,8 +45,11 @@ user's branch. Read the code under review there.
 4. **Check the callers.** `git grep` every function you change and make sure
    each caller still gets what it expects.
 5. **Look for siblings.** The same mistake often sits in a sibling path (create
-   and update, read and write, success and error). Fix a sibling only when it is
-   the same defect, and say so.
+   and update, read and write, success and error). Inspect sibling paths for the
+   same root cause within the authorized repair scope. Confirm that scope
+   before editing a sibling. Fix a sibling only when it has the same defect and
+   the change is within that scope, and say so. Flag a known out-of-scope
+   sibling by `file:line` in `summary` and leave it untouched.
 6. **Check once.** You may run the check command you are given, at most twice.
    It runs the reproduction and the suite in a sandbox. Do not run anything else
    that writes.

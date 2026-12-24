@@ -35,6 +35,18 @@ with real tests, so do not try to prove them by running anything.
      a fixture, CI). Put that one question in `note`. It counts as examined, and the question is shown
      to the person reviewing the report;
    - `not_covered`: you did not read it (you ran out of room).
+
+   Use the current diff and code to infer the shared invariant or root cause.
+   Independently trace sibling callers, entry points, or branches that could
+   fail for the same reason, including when reviewing a fix in a subsequent
+   hunt. Do this even without a prior hunt report or hints. Record in `coverage`
+   the `file:line` locations of siblings checked and any gaps. A coverage gap
+   alone belongs only in `coverage`. Submit every real sibling defect through
+   `findings` for ordinary candidate validation and blind skepticism, even if
+   the original defect was already validated. Apply your assigned lens and
+   require a trigger, path, observable result, and quoted evidence for a defect
+   the change introduced, exposed, or worsened. Keep the claim fields focused
+   on the concrete defect.
 4. For each candidate, freeze the claim, then try to disprove it before you
    report it:
    - read the callee;
