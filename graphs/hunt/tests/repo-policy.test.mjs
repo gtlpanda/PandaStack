@@ -207,6 +207,15 @@ await test('a replacement ref for the base commit is ignored: policy, manifests 
   for (const p of ['orig.js', 'orig.js.frozen']) assert.ok(policy.protected.includes(p), p)
   for (const p of ['swap.js', 'swap.js.frozen']) assert.ok(!policy.protected.includes(p), p)
 }))
+await test("a hook's GIT_DIR or GIT_COMMON_DIR never redirects the read to another repo", () => repoFixture(({ repo, commit }) => {
+  const base = commit({ [POLICY]: P({ autoMerge: false }) })
+  repoFixture(({ repo: other, commit: commitOther }) => {
+    commitOther({ [POLICY]: P({ autoMerge: true }) })
+    const vars = { GIT_DIR: join(other, '.git'), GIT_COMMON_DIR: join(other, '.git'), GIT_WORK_TREE: other }
+    Object.assign(process.env, vars)
+    try { assert.equal(readOk(repo, { baseRef: base, defaultBranch: 'main' }).autoMerge, false) } finally { for (const k of Object.keys(vars)) delete process.env[k] }
+  })
+}))
 await test('a missing policy blob or tree object is a failure, not an absent policy (AC14)', () => {
   for (const object of [POLICY, '.pandastack']) repoFixture(({ repo, git, commit }) => {
     const base = commit({ [POLICY]: P({ autoMerge: false }) })

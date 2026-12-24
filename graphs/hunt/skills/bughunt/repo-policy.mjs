@@ -2,14 +2,15 @@
 // plus built-in guarded and protected paths, autobuild.json frozen paths and hash-pinned
 // files. Every invalid or unreadable input fails closed as { ok: false, error }.
 import { spawnSync } from 'node:child_process'
-import { buildEnv, git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
+import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
+import { gitEnv } from './git-env.mjs'
 import { CONFIG_FILE, DEFAULTS as AUTOBUILD } from '../../../autobuild/tool/lib/config.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads; pathspecs are literal.
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 // Replacement refs are ignored, so a commit id names one tree however refs/replace changes meanwhile.
 const GIT_ARGS = [...SAFE_GIT, '--no-replace-objects', '--literal-pathspecs']
-const git = (repo, args) => rawGit(repo, [...GIT_ARGS, ...args], { timeoutMs: 15_000 })
+const git = (repo, args) => rawGit(repo, [...GIT_ARGS, ...args], { timeoutMs: 15_000, env: gitEnv() })
 const POLICY_FILE = '.pandastack/merge-policy.json'
 const GUARDED = ['.github/', '.pandastack/', 'CODEOWNERS', '.claude/', '.codex/', '.githooks/', '.husky/']
 const PROTECTED = ['CLAUDE.md', 'AGENTS.md', CONFIG_FILE]
@@ -124,7 +125,7 @@ function readAt(repo, tree, path) {
   const probe = git(repo, ['cat-file', '-e', `${tree}:${path}`])
   if (!probe.error && probe.status === 0) {
     // Raw bytes: the shared helper decodes leniently, turning a bad byte into U+FFFD.
-    const shown = spawnSync('git', ['-C', repo, ...GIT_ARGS, 'cat-file', 'blob', `${tree}:${path}`], { env: buildEnv(), maxBuffer: 256 * 1024 * 1024, timeout: 15_000 })
+    const shown = spawnSync('git', ['-C', repo, ...GIT_ARGS, 'cat-file', 'blob', `${tree}:${path}`], { env: gitEnv(), maxBuffer: 256 * 1024 * 1024, timeout: 15_000 })
     if (shown.error || shown.status !== 0) fail(`cannot read ${path} at ${tree}`)
     try { return UTF8.decode(shown.stdout) } catch { return fail(`${path} at ${tree} is not valid UTF-8`) }
   }
