@@ -54,7 +54,7 @@ function install(root, fault) {
   }
   return nodeModules
 }
-test('hands off both measured revisions with local dependencies until the consumer settles', async t => {
+await test('hands off both measured revisions with local dependencies until the consumer settles', async t => {
   const { root, parent } = workspace(t), nodeModules = install(root), token = {}
   for (const [mode, line] of [['healthy', base], ['regression', regression]]) {
     assert.equal(await withFixtureDiscovery({ mode, nodeModules }, async ({ repo, head, mergeBase, sources, diff, headCwd, baseCwd }) => {
@@ -82,7 +82,7 @@ test('hands off both measured revisions with local dependencies until the consum
     assert.deepEqual([readdirSync(parent), existsSync(join(nodeModules, 'playwright/entry.cjs'))], [[], true])
   }
 })
-test('rejects checkout temp parents before allocation, including through an alias', async t => {
+await test('rejects checkout temp parents before allocation, including through an alias', async t => {
   const { parent } = workspace(t)
   const checkout = realpathSync(new URL('../../../', import.meta.url))
   const nested = realpathSync(new URL('./', import.meta.url))
@@ -100,7 +100,7 @@ test('rejects checkout temp parents before allocation, including through an alia
   } finally { allocation.mock.restore(); syncBuiltinESMExports() }
 })
 
-test('rejects invalid inputs and cleans up on setup failure or consumer rejection', async t => {
+await test('rejects invalid inputs and cleans up on setup failure or consumer rejection', async t => {
   const { root, parent } = workspace(t), mode = 'regression', consume = unexpectedHandoff
   const allocation = t.mock.method(fs, 'mkdtempSync'); syncBuiltinESMExports()
   for (const [options, callback] of [[{ mode: 'invalid' }, consume], [{ mode }, null],
@@ -185,7 +185,7 @@ function finish({ child }, output, code = 0, signal = null) {
   const bytes = Buffer.from(output); child.stdout.emit('data', bytes.subarray(0, 17)); child.stdout.emit('data', bytes.subarray(17))
   child.emit('exit', code, signal); child.emit('close', code, signal)
 }
-test('samples four isolated revisions and awaits the measured fixture handoff', async t => {
+await test('samples four isolated revisions and awaits the measured fixture handoff', async t => {
   const { root, parent } = workspace(t), nodeModules = install(root), token = {}
   const old = process.env.OPENAI_API_KEY; process.env.OPENAI_API_KEY = 'fake'; t.after(() => { if (old === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = old })
   for (const mode of ['healthy', 'regression']) {
@@ -213,7 +213,7 @@ test('samples four isolated revisions and awaits the measured fixture handoff', 
     assert.deepEqual([timers.size, deps.clearTimeout.mock.callCount(), readdirSync(parent), entriesExist(nodeModules)], [0, 4, [], true])
   }
 })
-test('rejects invalid sampling inputs and incomplete process overrides before allocation', async t => {
+await test('rejects invalid sampling inputs and incomplete process overrides before allocation', async t => {
   const { root } = workspace(t), { options, consume, deps } = sampling(t, install(root)), samplingError = { name: 'TypeError', message: 'Invalid fixture sampling options' }
   const allocation = t.mock.method(fs, 'mkdtempSync', () => assert.fail('unexpected seed allocation')); syncBuiltinESMExports()
   t.after(() => { allocation.mock.restore(); syncBuiltinESMExports() })
@@ -223,7 +223,7 @@ test('rejects invalid sampling inputs and incomplete process overrides before al
     ...['wrapIsolation', 'spawn'].flatMap(key => [{ [key]: deps[key] }, { [key]: undefined }])]) await assert.rejects(withFixtureSamples(options, consume, pair), samplingError)
   assert.deepEqual([allocation, deps.wrapIsolation, deps.spawn, options.skeptic, consume].map(mock => mock.mock.callCount()), [0, 0, 0, 0, 0])
 })
-test('stops at failed seed setup, refused isolation or a partial sample allocation', async t => {
+await test('stops at failed seed setup, refused isolation or a partial sample allocation', async t => {
   const { root, parent } = workspace(t), nodeModules = install(root)
   const defaultSpawn = t.mock.method(cp, 'spawn', unexpectedHandoff); t.mock.method(process, 'getuid', () => 0); syncBuiltinESMExports()
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
@@ -247,7 +247,7 @@ test('stops at failed seed setup, refused isolation or a partial sample allocati
     } finally { mock.mock.restore(); syncBuiltinESMExports() }
   }
 })
-test('normalizes invocation failures and holds resources until close after cancellation', async t => {
+await test('normalizes invocation failures and holds resources until close after cancellation', async t => {
   const { root, parent } = workspace(t), nodeModules = install(root)
   for (const fault of ['throw', 'ENOENT', 'stream', 'signal', 'exit', 'stderr', 'timeout', 'stdout overflow', 'stderr overflow']) {
     const { options, deps, launches, timers, consume, run } = sampling(t, nodeModules)
@@ -275,7 +275,7 @@ test('normalizes invocation failures and holds resources until close after cance
     await checked; assert.deepEqual([deps.spawn.mock.callCount(), timers.size, options.skeptic.mock.callCount(), consume.mock.callCount(), readdirSync(parent), entriesExist(nodeModules)], [fault === 'exit' ? 2 : 1, 0, 0, 0, [], true], fault)
   }
 })
-test('rejects noncanonical records and contradictory controls, and preserves consumer errors', async t => {
+await test('rejects noncanonical records and contradictory controls, and preserves consumer errors', async t => {
   const { root, parent } = workspace(t), nodeModules = install(root), canonical = record(404)
   const invalid = ['{', ' ' + canonical, canonical.trim(), canonical.repeat(2), ...['"ready":true', '"path":"/help"', '"homeStatus":200',
     '"helpStatus":404'].flatMap((field, i) => [canonical.replace(field, field + ',' + field), canonical.replace(i === 3 ? ',' + field : field + ',', '')]),

@@ -5,7 +5,7 @@ import http from 'node:http'
 import nodeTest, { mock } from 'node:test'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readLedger, REPRODUCED_CONFIDENCE, UNREPRODUCED_CAP, writeLedger } from '../../../core/skills/findings/findings.mjs'
@@ -20,11 +20,11 @@ import { validateFixtureSnapshots } from '../optional/site-qa/fixture-evidence.m
 import { baseLine, headLine, promoteFixtureFinding } from '../optional/site-qa/fixture-finding.mjs'
 import { loadFixture } from '../optional/site-qa/fixture-loader.mjs'
 const fixtureId = 'site-qa-fixture', marker = markerFor('F1'), sentinel = 'C5 fixture merge-base dependency import failed'
-const checkout = fileURLToPath(new URL('../../..', import.meta.url)), read = path => fs.readFileSync(path, 'utf8')
+const checkout = fs.realpathSync(fileURLToPath(new URL('../../..', import.meta.url))), read = path => fs.readFileSync(path, 'utf8')
 export const flags = ['pidns', 'network', 'loopback', 'timeout']
 const workflowCase = (name, run) => workflowTest(name, () => run({ diagnostic: message => console.log('# ' + message) }))
 export async function runCases(cases, register) {
-  const entry = process.argv[1] && resolve(process.argv[1])
+  const entry = process.argv[1] && fs.realpathSync(process.argv[1])
   register ??= ['test-workflow.mjs', 'workflow-file-runner.mjs'].some(name => entry === join(checkout, 'scripts', name)) ? workflowCase : nodeTest
   const names = cases.map(([name]) => name), invoked = []
   assert.ok(names.length && new Set(names).size === names.length, 'Invalid selected fixture cases')
@@ -82,6 +82,10 @@ function fixtureParent(parent, repo = checkout, query = gitRead) {
     .every(path => tmp !== path && !tmp.startsWith(join(path, sep))), 'Fixture parent overlaps the checkout or Git metadata')
   return tmp
 }
+// The discovery link disappears before the later recheck imports this entry.
+export function installedEntry(cwd) {
+  return fs.realpathSync(createRequire(join(cwd, 'help.mjs')).resolve('./node_modules/playwright/'))
+}
 export async function liveCase(name, diagnostic) {
   const saved = process.env.TMPDIR; let root
   try {
@@ -89,8 +93,8 @@ export async function liveCase(name, diagnostic) {
       const tmp = fixtureParent(tmpdir())
       process.env.TMPDIR = root = fs.mkdtempSync(join(tmp, 'site-qa-live-'))
       return withFixtureDiscovery({ mode: 'healthy' }, async ({ headCwd }) => {
-        const entry = createRequire(join(headCwd, 'help.mjs')).resolve('./node_modules/playwright/')
-        return { entry, nodeModules: fs.realpathSync(join(headCwd, 'node_modules')), executablePath: resolveChromium(entry, headCwd) }
+        const entry = installedEntry(headCwd)
+        return { entry, nodeModules: fs.realpathSync(join(headCwd, 'node_modules')), executablePath: fs.realpathSync(resolveChromium(entry, headCwd)) }
       })
     }, isolation)
     await audit(name, kit, diagnostic)
@@ -237,6 +241,10 @@ function diagnosticBlocking(mode, observations) {
     { ready: true, path: '/help', homeStatus: 200, helpStatus: mode === 'missing' ? 404 : 200 }])
   return mode === 'prefetch' ? 'inconclusive' : undefined
 }
+// Browser.getBrowserCommandLine requires this switch only in the diagnostic browser.
+export function diagnosticOptions(options) {
+  return { ...options, args: [...(options.args ?? []), '--enable-automation'] }
+}
 export async function diagnostics(nodeModules, executablePath) {
   const report = [], parent = process.cwd(), createServer = http.createServer
   for (const [mode, handler = baseLine] of [['healthy'], ['missing', headLine], ['prefetch'],
@@ -276,7 +284,7 @@ export async function diagnostics(nodeModules, executablePath) {
           if (e.message === 'Fixture deadline expired') { events.push(e.message); gate.resolve() } throw e
         }))
         return { ...fixture, chromium: { async launch(options) {
-          sandbox = options.chromiumSandbox; browser = await fixture.chromium.launch(options); watchClose(browser, 'browser')
+          sandbox = options.chromiumSandbox; browser = await fixture.chromium.launch(diagnosticOptions(options)); watchClose(browser, 'browser')
           wrap(browser, 'newContext', async (create, opts) => {
             version = browser.version()
             args = (await (await browser.newBrowserCDPSession()).send('Browser.getBrowserCommandLine')).arguments
@@ -293,7 +301,7 @@ export async function diagnostics(nodeModules, executablePath) {
     }
     assert.deepEqual([closed, server?.listening, browser?.isConnected(), sandbox, navigations[0]],
       [['context', 'browser', 'server'], false, false, true, [origin + '/', 200]], error?.stack)
-    assert.match(version, /^\d+\.\d+/); assert.ok(args.length && !args.some(arg => arg === '--no-sandbox' || arg.startsWith('--no-sandbox=')))
+    assert.match(version, /^\d+\.\d+/); assert.ok(args.includes('--enable-automation') && !args.some(arg => arg === '--no-sandbox' || arg.startsWith('--no-sandbox=')))
     const normal = ['GET /', 'GET /help']; let blocking
     if (mode === 'redirect') assert.deepEqual([error?.message, hits, routes, aborts, fetches],
       ['Fixture browser policy failed', normal, normal, ['/help'], [['/', 0, 200], ['/help', 0, 302]]])

@@ -1,6 +1,53 @@
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { checkGitParent, checkObserver, checkPolicy, checkResolver, flags, liveCase, preflight, runCases, runChild } from './fixture-live-support.mjs'
+import fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as liveSupport from './fixture-live-support.mjs'
+
+function withWorkspace(run) {
+  const owned = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'site-qa-check-'))
+  try { run(owned) } finally { fs.rmSync(owned, { recursive: true, force: true }) }
+}
+function checkInstalledEntry(root) {
+  const modules = join(root, 'modules'), pkg = join(modules, 'playwright')
+  fs.mkdirSync(pkg, { recursive: true })
+  fs.writeFileSync(join(pkg, 'index.js'), 'throw Error("resolution must not import")')
+  const child = `import { installedEntry } from ${JSON.stringify(support)}
+    console.log(JSON.stringify(installedEntry(process.cwd())))`
+  const path = withEntry()
+  function withEntry() {
+    const disposable = fs.mkdtempSync(join(root, 'discovery-'))
+    try {
+      fs.symlinkSync(modules, join(disposable, 'node_modules'), 'dir')
+      return JSON.parse(runChild(process.execPath, ['--preserve-symlinks', '--input-type=module', '--eval', child], { cwd: disposable, env: {} }))
+    } finally { fs.rmSync(disposable, { recursive: true, force: true }) }
+  }
+  assert.equal(path, join(pkg, 'index.js'))
+  assert.ok(fs.statSync(path).isFile())
+}
+function checkSerialLifetime() {
+  // Model an asynchronous test registration. Import must wait until its teardown settles.
+  const program = `
+    import { registerHooks } from 'node:module'
+    import assert from 'node:assert/strict'
+    const stub = 'data:text/javascript,' + encodeURIComponent('export default globalThis.register')
+    registerHooks({ resolve: (url, ctx, next) => next(url === 'node:test' && ctx.parentURL?.endsWith('.test.mjs') ? stub : url, ctx) })
+    let pending = 0, calls = 0
+    globalThis.register = async () => {
+      calls++; pending++
+      await new Promise(resolve => setImmediate(resolve))
+      pending--
+    }
+    await import(process.argv[1])
+    assert.ok(calls > 0)
+    assert.equal(pending, 0, 'test teardown pending after serial import')`
+  for (const suite of ['audit', 'discovery']) {
+    const url = new URL('./fixture-' + suite + '.test.mjs', import.meta.url)
+    runChild(process.execPath, ['--input-type=module', '--eval', program, '--', fileURLToPath(url)], { env: {} })
+  }
+}
 const support = new URL('./fixture-live-support.mjs', import.meta.url).href
 const caseProgram = `
   import assert from 'node:assert/strict'
@@ -45,6 +92,7 @@ const construction = [
       assert.deepEqual(order, expected)
     }
     checkResolver(); checkGitParent()
+    withWorkspace(checkInstalledEntry)
   }],
   ['fixture live case accounting', async () => {
     for (const runner of ['test-workflow.mjs', 'workflow-file-runner.mjs']) {
@@ -57,6 +105,14 @@ const construction = [
       assert.equal((output.match(/Fixture case cannot be skipped/g) ?? []).length, 1)
       checkLiveOutput(output, /^  ok   fixture (.+)$/gm)
     }
+    withWorkspace(root => {
+      const alias = join(root, 'scripts')
+      fs.symlinkSync(fileURLToPath(new URL('../../../scripts', import.meta.url)), alias, 'dir')
+      for (const runner of ['test-workflow.mjs', 'workflow-file-runner.mjs']) {
+        const output = runChild(process.execPath, ['--input-type=module', '--eval', caseProgram, '--', join(alias, runner)], { env: {} })
+        assert.deepEqual(JSON.parse(output.split('\n').find(line => line.startsWith('{'))), { pass: 1, fail: 2, skipped: 0 })
+      }
+    })
     checkObserver()
     for (const [names, omitted, error] of [[['a', 'b']], [[], null, /Invalid selected/],
       [['a', 'a'], null, /Invalid selected/], [['a', 'b'], 'b', /Incomplete fixture case results/]]) {
@@ -74,7 +130,10 @@ const construction = [
     assert.match(output, /^not ok \d+ - controlled fixture skip$[\s\S]*Fixture case cannot be skipped/m)
     assert.doesNotMatch(output, /Incomplete fixture case results|asynchronous activity|# SKIP|# TODO/)
     checkLiveOutput(output, /^ok \d+ - fixture (.+)$/gm)
-    checkPolicy()
+    checkPolicy(); checkSerialLifetime()
+    const options = Object.freeze({ executablePath: '/browser', chromiumSandbox: true, args: Object.freeze(['--lang=en']) })
+    assert.deepEqual(liveSupport.diagnosticOptions(options), { ...options, args: ['--lang=en', '--enable-automation'] })
+    assert.deepEqual(liveSupport.diagnosticOptions({ chromiumSandbox: true }), { chromiumSandbox: true, args: ['--enable-automation'] })
   }]
 ]
 const live = process.env.SITE_QA_FIXTURE_LIVE
