@@ -5,8 +5,10 @@ import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { ledgerProblems } from '../../../core/skills/findings/findings.mjs'
-import { auditFixture } from '../optional/site-qa/fixture-audit.mjs'
+import { ledgerProblems, readLedger, reconcile, REPRODUCED_CONFIDENCE, writeLedger } from '../../../core/skills/findings/findings.mjs'
+import { reference, writePrivate } from '../../../core/skills/verify/retention.mjs'
+import { markerFor, readEvidenceRecord } from '../../hunt/skills/bughunt/evidence.mjs'
+import { auditFixture, runFixtureAudit } from '../optional/site-qa/fixture-audit.mjs'
 import { renderFixtureTest } from '../optional/site-qa/fixture-browser.mjs'
 import { baseLine, confirmFixtureRegression, headLine } from '../optional/site-qa/fixture-finding.mjs'
 import { loadFixture } from '../optional/site-qa/fixture-loader.mjs'
@@ -188,3 +190,175 @@ test('cleans up setup and callback failures and blocks changed staging before re
     s.clean()
   }
 })
+
+const summaryLines = ['RECHECK F1: REPRODUCED (the ledger said confirmed)', 'RECHECK F1: corrected confirmed -> reproduced', 'RECHECK: CORRECTED 1']
+const denied = Object.assign(Error('write denied'), { code: 'EACCES' }), failed = Error('mock runner or publisher failed')
+async function production(t, exercise) {
+  const s = setup(t), { mkdirSync, openSync, readFileSync, rmSync } = fs
+  let d
+  const destination = path => fs.existsSync(path)
+    ? { exists: true, bytes: readFileSync(path), ino: fs.lstatSync(path, { bigint: true }).ino } : { exists: false, bytes: null, ino: null }
+  t.mock.method(fs, 'mkdirSync', (path, ...args) => {
+    const result = mkdirSync(path, ...args), root = s.allocate.mock.calls.at(-1)?.result
+    if (!d || d.root || !root || path !== join(root, 'published')) return result
+    Object.assign(d, { root, state: join(root, 'staging'), path: join(path, 'ledger.json') })
+    if (d.seeded) fs.writeFileSync(d.path, 'sentinel\0bytes')
+    d.before = destination(d.path); return result
+  })
+  t.mock.method(fs, 'openSync', (path, ...args) => {
+    if (d?.fault === 'denied' && d.before && path === paths(d.state)[2]) throw denied
+    return openSync(path, ...args)
+  })
+  t.mock.method(fs, 'rmSync', (path, ...args) => {
+    if (path === d?.root) d.after = destination(d.path)
+    return rmSync(path, ...args)
+  })
+  t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (d?.staged && path === paths(d.state)[1]) d.events.push('staged read')
+    if (d?.staged && d.logs.includes(path) && args[0] === 'utf8') d.events.push(path)
+    return readFileSync(path, ...args)
+  })
+  syncBuiltinESMExports()
+  function measure(index) {
+    const { state, fault } = d, at = 100 * (index + 1)
+    const runs = ['head', 'merge-base'].map((arm, i) => {
+      const n = index * 2 + i, path = join(state, 'evidence', 'logs', 'run-' + (index ? 'B' : 'A') + i, arm + '.out')
+      const marker = i === 0 || (!index && fault === 'marked base')
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      writePrivate(path, (marker !== (fault === 'marker ' + n) ? markerFor('F1') : 'clean') + ' sample\n'); d.logs.push(path)
+      const log = reference(state, path)
+      if (fault === 'byte count ' + n) log.bytes++
+      return { kind: 'repro', arm, sha: i ? target.mergeBase : target.head, exit: i ? 0 : index + 1,
+        marker, timedOut: false, error: null, network: 'blocked, loopback up', processes: 'own PID namespace', log }
+    })
+    if (index ? fault === 'nonzero base' : fault === 'bad head') runs[index].exit = index ? 2 : 0
+    if (index && fault === 'duplicate') runs[0].log = d.snapshots[0].record.runs[0].log
+    const record = { finding_id: 'F1', head: target.head, test_file: testFile, verdict: 'REPRODUCED', runs,
+      reason: index ? 'second observation' : 'first observation', at: new Date(index && fault === 'stale' ? 100 : at).toISOString() }
+    d.snapshots.push({ record: structuredClone(record), startedAt: at, completedAt: at + 1 })
+    if (fault !== 'missing record' || index) fs.writeFileSync(join(state, 'evidence', 'F1.json'), JSON.stringify(record))
+    return record
+  }
+  const run = (fault = '', seeded = false, patch = {}, overrides = {}) => {
+    d = { fault, seeded, events: [], logs: [], snapshots: [] }
+    const times = [100, 101, 200, 201], check = (state, opts) => assert.deepEqual(
+      [state, opts, process.umask(), json(paths(state)[0]).target, json(paths(state)[2]).test_file], [d.state, { timeoutMs: 7 }, 0o022, target, testFile])
+    const deps = { withFixtureSamples: s.sample, now: () => times.shift(),
+      repro(state, id, opts) {
+        d.events.push('repro'); check(state, opts); assert.equal(id, 'F1')
+        if (fault === 'repro throws') throw failed
+        const { verdict, reason, runs } = measure(0), art = paths(state)[3]
+        if (fault === 'missing artifact') fs.unlinkSync(art)
+        if (fault === 'edited artifact') fs.appendFileSync(art, 'edit')
+        if (fault === 'run metadata') runs[0].command = ['different']
+        return d.first = { id, verdict, reason: fault === 'reason' ? 'different' : reason, runs }
+      },
+      recheck(state, opts) {
+        d.events.push('recheck'); check(state, opts)
+        for (const first of [d.first, d.firstRead]) { first.reason = 'mutated'; first.runs[0].exit = 9 }
+        const record = measure(1), path = paths(state)[1]
+        d.staged = reconcile(d.baseline = readLedger(path, fixtureId), { F1: record }).ledger
+        writeLedger(path, d.staged); d.events.push('staged write')
+        const log = d.logs[Number(fault.at(-1))]
+        if (fault.startsWith('missing log ')) fs.unlinkSync(log)
+        if (fault.startsWith('digest ')) fs.writeFileSync(log, readFileSync(log, 'utf8').replace('sample', 'edited'))
+        if (fault === 'missing ledger') fs.unlinkSync(path)
+        if (fault === 'invalid ledger') fs.writeFileSync(path, '{}')
+        if (fault === 'divergent ledger') writeLedger(path, { ...d.staged, findings: [{ ...d.staged.findings[0], description: 'Different finding.' }] })
+        if (fault === 'recheck throws') throw failed
+        return { checked: 1, corrected: 1, lines: fault === 'wrong lines' ? [...summaryLines].reverse() : summaryLines }
+      },
+      readEvidenceRecord(state, id) {
+        d.events.push('read F1'); assert.deepEqual([state, id], [d.state, 'F1'])
+        const record = readEvidenceRecord(state, id); d.firstRead ??= record; return record
+      },
+      publish(path, ledger) {
+        d.events.push('publish')
+        assert.deepEqual([path, process.umask(), ledger], [d.path, 0o077, d.staged])
+        if (fault === 'publish throws') throw failed
+        writeLedger(path, fault === 'unequal readback' ? d.baseline : ledger)
+        if (fault === 'wrong mode') fs.chmodSync(path, 0o644)
+      }
+    }
+    return runFixtureAudit({ mode: 'regression', executablePath, nodeModules: s.nodeModules, timeoutMs: 7, ...patch }, { ...deps, ...overrides })
+  }
+  const ambient = process.umask(0o022)
+  try { await exercise({ ...s, run, data: () => d }) }
+  finally { process.umask(ambient) }
+}
+test('checks detached measurements and staged promotion before one private publication', t => production(t, async p => {
+  let inspected
+  const output = await p.run('', false, { async inspectPublished(path) {
+    await new Promise(resolve => setImmediate(resolve))
+    const { state, path: expected } = p.data()
+    assert.deepEqual([path, process.umask(), fs.lstatSync(path).mode & 0o7777, fs.existsSync(paths(state)[3]), fs.existsSync(p.nodeModules)], [expected, 0o022, 0o600, true, true])
+    inspected = readLedger(path, fixtureId)
+  } })
+  const { events, logs, baseline, staged, snapshots, root } = p.data()
+  assert.deepEqual(events, ['repro', 'read F1', 'recheck', 'staged write', 'read F1', ...logs, 'staged read', 'publish'])
+  const [finding] = inspected.findings, second = snapshots[1].record
+  assert.deepEqual([output, inspected], [{ target, fixtureId, assertion, result: { ledger: staged, snapshots } }, staged])
+  assert.deepEqual([finding.verification_status, finding.confidence, finding.reproduction_artifact.reason], ['reproduced', REPRODUCED_CONFIDENCE, second.reason])
+  assert.deepEqual(finding.test_results, second.runs.map(({ kind, arm, sha, exit, timedOut, marker, error }) => ({ kind, arm, sha, exit, timedOut, marker, error })))
+  const change = { field: 'verification_status', from: 'confirmed', to: 'reproduced', why: 'evidence recheck: ' + second.reason }
+  assert.deepEqual([finding.history, structuredClone(output), fs.existsSync(root)], [[...baseline.findings[0].history, change], output, false])
+}))
+test('preserves both destination states on every prepublication fault', t => production(t, async p => {
+  const first = ['repro', 'read F1'], second = [...first, 'recheck', 'staged write']
+  const cases = [
+    [error => error === denied, [], ['denied']], [/Fixture repro failed/, ['repro'], ['marked base', 'bad head', 'repro throws']],
+    [/Fixture repro failed/, first, ['missing record']], [/Fixture recheck failed/, first, ['missing artifact', 'edited artifact']],
+    [/Fixture recheck failed/, second, ['wrong lines', 'recheck throws']], [/Fixture recheck failed/, null, ['nonzero base', 'stale', 'duplicate']],
+    [/Fixture repro result disagrees with evidence/, null, ['reason', 'run metadata']],
+    [/Staged fixture ledger differs from expected promotion/, null, ['missing ledger', 'divergent ledger']],
+    [/is not a sound findings ledger/, null, ['invalid ledger']],
+    [/Fixture capture disagrees with evidence/, null, ['missing log', 'digest', 'byte count', 'marker'].flatMap(fault => [0, 1, 2, 3].map(i => fault + ' ' + i))]
+  ]
+  for (const [error, order, faults] of cases) for (const fault of faults) for (const seeded of [false, true]) {
+    await assert.rejects(p.run(fault, seeded), error, fault)
+    const { before, after, root, events, logs } = p.data()
+    assert.deepEqual(events.filter(event => !logs.includes(event) && event !== 'staged read'), order ?? [...second, 'read F1'], fault)
+    const initial = { exists: seeded, bytes: seeded ? Buffer.from('sentinel\0bytes') : null, ino: seeded ? before.ino : null }
+    assert.deepEqual([before, after, fs.existsSync(root), typeof before.ino], [initial, initial, false, seeded ? 'bigint' : 'object'], fault)
+  }
+}))
+
+test('rejects asynchronous publisher results after restoring the umask', t => production(t, async p => {
+  const results = [
+    ['pending promise', () => Promise.withResolvers().promise],
+    ['rejected promise', () => Promise.reject(failed)],
+    ['thenable', () => ({
+      get then() {
+        assert.equal(process.umask(), 0o022)
+        return () => assert.fail('the audit started the thenable')
+      }
+    })]
+  ]
+  for (const [label, result] of results) {
+    const inspectPublished = t.mock.fn()
+    const publish = t.mock.fn((path, ledger) => {
+      assert.equal(process.umask(), 0o077)
+      writeLedger(path, ledger)
+      return result()
+    })
+    await assert.rejects(p.run('', false, { inspectPublished }, { publish }),
+      { name: 'TypeError', message: /publisher.*synchronous/i }, label)
+    assert.deepEqual([...counts(publish, inspectPublished), process.umask(), fs.existsSync(p.data().root)], [1, 0, 0o022, false], label)
+  }
+}))
+test('validates new inputs early and restores permissions on publication failures', t => production(t, async p => {
+  for (const [patch, overrides] of [
+    ...[undefined, 0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1, '7'].map(timeoutMs => [{ timeoutMs }]),
+    [{ mode: 'healthy', timeoutMs: null }], [{ inspectPublished: false }], [{}, { publish: async () => {} }],
+    ...['withFixtureSamples', 'now', 'repro', 'recheck', 'readEvidenceRecord', 'publish'].map(key => [{}, { [key]: null }])
+  ]) await assert.rejects(p.run('', false, patch, overrides), { name: 'TypeError', message: 'Invalid fixture audit options' })
+  assert.deepEqual(counts(p.sample, p.allocate), [0, 0])
+  assert.deepEqual([await p.run('', false, { mode: 'healthy', timeoutMs: undefined }), p.allocate.mock.callCount(), p.data().events],
+    [{ target, fixtureId, assertion, result: null }, 0, []])
+  for (const [fault, error] of [['publish throws', actual => actual === failed],
+    ['wrong mode', /Published fixture ledger must be a private regular file/], ['unequal readback', /Published fixture ledger differs from staging/]]) {
+    await assert.rejects(p.run(fault, false, { inspectPublished: () => assert.fail('inspection followed an invalid publication') }), error)
+    assert.deepEqual([p.data().events.filter(event => event === 'publish').length, process.umask(), fs.existsSync(p.data().root)],
+      [1, 0o022, false], fault)
+  }
+}))
