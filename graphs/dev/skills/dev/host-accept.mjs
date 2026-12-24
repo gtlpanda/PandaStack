@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { lstatSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { launch, scratchParent, toolPath, withScratch } from './host-verify.mjs'
 
 // Reviewed child files. Any edit to either one needs a re-pin from its final bytes.
@@ -13,6 +14,9 @@ const pins = {
 }
 const here = name => join(import.meta.dirname, name)
 const reporterPath = here('accept-reporter.mjs'), runnerPath = here('accept-runner.mjs')
+// Node loads --test-reporter as a module specifier, so a raw path with '#', '?' or '%XX' would name another
+// module: pass a file URL. --test-reporter-destination and the script argument are plain filesystem paths.
+const reporterURL = pathToFileURL(reporterPath).href
 const KEYS = JSON.stringify(['file', 'line', 'nesting', 'skip', 'todo', 'type'])
 const check = ok => { if (!ok) throw Error('Invalid host acceptance') }
 const inside = (path, root) => path === root || path.startsWith(root + '/')
@@ -64,7 +68,7 @@ export async function runAcceptance({ root, repo, runDir, files, signal, deadlin
       // A fresh 0700 HOME and TMPDIR per file. The env never inherits the parent's variables.
       const HOME = mkdtempSync(join(scratch, 'home-')), TMPDIR = mkdtempSync(join(scratch, 'tmp-'))
       const dest = join(evidence, n + '.jsonl')
-      const argv = [process.execPath, '--test-reporter=' + reporterPath, '--test-reporter-destination=' + dest,
+      const argv = [process.execPath, '--test-reporter=' + reporterURL, '--test-reporter-destination=' + dest,
         runnerPath, repo, join(repo, path)].concat(harness === true ? ['harness'] : [])
       const out = await launch(argv, { cwd: repo, env: { PATH, HOME, TMPDIR, npm_config_update_notifier: 'false' },
         deadline, signal, fd3: harness === true })
