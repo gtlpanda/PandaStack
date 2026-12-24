@@ -18,7 +18,15 @@ export function nativeTargetPrIdentity(target) {
   const number = Number(target.label.slice(4));
   requireFact(Number.isSafeInteger(number) && number > 0 && target.label === `PR #${number}`
     && (!Object.hasOwn(target, 'pr') || target.pr === number));
+  if (target.url != null) prRepository(target, number);
   return number;
+}
+
+function prRepository(target, number) {
+  requireFact(typeof target.url === 'string');
+  const match = /^https:\/\/([A-Za-z0-9.-]+(?::[0-9]+)?\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)$/.exec(target.url);
+  requireFact(match && match[2] === String(number));
+  return match[1].toLowerCase();
 }
 
 // Only a proven disjoint target returns false. Invalid or incomplete history
@@ -33,6 +41,10 @@ export function refusalScopeDecision(repo, receipt, target) {
     const result = spawnSync('git', ['-C', root, ...args], {
       env, encoding: 'utf8', timeout: 15000, maxBuffer: 64 * 1024 * 1024,
     });
+    if (args[0] === 'rev-list' && result.error?.code === 'ENOBUFS') {
+      throw Object.assign(new Error('Git object walk exceeded 64 MiB. Scope remains unknown and review is blocked.'),
+        { code: 'REFUSAL_STATE_INVALID' });
+    }
     requireFact(!result.error && !result.signal && !result.stderr
       && (result.status === 0 || (args[0] === 'merge-base' && result.status === 1)));
     return result;
@@ -52,7 +64,10 @@ export function refusalScopeDecision(repo, receipt, target) {
   if (from === to) return true;
   const ancestry = git('merge-base', '--is-ancestor', from, to);
   requireFact(ancestry.stdout === '');
-  return ancestry.status === 0 || (saved !== null && saved === current);
+  if (ancestry.status === 0) return true;
+  if (saved === null || saved !== current) return false;
+  // A legacy number alone neither proves a match nor proves independence.
+  return prRepository(receipt.target, saved) === prRepository(target, current);
 }
 
 // Positive evidence of a match only. A negative result does not prove independence.
