@@ -1,0 +1,171 @@
+// dev-host-accept-cite.test.mjs — host-accept-cite.mjs citations and confirm verdicts, on inline literals only.
+// Fact labels F1-F5 were measured on Node 25.9.0 through accept-reporter.mjs (tests/dev-host-accept-run.test.mjs).
+import assert from 'node:assert/strict'
+import { test, summary } from '../scripts/workflow-harness.mjs'
+import { citations, testKind, isTestFile, harnessName, harnessStatus, confirm } from '../graphs/dev/skills/dev/host-accept-cite.mjs'
+
+const ev = (file, line, type, skip = false, todo = false) => ({ type, file, line, nesting: 0, skip, todo })
+const N_ABS = '/abs/repo/tests/n.test.mjs', M_ABS = '/abs/repo/tests/m.test.mjs'
+const pass = L => ev(N_ABS, L, 'pass'), fail = L => ev(N_ABS, L, 'fail')
+const res = (code, events, counts = null, stdout = '') => ({ code, events, counts, stdout })
+const cnt = (p, f, s) => ({ pass: p, fail: f, skipped: s })
+// Sources are single-line strings joined with '\n', so line numbers are exact.
+const NF = { path: 'tests/n.test.mjs', abs: N_ABS, kind: 'node', source: ["import { test } from 'node:test'",
+  "test('p', () => {", '  assert.equal(1, 1)', '})', "test('f', () => {})", "test('s', t => t.skip(''))",
+  "test('t', { todo: true }, () => { throw Error('x') })", "test('k', { skip: '' }, () => { throw Error('x') })"].join('\n') }
+const HF = { path: 'tests/h.test.mjs', abs: '/abs/repo/tests/h.test.mjs', kind: 'harness', source: [
+  "import { test } from '../scripts/workflow-harness.mjs'", "await test('SECRET it\\'s', () => {", '  assert.ok(true)', '})',
+  'await test(`t ${x}`, () => {})'].join('\n') }
+const MF = { path: 'tests/m.test.mjs', abs: M_ABS, kind: 'mixed', source: ["import { test as ht } from '../scripts/workflow-harness.mjs'",
+  "import { test } from 'node:test'", 'test(`n ${1}`, () => {})'].join('\n') }
+const N = result => ({ ...NF, result }), H = result => ({ ...HF, result }), M = result => ({ ...MF, result })
+const H_RUNS = { pass: res(0, null, cnt(1, 0, 0), "  ok   SECRET it's"), fail: res(1, null, cnt(0, 1, 0), "  FAIL SECRET it's\n       SECRETOUT"),
+  skip: res(0, null, cnt(0, 0, 1), "  skip SECRET it's (no (linux))"), other: res(0, null, cnt(1, 0, 0), '  ok   other') }
+const C = e => ({ id: 'AC1', status: 'MET', evidence: e })
+const unmet = (e, where) => ({ id: 'AC1', status: 'UNMET', evidence: e + ' | host: UNMET, ' + where + ' failed on the host' })
+const passed = (e, n = 1) => C(e + ' | host: ' + n + ' cited test(s) passed on the host')
+const ok = (e, served, n = 1) => assert.deepEqual(confirm([C(e)], served), { criteria: [passed(e, n)], outcome: 'ok', code: null })
+const rework = (e, where, served) => assert.deepEqual(confirm([C(e)], served), { criteria: [unmet(e, where)], outcome: 'rework', code: null })
+const escalates = (code, e, served) => { // escalated criteria come back by reference
+  const c = C(e), out = confirm([c], served); assert.deepEqual([out.outcome, out.code], ['escalate', code], e); assert.equal(out.criteria[0], c, e) }
+const n2 = 'tests/n.test.mjs:2', n5 = 'tests/n.test.mjs:5', h2 = 'tests/h.test.mjs:2', h5 = 'tests/h.test.mjs:5'
+
+await test('citations returns canonical repo-relative path and line pairs in first-appearance order', () => {
+  assert.deepEqual(citations('see tests/a.test.mjs:12, ./tests/b.mjs:3 (graphs/x/t.cjs:7:2) and tests/a.test.mjs:12 again; lib/c.js:1000000 tests/a.test.mjs:4'),
+    [{ path: 'tests/a.test.mjs', line: 12 }, { path: 'tests/b.mjs', line: 3 }, { path: 'graphs/x/t.cjs', line: 7 },
+      { path: 'lib/c.js', line: 1000000 }, { path: 'tests/a.test.mjs', line: 4 }])
+})
+
+await test('citations rejects absolute, URL, query, fragment, Windows, glued, dot-segment, non-js and out-of-range tokens', () => {
+  for (const s of ['/abs/tests/a.mjs:3', 'https://x.com/tests/a.mjs:3', 'https://x.com/p?f=tests/a.mjs:3', 'https://x.com/p#tests/a.mjs:3',
+    'https://x.com/p?a=1&f=tests/a.mjs:3', 'C:\\x\\a.mjs:3', 'x=tests/a.mjs:3', '~/a.mjs:3', 'tests/a.mjs:01', 'tests/a.mjs:0',
+    'tests/a.ts:3', 'tests/a.mjsx:3', '../a.mjs:3', 'tests/../a.mjs:3', 'a/./b.mjs:3', '././a.mjs:3', 'tests//a.mjs:3',
+    'tests/a.mjs:1000001', 'tests/a.mjs:12345678']) assert.deepEqual(citations(s), [], s)
+})
+
+await test('every export returns its empty result for non-string or non-array input', () => {
+  for (const x of [null, undefined, 0, {}, []]) {
+    assert.doesNotThrow(() => {
+      assert.deepEqual(citations(x), [])
+      assert.equal(testKind(x, 'import "node:test"'), null)
+      assert.equal(testKind('tests/a.test.mjs', x), null)
+      assert.equal(isTestFile(x), false)
+      assert.equal(harnessName(x), null)
+      assert.equal(harnessStatus(x, 'a'), null)
+      assert.equal(harnessStatus('  ok   a', x), null)
+    }, String(x))
+  }
+  for (const [a, b] of [[null, 0], [{}, undefined], [undefined, null]]) assert.deepEqual(confirm(a, b), { criteria: [], outcome: 'ok', code: null })
+})
+
+await test('testKind classifies node, harness, mixed and neither', () => {
+  const t = 'tests/a.test.mjs', nodeImport = "import { test } from 'node:test'", harnessImport = "import { test } from '../scripts/workflow-harness.mjs'"
+  for (const [path, source, kind] of [[t, nodeImport, 'node'], [t, 'const { test } = require("node:test")', 'node'],
+    [t, harnessImport, 'harness'], ['graphs/dev/tests/a.test.mjs', "import { test } from '../../../scripts/workflow-harness.mjs'", 'harness'],
+    [t, "await import('../scripts/workflow-harness.mjs')", 'harness'], [t, nodeImport + '\n' + harnessImport, 'mixed'],
+    [t, "import x from './scripts/workflow-harness.mjs'", null], [t, "import x from 'node:testing'", null],
+    [t, "import x from '../scripts/workflow-harness.mjs\"", null], [t, 'const x = 1', null],
+    [t, "// import { test } from 'node:test'", 'node']]) assert.equal(testKind(path, source), kind, source)
+})
+
+await test('isTestFile accepts test-named or test-directory js files only', () => {
+  for (const p of ['tests/a.test.mjs', 'test/a.mjs', 'a-test.js', 'x_test.cjs', 'test-a.cjs', 'test.js', 'tests/test/x.js']) assert.equal(isTestFile(p), true, p)
+  for (const p of ['tests/a.mjs', 'latest.mjs', 'contest.mjs', 'a.test.ts', '.test.mjs', 'test/a.json', 'tests/a.test.mjs.bak']) assert.equal(isTestFile(p), false, p)
+})
+
+await test('harnessName returns literal names and null for non-literals', () => {
+  for (const [line, name] of [["await test('a b', () => {})", 'a b'], ['  test("q\\"r", f)', 'q"r'], ["await test('it\\'s', () => {", "it's"],
+    ['await test(`plain`, f)', 'plain'], ["await test('', f)", ''], ["await test('a',", 'a'], ["retest('a', f)", null], ["// test('a', f)", null],
+    ["await test('a' + 'b', f)", null], ['await test(`x ${y}`, f)', null], ["await test('a\\x', f)", null], ['await test(name, f)', null],
+    ["await test('a\\nb', f)", null]]) assert.equal(harnessName(line), name, line)
+})
+
+await test('harnessStatus reads exact harness lines with fail over skip over pass', () => {
+  for (const [stdout, name, status] of [['  ok   a', 'a', 'pass'], ['  ok   a\n  FAIL a\n       msg', 'a', 'fail'], ['  skip a (b (c))', 'a', 'skip'],
+    ['  ok   a\n  skip a (r)', 'a', 'skip'], ['  skip ab (x)\n  ok   a', 'a', 'pass'], ['  ok   ab\n  FAIL ab', 'a', null], [' ok   a', 'a', null],
+    ['  ok   a', 'a b', null], ['  skip a (b', 'a', null], ['', 'a', null]]) assert.equal(harnessStatus(stdout, name), status, stdout)
+})
+
+await test('confirm judges node:test citations that pass, fail, skip or are todo', () => {
+  ok(n2, [N(res(0, [pass(2)]))])
+  ok(n2 + ' tests/n.test.mjs:3', [N(res(0, [pass(2)]))]) // assertion line 3 matches nothing and is ignored
+  ok(n2 + ' ' + n5, [N(res(0, [pass(2), pass(5)]))], 2)
+  rework(n5, n5, [N(res(1, [fail(5)]))])
+  escalates('HOST_ACCEPT_SKIPPED', 'tests/n.test.mjs:6', [N(res(0, [ev(N_ABS, 6, 'pass', true)]))]) // F5
+  escalates('HOST_ACCEPT_SKIPPED', 'tests/n.test.mjs:7', [N(res(0, [ev(N_ABS, 7, 'fail', false, true)]))]) // F3
+  escalates('HOST_ACCEPT_SKIPPED', 'tests/n.test.mjs:8', [N(res(0, [ev(N_ABS, 8, 'fail', true)]))]) // F4
+})
+
+await test('confirm does not fail a file for F3 todo or F4 skip events', () => {
+  ok(n2, [N(res(0, [pass(2), ev(N_ABS, 7, 'fail', false, true), ev(N_ABS, 8, 'fail', true)]))]) // F3, F4
+})
+
+await test('confirm judges harness name citations that pass, fail, skip or miss', () => {
+  ok(h2, [H(H_RUNS.pass)])
+  rework(h2, h2, [H(H_RUNS.fail)])
+  escalates('HOST_ACCEPT_SKIPPED', h2, [H(H_RUNS.skip)])
+  escalates('HOST_ACCEPT_UNMATCHED', h2, [H(H_RUNS.other)])
+})
+
+await test('confirm falls back to whole-file counts for template declarations', () => {
+  ok(h5, [H(res(0, null, cnt(2, 0, 0)))])
+  rework(h5, h5, [H(res(1, null, cnt(1, 1, 0)))])
+  escalates('HOST_ACCEPT_SKIPPED', h5, [H(res(0, null, cnt(1, 0, 1)))])
+  escalates('HOST_ACCEPT_UNMATCHED', h5, [H(res(0, null, cnt(0, 0, 0)))])
+})
+
+await test('confirm matches mixed files by event and downgrades on exit code', () => {
+  ok('tests/m.test.mjs:3', [M(res(0, [ev(M_ABS, 3, 'pass')], cnt(0, 0, 1)))])
+  rework('tests/m.test.mjs:3', 'tests/m.test.mjs', [M(res(1, [ev(M_ABS, 3, 'pass')], cnt(1, 0, 0)))])
+})
+
+await test('confirm escalates unmatched citations and missing results', () => {
+  for (const [e, served] of [[n2, [N(res(0, null))]], // F1
+    [n2, [N(res(0, [ev('file://' + N_ABS, 2, 'pass')]))]], // F2
+    ['tests/n.test.mjs:3', [N(res(1, [fail(5)]))]], [n2, [N(res(0, [{ type: 'pass', line: 2, nesting: 0, skip: false, todo: false }]))]] // F2
+  ]) escalates('HOST_ACCEPT_UNMATCHED', e, served)
+  const noCounts = H(res(0, null, null, "  ok   SECRET it's"))
+  for (const [e, served] of [[n2, [NF]], [n2, [N(res(null, [pass(2)]))]], [h2, [noCounts]], [n5 + ' ' + h2, [N(res(1, [fail(5)])), noCounts]]]) escalates('HOST_ACCEPT_NO_RESULT', e, served)
+})
+
+await test('confirm matches only the exact cited declaration line, never the nearest earlier one', () => {
+  // v2 rule: the auditor cites the declaration line in host mode. An assertion line (n:3, h:3) is not a test.
+  const n3 = 'tests/n.test.mjs:3', h3 = 'tests/h.test.mjs:3'
+  for (const served of [[N(res(0, [pass(2)]))], [N(res(1, [fail(2)]))]]) escalates('HOST_ACCEPT_UNMATCHED', n3, served)
+  escalates('HOST_ACCEPT_UNMATCHED', h3, [H(H_RUNS.pass)])
+  ok('tests/n.test.mjs:4 ' + n2, [N(res(0, [pass(2)]))]) // beside a matched declaration it is ignored
+  for (const e of ['tests/n.test.mjs:1', 'tests/n.test.mjs:9', 'tests/h.test.mjs:1', 'tests/h.test.mjs:6']) {
+    escalates('HOST_ACCEPT_UNMATCHED', e, [N(res(0, [pass(2)])), H(H_RUNS.pass)])
+  }
+})
+
+await test('confirm passes through criteria it cannot judge', () => {
+  const served = [N(res(0, [pass(2)]))]
+  for (const c of [{ id: 'A', status: 'MET', evidence: 'tests/x.test.mjs:2' }, { id: 'A', status: 'MET', evidence: 'see https://x.io/tests/n.test.mjs:2' },
+    { id: 'A', status: 'UNMET', evidence: n2 }, { id: 'A', status: 'MET', evidence: 5 }, { id: 'A', status: 'MET', evidence: 'no citation' }]) {
+    const out = confirm([c], served); assert.equal(out.criteria[0], c); assert.deepEqual([out.outcome, out.code], ['ok', null])
+  }
+  assert.deepEqual(confirm([null, 0, 'x'], served).criteria, [null, 0, 'x'])
+  ok(n2, [null, 0, { path: 1 }, N(res(0, [pass(2)])), N(res(1, [fail(2)]))])
+})
+
+await test('confirm aggregates outcomes without echoing or mutating its input', () => {
+  const [c5, c3, c6] = [5, 3, 6].map(L => C('tests/n.test.mjs:' + L))
+  const out = confirm([c5, c3, c6], [N(res(1, [fail(5), ev(N_ABS, 6, 'pass', true)]))]) // F5 at line 6
+  assert.deepEqual([out.outcome, out.code], ['escalate', 'HOST_ACCEPT_UNMATCHED'])
+  assert.deepEqual(out.criteria[0], unmet(c5.evidence, n5))
+  assert.equal(out.criteria[1], c3)
+  assert.deepEqual(out.criteria[2], unmet(c6.evidence, 'tests/n.test.mjs'))
+  const TAIL = /^ \| host: (UNMET, [\w./-]+(:\d+)? failed on the host|\d+ cited test\(s\) passed on the host)$/
+  for (const [i, [c, served]] of [[C(n5), [N(res(1, [fail(5)]))]], [C(h2), [H(H_RUNS.pass)]], [C(h2), [H(H_RUNS.fail)]],
+    [C(h2), [H(H_RUNS.skip)]], [C(h2), [H(H_RUNS.other)]]].entries()) {
+    const got = confirm([c], served).criteria[0], tail = got.evidence.slice(c.evidence.length)
+    if (i < 3) assert.match(tail, TAIL); else assert.equal(got, c)
+    assert.ok(!tail.includes('SECRET') && !tail.includes('FAIL '), tail)
+  }
+  for (const args of [[[C(n2)], [N(res(0, [pass(2)]))]], [[C(n5)], [N(res(1, [fail(5)]))]], [[C(h2)], [H(H_RUNS.skip)]]]) {
+    const copy = structuredClone(args); confirm(...args); assert.deepStrictEqual(args, copy)
+  }
+})
+
+if (summary().fail) process.exitCode = 1
