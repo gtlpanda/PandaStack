@@ -1,13 +1,14 @@
 // repo-policy.test.mjs - merge-policy builder, path classifier, base-ref git reader. Runs under node --test and the workflow harness.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { test as workflowTest } from '../../../scripts/workflow-harness.mjs'
 import { buildPolicy, classifyPath, readRepoPolicy } from '../skills/bughunt/repo-policy.mjs'
+import { gitEnv, safeGit } from '../skills/bughunt/git-env.mjs'
 import { DEFAULTS as AUTOBUILD } from '../../autobuild/tool/lib/config.mjs'
 
 const test = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url ? nodeTest : workflowTest
@@ -131,15 +132,22 @@ await test('classifyPath matches exactly or at a "/" boundary, guarded before pr
 })
 await test('SAFE_GIT is the same literal as evidence.mjs (the frozen drift test there does not list this file)', () => {
   const line = f => readFileSync(new URL(`../skills/bughunt/${f}`, import.meta.url), 'utf8').match(/^const SAFE_GIT = .*$/m)?.[0]
-  assert.ok(line('evidence.mjs')); assert.equal(line('repo-policy.mjs'), line('evidence.mjs'))
+  assert.ok(line('evidence.mjs')); assert.equal(line('git-env.mjs'), line('evidence.mjs'))
 })
 
-const ENV = { ...process.env, GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' }
+// The fixture's git gets the same scrubbed environment as the module (hunt F9), read per call.
+const AUTHOR = { GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' }
+// Sets vars in process.env for fn, then restores each to its earlier value.
+function withEnv(vars, fn) {
+  const saved = Object.fromEntries(Object.keys(vars).map(k => [k, process.env[k]]))
+  Object.assign(process.env, vars)
+  try { return fn() } finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v } }
+}
 const POLICY = '.pandastack/merge-policy.json'
 // A temp repo on main. write(files) writes each file (null deletes); commit(files) also commits and returns the SHA. No gc: objects stay loose.
 function repoFixture(work) {
   const repo = mkdtempSync(join(realpathSync(tmpdir()), 'repo-policy-'))
-  const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, env: ENV, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim() }
+  const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, env: { ...gitEnv(), ...AUTHOR }, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim() }
   const put = (file, text) => { if (text === null) return rmSync(file); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text) }
   const write = files => { for (const [path, text] of Object.entries(files)) put(join(repo, path), text) }
   const commit = files => { write(files); git('add', '-A'); git('commit', '-qm', 'fixture'); return git('rev-parse', 'HEAD') }
@@ -212,9 +220,81 @@ await test("a hook's GIT_DIR or GIT_COMMON_DIR never redirects the read to anoth
   repoFixture(({ repo: other, commit: commitOther }) => {
     commitOther({ [POLICY]: P({ autoMerge: true }) })
     const vars = { GIT_DIR: join(other, '.git'), GIT_COMMON_DIR: join(other, '.git'), GIT_WORK_TREE: other }
-    Object.assign(process.env, vars)
-    try { assert.equal(readOk(repo, { baseRef: base, defaultBranch: 'main' }).autoMerge, false) } finally { for (const k of Object.keys(vars)) delete process.env[k] }
+    withEnv(vars, () => assert.equal(readOk(repo, { baseRef: base, defaultBranch: 'main' }).autoMerge, false))
   })
+}))
+// Hunt 2 (F7-F13): one test per reader invariant (report: "P2 hunt 2 ... invariants").
+await test('safeGit refuses a repo that is not an absolute path, and its env keeps no inherited GIT_ variable at all', () => {
+  for (const repo of ['', '.', 'sub', undefined, 5]) { const r = safeGit(repo, ['rev-parse', 'HEAD']); assert.equal(r.ok, false, J(repo)); assert.match(r.error, /absolute/) }
+  const env = withEnv({ GIT_DIR: '/nowhere', GIT_NAMESPACE: 'x', GIT_MADE_UP_LATER: 'y', GIT_EXEC_PATH: '/nowhere' }, gitEnv)
+  assert.deepEqual(Object.keys(env).filter(k => k.startsWith('GIT_')).sort(), ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'])
+  repoFixture(({ repo }) => { const r = safeGit(repo, ['rev-parse', '--verify', 'no-such-ref']); assert.equal(r.ok, false); assert.match(r.error, /single revision/, 'a git failure carries its own message') })
+})
+await test('an empty or relative repo path is refused, even from inside a repo (hunt F7)', () => repoFixture(({ repo, commit }) => {
+  commit({ [POLICY]: P({ autoMerge: false }) })
+  const url = new URL('../skills/bughunt/repo-policy.mjs', import.meta.url).href
+  for (const arg of ["''", "'.'", "'sub'"]) {
+    const code = `import { readRepoPolicy } from ${J(url)}; console.log(JSON.stringify(readRepoPolicy(${arg}, { baseRef: 'HEAD', defaultBranch: 'main' })))`
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: repo, env: gitEnv(), encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr); const out = JSON.parse(r.stdout)
+    assert.ok(out.ok === false && /absolute/.test(out.error), `${arg}: ${r.stdout}`)
+  }
+}))
+await test('classification folds case the Unicode way and normalizes, so equivalent spellings stay covered (hunt F8)', () => {
+  const policy = policyOf({ policyText: P({ guarded: ['σ/'], protected: ['secret/', 'strasse.md', 'café/'] }) })
+  for (const [path, want] of [['ς/report.md', 'guarded'], ['Σ/x', 'guarded'], ['ſecret/k', 'protected'], ['SECRET/k', 'protected'],
+    ['straße.md', 'protected'], ['cafe\u0301/x', 'protected'], ['secrets/k', null], ['ς', 'guarded']]) assert.equal(classifyPath(policy, path), want, path)
+})
+await test("the test fixture's git never writes to the repository an inherited GIT_DIR names (hunt F9)", () => repoFixture(({ repo: outer, git: outerGit, commit: outerCommit }) => {
+  const before = outerCommit({ 'a.txt': 'a\n' })
+  withEnv({ GIT_DIR: join(outer, '.git'), GIT_WORK_TREE: outer, GIT_INDEX_FILE: join(outer, '.git', 'index') }, () => repoFixture(({ repo, git, commit }) => {
+    const sha = commit({ 'b.txt': 'b\n' })
+    assert.equal(git('rev-parse', 'HEAD'), sha); assert.notEqual(sha, before, repo)
+  }))
+  assert.equal(outerGit('rev-parse', 'HEAD'), before, 'outer HEAD unchanged'); assert.equal(outerGit('status', '--porcelain'), '', 'outer index unchanged')
+}))
+await test('a pin nested deeper than the call stack still reads (hunt F10)', () => {
+  const pin = J({ path: 'deep.js', sha256: 'h' }), n = 50_000
+  for (const text of ['['.repeat(n) + pin + ']'.repeat(n), '{"a":'.repeat(n) + pin + '}'.repeat(n)]) {
+    const prot = policyOf({ policyText: P({ hashPins: [{ manifest: 'm.json', pathField: 'path' }] }), manifestTexts: { 'm.json': text } }).protected
+    assert.ok(prot.includes('deep.js'))
+  }
+})
+await test('only a regular-file blob is read: a symlink, a directory or an oversized file at a read path fails closed (hunt F11)', () => {
+  const pins = P({ hashPins: [{ manifest: 'pins.json', pathField: 'path' }] })
+  for (const [label, setup] of [
+    ['autobuild.json symlink with JSON link text', repo => symlinkSync('{"frozen":[]}', join(repo, 'autobuild.json'))],
+    ['policy symlink', repo => { mkdirSync(join(repo, '.pandastack')); symlinkSync(P({}), join(repo, POLICY)) }],
+    ['manifest symlink', repo => { mkdirSync(join(repo, '.pandastack')); writeFileSync(join(repo, POLICY), pins); symlinkSync('[]', join(repo, 'pins.json')) }],
+    ['autobuild.json directory', repo => { mkdirSync(join(repo, 'autobuild.json')); writeFileSync(join(repo, 'autobuild.json', 'x'), '{}') }],
+    ['.pandastack symlink (the policy must not read as absent, which gives the defaults)', repo => { mkdirSync(join(repo, 'real')); writeFileSync(join(repo, 'real', 'merge-policy.json'), P({ autoMerge: false })); symlinkSync('real', join(repo, '.pandastack')) }],
+    ['manifest under a symlinked directory', repo => { mkdirSync(join(repo, '.pandastack')); writeFileSync(join(repo, POLICY), P({ hashPins: [{ manifest: 'spec/pins.json', pathField: 'path' }] })); mkdirSync(join(repo, 'real')); writeFileSync(join(repo, 'real', 'pins.json'), J([{ path: 'a.js', sha256: 'h' }])); symlinkSync('real', join(repo, 'spec')) }],
+    ['policy over 16 MiB', repo => { mkdirSync(join(repo, '.pandastack')); writeFileSync(join(repo, POLICY), P({}) + ' '.repeat(16 * 1024 * 1024)) }],
+  ]) repoFixture(({ repo, commit }) => {
+    setup(repo); const base = commit({})
+    refuse(label, () => readRepoPolicy(repo, { baseRef: base, defaultBranch: 'main' }))
+  })
+})
+await test('an entry git would read as a glob, escape or magic pathspec is refused, never compared literally (hunt F12)', () => {
+  const pin = path => ({ policyText: P({ hashPins: [{ manifest: 'm.json', pathField: 'path' }] }), manifestTexts: { 'm.json': J([{ path, sha256: 'h' }]) } })
+  for (const v of ['docs/release-[12].md', 'a]b', 'a\\b', ':(exclude)x', ':x', 'a\u0085b']) for (const [label, o] of [
+    ['frozen', { baseAutobuildText: J({ frozen: [v] }) }], ['protected', { policyText: P({ protected: [v] }) }],
+    ['guarded', { policyText: P({ guarded: [v] }) }], ['pinned', pin(v)], ['stateDir', { headAutobuildText: J({ stateDir: v }) }],
+  ]) refuse(`${label} ${J(v)}`, () => build(o))
+  assert.ok(policyOf({ baseAutobuildText: J({ frozen: ['a:b', 'a-b_c.d'] }) }).protected.includes('a:b'), 'a colon inside a path is fine')
+})
+await test('an invisible, bidi or non-space whitespace character, or an edge space, in any configured path is refused (P3 hunt F9 family)', () => {
+  for (const v of ['re\u202eport.js', 'a\u2066b', 'a\u200bb', '\ufeffa', 'a\u00a0b', 'a\u3000b', 'a\tb', 'a\u2028b', 'a\ue000b', ' a', 'a ', 'dir/ ']) for (const [label, o] of [
+    ['frozen', { baseAutobuildText: J({ frozen: [v] }) }], ['protected', { policyText: P({ protected: [v] }) }], ['guarded', { policyText: P({ guarded: [v] }) }],
+  ]) refuse(`${label} ${J(v)}`, () => build(o))
+  assert.ok(policyOf({ policyText: P({ protected: ['my docs/', 'é.md'] }) }).protected.includes('my docs/'), 'an inner space and a visible non-ASCII letter are fine')
+})
+await test('inherited pathspec switches and user or system git config never change the read (hunt F13)', () => repoFixture(({ repo, commit }) => {
+  const base = commit({ 'README.md': 'r\n' })
+  const broken = join(repo, '.git', 'broken.gitconfig'); writeFileSync(broken, '[[[ not git config\n')
+  for (const vars of [{ GIT_GLOB_PATHSPECS: '1' }, { GIT_NOGLOB_PATHSPECS: '1' }, { GIT_ICASE_PATHSPECS: '1' }, { GIT_CONFIG_GLOBAL: broken }, { GIT_CONFIG_SYSTEM: broken }]) {
+    withEnv(vars, () => assert.deepEqual(readOk(repo, { baseRef: base, defaultBranch: 'main' }).productionBranches, ['main'], J(vars)))
+  }
 }))
 await test('a missing policy blob or tree object is a failure, not an absent policy (AC14)', () => {
   for (const object of [POLICY, '.pandastack']) repoFixture(({ repo, git, commit }) => {

@@ -1,29 +1,21 @@
 // repo-policy.mjs - a repo's merge policy: .pandastack/merge-policy.json at the base ref,
 // plus built-in guarded and protected paths, autobuild.json frozen paths and hash-pinned
 // files. Every invalid or unreadable input fails closed as { ok: false, error }.
-import { spawnSync } from 'node:child_process'
-import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
-import { gitEnv } from './git-env.mjs'
+import { isAbsolute } from 'node:path'
+import { safeGit as git } from './git-env.mjs' // every git call: scrubbed env, literal pathspecs, no replace refs
+import { foldPath, pathProblem } from './repo-path.mjs' // every configured path: one rule, one fold
 import { CONFIG_FILE, DEFAULTS as AUTOBUILD } from '../../../autobuild/tool/lib/config.mjs'
 
-// The repo's own hooks and fsmonitor never run for these reads; pathspecs are literal.
-const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
-// Replacement refs are ignored, so a commit id names one tree however refs/replace changes meanwhile.
-const GIT_ARGS = [...SAFE_GIT, '--no-replace-objects', '--literal-pathspecs']
-const git = (repo, args) => rawGit(repo, [...GIT_ARGS, ...args], { timeoutMs: 15_000, env: gitEnv() })
 const POLICY_FILE = '.pandastack/merge-policy.json'
 const GUARDED = ['.github/', '.pandastack/', 'CODEOWNERS', '.claude/', '.codex/', '.githooks/', '.husky/']
 const PROTECTED = ['CLAUDE.md', 'AGENTS.md', CONFIG_FILE]
 const KEYS = ['version', 'autoMerge', 'productionBranches', 'requiredChecks', 'protected', 'guarded', 'hashPins', 'mergeMethod', 'carryOver']
 const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x)
 const isText = x => typeof x === 'string' && x.length > 0
-// One canonical form for every path, from every source, so it can match a path git lists:
-// no NUL or other control character or lone surrogate, no leading '/', no empty, '.' or '..' segment, no '*' or
-// '?' glob. A directory may end in ONE '/'; a file (manifest, pinned path) may not. Else fail closed.
-const canonical = (p, dirAllowed) => isText(p) && !/[\u0000-\u001f\u007f*?]|\p{Cs}/u.test(p) && !p.startsWith('/') &&
-  (dirAllowed ? p.replace(/\/$/, '') : p).split('/').every(s => !['', '.', '..'].includes(s))
-const isRepoPath = p => canonical(p, true)
-const isFilePath = p => canonical(p, false)
+// Every configured path is compared literally, as git lists paths (autobuild passes frozen entries to git
+// as pathspecs, so a glob or magic entry would mean something else there): repo-path.mjs refuses those.
+const isRepoPath = p => pathProblem(p) === null
+const isFilePath = p => pathProblem(p, { dir: false }) === null
 const errorOf = e => String(e?.message || e || 'unknown error')
 const fail = message => { throw new Error(message) }
 const listOf = (value, valid, what) => (Array.isArray(value) && value.every(valid) ? value : fail(`${what} must be an array of valid entries`))
@@ -63,17 +55,23 @@ function autobuildLists(text, what) {
     writable: listOf(own('writable'), x => typeof x === 'string', `${what} writable`) }
 }
 
-// Every value[field] at any depth whose object also has a string sha256. A present sha256
-// that is not a string, or a pin whose field is not a canonical file path, is refused, never skipped.
-function pinnedPaths(value, field, manifest, out = []) {
-  if (Array.isArray(value)) for (const v of value) pinnedPaths(v, field, manifest, out)
-  else if (isObject(value)) {
-    if (Object.hasOwn(value, 'sha256') && typeof value.sha256 !== 'string') fail(`${manifest} has a non-string sha256`)
-    if (typeof value.sha256 === 'string' && Object.hasOwn(value, field)) {
-      if (!isFilePath(value[field])) fail(`${manifest} pins an invalid path ${JSON.stringify(value[field])}`)
-      out.push(value[field])
+// Every value[field] at any depth whose object also has a string sha256, in document order. A present
+// sha256 that is not a string, or a pin whose field is not a canonical file path, is refused, never skipped.
+// An explicit stack, not recursion: any nesting JSON.parse accepts is walked without a stack overflow.
+function pinnedPaths(root, field, manifest) {
+  const out = [], stack = [root]
+  const pushAll = list => { for (let i = list.length - 1; i >= 0; i--) stack.push(list[i]) }
+  while (stack.length) {
+    const value = stack.pop()
+    if (Array.isArray(value)) pushAll(value)
+    else if (isObject(value)) {
+      if (Object.hasOwn(value, 'sha256') && typeof value.sha256 !== 'string') fail(`${manifest} has a non-string sha256`)
+      if (typeof value.sha256 === 'string' && Object.hasOwn(value, field)) {
+        if (!isFilePath(value[field])) fail(`${manifest} pins an invalid path ${JSON.stringify(value[field])}`)
+        out.push(value[field])
+      }
+      pushAll(Object.values(value))
     }
-    for (const v of Object.values(value)) pinnedPaths(v, field, manifest, out)
   }
   return out
 }
@@ -107,33 +105,48 @@ export function buildPolicy(input) {
   } catch (e) { return { ok: false, error: errorOf(e) } }
 }
 
-// 'guarded', 'protected' or null. An entry matches itself and, as a directory, its children.
-// Case-folded, so '.Claude/x' still counts on a case-insensitive checkout; it only adds matches.
+// 'guarded', 'protected' or null. An entry matches itself and, as a directory, its children, under the
+// shared fold (repo-path.mjs), so a case or normalization variant of a protected name is still protected.
 export function classifyPath(policy, path) {
   if (typeof path !== 'string' || path === '') throw new TypeError('classifyPath needs a non-empty path string')
-  const p = path.toLowerCase()
-  const hit = entries => entries.some(entry => { const e = entry.replace(/\/$/, '').toLowerCase(); return p === e || p.startsWith(`${e}/`) })
+  const p = foldPath(path)
+  const hit = entries => entries.some(entry => { const e = foldPath(entry.replace(/\/$/, '')); return p === e || p.startsWith(`${e}/`) })
   if (hit(policy.guarded)) return 'guarded'
   return hit(policy.protected) ? 'protected' : null
 }
 
 // Strict UTF-8 that keeps a BOM, so JSON.parse refuses what autobuild's own reader refuses.
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-// The text of path in tree, or null when the tree has no such path. Throws when git cannot
-// prove absence: a missing blob (exit 1) or tree (128 with ls-tree failing) is corruption.
+const MAX_BLOB = 16 * 1024 * 1024
+// One `ls-tree --long -z` entry: mode, type, object id, size ('-' for a submodule), then the path.
+const ENTRY = /^(\d{6}) (\w+) ([0-9a-f]{40,64}) +(\d+|-)\t([^\0]*)\0$/
+// The text of path in tree, or null when the path is truly absent. The tree entry is checked first: only a
+// regular file is read. A symlink would yield its link text, not the file autobuild opens through it; a
+// submodule or directory has no text. Anything git cannot list or show, or over MAX_BLOB, throws.
 function readAt(repo, tree, path) {
-  const probe = git(repo, ['cat-file', '-e', `${tree}:${path}`])
-  if (!probe.error && probe.status === 0) {
-    // Raw bytes: the shared helper decodes leniently, turning a bad byte into U+FFFD.
-    const shown = spawnSync('git', ['-C', repo, ...GIT_ARGS, 'cat-file', 'blob', `${tree}:${path}`], { env: gitEnv(), maxBuffer: 256 * 1024 * 1024, timeout: 15_000 })
-    if (shown.error || shown.status !== 0) fail(`cannot read ${path} at ${tree}`)
-    try { return UTF8.decode(shown.stdout) } catch { return fail(`${path} at ${tree} is not valid UTF-8`) }
+  const listed = git(repo, ['ls-tree', '--long', '-z', '--full-tree', tree, '--', path])
+  if (!listed.ok) fail(`cannot tell whether ${path} exists at ${tree}: ${listed.error}`)
+  if (listed.stdout === '') return absentAt(repo, tree, path)
+  const [, mode, type, id, size, name] = ENTRY.exec(listed.stdout) || fail(`cannot read the tree entry of ${path} at ${tree}`)
+  if (name !== path) fail(`cannot read the tree entry of ${path} at ${tree}`)
+  if (type !== 'blob' || !['100644', '100755'].includes(mode)) fail(`${path} at ${tree} is not a regular file (mode ${mode})`)
+  if (Number(size) > MAX_BLOB) fail(`${path} at ${tree} is over ${MAX_BLOB} bytes`)
+  const shown = git(repo, ['cat-file', 'blob', id], { raw: true }) // raw bytes, decoded strictly below
+  if (!shown.ok) fail(`cannot read ${path} at ${tree}`)
+  try { return UTF8.decode(shown.stdout) } catch { return fail(`${path} at ${tree} is not valid UTF-8`) }
+}
+
+// null when path is absent at tree because a parent directory is absent. A parent that exists but is not a
+// directory (a symlink or submodule) throws: git lists nothing under it, yet a checkout may follow it.
+function absentAt(repo, tree, path) {
+  const parts = path.split('/')
+  for (let i = 1; i < parts.length; i++) {
+    const dir = parts.slice(0, i).join('/'), up = git(repo, ['ls-tree', '-z', '--full-tree', tree, '--', dir])
+    if (!up.ok) fail(`cannot tell whether ${dir} exists at ${tree}: ${up.error}`)
+    if (up.stdout === '') return null
+    if (!up.stdout.startsWith('040000 tree ')) fail(`${dir} at ${tree} is not a directory, so ${path} cannot be read`)
   }
-  if (!probe.error && probe.status === 128) {
-    const listed = git(repo, ['ls-tree', '--full-tree', tree, '--', path])
-    if (!listed.error && listed.status === 0 && listed.stdout === '') return null
-  }
-  fail(`cannot tell whether ${path} exists at ${tree}`)
+  return null
 }
 
 // The tree of the commit ref names, resolved once: every later read uses this id. An undefined
@@ -148,6 +161,7 @@ function resolveTree(repo, ref, what) {
 // Reads the policy, its manifests and autobuild.json from git refs only, never the working tree.
 export function readRepoPolicy(repo, options) {
   try {
+    if (!isText(repo) || !isAbsolute(repo)) fail('repo must be an absolute path') // `git -C ''` reads the current directory
     const { baseRef, headRef, defaultBranch } = options
     const base = resolveTree(repo, baseRef, 'baseRef')
     const head = headRef === undefined ? null : resolveTree(repo, headRef, 'headRef')
