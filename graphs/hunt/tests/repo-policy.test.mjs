@@ -15,7 +15,7 @@ const test = process.argv[1] && pathToFileURL(process.argv[1]).href === import.m
 const J = JSON.stringify
 const P = o => J({ version: 1, ...o })
 const BASE = { policyText: null, baseAutobuildText: null, headAutobuildText: null, manifestTexts: {}, defaultBranch: 'main' }
-const GUARDED = ['.github/', '.pandastack/', 'CODEOWNERS', '.claude/', '.codex/', '.githooks/', '.husky/']
+const GUARDED = ['.github/', 'CODEOWNERS', 'docs/CODEOWNERS', '.pandastack/', '.claude/', '.codex/', '.githooks/', '.husky/']
 const PROTECTED = ['CLAUDE.md', 'AGENTS.md', 'autobuild.json']
 const DEFAULTS = { autoMerge: true, productionBranches: ['main'], requiredChecks: [], mergeMethod: null, carryOver: true, guarded: GUARDED, protected: PROTECTED }
 const build = o => buildPolicy({ ...BASE, ...o })
@@ -228,7 +228,7 @@ await test('safeGit refuses a repo that is not an absolute path, and its env kee
   for (const repo of ['', '.', 'sub', undefined, 5]) { const r = safeGit(repo, ['rev-parse', 'HEAD']); assert.equal(r.ok, false, J(repo)); assert.match(r.error, /absolute/) }
   const env = withEnv({ GIT_DIR: '/nowhere', GIT_NAMESPACE: 'x', GIT_MADE_UP_LATER: 'y', GIT_EXEC_PATH: '/nowhere' }, gitEnv)
   assert.deepEqual(Object.keys(env).filter(k => k.startsWith('GIT_')).sort(), ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'])
-  repoFixture(({ repo }) => { const r = safeGit(repo, ['rev-parse', '--verify', 'no-such-ref']); assert.equal(r.ok, false); assert.match(r.error, /single revision/, 'a git failure carries its own message') })
+  repoFixture(({ repo }) => { const r = safeGit(repo, ['rev-parse', '--verify', 'no-such-ref']); assert.equal(r.ok, false); assert.equal(r.status, 128); assert.ok(r.error.length > 0, 'a git failure carries its own message') })
 })
 await test('an empty or relative repo path is refused, even from inside a repo (hunt F7)', () => repoFixture(({ repo, commit }) => {
   commit({ [POLICY]: P({ autoMerge: false }) })
@@ -296,6 +296,43 @@ await test('inherited pathspec switches and user or system git config never chan
     withEnv(vars, () => assert.deepEqual(readOk(repo, { baseRef: base, defaultBranch: 'main' }).productionBranches, ['main'], J(vars)))
   }
 }))
+// Hunt 3 (F7-F13): Unicode, default guard, case-variant tree entries, git diagnostics.
+await test('the fold reaches a fixed point, so every case spelling of a protected name is protected (hunt 3 F7)', () => {
+  const policy = policyOf({ policyText: P({ protected: ['straße.md', 'STRAẞE/'] }) })
+  for (const path of ['STRAẞE.md', 'straße.md', 'STRASSE.md', 'strasse/x', 'straße/x']) assert.equal(classifyPath(policy, path), 'protected', path)
+})
+await test('the default guard covers every CODEOWNERS location GitHub honours (hunt 3 F8)', () => {
+  for (const path of ['CODEOWNERS', '.github/CODEOWNERS', 'docs/CODEOWNERS', 'docs/codeowners', '.github/workflows/ci.yml']) assert.equal(classifyPath(policyOf({}), path), 'guarded', path)
+  assert.equal(classifyPath(policyOf({}), 'docs/README.md'), null)
+})
+await test('a configured path must be NFC and free of default-ignorable code points (hunt 3 F9)', () => {
+  for (const v of ['docs\u034f/', 'a\u00adb', 'cafe\u0301/', 'a\u180eb', 'a\u115fb']) for (const [label, o] of [
+    ['protected', { policyText: P({ protected: [v] }) }], ['frozen', { baseAutobuildText: J({ frozen: [v] }) }],
+  ]) refuse(`${label} ${J(v)}`, () => build(o))
+  assert.equal(classifyPath(policyOf({ policyText: P({ protected: ['café/'] }) }), 'cafe\u0301/x'), 'protected', 'a changed path is folded, never refused')
+})
+await test('git runs in the C locale and is classified by exit status; safeGit never throws (hunt 3 F10, F12, F13)', () => repoFixture(({ repo, commit }) => {
+  assert.equal(withEnv({ LANG: 'de_DE.UTF-8', LC_ALL: 'de_DE.UTF-8' }, gitEnv).LC_ALL, 'C')
+  for (const [r, label] of [[safeGit('/tmp/a\u0000b', ['status']), 'NUL in repo'], [safeGit(repo, ['rev-parse', 'a\u0000b']), 'NUL in an argument']]) assert.equal(r.ok, false, label)
+  commit({ 'README.md': 'r\n' })
+  const gone = join(repo, 'no-such-dir')
+  const r = readRepoPolicy(gone, { baseRef: 'HEAD', defaultBranch: 'main' })
+  assert.equal(r.ok, false); assert.doesNotMatch(r.error, /is not a commit/, 'a repo git cannot open is not reported as a bad ref'); assert.match(r.error, /cannot resolve baseRef/)
+}))
+await test('a read path with a case or Unicode variant sibling in the tree fails closed (hunt 3 F11)', () => {
+  // Tree entries a case-insensitive checkout cannot hold side by side, made with update-index.
+  const variant = (entries, read) => repoFixture(({ repo, git, commit }) => {
+    commit({ 'seed.txt': 's\n' })
+    for (const [name, text] of entries) { writeFileSync(join(repo, 'blob.tmp'), text); git('update-index', '--add', '--cacheinfo', `100644,${git('hash-object', '-w', 'blob.tmp')},${name}`) }
+    git('commit', '-qm', 'variants')
+    return read(repo)
+  })
+  for (const [label, entries] of [
+    ['only Autobuild.json', [['Autobuild.json', J({ frozen: ['docs/'] })]]],
+    ['autobuild.json and AUTOBUILD.JSON', [['autobuild.json', '{}'], ['AUTOBUILD.JSON', J({ frozen: ['docs/'] })]]],
+    ['.PandaStack/merge-policy.json', [['.PandaStack/merge-policy.json', P({ autoMerge: false })]]],
+  ]) variant(entries, repo => refuse(label, () => readRepoPolicy(repo, { baseRef: 'HEAD', defaultBranch: 'main' })))
+})
 await test('a missing policy blob or tree object is a failure, not an absent policy (AC14)', () => {
   for (const object of [POLICY, '.pandastack']) repoFixture(({ repo, git, commit }) => {
     const base = commit({ [POLICY]: P({ autoMerge: false }) })

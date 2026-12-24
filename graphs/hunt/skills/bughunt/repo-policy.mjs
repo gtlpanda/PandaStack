@@ -7,7 +7,9 @@ import { foldPath, pathProblem } from './repo-path.mjs' // every configured path
 import { CONFIG_FILE, DEFAULTS as AUTOBUILD } from '../../../autobuild/tool/lib/config.mjs'
 
 const POLICY_FILE = '.pandastack/merge-policy.json'
-const GUARDED = ['.github/', '.pandastack/', 'CODEOWNERS', '.claude/', '.codex/', '.githooks/', '.husky/']
+// Every place GitHub reads repository control from (.github/ holds workflows, actions, dependabot and one of
+// the three CODEOWNERS locations), then this policy's own directory and the agents' and git hooks' config.
+const GUARDED = ['.github/', 'CODEOWNERS', 'docs/CODEOWNERS', '.pandastack/', '.claude/', '.codex/', '.githooks/', '.husky/']
 const PROTECTED = ['CLAUDE.md', 'AGENTS.md', CONFIG_FILE]
 const KEYS = ['version', 'autoMerge', 'productionBranches', 'requiredChecks', 'protected', 'guarded', 'hashPins', 'mergeMethod', 'carryOver']
 const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x)
@@ -118,33 +120,43 @@ export function classifyPath(policy, path) {
 // Strict UTF-8 that keeps a BOM, so JSON.parse refuses what autobuild's own reader refuses.
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const MAX_BLOB = 16 * 1024 * 1024
-// One `ls-tree --long -z` entry: mode, type, object id, size ('-' for a submodule), then the path.
-const ENTRY = /^(\d{6}) (\w+) ([0-9a-f]{40,64}) +(\d+|-)\t([^\0]*)\0$/
-// The text of path in tree, or null when the path is truly absent. The tree entry is checked first: only a
-// regular file is read. A symlink would yield its link text, not the file autobuild opens through it; a
-// submodule or directory has no text. Anything git cannot list or show, or over MAX_BLOB, throws.
-function readAt(repo, tree, path) {
-  const listed = git(repo, ['ls-tree', '--long', '-z', '--full-tree', tree, '--', path])
-  if (!listed.ok) fail(`cannot tell whether ${path} exists at ${tree}: ${listed.error}`)
-  if (listed.stdout === '') return absentAt(repo, tree, path)
-  const [, mode, type, id, size, name] = ENTRY.exec(listed.stdout) || fail(`cannot read the tree entry of ${path} at ${tree}`)
-  if (name !== path) fail(`cannot read the tree entry of ${path} at ${tree}`)
-  if (type !== 'blob' || !['100644', '100755'].includes(mode)) fail(`${path} at ${tree} is not a regular file (mode ${mode})`)
-  if (Number(size) > MAX_BLOB) fail(`${path} at ${tree} is over ${MAX_BLOB} bytes`)
-  const shown = git(repo, ['cat-file', 'blob', id], { raw: true }) // raw bytes, decoded strictly below
-  if (!shown.ok) fail(`cannot read ${path} at ${tree}`)
-  try { return UTF8.decode(shown.stdout) } catch { return fail(`${path} at ${tree} is not valid UTF-8`) }
+// One `ls-tree --long -z` entry: mode, type, object id, size ('-' for a submodule), then the name.
+const ENTRY = /^(\d{6}) (\w+) ([0-9a-f]{40,64}) +(\d+|-)\t(.*)$/s
+
+// The entries of one tree object. Throws when git cannot list it (a missing object is corruption).
+function children(repo, id) {
+  const listed = git(repo, ['ls-tree', '--long', '-z', id])
+  if (!listed.ok) fail(`cannot list tree ${id}: ${listed.error}`)
+  return listed.stdout.split('\0').filter(Boolean).map(line => {
+    const [, mode, type, oid, size, name] = ENTRY.exec(line) || fail(`cannot read a tree entry of ${id}`)
+    return { mode, type, oid, size, name }
+  })
 }
 
-// null when path is absent at tree because a parent directory is absent. A parent that exists but is not a
-// directory (a symlink or submodule) throws: git lists nothing under it, yet a checkout may follow it.
-function absentAt(repo, tree, path) {
-  const parts = path.split('/')
-  for (let i = 1; i < parts.length; i++) {
-    const dir = parts.slice(0, i).join('/'), up = git(repo, ['ls-tree', '-z', '--full-tree', tree, '--', dir])
-    if (!up.ok) fail(`cannot tell whether ${dir} exists at ${tree}: ${up.error}`)
-    if (up.stdout === '') return null
-    if (!up.stdout.startsWith('040000 tree ')) fail(`${dir} at ${tree} is not a directory, so ${path} cannot be read`)
+// The text of path in tree, or null when the path is absent. The tree is walked one name at a time, so
+// every step is checked: a name with a case or Unicode variant beside it fails (a case-insensitive
+// checkout cannot tell which one a tool opens), a parent that is not a directory (a symlink or submodule)
+// fails, and only a regular file of at most MAX_BLOB bytes is read: a symlink would yield its link text,
+// not the file autobuild opens through it. Anything git cannot list or show throws.
+function readAt(repo, tree, path) {
+  const names = path.split('/')
+  let dir = tree
+  for (const [i, name] of names.entries()) {
+    const here = children(repo, dir), where = names.slice(0, i + 1).join('/')
+    const variant = here.find(e => e.name !== name && foldPath(e.name) === foldPath(name))
+    if (variant) fail(`${where} at ${tree} has a variant ${JSON.stringify(variant.name)} that a case-insensitive checkout cannot tell apart`)
+    const entry = here.find(e => e.name === name)
+    if (!entry) return null
+    if (i < names.length - 1) {
+      if (entry.type !== 'tree') fail(`${where} at ${tree} is not a directory, so ${path} cannot be read`)
+      dir = entry.oid
+      continue
+    }
+    if (entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode)) fail(`${path} at ${tree} is not a regular file (mode ${entry.mode})`)
+    if (Number(entry.size) > MAX_BLOB) fail(`${path} at ${tree} is over ${MAX_BLOB} bytes`)
+    const shown = git(repo, ['cat-file', 'blob', entry.oid], { raw: true }) // raw bytes, decoded strictly below
+    if (!shown.ok) fail(`cannot read ${path} at ${tree}: ${shown.error}`)
+    try { return UTF8.decode(shown.stdout) } catch { return fail(`${path} at ${tree} is not valid UTF-8`) }
   }
   return null
 }
@@ -153,7 +165,13 @@ function absentAt(repo, tree, path) {
 // ref would read as a branch named 'undefined', so the type is checked first.
 function resolveTree(repo, ref, what) {
   if (!isText(ref) || ref.startsWith('-')) fail(`${what} must be a non-empty ref not starting with '-'`)
-  const id = spec => { const r = git(repo, ['rev-parse', '--verify', '--quiet', spec]); return r.ok && /^[0-9a-f]{40,64}$/.test(r.stdout.trim()) ? r.stdout.trim() : null }
+  // --verify --quiet exits 1, silently, only when spec names nothing; any other failure is git's, and says so.
+  const id = spec => {
+    const r = git(repo, ['rev-parse', '--verify', '--quiet', spec])
+    if (r.status === 1) return null
+    if (!r.ok) fail(`cannot resolve ${what} ${ref}: ${r.error}`)
+    return /^[0-9a-f]{40,64}$/.test(r.stdout.trim()) ? r.stdout.trim() : null
+  }
   const commit = id(`${ref}^{commit}`) || fail(`${what} ${ref} is not a commit`)
   return id(`${commit}^{tree}`) || fail(`cannot read the tree of ${what} ${ref}`)
 }
