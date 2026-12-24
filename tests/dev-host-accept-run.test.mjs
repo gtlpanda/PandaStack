@@ -9,6 +9,8 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { runAcceptance } from '../graphs/dev/skills/dev/host-accept.mjs'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 
 const SOURCE = realpathSync(resolve(import.meta.dirname, '..'))
 const DEV = join(SOURCE, 'graphs/dev/skills/dev')
@@ -166,5 +168,56 @@ await test('an aborted signal and a deadline inside the 1000 ms margin propagate
 
 await test('the runner never calls process.exit, which would cut off the reporter and the fd 3 write', async () => {
   assert.ok(!readFileSync(join(DEV, 'accept-runner.mjs'), 'utf8').includes('process.exit('))
+})
+
+const failed = { message: 'Verifier failed' }
+// A child that stays open until killed; onKill decides whether and when it closes.
+function fakeChild(onKill) {
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), unref() {} })
+  child.kill = () => onKill(child)
+  return child
+}
+
+await test('a child with exit code 3 or a stdout over 1 MiB is recorded as HOST_ACCEPT_CHILD and the batch continues', async () => {
+  writeFileSync(at('exit3.test.mjs'), 'process.exitCode = 3\n')
+  writeFileSync(at('flood.test.mjs'), "process.stdout.write('x'.repeat(2 * 1048576))\n")
+  const files = [entry('exit3.test.mjs'), entry('flood.test.mjs'), entry('node.test.mjs')]
+  const results = await only(files)
+  assert.equal(results.length, 3)
+  for (const [n, r] of results.slice(0, 2).entries()) {
+    assert.deepEqual(r, { path: files[n].path, code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })
+  }
+  const pick = ({ code, events, counts }) => ({ code, events, counts })
+  const [solo] = await only([entry('node.test.mjs')])
+  assert.deepEqual(pick(results[2]), pick(solo))
+})
+
+await test('an abort while a slow child runs rejects with no results', async () => {
+  writeFileSync(at('slow.test.mjs'), 'await new Promise(ok => setTimeout(ok, 60000))\n')
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 1500)
+  try {
+    await assert.rejects(call([entry('node.test.mjs'), entry('slow.test.mjs')], { signal: controller.signal }), failed)
+  } finally {
+    clearTimeout(timer)
+  }
+})
+
+await test('a run deadline that expires while a child runs rejects', async () => {
+  await withSpawn(() => fakeChild(child => setTimeout(() => child.emit('close', null), 300)), async calls => {
+    await assert.rejects(call([entry('node.test.mjs')], { deadlineMs: Date.now() + 3000 }), failed)
+    assert.equal(calls.length, 1)
+  })
+})
+
+await test('a child whose cleanup is uncertain rejects with uncertain true', async () => {
+  const flooding = () => {
+    const child = fakeChild(() => {})
+    setImmediate(() => child.stdout.write(Buffer.alloc(1048577)))
+    return child
+  }
+  await withSpawn(flooding, async calls => {
+    await assert.rejects(call([entry('node.test.mjs')]), { message: 'Verifier cleanup uncertain', uncertain: true })
+    assert.equal(calls.length, 1)
+  })
 })
 if (summary().fail) process.exitCode = 1

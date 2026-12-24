@@ -1,11 +1,11 @@
 // Host acceptance: run already-validated test files on the host, one pinned child per file, sequentially,
 // and return raw results. Later parts validate the file list and interpret the events.
-import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
 import { lstatSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { launch, scratchParent, toolPath, withScratch } from './host-verify.mjs'
+import { digest, launch, outsideTempRoots, scratchParent, toolPath, withScratch } from './host-verify.mjs'
 
 // Reviewed child files. Any edit to either one needs a re-pin from its final bytes.
 const pins = {
@@ -19,8 +19,7 @@ const reporterPath = here('accept-reporter.mjs'), runnerPath = here('accept-runn
 const reporterURL = pathToFileURL(reporterPath).href
 const KEYS = JSON.stringify(['file', 'line', 'nesting', 'skip', 'todo', 'type'])
 const check = ok => { if (!ok) throw Error('Invalid host acceptance') }
-const inside = (path, root) => path === root || path.startsWith(root + '/')
-const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+const MAX_FILES = 20 // runAcceptance's batch limit, which candidates() also enforces
 function exactEvent(e) {
   return e !== null && typeof e === 'object' && JSON.stringify(Object.keys(e).sort()) === KEYS &&
     (e.type === 'pass' || e.type === 'fail') && typeof e.file === 'string' && Number.isInteger(e.line) &&
@@ -50,7 +49,7 @@ function readCounts(text) {
 export async function runAcceptance({ root, repo, runDir, files, signal, deadlineMs }) {
   const deadline = Math.min(Date.now() + 600000, deadlineMs - 1000)
   signal?.throwIfAborted()
-  check(Array.isArray(files) && files.length >= 1 && files.length <= 20)
+  check(Array.isArray(files) && files.length >= 1 && files.length <= MAX_FILES)
   for (const [name, sha] of Object.entries(pins)) {
     const p = here(name)
     check(realpathSync(p) === p && lstatSync(p).isFile() && digest(readFileSync(p)) === sha)
@@ -58,9 +57,7 @@ export async function runAcceptance({ root, repo, runDir, files, signal, deadlin
   check(isAbsolute(tmpdir()) && realpathSync(repo) === repo)
   // The temp-root rule of runVerification in host-verify.mjs: no run dir or scratch under a system temp root.
   const run = realpathSync(runDir), parent = scratchParent(root, repo)
-  for (const temp of ['/tmp', '/private/tmp', realpathSync('/tmp'), realpathSync(tmpdir())]) {
-    check(!inside(run, temp) && !inside(parent, temp))
-  }
+  check(outsideTempRoots(run, parent))
   const PATH = toolPath(repo), evidence = mkdtempSync(join(runDir, 'accept-evidence-'))
   return withScratch(parent, async scratch => {
     const results = []
@@ -70,11 +67,61 @@ export async function runAcceptance({ root, repo, runDir, files, signal, deadlin
       const dest = join(evidence, n + '.jsonl')
       const argv = [process.execPath, '--test-reporter=' + reporterURL, '--test-reporter-destination=' + dest,
         runnerPath, repo, join(repo, path)].concat(harness === true ? ['harness'] : [])
-      const out = await launch(argv, { cwd: repo, env: { PATH, HOME, TMPDIR, npm_config_update_notifier: 'false' },
-        deadline, signal, fd3: harness === true })
+      let out
+      try {
+        out = await launch(argv, { cwd: repo, env: { PATH, HOME, TMPDIR, npm_config_update_notifier: 'false' },
+          deadline, signal, fd3: harness === true })
+      } catch (error) {
+        // Only a child's own failure becomes a record. An abort, the run deadline and an uncertain cleanup propagate.
+        if (error?.uncertain || signal?.aborted || Date.now() >= deadline || error?.message !== 'Verifier failed') throw error
+        results.push({ path, code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })
+        continue
+      }
       results.push({ path, code: out.code, events: readEvents(dest),
         counts: harness === true ? readCounts(out.fd3) : null, stdout: out.stdout })
     }
     return results
   })
+}
+
+const refused = code => Object.assign(Error('Host acceptance refused'), { code })
+// Hardened git: no repository fsmonitor program or hooks, no inherited GIT_* redirection, and git itself found
+// only on toolPath (no PATH entry inside the repo). Any failure refuses, including a synchronous throw
+// (an argument holding a NUL byte, or no trusted PATH entry).
+function git(repo, args) {
+  let r
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
+    env.PATH = toolPath(repo)
+    r = spawnSync('git', ['-C', repo, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '--literal-pathspecs',
+      ...args], { shell: false, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000, maxBuffer: 16 * 1048576, env, encoding: 'utf8' })
+  } catch { throw refused('HOST_ACCEPT_GIT') }
+  if (r.error || r.signal || r.status !== 0) throw refused('HOST_ACCEPT_GIT')
+  return r.stdout
+}
+
+// The cited paths git tracks or sees as untracked and unignored that are servable test files, as
+// [{ path, abs, kind, source }] in first-citation order, once each. Unservable paths are skipped, never thrown.
+// Async because host-accept-cite.mjs is loaded on demand: the copied trees of the runAcceptance tests omit it.
+export async function candidates({ repo, paths }) {
+  check(typeof repo === 'string' && realpathSync(repo) === repo && Array.isArray(paths) && paths.every(p => typeof p === 'string'))
+  const { isTestFile, testKind } = await import('./host-accept-cite.mjs')
+  const top = git(repo, ['rev-parse', '--show-toplevel'])
+  if ((top.endsWith('\n') ? top.slice(0, -1) : top) !== repo) throw refused('HOST_ACCEPT_GIT')
+  const distinct = [...new Set(paths)]
+  if (distinct.length === 0) return []
+  const listed = new Set(git(repo, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...distinct]).split('\0'))
+  const served = []
+  for (const path of distinct) {
+    if (!listed.has(path) || !isTestFile(path)) continue
+    const abs = join(repo, path)
+    try {
+      const stat = lstatSync(abs)
+      if (realpathSync(abs) !== abs || !stat.isFile() || stat.size > 1048576) continue
+      const source = readFileSync(abs, 'utf8'), kind = testKind(path, source)
+      if (kind !== null) served.push({ path, abs, kind, source })
+    } catch { continue } // gone, or swapped, since git listed it: not served
+    if (served.length > MAX_FILES) throw refused('HOST_ACCEPT_TOO_MANY') // stop reading at the first file over
+  }
+  return served
 }

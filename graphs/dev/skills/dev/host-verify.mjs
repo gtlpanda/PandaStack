@@ -18,7 +18,12 @@ function requireValid(ok) {
   if (!ok) throw Error('Invalid host verification')
 }
 const inside = (path, root) => path === root || path.startsWith(root + '/')
-const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+export const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+// True when no path is equal to or under a system temp root. Each caller throws its own message.
+export function outsideTempRoots(...paths) {
+  const roots = ['/tmp', '/private/tmp', realpathSync('/tmp'), realpathSync(tmpdir())]
+  return paths.every(path => roots.every(root => !inside(path, root)))
+}
 
 export function checkKit(root, repo) {
   requireValid(root === resolve(import.meta.dirname, '../../../..') && realpathSync(repo) === repo &&
@@ -274,9 +279,7 @@ export async function runVerification({ root, repo, runDir, callId, signal, dead
   // writable-path policy. HOME and TMPDIR must also be siblings.
   const run = realpathSync(runDir)
   const parent = scratchParent(root, repo)
-  for (const temp of ['/tmp', '/private/tmp', realpathSync('/tmp'), realpathSync(tmpdir())]) {
-    requireValid(!inside(run, temp) && !inside(parent, temp))
-  }
+  requireValid(outsideTempRoots(run, parent))
   const PATH = toolPath(repo)
   const evidence = mkdtempSync(join(runDir, 'dev-evidence-'))
   return withScratch(parent, async scratch => {
