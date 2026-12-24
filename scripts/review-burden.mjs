@@ -83,7 +83,7 @@ function journalPath() {
 function hasJournal(dir) {
   const info = stat(dir)
   if (!info) return false
-  if (!info.isDirectory() || info.uid !== uid() || mode(info) !== 0o700) fail('UNSAFE_STORAGE')
+  if (!info.isDirectory() || info.uid !== uid() || (mode(info) & ~0o2000) !== 0o700) fail('UNSAFE_STORAGE')
   return true
 }
 const privateFile = info => info?.isFile() && info.uid === uid() && mode(info) === 0o600

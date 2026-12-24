@@ -335,6 +335,23 @@ await test('AC8 and AC13 isolate worktree journals and the Git processes that se
   }
 })))
 
+await test('F1 allows setgid only on a private journal directory', () => fixture(({ dir, args, register, reject }) => {
+  fs.mkdirSync(dir)
+  const argv = args('register', task, attempt, 'dev', 'codex')
+  for (const unsafe of [0o750, 0o1700, 0o4700]) {
+    fs.chmodSync(dir, unsafe)
+    assert.equal(mode(fs.lstatSync(dir)), unsafe)
+    reject(argv, 'UNSAFE_STORAGE')
+  }
+  fs.chmodSync(dir, 0o2700)
+  assert.equal(mode(fs.lstatSync(dir)), 0o2700)
+  register()
+  const event = join(dir, '1.json')
+  assert.equal(mode(fs.lstatSync(event)), 0o600)
+  fs.chmodSync(event, 0o2600)
+  reject(args('start', task, attempt), 'UNSAFE_STORAGE')
+}))
+
 await test('AC9 rejects symlinks and unsafe permissions without repairing or writing', () => fixture(({ base, cwd, dir, args, register }) => {
   const argv = args('register', id(4), attempt, 'dev', 'codex')
   const unsafe = root => {
