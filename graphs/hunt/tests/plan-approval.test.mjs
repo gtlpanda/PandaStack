@@ -2,20 +2,21 @@
 // store under <git common dir>/pandastack/plans/, approval, the read API, and the CLI (direct, via a skill symlink, via pandastack).
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, statSync, rmSync, symlinkSync, realpathSync } from 'node:fs'
+import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, statSync, rmSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
+import { syncBuiltinESMExports } from 'node:module'
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { parsePlan, requestApproval, approvePlan, readApprovedPlan } from '../skills/bughunt/plan-approval.mjs'
-import { GIT_VARS } from '../skills/bughunt/git-env.mjs'
+import { gitEnv } from '../skills/bughunt/git-env.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url)), MOD = join(HERE, '..', 'skills', 'bughunt', 'plan-approval.mjs'), REAL_MOD = realpathSync(MOD)
 const PANDA = join(HERE, '..', '..', '..', 'scripts', 'pandastack.mjs'), NOW = new Date('2026-12-24T10:00:00.000Z'), ISO = NOW.toISOString()
-// In-process calls inherit process.env through proc.mjs buildEnv, so a hook's GIT_DIR would aim them at this repo.
-for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete process.env[k]
-const ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+// The fixture's git and CLI runs get the module's own scrubbed git environment, so an inherited GIT_DIR,
+// GIT_INDEX_FILE or config file can never point a fixture commit at the caller's repository.
+const ENV = { ...gitEnv(), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 const sh = (cwd, ...args) => { const r = spawnSync('git', args, { cwd, env: ENV, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim() }
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const mode = path => statSync(path).mode & 0o777
@@ -39,14 +40,14 @@ const T = (kind, protectedChanges) => ({ ok: true, kind, protectedChanges })
 await test('parsePlan reads JSON and text plans', () => {
   for (const [input, want] of [
     [Buffer.from('{"protectedChanges":["graphs/hunt/","a/b.js"]}'), T('json', ['graphs/hunt/', 'a/b.js'])], ['{"title":"x"}', T('json', [])],
-    ['Intro\r\nProtected changes:\r\n- `a/b.js`\r\n-   c/d/  \r\nnot a bullet\n- e.js\n', T('text', ['a/b.js', 'c/d/'])], ['no header here', T('text', [])],
+    ['Intro\r\nProtected changes:\r\n- `a/b.js`\r\n- c/d/\r\nnot a bullet\n- e.js\n', T('text', ['a/b.js', 'c/d/'])], ['no header here', T('text', [])],
     ['Protected changes:\n\n- a', T('text', [])], ['[1]', T('text', [])], ['null', T('text', [])], ['42', T('text', [])], [Buffer.alloc(1048576, 0x61), T('text', [])],
   ]) assert.deepEqual(parsePlan(input), want, String(input).slice(0, 60))
   for (const s of ['{"protectedChanges":["graphs/hunt/","a/b.js"]}', bullets('`x`')]) assert.deepEqual(parsePlan(Buffer.from(s)), parsePlan(s))
 })
 await test('parsePlan refuses unsafe entries, bad JSON types and bad inputs, naming the problem and never throwing', () => {
   for (const [input, needle] of [
-    ...['/abs', 'a/../b', './a', 'a//b', 'a/*.js', 'a?.js', 'a\\b', 'a\u0001b', '', 'a[bc].js', 'a].js', ':/x', ':(top)x', 'a\u0085b'].map(e => [bullets('ok.js', `${e}  `), JSON.stringify(e)]),
+    ...['/abs', 'a/../b', './a', 'a//b', 'a/*.js', 'a?.js', 'a\\b', 'a\u0001b', '', 'a[bc].js', 'a].js', ':/x', ':(top)x', 'a\u0085b'].map(e => [bullets('ok.js', e), JSON.stringify(e)]),
     ['{"protectedChanges":["ok.js","/abs"]}', '"/abs"'], ['{"protectedChanges":["a\\ud800b"]}', '\\u'],
     [Buffer.from('Protected changes:\n- caf\xe9.js\n', 'latin1'), 'UTF-8'], ['Protected changes:\n- a\ud800b', 'UTF-8'], ['\ufeff{"protectedChanges":[]}', 'byte-order mark'],
     ['{"protectedChanges":["a.js"],"protectedChanges":["graphs/"]}', 'protectedChanges'], ['{"protectedChanges":["a.js"],"protected\\u0043hanges":["g/"]}', '\\u'], ...['[1]', '"a"', 'null'].map(v => [`{"protectedChanges":${v}}`, 'protectedChanges']),
@@ -57,7 +58,7 @@ await test('parsePlan refuses unsafe entries, bad JSON types and bad inputs, nam
   }
 })
 await test('requestApproval stores the exact bytes once, privately, under the git common dir', () => withRepo(({ repo, plan }) => {
-  const f = plan('p.md', Buffer.from('café\r\nProtected changes:\r\n- `a/b.js`  \r\n')), h = sha(readFileSync(f)), dir = store(repo)
+  const f = plan('p.md', Buffer.from('café\r\nProtected changes:\r\n- `a/b.js`\r\n')), h = sha(readFileSync(f)), dir = store(repo)
   assert.deepEqual(requestApproval({ repo, planPath: f }), { sha256: h, shortId: h.slice(0, 6), kind: 'text', protectedChanges: ['a/b.js'], approved: false })
   assert.deepEqual(readFileSync(join(dir, `${h}.plan`)), readFileSync(f)); assert.equal(requestApproval({ repo, planPath: f }).sha256, h)
   assert.deepEqual(readdirSync(dir), [`${h}.plan`]); assert.deepEqual([mode(dirname(dir)), mode(dir), mode(join(dir, `${h}.plan`))], [0o700, 0o700, 0o600])
@@ -131,14 +132,14 @@ await test('CLI request and approve print the plan and the owner hint, also thro
   const list = bullets('a/b.js', 'c/'), f = plan('p.md', list), h = sha(readFileSync(f)), id = h.slice(0, 6), ok = (r, ...want) => {
     assert.equal(r.status, 0, r.stderr); for (const w of want) assert.ok(r.stdout.includes(w), `${JSON.stringify(w)} not in:\n${r.stdout}`)
   }
-  ok(cli(MOD, 'request', '--plan', f), `Plan ${id} stored (${h})\n`, list, `\nAsk the owner to run: ! node '${REAL_MOD}' approve ${id} --repo '${repo}'\n`)
+  ok(cli(MOD, 'request', '--plan', f), `Plan ${id} stored (${h})\n`, list, `\nAsk the owner to run: ! node '${REAL_MOD}' approve ${h} --repo '${repo}'\n`)
   ok(cli(MOD, 'request', '--plan', plan('none.md', 'no header')), 'Protected changes: none')
   ok(cli(MOD, 'approve', id), `Approved plan ${id} (${h})\n`, list)
   const again = cli(MOD, 'request', '--plan', f); ok(again, `Plan ${id} is already approved`); assert.ok(!again.stdout.includes('Ask the owner'), again.stdout)
   ok(cli(MOD, 'approve', id), `Plan ${id} was already approved at ${JSON.parse(readFileSync(join(store(repo), `${h}.approved`), 'utf8')).approvedAt} (${h})`)
   symlinkSync(dirname(REAL_MOD), join(root, 'link'))
   const g = plan('g.md', bullets('g.js')), gh = sha(readFileSync(g)), r = cli(join(root, 'link', 'plan-approval.mjs'), 'request', '--plan', g)
-  ok(r, `! node '${REAL_MOD}' approve ${gh.slice(0, 6)} --repo '${repo}'\n`); assert.ok(existsSync(join(store(repo), `${gh}.plan`)) && !r.stdout.includes(join(root, 'link')), r.stdout)
+  ok(r, `! node '${REAL_MOD}' approve ${gh} --repo '${repo}'\n`); assert.ok(existsSync(join(store(repo), `${gh}.plan`)) && !r.stdout.includes(join(root, 'link')), r.stdout)
 }))
 await test('CLI exits 1 on usage errors and 2 on refusals, with one prefixed stderr line', () => withRepo(({ root, repo, plan, cli }) => {
   const f = plan('p.md', bullets('a.js')), bad = plan('bad.md', bullets('/abs')); mkdirSync(join(root, 'plain'))
@@ -155,7 +156,6 @@ await test('CLI exits 1 on usage errors and 2 on refusals, with one prefixed std
 }))
 await test('git env variables never redirect the store, and the printed hint works from another directory with spaces (findings 1, 2)', () => withRepo(({ root, repo, plan, request }) => {
   const other = join(root, 'other repo'); mkdirSync(other); sh(other, 'init', '-q'); const otherGit = join(other, '.git')
-  for (const k of sh(repo, 'rev-parse', '--local-env-vars').split('\n')) assert.ok(GIT_VARS.includes(k), `git-env.mjs drops ${k}`)
   const r = request('p.md', bullets('a.js')); approvePlan({ repo, id: r.shortId, now: NOW })
   const vars = { GIT_DIR: join(repo, '.git'), GIT_COMMON_DIR: join(repo, '.git'), GIT_WORK_TREE: repo }
   Object.assign(process.env, vars)
@@ -169,6 +169,89 @@ await test('git env variables never redirect the store, and the printed hint wor
   const hint = out.stdout.match(/^Ask the owner to run: ! (.+)$/m)?.[1]; assert.ok(hint, out.stdout)
   const ran = spawnSync('/bin/sh', ['-c', hint], { cwd: tmpdir(), env: ENV, encoding: 'utf8' }); assert.equal(ran.status, 0, ran.stderr)
   assert.equal(readdirSync(join(otherGit, 'pandastack', 'plans')).filter(n => n.endsWith('.approved')).length, 1)
+}))
+await test('a relative repo is refused even from inside a repo, and inherited git config or pathspec settings never break the store (P2 hunt 2 family: F7, F13)', () => withRepo(({ root, repo, plan }) => {
+  const url = JSON.stringify(pathToFileURL(MOD).href), p = plan('rel.md', bullets('r.js'))
+  for (const arg of ["''", "'.'", "'repo'"]) {
+    const code = `import(${url}).then(m => { try { m.requestApproval({ repo: ${arg}, planPath: ${JSON.stringify(p)} }); console.log('stored') } catch (e) { console.log(e.code) } })`
+    const out = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: arg === "'repo'" ? root : repo, env: ENV, encoding: 'utf8' })
+    assert.equal(out.stdout.trim(), 'NOT_A_REPO', `${arg}: ${out.stdout}${out.stderr}`)
+  }
+  assert.equal(existsSync(store(repo)), false, 'nothing was stored')
+  const broken = join(root, 'broken.gitconfig'); writeFileSync(broken, '[[[ not git config\n')
+  for (const vars of [{ GIT_CONFIG_GLOBAL: broken }, { GIT_CONFIG_SYSTEM: broken }, { GIT_GLOB_PATHSPECS: '1' }, { GIT_ICASE_PATHSPECS: '1' }]) {
+    const out = spawnSync(process.execPath, [MOD, 'request', '--plan', p, '--repo', repo], { cwd: root, env: { ...ENV, ...vars }, encoding: 'utf8' })
+    assert.equal(out.status, 0, `${JSON.stringify(vars)}: ${out.stderr}`)
+  }
+}))
+// P3 hunt F1-F9 (report: "P3 hunt ... invariants"): one test per invariant.
+await test('what the owner sees is exactly what is approved: no trimming, no invisible or bidi character (P3 hunt F6, F9)', () => {
+  for (const [input, needle] of [
+    ['Protected changes:\n- report.js\f\n', 'report.js'], ['Protected changes:\n- a.js \n', 'a.js '], ['Protected changes:\n-  a.js\n', ' a.js'],
+    ['Protected changes:\n- `a.js` \n', '`a.js` '], ['Protected changes:\n- re\u202eport.js\n', 're'], ['Protected changes:\n- a\u200bb\n', 'a'],
+    ['Protected changes:\n- a\u00a0b\n', 'a'], ['Protected changes:\n- a\tb\n', 'a'], ['{"protectedChanges":["re\u202eport.js"]}', 're'], ['{"protectedChanges":["a.js "]}', 'a.js '],
+  ]) { const r = parsePlan(input); assert.equal(r.ok, false, JSON.stringify(input)); assert.ok(r.reason.includes(needle), r.reason) }
+  assert.deepEqual(parsePlan('Protected changes:\r\n- my docs/\r\n- `é.md`\r\n').protectedChanges, ['my docs/', 'é.md'], 'CRLF, an inner space and a visible letter are kept')
+})
+await test('JSON plans refuse a duplicate key in any object, judged structurally (P3 hunt F1)', () => {
+  assert.deepEqual(parsePlan('{"protectedChanges":["protectedChanges"]}'), T('json', ['protectedChanges']), 'a value named protectedChanges is a path')
+  assert.deepEqual(parsePlan('{"note":"\\"protectedChanges\\":[]","protectedChanges":["a.js"]}'), T('json', ['a.js']))
+  for (const text of ['{"protectedChanges":["a.js"],"protectedChanges":["g/"]}', '{"protectedChanges":[],"meta":{"x":1,"x":2}}', '{"a\\/b":1,"a/b":2,"protectedChanges":[]}',
+    '{"protectedChanges" : ["a.js"], "protectedChanges":[]}', '{"list":[{"k":1},{"k":2,"k":3}],"protectedChanges":[]}'])
+    assert.equal(parsePlan(text).ok, false, text)
+  assert.equal(parsePlan('{"list":[{"k":1},{"k":2}],"protectedChanges":[]}').ok, true, 'the same key in sibling objects is fine')
+})
+await test('the store is the git common dir byte for byte, and --repo is resolved physically (P3 hunt F2, F3)', () => withRepo(({ root, plan }) => {
+  const meta = join(root, 'metadata '), spaced = join(root, 'spaced'); sh(root, 'init', '-q', '--separate-git-dir', meta, spaced)
+  requestApproval({ repo: spaced, planPath: plan('s.md', bullets('s.js')) })
+  assert.ok(existsSync(join(meta, 'pandastack', 'plans')), 'stored under "metadata "'); assert.equal(existsSync(join(root, 'metadata')), false, 'not under a trimmed sibling')
+  for (const d of ['local/repo', 'remote/repo', 'remote/nested']) { mkdirSync(join(root, d), { recursive: true }); if (d.endsWith('repo')) sh(join(root, d), 'init', '-q') }
+  symlinkSync(join(root, 'remote', 'nested'), join(root, 'local', 'link'))
+  const out = spawnSync(process.execPath, [MOD, 'request', '--plan', plan('l.md', bullets('l.js')), '--repo', `${join(root, 'local', 'link')}/../repo`], { cwd: root, env: ENV, encoding: 'utf8' })
+  assert.equal(out.status, 0, out.stderr)
+  assert.ok(existsSync(join(root, 'remote', 'repo', '.git', 'pandastack', 'plans')), 'the repo the path reaches on disk'); assert.equal(existsSync(join(root, 'local', 'repo', '.git', 'pandastack')), false)
+  assert.ok(out.stdout.includes(`--repo '${join(root, 'remote', 'repo')}'`), out.stdout)
+}))
+await test('the printed command names the full sha256, so a later plan with the same prefix cannot break it (P3 hunt F4)', () => withRepo(({ repo, plan, cli, put }) => {
+  const f = plan('p.md', bullets('a.js')), out = cli(MOD, 'request', '--plan', f); assert.equal(out.status, 0, out.stderr)
+  const h = sha(readFileSync(f)), hint = out.stdout.match(/^Ask the owner to run: ! (.+)$/m)?.[1]; assert.ok(hint?.includes(` approve ${h} `), out.stdout)
+  put(`${h.slice(0, 6)}${'0'.repeat(58)}.plan`, 'another plan with the same prefix')
+  const ran = spawnSync('/bin/sh', ['-c', hint], { cwd: repo, env: ENV, encoding: 'utf8' }); assert.equal(ran.status, 0, ran.stderr)
+  assert.equal(readApprovedPlan(repo, h).ok, true)
+}))
+await test('importing either CLI module never runs it, even with a positional argument that links to it (P3 hunt F5)', () => withRepo(({ root }) => {
+  for (const file of [MOD, PANDA]) {
+    const link = join(root, `link-${file.endsWith('pandastack.mjs') ? 'panda' : 'plan'}`); symlinkSync(file, link)
+    const out = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(file).href)}); console.log('imported')`, link], { cwd: root, env: ENV, encoding: 'utf8' })
+    assert.equal(out.status, 0, out.stderr); assert.equal(out.stdout, 'imported\n'); assert.equal(out.stderr, '', `${file} wrote ${out.stderr}`)
+  }
+}))
+await test('a published record stays a success when its temp file cannot be removed (P3 hunt F7)', () => withRepo(({ repo, request }) => {
+  const r = request('p.md', bullets('a.js')), realRm = fs.rmSync
+  fs.rmSync = (p, o) => { if (String(p).includes('.tmp-')) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }); return realRm(p, o) }
+  syncBuiltinESMExports()
+  let got; try { got = approvePlan({ repo, id: r.sha256, now: NOW }) } finally { fs.rmSync = realRm; syncBuiltinESMExports() }
+  assert.equal(got.alreadyApproved, false); assert.match(got.warning, /EIO/); assert.equal(readApprovedPlan(repo, r.sha256).ok, true)
+}))
+await test('a plan that is not a regular file, or is over the limit, is refused without reading it whole (P3 hunt F8)', () => withRepo(({ root, repo, plan }) => {
+  const fifo = join(root, 'fifo'); spawnSync('mkfifo', [fifo])
+  const out = spawnSync(process.execPath, [MOD, 'request', '--plan', fifo, '--repo', repo], { cwd: root, env: ENV, encoding: 'utf8', timeout: 5000 })
+  assert.equal(out.status, 2, `a FIFO is refused at once (signal ${out.signal}): ${out.stderr}`); assert.match(out.stderr, /regular file/)
+  const big = plan('big.md', ''); fs.truncateSync(big, 3 * 1024 * 1024 * 1024) // sparse: 3 GiB that reading whole would fail on
+  assert.match(err(() => requestApproval({ repo, planPath: big })).message, /over 1048576 bytes/)
+}))
+await test('a FIFO or other non-file in the store never hangs a read: every read is regular-file-only and capped (P3 hunt F8 family)', () => withRepo(({ root, repo, request }) => {
+  const r = request('p.md', bullets('a.js')), fifo = name => { rmSync(join(store(repo), name), { force: true }); spawnSync('mkfifo', [join(store(repo), name)]) }
+  const inChild = code => spawnSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(pathToFileURL(MOD).href)}); ${code}`], { cwd: root, env: ENV, encoding: 'utf8', timeout: 5000 })
+  const call = expr => { const out = inChild(`try { console.log(JSON.stringify(${expr})) } catch (e) { console.log(JSON.stringify({ code: e.code })) }`); assert.equal(out.status, 0, `${expr} hung or crashed (signal ${out.signal}): ${out.stderr}`); return JSON.parse(out.stdout) }
+  const args = JSON.stringify({ repo, id: r.sha256 }), readArgs = `${JSON.stringify(repo)}, ${JSON.stringify(r.sha256)}`
+  fifo(`${r.sha256}.approved`)
+  assert.equal(call(`m.readApprovedPlan(${readArgs})`).ok, false, 'a FIFO record is not an approval')
+  assert.equal(call(`m.approvePlan(${args})`).code, 'CORRUPT', 'approve refuses a FIFO record')
+  fifo(`${r.sha256}.plan`)
+  assert.equal(call(`m.readApprovedPlan(${readArgs})`).ok, false, 'a FIFO plan is not a plan')
+  assert.equal(call(`m.approvePlan(${args})`).code, 'CORRUPT', 'approve refuses a FIFO plan')
+  assert.equal(call(`m.requestApproval(${JSON.stringify({ repo, planPath: join(root, 'p.md') })})`).code, 'CORRUPT', 'request refuses a FIFO in place of its stored plan')
 }))
 await test('pandastack approve delegates to the plan CLI; pandastack request stays the doctor usage error', () => withRepo(({ root, repo, plan, request }) => {
   const panda = (...args) => spawnSync(process.execPath, [PANDA, ...args], { cwd: root, env: ENV, encoding: 'utf8' })

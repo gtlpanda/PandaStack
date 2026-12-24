@@ -1,14 +1,30 @@
-// git-env.mjs - the environment for git calls that name their repo with -C. git's per-repo variables
-// (`git rev-parse --local-env-vars`) and the discovery ones are dropped: a hook's GIT_DIR or
-// GIT_COMMON_DIR would otherwise aim `git -C repo` at another repository.
+// git-env.mjs - the one way hunt code runs git against a named repo. Every inherited GIT_* variable is
+// dropped (a hook's GIT_DIR or GIT_INDEX_FILE, pathspec switches, config pointers, any variable a later
+// git adds), and the user and system config files are not read. So nothing the caller inherited can aim
+// `git -C repo` at another repository or change how a path is matched.
+import { spawnSync } from 'node:child_process'
+import { isAbsolute } from 'node:path'
 import { buildEnv } from '../../../build/skills/build-app/driver/proc.mjs'
-
-export const GIT_VARS = ['GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_OBJECT_DIRECTORY',
-  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_GRAFT_FILE', 'GIT_INDEX_FILE', 'GIT_NO_REPLACE_OBJECTS', 'GIT_REPLACE_REF_BASE',
-  'GIT_PREFIX', 'GIT_SHALLOW_FILE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM']
 
 export function gitEnv() {
   const env = buildEnv()
-  for (const k of GIT_VARS) delete env[k]
-  return env
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k]
+  return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
+}
+
+// The repo's own hooks and fsmonitor never run; replacement refs are ignored; pathspecs are literal.
+const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
+const FIXED = [...SAFE_GIT, '--no-replace-objects', '--literal-pathspecs']
+
+// git -C repo with the fixed flags and the scrubbed env. Returns { ok, status, stdout, error } and never
+// throws; stdout is a Buffer with raw: true, else a string; error carries git's own message on a failure.
+// A repo that is not absolute never reaches git: `git -C ''` would read whatever repo holds the cwd.
+// Without the user's config, a repo that needs safe.directory (owned by another user) is refused.
+export function safeGit(repo, args, { raw = false } = {}) {
+  const empty = raw ? Buffer.alloc(0) : ''
+  if (typeof repo !== 'string' || !isAbsolute(repo)) return { ok: false, status: null, stdout: empty, error: 'git needs an absolute repo path' }
+  const r = spawnSync('git', ['-C', repo, ...FIXED, ...args], { env: gitEnv(), encoding: raw ? 'buffer' : 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 15_000 })
+  const ok = !r.error && r.status === 0
+  const error = r.error ? String(r.error.message || r.error) : ok ? null : String(r.stderr ?? '').trim().slice(0, 500) || `git exited ${r.status}`
+  return { ok, status: r.status, stdout: r.stdout ?? empty, error }
 }
