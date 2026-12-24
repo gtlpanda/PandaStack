@@ -30,18 +30,23 @@ export function checkKit(root, repo) {
   return digest(JSON.stringify(pins))
 }
 
-function launch(script, repo, env, deadline, signal) {
+// Run argv[0] with argv.slice(1). fd3 opts into a fourth pipe whose bytes return as UTF-8.
+export function launch(argv, { cwd, env, deadline, signal, fd3 = false }) {
   return new Promise((accept, reject) => {
     signal?.throwIfAborted()
     const ms = deadline - Date.now()
     requireValid(ms > 0)
-    const child = spawn('/bin/bash', [script, repo], { cwd: repo, env, stdio: ['ignore','pipe','pipe'] })
+    const stdio = fd3 ? ['ignore','pipe','pipe','pipe'] : ['ignore','pipe','pipe']
+    const child = spawn(argv[0], argv.slice(1), { cwd, env, shell: false, stdio })
     // EMFILE/ENFILE return before Node builds the pipes, then emit error on the next tick.
-    if (!child.stdout || !child.stderr) {
+    if (!child.stdout || !child.stderr || (fd3 && !child.stdio?.[3])) {
       child.once('error', reject)
       return
     }
-    const chunks = []
+    const streams = fd3 ? [child.stdout, child.stderr, child.stdio[3]] : [child.stdout, child.stderr]
+    // stderr is counted but never kept.
+    const kept = new Map([[child.stdout, []]])
+    if (fd3) kept.set(child.stdio[3], [])
     let stopped = false, cleanup
     function stop() {
       if (stopped) return
@@ -49,8 +54,7 @@ function launch(script, repo, env, deadline, signal) {
       clearTimeout(timer)
       child.kill('SIGKILL')
       cleanup = setTimeout(() => {
-        child.stdout.destroy()
-        child.stderr.destroy()
+        for (const stream of streams) stream.destroy()
         child.unref()
         reject(Object.assign(Error('Verifier cleanup uncertain'), { uncertain: true }))
       }, 500)
@@ -58,13 +62,13 @@ function launch(script, repo, env, deadline, signal) {
     const timer = setTimeout(stop, ms)
     signal?.addEventListener('abort', stop, { once: true })
     child.on('error', stop)
-    for (const stream of [child.stdout, child.stderr]) {
+    for (const stream of streams) {
       let bytes = 0
       stream.on('error', stop)
       stream.on('data', chunk => {
         bytes += chunk.length
         if (bytes > 1048576) stop()
-        else if (stream === child.stdout) chunks.push(chunk)
+        else kept.get(stream)?.push(chunk)
       })
     }
     child.once('close', code => {
@@ -72,7 +76,10 @@ function launch(script, repo, env, deadline, signal) {
       clearTimeout(cleanup)
       signal?.removeEventListener('abort', stop)
       if (stopped || (code !== 0 && code !== 1)) reject(Error('Verifier failed'))
-      else accept({ code, stdout: Buffer.concat(chunks).toString() })
+      else {
+        const stdout = Buffer.concat(kept.get(child.stdout)).toString()
+        accept(fd3 ? { code, stdout, fd3: Buffer.concat(kept.get(child.stdio[3])).toString('utf8') } : { code, stdout })
+      }
     })
   })
 }
@@ -199,7 +206,7 @@ function decode({ stdout, code }, repo, roots, verifyManifest, packageDirs) {
   return { ref, result: { verdict, verify_block: [...block, 'VERIFY: ' + verdict].join('\n'), failures } }
 }
 
-function toolPath(repo) {
+export function toolPath(repo) {
   const dirs = []
   for (const entry of process.env.PATH.split(':')) {
     if (!isAbsolute(entry) || inside(resolve(entry), repo)) continue
@@ -225,7 +232,7 @@ function makeWritable(path) {
 }
 
 // Resolve the OS account independently of the caller's HOME and the project.
-function scratchParent(root, repo) {
+export function scratchParent(root, repo) {
   const home = realpathSync(userInfo().homedir)
   for (let dir = home; ; dir = dirname(dir)) {
     if (basename(dir) === '.git' || lstatSync(join(dir, '.git'), { throwIfNoEntry: false })) {
@@ -276,7 +283,7 @@ export async function runVerification({ root, repo, runDir, callId, signal, dead
     const env = { PATH, HOME: mkdtempSync(join(scratch, 'home-')), TMPDIR: mkdtempSync(join(scratch, 'tmp-')),
       // A fresh HOME can make npm append an intermittent upgrade banner to the same failure.
       npm_config_update_notifier: 'false', VERIFY_EVIDENCE_DIR: evidence }
-    const output = await launch(join(dir, 'verify.sh'), repo, env, deadline, signal)
+    const output = await launch(['/bin/bash', join(dir, 'verify.sh'), repo], { cwd: repo, env, deadline, signal })
     const roots = { evidence, scratch, home: env.HOME, tmp: env.TMPDIR, run: runDir }
     const { ref, result } = decode(output, repo, roots, verifyManifest, packageDirs)
     requireValid(Date.now() < deadline && !signal?.aborted)
