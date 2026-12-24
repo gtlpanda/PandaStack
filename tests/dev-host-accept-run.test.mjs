@@ -1,0 +1,170 @@
+// Contract of host-accept.mjs runAcceptance: one pinned child per file, raw events and counts, refusals before spawn.
+import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
+import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
+  writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { test, summary } from '../scripts/workflow-harness.mjs'
+import { runAcceptance } from '../graphs/dev/skills/dev/host-accept.mjs'
+
+const SOURCE = realpathSync(resolve(import.meta.dirname, '..'))
+const DEV = join(SOURCE, 'graphs/dev/skills/dev')
+// A project outside the system temp roots, as in tests/dev-native.test.mjs; .gitignore covers the prefix.
+const BOX = mkdtempSync(join(SOURCE, '.dev-native-projects-'))
+process.on('exit', () => rmSync(BOX, { recursive: true, force: true }))
+const REPO = join(BOX, 'repo'), RUN = join(BOX, 'run')
+for (const dir of ['scripts', 'tests', 'bin']) mkdirSync(join(REPO, dir), { recursive: true })
+mkdirSync(RUN)
+cpSync(join(SOURCE, 'scripts/workflow-harness.mjs'), join(REPO, 'scripts/workflow-harness.mjs'))
+// Array rows only group short lines; each element is one fixture line, and the node:test line numbers matter.
+const fixtures = {
+  'node.test.mjs': ["import { test } from 'node:test'", "import assert from 'node:assert/strict'",
+    "test('pass', () => {})", "test('skip', t => t.skip(''))", "test('outer', async t => {",
+    "  await t.test('inner', () => assert.equal(1, 2))", '})'],
+  'harness.test.mjs': ["import { test } from '../scripts/workflow-harness.mjs'", "await test('a', () => {})",
+    "await test('b', () => {})", "await test('c', { skip: 'not here' }, () => {})"],
+  'mixed.test.mjs': ["import { test as harnessTest } from '../scripts/workflow-harness.mjs'",
+    "import { test } from 'node:test'", "import assert from 'node:assert/strict'",
+    "await harnessTest('h', () => {})", "test('n', () => assert.fail('no'))"],
+  'net.test.mjs': ["import { test } from 'node:test'", "import { mkdtempSync } from 'node:fs'",
+    "import { createServer } from 'node:net'", "import { tmpdir } from 'node:os'", "import { join } from 'node:path'",
+    "test('tmp and loopback', async () => {", "  mkdtempSync(join(tmpdir(), 'x-'))", '  const server = createServer()',
+    "  await new Promise((ok, no) => server.once('error', no).listen(0, '127.0.0.1', ok))",
+    '  await new Promise(ok => server.close(ok))', '})'],
+  'env.test.mjs': ["import { test } from 'node:test'", "import assert from 'node:assert/strict'",
+    "import { isAbsolute } from 'node:path'",
+    "const under = (path, root) => path === root || path.startsWith(root + '/')",
+    "test('isolated env', () => {", '  for (const dir of [process.env.HOME, process.env.TMPDIR]) {',
+    '    assert.ok(isAbsolute(dir), dir)',
+    "    for (const root of ['/tmp', '/private/tmp', process.cwd()]) assert.ok(!under(dir, root), dir + ' in ' + root)",
+    '  }', "  for (const dir of process.env.PATH.split(':')) assert.ok(!under(dir, process.cwd()), dir)",
+    '  assert.equal(process.env.PANDA_ACCEPT_PROBE, undefined)', '})'],
+  'throws.test.mjs': ["throw new Error('boom')"],
+  'noloc.test.mjs': ["import { test } from 'node:test'", "new Function('t', 't(\"q\", () => {})')(test)"],
+}
+for (const [name, lines] of Object.entries(fixtures)) writeFileSync(join(REPO, 'tests', name), lines.join('\n') + '\n')
+
+const at = name => join(REPO, 'tests', name)
+const entry = (name, harness = false) => ({ path: 'tests/' + name, harness })
+const call = (files, extra) =>
+  runAcceptance({ root: SOURCE, repo: REPO, runDir: RUN, files, deadlineMs: Date.now() + 300000, ...extra })
+const event = (type, file, line, nesting, skip = false) => ({ type, file, line, nesting, skip, todo: false })
+async function only(files) {
+  const results = await call(files)
+  assert.deepEqual(results.map(r => r.path), files.map(f => f.path))
+  return results
+}
+// Replace spawn process-wide; every test() is awaited, so no real-spawn test overlaps it.
+async function withSpawn(makeChild, fn) {
+  const original = childProcess.spawn, calls = []
+  try {
+    childProcess.spawn = (...args) => { calls.push(args); return makeChild() }
+    syncBuiltinESMExports()
+    await fn(calls)
+  } finally {
+    childProcess.spawn = original
+    syncBuiltinESMExports()
+  }
+}
+// A refusal never spawns. keepsRun: the refusal also precedes the evidence dir, so RUN's listing is unchanged.
+async function refuses(start, expected, keepsRun = true) {
+  await withSpawn(() => assert.fail('spawn was called'), async calls => {
+    const before = readdirSync(RUN)
+    await assert.rejects(start(), expected)
+    assert.equal(calls.length, 0)
+    if (keepsRun) assert.deepEqual(readdirSync(RUN), before)
+  })
+}
+const refused = { message: 'Invalid host acceptance' }, pastDeadline = { message: 'Invalid host verification' }
+
+await test('a node:test file returns its pass and fail events in order, with exact fields, and code 1', async () => {
+  const F = at('node.test.mjs')
+  const [r] = await only([entry('node.test.mjs')])
+  assert.equal(r.code, 1)
+  assert.equal(r.counts, null)
+  assert.deepEqual(r.events, [event('pass', F, 3, 0), event('pass', F, 4, 0, true), event('fail', F, 6, 1),
+    event('fail', F, 5, 0)])
+})
+
+await test('a harness file returns fd 3 counts and stdout, and null events without a destination file', async () => {
+  const [r] = await only([entry('harness.test.mjs', true)])
+  assert.equal(r.code, 0)
+  assert.deepEqual(r.counts, { pass: 2, fail: 0, skipped: 1 })
+  assert.ok(r.stdout.includes('  ok   a') && r.stdout.includes('  ok   b'), r.stdout)
+  assert.equal(r.events, null)
+})
+
+await test('a mixed file reports harness counts and node:test events apart, with the child exit code', async () => {
+  const [r] = await only([entry('mixed.test.mjs', true)])
+  assert.deepEqual(r.counts, { pass: 1, fail: 0, skipped: 0 })
+  assert.equal(r.code, 1)
+  assert.deepEqual(r.events, [event('fail', at('mixed.test.mjs'), 5, 0)])
+})
+
+await test('children get a fresh TMPDIR and HOME, loopback, a PATH without the repo, and no parent env', async () => {
+  const saved = process.env.PATH
+  try {
+    process.env.PATH = join(REPO, 'bin') + ':' + saved
+    process.env.PANDA_ACCEPT_PROBE = 'leak'
+    for (const r of await only([entry('net.test.mjs'), entry('env.test.mjs')])) {
+      assert.equal(r.code, 0, r.path)
+      assert.deepEqual(r.events.map(e => e.type), ['pass'], r.path)
+    }
+  } finally {
+    process.env.PATH = saved
+    delete process.env.PANDA_ACCEPT_PROBE
+  }
+})
+
+await test('an import that throws and an event without file or line both give events null', async () => {
+  const [thrown, noloc] = await only([entry('throws.test.mjs'), entry('noloc.test.mjs')])
+  assert.equal(thrown.code, 1)
+  assert.equal(thrown.events, null)
+  assert.ok(!thrown.stdout.includes('boom'), thrown.stdout)
+  assert.equal(noloc.code, 0)
+  assert.equal(noloc.events, null)
+})
+
+await test('the file count must be 1 to 20 inclusive, checked before any spawn or evidence dir', async () => {
+  const many = n => Array.from({ length: n }, () => entry('node.test.mjs'))
+  await refuses(() => call(many(21)), refused)
+  await refuses(() => call([]), refused)
+  // 20 passes the count check and reaches launch's own past-deadline refusal.
+  await refuses(() => call(many(20), { deadlineMs: Date.now() + 500 }), pastDeadline, false)
+})
+
+await test('a drifted runner or reporter refuses before spawn, read from the module directory', async () => {
+  for (const name of ['accept-runner.mjs', 'accept-reporter.mjs']) {
+    const tree = mkdtempSync(join(BOX, 'tree-'))
+    for (const file of ['host-accept.mjs', 'host-verify.mjs', 'accept-runner.mjs', 'accept-reporter.mjs']) {
+      copyFileSync(join(DEV, file), join(tree, file))
+    }
+    appendFileSync(join(tree, name), '\n')
+    const copy = await import(pathToFileURL(join(tree, 'host-accept.mjs')).href)
+    await refuses(() => copy.runAcceptance({ root: SOURCE, repo: REPO, runDir: RUN, files: [entry('node.test.mjs')],
+      deadlineMs: Date.now() + 300000 }), refused)
+  }
+})
+
+await test('a run dir under a system temp root or a repo that is not its realpath refuses before spawn', async () => {
+  const temp = mkdtempSync(join(realpathSync(tmpdir()), 'accept-run-'))
+  try {
+    await refuses(() => call([entry('node.test.mjs')], { runDir: temp }), refused)
+    await refuses(() => call([entry('node.test.mjs')], { repo: REPO + '/' }), refused)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+await test('an aborted signal and a deadline inside the 1000 ms margin propagate unchanged before spawn', async () => {
+  await refuses(() => call([entry('node.test.mjs')], { signal: AbortSignal.abort() }), { name: 'AbortError' })
+  await refuses(() => call([entry('node.test.mjs')], { deadlineMs: Date.now() + 500 }), pastDeadline, false)
+})
+
+await test('the runner never calls process.exit, which would cut off the reporter and the fd 3 write', async () => {
+  assert.ok(!readFileSync(join(DEV, 'accept-runner.mjs'), 'utf8').includes('process.exit('))
+})
+if (summary().fail) process.exitCode = 1
