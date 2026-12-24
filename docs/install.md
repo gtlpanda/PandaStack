@@ -57,8 +57,8 @@ reports no dollar cost. Pass `--backend claude` or pin the backend.
 
 **What it links.** Into `~/.agents/skills`, every offering the offering catalog
 (`spec/offering-capabilities.json`) marks Codex install-eligible, meaning every
-offering whose codex row is not `unavailable`. Today that is all 47 catalog
-offerings: 45 entry skills and 2 libraries (`decisions`, `native-runtime`).
+offering whose codex row is not `unavailable`. Today that is all 48 catalog
+offerings: 46 entry skills and 2 libraries (`decisions`, `native-runtime`).
 - **How it reads the catalog:** through `core/skills/native-runtime/install-plan.mjs`,
   so `--codex` needs `node` on PATH.
 - **Missing dependency:** if a planned skill's declared dependency is missing

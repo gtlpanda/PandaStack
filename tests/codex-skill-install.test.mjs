@@ -82,9 +82,9 @@ await test('the hygiene rule flags Claude-only references and accepts the SKILL_
 
 // ---------------------------------------------------------------- the catalog
 
-await test('the fixture names exactly the codex rows on the codex-skill transport, 40 of them', () => {
-  assert.equal(FIXTURE.ids.length, 40)
-  assert.equal(new Set(FIXTURE.ids).size, 40)
+await test('the fixture names exactly the codex rows on the codex-skill transport, 41 of them', () => {
+  assert.equal(FIXTURE.ids.length, 41)
+  assert.equal(new Set(FIXTURE.ids).size, 41)
   assert.deepEqual(sorted(catalog.offerings.filter(o => o.providers.codex.transportId === FIXTURE.transport.id).map(o => o.id)), sorted(FIXTURE.ids))
   assert.deepEqual(catalog.transports.filter(t => t.id === FIXTURE.transport.id), [FIXTURE.transport])
   assert.ok(existsSync(join(REPO, FIXTURE.transport.entry)), 'the transport entry exists')
