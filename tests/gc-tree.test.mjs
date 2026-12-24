@@ -64,7 +64,7 @@ function snapshot(root) {
     return [name, stat.mode, stat.isDirectory() ? null : stat.isSymbolicLink() ? fs.readlinkSync(path) : fs.readFileSync(path)];
   });
 }
-function fixture(repo, submodule) {
+function fixture(repo, submodule, rehunt) {
   const env = { PATH: process.env.PATH, TMPDIR: '/tmp', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
   const git = (...args) => cp.execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { env, encoding: 'utf8' }).trim();
   git('init', '-qb', 'main');
@@ -76,7 +76,8 @@ function fixture(repo, submodule) {
   if (submodule) git('update-index', '--add', '--cacheinfo', `160000,${other},sub`);
   git('commit', '--allow-empty', '-qm', 'hunt');
   const head = git('rev-parse', 'HEAD'), path = join(stateDir, 'tree');
-  git('worktree', 'add', '-q', '--detach', path, head);
+  git('worktree', 'add', '-q', '--detach', path, rehunt ? other : head);
+  if (rehunt) git('-C', path, 'checkout', '--quiet', '--detach', '--force', head);
   const gitfile = join(path, '.git'), adminDir = fs.readFileSync(gitfile, 'utf8').trim().slice(8);
   const intake = { version: 1, key, repo, tree: path, stateDir, target: { dirty: false, head } }, ledger = done(intake);
   const proof = name => join(stateDir, name), admin = name => join(adminDir, name);
@@ -90,6 +91,11 @@ await test('inspection binds clean detached Git metadata and local history witho
   const { inspectHuntTree } = await import('../graphs/hunt/skills/bughunt/tree-proof.mjs');
   const link = path => { fs.renameSync(path, path + '.saved'); fs.symlinkSync(path + '.saved', path); };
   const cases = [
+    ...(process.platform === 'linux' ? [
+      ['unrelated stacked mounts', f => { f.stack = '/unrelated'; }, true],
+      ['stack inside tree', f => { f.stack = f.path; }],
+    ] : []),
+    ['re-hunt', f => assert.equal(f.git('-C', f.path, 'rev-parse', 'HEAD'), f.head), true],
     ['ordinary'], ['optional metadata', f => { fs.mkdirSync(f.admin('refs'), { recursive: true }); put(f.admin('ORIG_HEAD'), f.head); }, true],
     ['submodule', f => assert.match(f.git('ls-tree', f.head, 'sub'), /^160000 commit /)],
     ['omitted reasons', f => { f.ledger.reason = f.ledger.runs[0].reason = undefined; f.publish(); }, true],
@@ -111,7 +117,7 @@ await test('inspection binds clean detached Git metadata and local history witho
       if (kind === 'link') { fs.symlinkSync(name === 'refs' ? f.common + '/refs' : f.admin('HEAD'), path); }
       else if (kind === 'directory' || kind === 'populated') { fs.mkdirSync(path); if (kind === 'populated') put(join(path, 'extra'), f.head); }
       else put(path, kind === 'different' ? f.other : 'invalid');
-    }])),
+    }, kind === 'different'])),
     ...['MERGE_HEAD', 'harness-dev', 'pandastack-runs', 'unexpected'].map(name => [name, f => put(f.admin(name), '')]),
     ['backlink', f => put(f.admin('gitdir'), f.path)], ['commondir', f => put(f.admin('commondir'), f.path)],
     ['gitfile', f => put(f.gitfile, `gitdir: ${f.common}\n`)], ['locked', f => f.git('worktree', 'lock', f.path)],
@@ -136,11 +142,16 @@ await test('inspection binds clean detached Git metadata and local history witho
   for (const [name, prepare, optional] of cases) {
     const repo = temp();
     try {
-      const f = { ...fixture(repo, name === 'submodule'), repo, key };
+      const f = { ...fixture(repo, name === 'submodule', name === 're-hunt'), repo, key };
       prepare?.(f);
       const before = snapshot(repo), { spawnSync } = cp, { readFileSync } = fs;
       if (f.spawn) cp.spawnSync = (cmd, ...args) => cmd === 'git' ? f.spawn() : spawnSync(cmd, ...args);
-      fs.readFileSync = (path, ...args) => { if (path === f.denied) throw Object.assign(new Error('denied'), { code: 'EACCES' }); return readFileSync(path, ...args); };
+      fs.readFileSync = (path, ...args) => {
+        if (f.stack && path === '/proc/self/mountinfo') return '1 0 0:1 / / rw - ext4 root rw\n' +
+          [2, 3].map(id => `${id} 1 0:2 / ${f.stack.replaceAll(' ', '\\040')} rw - tmpfs tmpfs rw\n`).join('');
+        if (path === f.denied) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        return readFileSync(path, ...args);
+      };
       syncBuiltinESMExports();
       let result;
       try { result = inspectHuntTree(f.repo, f.key); }

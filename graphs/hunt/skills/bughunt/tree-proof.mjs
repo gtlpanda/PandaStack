@@ -55,7 +55,9 @@ export function inspectHuntTree(repo, key) {
   try {
     requireProof(typeof key === 'string' && /^[a-z0-9][a-z0-9._-]*$/.test(key) && canonical(repo), 'Invalid repository or hunt key');
     const mounts = mountPoints();
-    requireProof(mounts.includes('/') && mounts.every(canonical) && new Set(mounts).size === mounts.length, 'Invalid mount paths');
+    // Linux can stack mounts at one path. Only the visible boundary matters here.
+    requireProof(mounts.includes('/') && mounts.every(canonical)
+      && (process.platform === 'linux' || new Set(mounts).size === mounts.length), 'Invalid mount paths');
     const mount = path => mounts.filter(root => within(path, root)).sort((a, b) => b.length - a.length)[0], repoMount = mount(repo);
     function directory(path) {
       if (path !== '/') directory(dirname(path));
@@ -111,7 +113,11 @@ export function inspectHuntTree(repo, key) {
       } else {
         requireProof(['HEAD', 'index', 'commondir', 'gitdir', 'ORIG_HEAD'].includes(name), 'Unexpected checkout admin entry');
         entry(file);
-        if (name === 'ORIG_HEAD') requireProof(line(text(file)) === head, 'Unexpected ORIG_HEAD');
+        if (name === 'ORIG_HEAD') {
+          // Intake reuses detached trees without advancing ORIG_HEAD.
+          const prior = line(text(file));
+          requireProof(prior.length === head.length && oid.test(prior), 'Unexpected ORIG_HEAD');
+        }
       }
     }
     requireProof(line(text(join(adminDir, 'gitdir'))) === gitfile && ['../..', common].includes(line(text(join(adminDir, 'commondir'))))
