@@ -1,7 +1,7 @@
 // Contract of host-accept.mjs runAcceptance: one pinned child per file, raw events and counts, refusals before spawn.
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
-import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
+import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync,
   writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -9,6 +9,8 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { runAcceptance } from '../graphs/dev/skills/dev/host-accept.mjs'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 
 const SOURCE = realpathSync(resolve(import.meta.dirname, '..'))
 const DEV = join(SOURCE, 'graphs/dev/skills/dev')
@@ -166,5 +168,109 @@ await test('an aborted signal and a deadline inside the 1000 ms margin propagate
 
 await test('the runner never calls process.exit, which would cut off the reporter and the fd 3 write', async () => {
   assert.ok(!readFileSync(join(DEV, 'accept-runner.mjs'), 'utf8').includes('process.exit('))
+})
+
+const failed = { message: 'Verifier failed' }
+// A child that stays open until killed; onKill decides whether and when it closes.
+function fakeChild(onKill) {
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), unref() {} })
+  child.kill = () => onKill(child)
+  return child
+}
+
+await test('a child with exit code 3 or a stdout over 1 MiB is recorded as HOST_ACCEPT_CHILD and the batch continues', async () => {
+  writeFileSync(at('exit3.test.mjs'), 'process.exitCode = 3\n')
+  writeFileSync(at('flood.test.mjs'), "process.stdout.write('x'.repeat(2 * 1048576))\n")
+  const files = [entry('exit3.test.mjs'), entry('flood.test.mjs'), entry('node.test.mjs')]
+  const results = await only(files)
+  assert.equal(results.length, 3)
+  for (const [n, r] of results.slice(0, 2).entries()) {
+    assert.deepEqual(r, { path: files[n].path, code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })
+  }
+  const pick = ({ code, events, counts }) => ({ code, events, counts })
+  const [solo] = await only([entry('node.test.mjs')])
+  assert.deepEqual(pick(results[2]), pick(solo))
+})
+
+await test('an abort while a slow child runs rejects with no results', async () => {
+  writeFileSync(at('slow.test.mjs'), 'await new Promise(ok => setTimeout(ok, 60000))\n')
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 1500)
+  try {
+    await assert.rejects(call([entry('node.test.mjs'), entry('slow.test.mjs')], { signal: controller.signal }), failed)
+  } finally {
+    clearTimeout(timer)
+  }
+})
+
+await test('a run deadline that expires while a child runs rejects', async () => {
+  await withSpawn(() => fakeChild(child => setTimeout(() => child.emit('close', null), 300)), async calls => {
+    await assert.rejects(call([entry('node.test.mjs')], { deadlineMs: Date.now() + 3000 }), failed)
+    assert.equal(calls.length, 1)
+  })
+})
+
+await test('a child whose cleanup is uncertain rejects with uncertain true', async () => {
+  const flooding = () => {
+    const child = fakeChild(() => {})
+    setImmediate(() => child.stdout.write(Buffer.alloc(1048577)))
+    return child
+  }
+  await withSpawn(flooding, async calls => {
+    await assert.rejects(call([entry('node.test.mjs')]), { message: 'Verifier cleanup uncertain', uncertain: true })
+    assert.equal(calls.length, 1)
+  })
+})
+await test('an asynchronous spawn error rejects the batch before the next file launches', async () => {
+  const erroring = () => {
+    const child = fakeChild(c => setImmediate(() => c.emit('close', null)))
+    setImmediate(() => child.emit('error', Object.assign(Error('spawn EAGAIN'), { code: 'EAGAIN' })))
+    return child
+  }
+  await withSpawn(erroring, async calls => {
+    await assert.rejects(call([entry('node.test.mjs'), entry('env.test.mjs')]), { ...failed, reason: 'spawn' })
+    assert.equal(calls.length, 1)
+  })
+})
+await test('a final child that overflows, then is aborted or passes the deadline before it closes, rejects the batch', async () => {
+  const flooding = () => {
+    const child = fakeChild(c => setTimeout(() => c.emit('close', null, 'SIGKILL'), 200))
+    setImmediate(() => child.stdout.write(Buffer.alloc(1048577)))
+    return child
+  }
+  const controller = new AbortController()
+  await withSpawn(() => { setTimeout(() => controller.abort(), 50); return flooding() }, async calls => {
+    await assert.rejects(call([entry('node.test.mjs')], { signal: controller.signal }), { ...failed, reason: 'abort' })
+    assert.equal(calls.length, 1)
+  })
+  // The run deadline is deadlineMs - 1000: 450 ms out leaves setup room, and the close lands 30 ms after it,
+  // inside launch's 500 ms cleanup window.
+  const deadlineMs = Date.now() + 1450
+  const closingLate = () => {
+    const child = fakeChild(c => setTimeout(() => c.emit('close', null, 'SIGKILL'), deadlineMs - 1000 - Date.now() + 30))
+    setImmediate(() => child.stdout.write(Buffer.alloc(1048577)))
+    return child
+  }
+  await withSpawn(closingLate, async calls => {
+    await assert.rejects(call([entry('node.test.mjs')], { deadlineMs }), { ...failed, reason: 'deadline' })
+    assert.equal(calls.length, 1)
+  })
+})
+await test('a run dir reached through a symlink still returns the reporter events', async () => {
+  const link = join(BOX, 'run-link')
+  symlinkSync(RUN, link)
+  const [viaLink] = await call([entry('node.test.mjs')], { runDir: link }), [direct] = await only([entry('node.test.mjs')])
+  assert.notEqual(direct.events, null)
+  assert.deepEqual(viaLink.events, direct.events)
+})
+await test('a child killed by an outside signal rejects the batch before the next file launches', async () => {
+  const terminated = () => {
+    const child = fakeChild(() => {})
+    setImmediate(() => child.emit('close', null, 'SIGTERM'))
+    return child
+  }
+  await withSpawn(terminated, async calls => {
+    await assert.rejects(call([entry('node.test.mjs'), entry('env.test.mjs')]), { ...failed, reason: 'signal' })
+    assert.equal(calls.length, 1)
+  })
 })
 if (summary().fail) process.exitCode = 1

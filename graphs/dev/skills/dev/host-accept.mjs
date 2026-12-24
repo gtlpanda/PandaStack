@@ -1,11 +1,11 @@
 // Host acceptance: run already-validated test files on the host, one pinned child per file, sequentially,
 // and return raw results. Later parts validate the file list and interpret the events.
-import { createHash } from 'node:crypto'
-import { lstatSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { launch, scratchParent, toolPath, withScratch } from './host-verify.mjs'
+import { digest, launch, outsideTempRoots, readNoLinks, scratchParent, toolPath, withScratch } from './host-verify.mjs'
 
 // Reviewed child files. Any edit to either one needs a re-pin from its final bytes.
 const pins = {
@@ -19,19 +19,18 @@ const reporterPath = here('accept-reporter.mjs'), runnerPath = here('accept-runn
 const reporterURL = pathToFileURL(reporterPath).href
 const KEYS = JSON.stringify(['file', 'line', 'nesting', 'skip', 'todo', 'type'])
 const check = ok => { if (!ok) throw Error('Invalid host acceptance') }
-const inside = (path, root) => path === root || path.startsWith(root + '/')
-const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+const MAX_FILES = 20 // runAcceptance's batch limit, which candidates() also enforces
 function exactEvent(e) {
   return e !== null && typeof e === 'object' && JSON.stringify(Object.keys(e).sort()) === KEYS &&
     (e.type === 'pass' || e.type === 'fail') && typeof e.file === 'string' && Number.isInteger(e.line) &&
     Number.isInteger(e.nesting) && typeof e.skip === 'boolean' && typeof e.todo === 'boolean'
 }
 // Null unless every line is one exact reporter event. Never throws: the children have already run.
-// lstat, not exists: a symlink, dangling or not, or a directory, is never read.
 function readEvents(dest) {
   try {
-    if (!lstatSync(dest, { throwIfNoEntry: false })?.isFile()) return null
-    const text = readFileSync(dest, 'utf8')
+    const bytes = readNoLinks(dest, 16 * 1048576)
+    if (bytes === null) return null
+    const text = bytes.toString('utf8')
     if (text === '') return []
     const lines = text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n')
     const events = lines.map(line => JSON.parse(line))
@@ -50,18 +49,18 @@ function readCounts(text) {
 export async function runAcceptance({ root, repo, runDir, files, signal, deadlineMs }) {
   const deadline = Math.min(Date.now() + 600000, deadlineMs - 1000)
   signal?.throwIfAborted()
-  check(Array.isArray(files) && files.length >= 1 && files.length <= 20)
+  check(Array.isArray(files) && files.length >= 1 && files.length <= MAX_FILES)
   for (const [name, sha] of Object.entries(pins)) {
-    const p = here(name)
-    check(realpathSync(p) === p && lstatSync(p).isFile() && digest(readFileSync(p)) === sha)
+    let bytes = null
+    try { bytes = readNoLinks(here(name), 1048576) } catch { /* unreadable: refused below */ }
+    check(bytes !== null && digest(bytes) === sha)
   }
   check(isAbsolute(tmpdir()) && realpathSync(repo) === repo)
   // The temp-root rule of runVerification in host-verify.mjs: no run dir or scratch under a system temp root.
   const run = realpathSync(runDir), parent = scratchParent(root, repo)
-  for (const temp of ['/tmp', '/private/tmp', realpathSync('/tmp'), realpathSync(tmpdir())]) {
-    check(!inside(run, temp) && !inside(parent, temp))
-  }
-  const PATH = toolPath(repo), evidence = mkdtempSync(join(runDir, 'accept-evidence-'))
+  check(outsideTempRoots(run, parent))
+  // Evidence under the canonical run dir: readNoLinks refuses a symlink anywhere in the path.
+  const PATH = toolPath(repo), evidence = mkdtempSync(join(run, 'accept-evidence-'))
   return withScratch(parent, async scratch => {
     const results = []
     for (const [n, { path, harness }] of files.entries()) {
@@ -70,11 +69,77 @@ export async function runAcceptance({ root, repo, runDir, files, signal, deadlin
       const dest = join(evidence, n + '.jsonl')
       const argv = [process.execPath, '--test-reporter=' + reporterURL, '--test-reporter-destination=' + dest,
         runnerPath, repo, join(repo, path)].concat(harness === true ? ['harness'] : [])
-      const out = await launch(argv, { cwd: repo, env: { PATH, HOME, TMPDIR, npm_config_update_notifier: 'false' },
-        deadline, signal, fd3: harness === true })
+      let out
+      try {
+        out = await launch(argv, { cwd: repo, env: { PATH, HOME, TMPDIR, npm_config_update_notifier: 'false' },
+          deadline, signal, fd3: harness === true })
+      } catch (error) {
+        // Only the child's own exit code or output overflow becomes a record. Every other rejection propagates:
+        // abort, deadline, a host spawn or stream error, an uncertain cleanup, a refusal before spawn.
+        if (error?.reason !== 'exit' && error?.reason !== 'overflow') throw error
+        results.push({ path, code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })
+        continue
+      }
       results.push({ path, code: out.code, events: readEvents(dest),
         counts: harness === true ? readCounts(out.fd3) : null, stdout: out.stdout })
     }
     return results
   })
+}
+
+// detail (git's own stderr, bounded) goes into the message so a person can see why discovery refused.
+const refused = (code, detail = '') =>
+  Object.assign(Error('Host acceptance refused' + (detail ? ': ' + detail.trim().slice(0, 500) : '')), { code })
+// Git's messages, in the C locale, when it cannot read a file it needs, such as an ignore file: dir.c's
+// warn_on_fopen_errors prints "warning: unable to access '<path>': <reason>" and git still exits 0. Other
+// stderr (advice, a notice from the user's own config) is not a refusal, so a healthy repo is never stuck.
+const READ_FAILURE = /^(?:warning|error|fatal): (?:unable to access|could not (?:open|read))\b/m
+// Hardened git, local data only: no repository fsmonitor program or hooks, no transport (protocol.allow=never)
+// and no lazy fetch of omitted objects, no inherited GIT_* redirection, and git itself found only on toolPath
+// (no PATH entry inside the repo). A status outside `allowed`, a READ_FAILURE line on stderr, or any failure
+// refuses, including a synchronous throw (an argument holding a NUL byte, or no trusted PATH entry). Git exits 0
+// after warning that it cannot read an ignore file, and lists what that file would have excluded.
+function git(repo, args, allowed = [0]) {
+  let r
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
+    Object.assign(env, { PATH: toolPath(repo), GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C', GIT_ADVICE: '0' })
+    r = spawnSync('git', ['-C', repo, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+      '-c', 'protocol.allow=never', '--literal-pathspecs', ...args],
+    { shell: false, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 16 * 1048576, env, encoding: 'utf8' })
+  } catch { throw refused('HOST_ACCEPT_GIT') }
+  const stderr = typeof r.stderr === 'string' ? r.stderr : ''
+  if (r.error || r.signal || !allowed.includes(r.status) || READ_FAILURE.test(stderr)) throw refused('HOST_ACCEPT_GIT', stderr)
+  return r
+}
+
+// The cited paths git tracks or sees as untracked and unignored that are servable test files, as
+// [{ path, abs, kind, source }] in first-citation order, once each. Discovery is all or nothing: a git failure
+// refuses HOST_ACCEPT_GIT and a read error HOST_ACCEPT_READ. Unservable paths are skipped: not listed, not a
+// test file, absent, a symlink anywhere in the path, not a regular file, over 1 MiB, or no test kind.
+// Async because host-accept-cite.mjs is loaded on demand: the copied trees of the runAcceptance tests omit it.
+export async function candidates({ repo, paths }) {
+  check(typeof repo === 'string' && realpathSync(repo) === repo && Array.isArray(paths) && paths.every(p => typeof p === 'string'))
+  const { isTestFile, testKind } = await import('./host-accept-cite.mjs')
+  const top = git(repo, ['rev-parse', '--show-toplevel']).stdout
+  if ((top.endsWith('\n') ? top.slice(0, -1) : top) !== repo) throw refused('HOST_ACCEPT_GIT')
+  // A partial clone can omit a .gitignore blob; without lazy fetch git would silently skip its rules. Refuse.
+  // Exit 1 means no such key is set.
+  if (git(repo, ['config', '--get-regexp', String.raw`^(extensions\.partialclone|remote\..+\.promisor)$`], [0, 1]).status !== 1) {
+    throw refused('HOST_ACCEPT_GIT')
+  }
+  const distinct = [...new Set(paths)]
+  if (distinct.length === 0) return []
+  const listed = new Set(git(repo, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...distinct]).stdout.split('\0'))
+  const served = []
+  for (const path of distinct) {
+    if (!listed.has(path) || !isTestFile(path)) continue
+    const abs = join(repo, path)
+    let bytes
+    try { bytes = readNoLinks(abs, 1048576) } catch (error) { throw refused('HOST_ACCEPT_READ', path + ': ' + (error?.code ?? 'read failed')) }
+    const source = bytes === null ? null : bytes.toString('utf8'), kind = source === null ? null : testKind(path, source)
+    if (kind !== null) served.push({ path, abs, kind, source })
+    if (served.length > MAX_FILES) throw refused('HOST_ACCEPT_TOO_MANY') // stop reading at the first file over
+  }
+  return served
 }
