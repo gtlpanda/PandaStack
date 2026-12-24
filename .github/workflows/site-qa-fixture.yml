@@ -1,0 +1,77 @@
+name: Site QA fixture
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'graphs/site-qa/**'
+      - '.github/workflows/site-qa-fixture.yml'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Check tools and record versions
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          missing=()
+          for pair in git:git ip:iproute2 unshare:util-linux setpriv:util-linux timeout:coreutils; do
+            command -v "${pair%%:*}" >/dev/null || missing+=("${pair%%:*} (${pair##*:})")
+          done
+          if ((${#missing[@]})); then
+            echo "::error::Missing required tools: ${missing[*]}" >&2
+            exit 1
+          fi
+          echo "$GITHUB_REF head=$PR_HEAD tested=$(git rev-parse HEAD)"
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo "Image $ImageOS $ImageVersion"
+          node --version
+          git --version
+      - name: Check fixture construction
+        run: env -u SITE_QA_FIXTURE_LIVE node --test graphs/site-qa/tests/fixture-live.test.mjs
+      - name: Install pinned Chromium
+        shell: bash
+        run: |
+          browsers=$(mktemp -d "$RUNNER_TEMP/site-qa.XXXXXXXX")
+          export PLAYWRIGHT_BROWSERS_PATH="$browsers"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$browsers" >> "$GITHUB_ENV"
+          npm ci --prefix graphs/site-qa/optional/site-qa --ignore-scripts --no-audit --no-fund
+          version=$(node -p "require('./graphs/site-qa/optional/site-qa/node_modules/playwright/package.json').version")
+          echo "Playwright $version"
+          test "$version" = 1.62.1
+          node graphs/site-qa/optional/site-qa/node_modules/playwright/cli.js install chromium
+      - name: Require all live controls
+        shell: bash
+        run: |
+          set -eo pipefail
+          tap=$(mktemp "$RUNNER_TEMP/site-qa-tap.XXXXXXXX")
+          SITE_QA_FIXTURE_LIVE=1 node --unhandled-rejections=strict --test --test-reporter=tap graphs/site-qa/tests/fixture-live.test.mjs | tee "$tap"
+          node - "$tap" <<'NODE'
+          const assert = require('node:assert/strict')
+          const lines = require('node:fs').readFileSync(process.argv[2], 'utf8').split('\n')
+          const names = ['healthy', 'regression', 'base setup failure', 'C0 diagnostics']
+          assert.deepEqual(lines.filter(line => /^(not )?ok\b/.test(line)),
+            names.map((name, i) => 'ok ' + (i + 1) + ' - fixture ' + name))
+          for (const [key, n] of Object.entries({ tests: 4, pass: 4, fail: 0, skipped: 0, cancelled: 0, todo: 0 })) {
+            const prefix = '# ' + key + ' '
+            assert.deepEqual(lines.filter(line => line.startsWith(prefix)), [prefix + n])
+          }
+          const reports = lines.filter(line => line.startsWith('# [{"mode":'))
+          assert.equal(reports.length, 1)
+          // Node's TAP reporter escapes backslashes and hash signs in diagnostics.
+          const rows = JSON.parse(reports[0].slice(2).replace(/\\([\\#])/g, '$1'))
+          assert.deepEqual(rows.map(row => row.mode), ['healthy', 'missing', 'prefetch', 'redirect', 'expiry'])
+          for (const row of rows) {
+            assert.match(row.version, /^151\./)
+            assert.equal(row.sandbox, true)
+          }
+          NODE
