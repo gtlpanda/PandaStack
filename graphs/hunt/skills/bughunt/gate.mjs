@@ -142,9 +142,9 @@ function prCreate(dir, args, ghRepo) {
     return null // Review, full regressions and hunt remain pending at the PR/merge stage.
   }
   const statuses = tips.map(tip => ({ tip, s: reviewStatus(dir, tip, { base }) }))
+  for (const { s } of statuses) if (s.blocked) return `review gate: ${s.reason}`
   const ok = statuses.filter(x => x.s.docsOnly || x.s.hunted).map(x => x.tip)
   for (const { tip, s } of statuses) {
-    if (s.blocked) return `review gate: ${s.reason}`
     if (s.docsOnly || s.hunted) continue
     if (s.baseMissing) return deny(`${s.reason}, so the gate cannot tell what this PR contains.`, 'Fetch the base branch, then retry.')
     const local = tip === commitOf(dir, `refs/heads/${branch}`)
@@ -165,20 +165,23 @@ function prMerge(dir, args, ghBin, ghRepo) {
   if (other) return other
   const target = positional[0]
   if (target !== undefined && unexpanded(target)) return deny(`cannot tell which PR \`${target}\` is.`, LITERAL)
-  const viewArgs = ['pr', 'view', ...(target ? [target] : []), '--json', 'number,headRefOid,headRefName,baseRefName']
-  const r = spawnSync(ghBin, viewArgs, { cwd: dir, encoding: 'utf8', timeout: 10_000 })
+  const repo = flag(flags, '-R', '--repo')
+  const viewArgs = ['pr', 'view', ...(target ? [target] : []), ...(repo ? ['--repo', repo] : []), '--json', 'number,headRefOid,headRefName,baseRefName,url']
+  const env = { ...process.env }
+  if (ghRepo) env.GH_REPO = ghRepo; else delete env.GH_REPO
+  const r = spawnSync(ghBin, viewArgs, { cwd: dir, env, encoding: 'utf8', timeout: 10_000 })
   let pr = null
   if (r.status === 0) { try { pr = JSON.parse(r.stdout) } catch { pr = null } }
   const pinned = flag(flags, '--match-head-commit')
   if (typeof pinned === 'string' && unexpanded(pinned)) return deny(`cannot tell which commit \`--match-head-commit ${pinned}\` is.`, LITERAL)
   // gh must answer: the PR's base decides what range the hunt had to cover.
-  if (!pr || !pr.headRefOid || !pr.baseRefName) return deny(`could not read the PR (\`gh ${viewArgs.join(' ')}\` failed), so the gate cannot tell what it contains.`, 'Check gh auth and the PR number, then retry.')
+  if (!Number.isSafeInteger(pr?.number) || pr.number <= 0 || !pr.headRefOid || !pr.baseRefName) return deny(`could not read the PR (\`gh ${viewArgs.join(' ')}\` failed), so the gate cannot tell what it contains.`, 'Check gh auth and the PR number, then retry.')
   const head = typeof pinned === 'string' && pinned ? pinned : pr.headRefOid
   const label = pr ? `PR #${pr.number}` : `the PR at ${String(head).slice(0, 12)}`
   if (!commitOf(dir, head)) {
     return deny(`${label}'s head ${String(head).slice(0, 12)} is not in this clone.`, `Fetch it (\`git fetch origin pull/${pr ? pr.number : '<n>'}/head\`), then retry.`)
   }
-  const s = reviewStatus(dir, head, { base: `origin/${pr.baseRefName}`, pr: pr.number })
+  const s = reviewStatus(dir, head, { base: `origin/${pr.baseRefName}`, pr: pr.number, prUrl: pr.url })
   if (s.blocked) return `review gate: ${s.reason}`
   if (s.docsOnly) return null
   if (s.baseMissing) return deny(`${s.reason}, so the gate cannot tell what ${label} contains.`, `Fetch it (\`git fetch origin ${pr.baseRefName}\`), then retry.`)
