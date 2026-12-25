@@ -352,37 +352,6 @@ function reserve(common, publish) {
     try { rmdirSync(dir); } catch {}
   }
 }
-function additional(common, digest) {
-  requireValue(hash(digest));
-  const entry = inventory(common, null, true).slice(1).find(row => row.refusal && row.digest === digest);
-  requireValue(entry);
-  return entry;
-}
-export function readAdditionalPartialStatusAtCommon(common, digest) {
-  const { refusal, bytes } = additional(common, digest);
-  try {
-    const input = parse(readNativeArtifact(common, refusal.statusPath, STATUS_LIMIT));
-    exact(input, ['version', 'refusalSha256', 'leaves', 'result', 'coverage', 'provisionalFindings']);
-    const status = validateStatus({ ...makeStatus(refusal, digest, input.leaves, input.result), ...input }, refusal, bytes);
-    const text = 'Last recorded snapshot\n\n' + renderNativeHuntPartialStatus(status);
-    delete status.report;
-    return { refusal, status, report: { state: 'last_recorded', text } };
-  } catch {
-    return { refusal, status: null, report: { state: 'pending', text: null } };
-  }
-}
-export function publishAdditionalNativePartialStatus(options) {
-  validateData(options, false);
-  requireValue(options && Object.keys(options).every(key => ['common', 'digest', 'leaves', 'resultFile', 'result'].includes(key)));
-  const { common, digest, leaves, resultFile = null, result = null } = options;
-  const { refusal, bytes } = additional(common, digest);
-  const status = makeStatus(refusal, digest, leaves, resultFile ? nativeArtifactReference(common, resultFile) : null, result);
-  validateStatus(status, refusal, bytes);
-  const { version, refusalSha256, coverage, provisionalFindings } = status;
-  writeStatus(common, refusal.statusPath, { version, refusalSha256, leaves, result: status.result, coverage, provisionalFindings });
-  delete status.report;
-  return status;
-}
 function writeStatus(common, path, value) {
   const data = JSON.stringify(value) + '\n';
   requireValue(Buffer.byteLength(data) <= STATUS_LIMIT);
@@ -498,10 +467,6 @@ export function publishNativePartialStatus(refusal, leaves, resultFile = null, r
   requireValue(bytes !== null);
   const saved = validateRefusal(parse(bytes), common);
   requireValue(JSON.stringify(saved) === JSON.stringify(refusal));
-  return publishPartial(refusal, bytes, leaves, resultFile, result);
-}
-function publishPartial(refusal, bytes, leaves, resultFile, result) {
-  const common = refusal.repository;
   // Mark publication before any fallible projection or pending-status replacement.
   // A failed update leaves this private marker, so old self-consistent prose is stale.
   const marker = publicationMarker(refusal.run.directory);
@@ -519,8 +484,10 @@ function publishPartial(refusal, bytes, leaves, resultFile, result) {
   const priorBytes = readNativeArtifact(common, refusal.statusPath, STATUS_LIMIT, { absent: true });
   if (priorBytes !== null) {
     const prior = validateStatus(parse(priorBytes), refusal, bytes);
-    prior.report = pendingReport(refusal.run.directory);
-    writeStatus(common, refusal.statusPath, prior);
+    if (prior.report.state !== 'pending') {
+      prior.report = pendingReport(refusal.run.directory);
+      writeStatus(common, refusal.statusPath, prior);
+    }
   }
   const status = makeStatus(refusal, nativeArtifactHash(bytes), leaves,
     resultFile ? nativeArtifactReference(common, resultFile) : null, result);

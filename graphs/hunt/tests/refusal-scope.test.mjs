@@ -14,7 +14,7 @@ const test = pathToFileURL(fs.realpathSync(process.argv[1] ?? '/')).href === imp
 const { readFileSync: read, writeFileSync: write, unlinkSync: unlink, lstatSync: stat, mkdirSync: mkdir, rmSync: rm } = fs;
 const { nativeArtifactHash: hash, publishNativeRefusal: primary, publishNativePartialStatus: primaryStatus,
   readRefusalInventoryAtCommon: inventory, publishAdditionalNativeRefusal: add,
-  readAdditionalPartialStatusAtCommon: get, publishAdditionalNativePartialStatus: status } = native;
+  inspectRefusalInventoryAtCommon: inspect } = native;
 const invalid = { code: 'REFUSAL_STATE_INVALID' }, error = code => Object.assign(new Error(code), { code });
 const [a, b, c, m, root] = [...'abcde'].map(letter => letter.repeat(40));
 const branch = (head = a) => ({ kind: 'branch', label: 'branch fixture', base: 'main', head });
@@ -232,39 +232,22 @@ await test('additional publication validates PR identity and preserves exclusive
   primarySelected(f, before);
   assert.equal(fs.existsSync(second.path), false);
 }));
-await test('additional status binds to saved bytes and publication rejects hooks without side effects', () => fixture(f => {
-  assert.equal(typeof get, 'function', 'additional status reader');
-  assert.equal(typeof status, 'function', 'additional status publisher');
-  const before = baseline(f), second = f.run('second'), third = f.run('third');
-  add(second.args);
-  const entry = inventory(f.common)[1]; unlink(f.extra(entry.digest));
-  const digest = f.seed(' \n' + json(entry.refusal)), options = { common: f.common, digest, leaves: second.leaves };
+await test('later receipts have no mutable snapshot, and publication rejects hooks', () => fixture(f => {
+  baseline(f); const third = f.run('third');
+  assert.equal(native.publishAdditionalNativePartialStatus, undefined);
+  assert.equal(native.readAdditionalPartialStatusAtCommon, undefined);
   let hooks = 0;
   const accessor = (obj, key) => ({ ...obj, get [key]() { hooks++; return obj[key]; } });
-  for (const [api, args] of [[add, third.args], [status, options]]) {
+  for (const [api, args] of [[add, third.args]]) {
     const proxy = new Proxy(args, { get(obj, key) { hooks++; return obj[key]; },
       getPrototypeOf(obj) { hooks++; return Reflect.getPrototypeOf(obj); }, ownKeys(obj) { hooks++; return Reflect.ownKeys(obj); } });
     for (const bad of [accessor(args, 'common'), proxy]) f.rejects(() => api(bad));
   }
-  f.rejects(() => status({ ...options, leaves: [accessor(second.leaves[0], 'protocol')] }));
   assert.equal(hooks, 0);
-  assert.deepEqual(get(f.common, digest), { refusal: entry.refusal, status: null, report: { state: 'pending', text: null } });
-  const current = status(options), view = get(f.common, digest);
-  assert.deepEqual([current.refusalSha256, current.run.id, view.status], [digest, 'second', current]);
-  assert.equal(view.report.state, 'last_recorded');
-  assert.match(view.report.text, /Last recorded/);
-  assert.deepEqual(fs.readdirSync(second.args.runDir).sort(), ['001-hunter.jsonl', 'status.json']);
-  const input = JSON.parse(read(second.path));
-  assert.equal('report' in input, false);
-  primarySelected(f, before);
-  for (const bad of [null, '{', json({ ...input, refusalSha256: before.saved.refusalSha256 })]) {
-    if (bad === null) unlink(second.path); else write(second.path, bad);
-    assert.deepEqual(get(f.common, digest), { refusal: entry.refusal, status: null, report: { state: 'pending', text: null } });
-    status(options); assert.deepEqual(get(f.common, digest), view);
-  }
-  f.rejects(() => status({ ...options, digest: entry.digest }));
+  add(third.args);
+  assert.deepEqual(fs.readdirSync(third.args.runDir), ['001-hunter.jsonl']);
 }));
-await test('receipt and status reject physical run aliases and keep inode precision', () => fixture(f => {
+await test('receipts reject physical run aliases and keep inode precision', () => fixture(f => {
   assert.equal(typeof add, 'function', 'additional receipt publisher');
   const first = f.run('Run'), receipt = primary(first.args);
   const runDir = join(first.args.runDir, '..', 'run'), directory = 'bughunt/fixture/native/run';
@@ -278,7 +261,6 @@ await test('receipt and status reject physical run aliases and keep inode precis
     f.rejects(() => add({ ...first.args, runDir, protocol }));
     const digest = f.seed(json(receiptForRun(receipt, 'run', directory, protocol)));
     f.rejects(() => inventory(f.common));
-    f.rejects(() => status({ common: f.common, digest, leaves: [{ ...first.leaves[0], protocol: { ...first.leaves[0].protocol, path: protocol.path } }] }));
     offset = 1n;
     assert.deepEqual(inventory(f.common).map(entry => entry.refusal.run.id), ['Run', 'run']);
   });
@@ -317,13 +299,10 @@ await test('malformed receipt sections always raise the coded refusal error', ()
     }
   }
 }));
-await test('large intake and failed refresh preserve the receipt and last recorded snapshot', () => fixture(f => {
+await test('extra receipt publication accepts large intake', () => fixture(f => {
   baseline(f); const second = f.run('large');
   second.args.intake.files = Array(50001).fill('ordinary.js');
-  const { digest } = add(second.args), options = { common: f.common, digest, leaves: second.leaves };
-  status(options); assert.equal(get(f.common, digest).report.state, 'last_recorded');
-  assert.throws(() => status({ ...options, leaves: Array(1001).fill(second.leaves[0]) }), invalid);
-  assert.equal(get(f.common, digest).report.state, 'last_recorded');
+  assert.equal(add(second.args).digest, inventory(f.common)[1].digest);
 }));
 await test('only proven dead owners are reclaimed and cleanup faults preserve commits', () => fixture(f => {
   baseline(f); const second = f.run('reserved'), lock = join(f.common, 'native-receipt.lock');
@@ -352,23 +331,9 @@ await test('legacy primary labels round trip and malformed neighbors do not hide
   assert.equal(rows.find(row => row.digest === corrupt).code, invalid.code);
   assert.equal(rows.find(row => row.digest === digest).refusal.run.id, 'other');
   assert.throws(() => inventory(f.common), invalid);
-  status({ common: f.common, digest, leaves: second.leaves });
-  assert.equal(get(f.common, digest).report.state, 'last_recorded');
   const oversized = f.seed('x'.repeat(65537));
-  assert.equal(native.inspectRefusalInventoryAtCommon(f.common).find(row => row.digest === oversized).code, invalid.code);
-  assert.equal(get(f.common, digest).report.state, 'last_recorded');
-  write(f.file, '{'); assert.equal(get(f.common, digest).report.state, 'last_recorded');
-  assert.throws(() => get(f.common, corrupt), invalid);
-}));
-await test('a rejected replacement leaves only the last recorded input', () => fixture(f => {
-  baseline(f); const other = f.run('refresh'), { digest } = add(other.args);
-  const args = { common: f.common, digest, leaves: other.leaves };
-  status(args); const view = get(f.common, digest);
-  assert.throws(() => status({ ...args, result: { coverage: [{ lens: 'logic', status: 'partial', areas: 1.5 }] } }), invalid);
-  const update = { ...args, result: { coverage: [{ lens: 'logic', status: 'partial', areas: 2 }] } };
-  stub(fs, 'renameSync', () => { throw error('EIO'); }, () => assert.throws(() => status(update), { code: 'EIO' }));
-  assert.deepEqual(get(f.common, digest), view);
-  status(update); assert.match(get(f.common, digest).report.text, /areas: 2/);
+  assert.equal(inspect(f.common).find(row => row.digest === oversized).code, invalid.code);
+  write(f.file, '{'); assert.equal(inspect(f.common).find(row => row.digest === digest).refusal.run.id, 'other');
 }));
 await test('inventory inspection partitions good and bad rows even at capacity', () => fixture(f => {
   const { receipt } = baseline(f);
@@ -391,7 +356,7 @@ await test('inventory inspection partitions good and bad rows even at capacity',
   const { digest } = add(other.args);
   const overflow = f.run('overflow'); f.rejects(() => add(overflow.args));
   write(join(f.common, 'native-hunt-refusal-backup.json'), '{}');
-  assert.equal(get(f.common, digest).refusal.run.id, 'last');
+  assert.equal(inspect(f.common).find(row => row.digest === digest).refusal.run.id, 'last');
 }));
 await test('renamed repositories need matching stable identity', async () => {
   const { refusalScopeDecision } = await import('../skills/bughunt/refusal-scope.mjs');
@@ -409,11 +374,10 @@ await test('renamed repositories need matching stable identity', async () => {
     assert.throws(() => refusalScopeDecision(f.repo, record, named('unknown', undefined)), invalid);
   });
 });
-await test('descriptor size includes the final hashes and newline on both paths', () => {
-  for (const additional of [false, true]) fixture(f => {
-    if (additional) baseline(f);
-    const run = f.run('x'.repeat(250)), entry = additional ? add(run.args) : primary(run.args);
-    const publish = leaves => additional ? status({ common: f.common, digest: entry.digest, leaves }) : primaryStatus(entry, leaves);
+await test('primary refresh replaces an exact-limit pending descriptor', () => {
+  fixture(f => {
+    const run = f.run('x'.repeat(250)), entry = primary(run.args);
+    const publish = leaves => primaryStatus(entry, leaves);
     const rows = Array.from({ length: 999 }, (_, n) => {
       const prefix = String(n + 2).padStart(4, '0'), id = prefix + '-hunter';
       const ref = file => ({ path: run.directory + '/' + file, bytes: 10, sha256: '0'.repeat(64) });
@@ -424,10 +388,6 @@ await test('descriptor size includes the final hashes and newline on both paths'
     let gap = 1048500 - Buffer.byteLength(json(pending));
     for (const row of rows) { const n = Math.min(255, gap); row.label += 'a'.repeat(n); gap -= n; }
     assert.equal(gap, 0);
-    if (additional) {
-      publish(leaves); assert.equal(get(f.common, entry.digest).report.state, 'last_recorded');
-      return;
-    }
     assert.equal(publish(leaves).report.state, 'pending');
     const final = rows.at(-1); final.label += 'a'.repeat(77);
     const compact = JSON.stringify(pending);
@@ -435,5 +395,6 @@ await test('descriptor size includes the final hashes and newline on both paths'
     write(run.path, compact);
     assert.deepEqual(native.readPartialStatusAtCommon(f.common).status, pending);
     assert.throws(() => publish(leaves), invalid);
+    assert.equal(publish(run.leaves).report.state, 'current');
   });
 });
