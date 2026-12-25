@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { readFileSync } from 'node:fs'
-import { citations, testKind, isTestFile, harnessName, harnessStatus, confirm, TEST_SHAPES, testShapeProse, namesUnservedTest }
+import { citations, testKind, isTestFile, harnessName, harnessStatus, confirm, TEST_SHAPES, testShapeProse, acceptanceTargets, mentionsJs }
   from '../graphs/dev/skills/dev/host-accept-cite.mjs'
 
 const ev = (file, line, type, skip = false, todo = false) => ({ type, file, line, nesting: 0, skip, todo })
@@ -32,8 +32,9 @@ const escalates = (code, e, served) => { // escalated criteria come back by refe
   const c = C(e), out = confirm([c], served); assert.deepEqual([out.outcome, out.code], ['escalate', code], e); assert.equal(out.criteria[0], c, e) }
 const n2 = 'tests/n.test.mjs:2', n5 = 'tests/n.test.mjs:5', h2 = 'tests/h.test.mjs:2', h5 = 'tests/h.test.mjs:5'
 
-await test('citations returns canonical repo-relative path and line pairs in first-appearance order', () => {
-  assert.deepEqual(citations('see tests/a.test.mjs:12, ./tests/b.mjs:3 (graphs/x/t.cjs:7:2) and tests/a.test.mjs:12 again; lib/c.js:1000000 tests/a.test.mjs:4'),
+const NAMES = ['tests/a.test.mjs', 'tests/b.mjs', 'graphs/x/t.cjs', 'lib/c.js', 'tests/a.mjs', 'a.mjs', 'b.mjs', 'tests/a.ts']
+await test('citations returns the listed names cited as path:L, in first-appearance order', () => {
+  assert.deepEqual(citations('see tests/a.test.mjs:12, ./tests/b.mjs:3 (graphs/x/t.cjs:7:2) and tests/a.test.mjs:12 again; lib/c.js:1000000 tests/a.test.mjs:4', NAMES),
     [{ path: 'tests/a.test.mjs', line: 12 }, { path: 'tests/b.mjs', line: 3 }, { path: 'graphs/x/t.cjs', line: 7 },
       { path: 'lib/c.js', line: 1000000 }, { path: 'tests/a.test.mjs', line: 4 }])
 })
@@ -42,13 +43,16 @@ await test('citations rejects absolute, URL, query, fragment, Windows, glued, do
   for (const s of ['/abs/tests/a.mjs:3', 'https://x.com/tests/a.mjs:3', 'https://x.com/p?f=tests/a.mjs:3', 'https://x.com/p#tests/a.mjs:3',
     'https://x.com/p?a=1&f=tests/a.mjs:3', 'C:\\x\\a.mjs:3', 'x=tests/a.mjs:3', '~/a.mjs:3', 'tests/a.mjs:01', 'tests/a.mjs:0',
     'tests/a.ts:3', 'tests/a.mjsx:3', '../a.mjs:3', 'tests/../a.mjs:3', 'a/./b.mjs:3', '././a.mjs:3', 'tests//a.mjs:3',
-    'tests/a.mjs:1000001', 'tests/a.mjs:12345678']) assert.deepEqual(citations(s), [], s)
+    'tests/a.mjs:1000001', 'tests/a.mjs:12345678', 'tests/z.mjs:3', 'xa.mjs:3', 'üa.mjs:3']) assert.deepEqual(citations(s, NAMES), [], s)
+  assert.deepEqual(citations('tests/a.mjs:3'), [], 'no names, no citations')
 })
 
 await test('every export returns its empty result for non-string or non-array input', () => {
   for (const x of [null, undefined, 0, {}, []]) {
     assert.doesNotThrow(() => {
-      assert.deepEqual(citations(x), [])
+      assert.deepEqual(citations(x, NAMES), [])
+      assert.deepEqual(acceptanceTargets(x, NAMES), { unmatched: false, tests: [] })
+      assert.equal(mentionsJs(x), false)
       assert.equal(testKind(x, 'import "node:test"'), null)
       assert.equal(testKind('tests/a.test.mjs', x), null)
       assert.equal(isTestFile(x), false)
@@ -116,30 +120,66 @@ await test('the auditor states exactly the test shapes the host uses', () => {
   for (const list of Object.values(TEST_SHAPES)) for (const w of list) assert.ok(prose.includes('`' + w + '`') || prose.includes('`.' + w + '`'), w)
 })
 
-await test('namesUnservedTest: every test file a MET names must be a served repo-relative path:L of that MET', () => {
-  const met = evidence => ({ id: 'AC', status: 'MET', evidence })
-  const served = ['tests/a.test.mjs', 'packages/chart.js/test/foo.test.mjs', 'tests/config.js.test.mjs', 'src/APITest.mjs']
-  for (const evidence of ['tests/a.test.mjs:2', './tests/a.test.mjs:2 then tests/a.test.mjs:9', 'packages/chart.js/test/foo.test.mjs:2',
-    'tests/config.js.test.mjs:2', 'src/APITest.mjs:5', 'src/a.js:3 is called', 'pkg/a_test.go:3 passes', 'inert fixture assertion',
-    'tests/a.test.mjs:2 (src/a.js:3, src/b.json, chart.js)', 'tests/a.test.mjs:2.']) {
-    assert.equal(namesUnservedTest([met(evidence)], served), false, evidence)
-  }
-  for (const evidence of ['tests/a.test.mjs passes', 'tests/b.test.mjs:2', '../tests/a.test.mjs:2', 'tests/../tests/a.test.mjs:2',
-    '~/tests/a.test.mjs:2', '/abs/tests/a.test.mjs:2', 'https://h.io/tests/a.test.mjs:2', 'x=tests/a.test.mjs:2', 'AC1:tests/a.test.mjs:2',
-    'tests\\a.test.mjs:2', 'tests/a.test.mjs.bak', 'tests/a.test.mjs-src/a.js:3', 'a.test.mjs-foo/b.js:3', 'tests/a.test.mjs:0',
-    'tests/a.test.mjs:12345678', 'tests/a.test.mjs:2 and tests/other.test.mjs:4', 'src/HTTPSpec.js:5', 'UITest.mjs:1',
-    'tests/a.test.mjs:2|tests/b.test.mjs:2', 'packages/chart.js/test/bar.test.mjs:2']) {
-    assert.equal(namesUnservedTest([met(evidence)], served), true, evidence)
-  }
-  // Per MET, never pooled: a bare mention is not excused by another MET's citation of the same file.
-  assert.equal(namesUnservedTest([met('tests/a.test.mjs:2'), met('tests/a.test.mjs passes')], served), true)
-  assert.equal(namesUnservedTest([met('tests/a.test.mjs:2'), met('src/APITest.mjs:5')], served), false)
-  // Only MET criteria with string evidence are read; a Set of served paths works too.
-  assert.equal(namesUnservedTest([{ status: 'UNMET', evidence: 'tests/b.test.mjs' }, { status: 'MET', evidence: 3 }, null, 'x'], served), false)
-  assert.equal(namesUnservedTest([met('tests/a.test.mjs:2')], new Set(served)), false)
-  for (const [c, s] of [[null, served], [undefined, null], [[met('tests/a.test.mjs:2')], null]]) {
-    assert.equal(namesUnservedTest(c, s), Array.isArray(c) && c.length > 0, String(c))
-  }
+const LISTED = ['tests/a.test.mjs', 'packages/chart.js/test/foo.test.mjs', 'tests/config.js.test.mjs', 'src/APITest.mjs',
+  'src/routes/[id].test.mjs', 'tests/a b.mjs', 'tests/ü.mjs', "tests/it's.test.mjs", 'tests/`q`.test.mjs', 'src/(group)/page.test.mjs',
+  'x/a.test.mjs', 'a.test.mjs', 'b.test.mjs', 'ab.test.mjs', 'src/a.js', 'docs/notes.md', 'tests/data.json',
+  // A suffix of a listed name that also starts cleanly there: the longer name must win.
+  'b.mjs']
+const met = evidence => ({ id: 'AC', status: 'MET', evidence })
+const targets = (...evidence) => acceptanceTargets(evidence.map(met), LISTED)
+
+await test('acceptanceTargets resolves each path:L to the git-listed name, whatever characters it holds', () => {
+  for (const [evidence, tests] of [
+    ['src/routes/[id].test.mjs:4', ['src/routes/[id].test.mjs']], ['tests/a b.mjs:4', ['tests/a b.mjs']], ['tests/ü.mjs:4', ['tests/ü.mjs']],
+    ["tests/it's.test.mjs:2", ["tests/it's.test.mjs"]], ['tests/`q`.test.mjs:2', ['tests/`q`.test.mjs']],
+    ['src/(group)/page.test.mjs:2', ['src/(group)/page.test.mjs']], ['`tests/a b.mjs:4`', ['tests/a b.mjs']], ['"tests/ü.mjs:4"', ['tests/ü.mjs']],
+    ["'src/routes/[id].test.mjs:4' passes", ['src/routes/[id].test.mjs']], ['(tests/a b.mjs:4)', ['tests/a b.mjs']],
+    ['x/a.test.mjs:2', ['x/a.test.mjs']], ['a.test.mjs:2', ['a.test.mjs']], ['ab.test.mjs:2', ['ab.test.mjs']], ['b.test.mjs:2', ['b.test.mjs']],
+    ['./tests/a.test.mjs:2 then tests/a.test.mjs:9', ['tests/a.test.mjs']], ['packages/chart.js/test/foo.test.mjs:2', ['packages/chart.js/test/foo.test.mjs']],
+    ['tests/config.js.test.mjs:2', ['tests/config.js.test.mjs']], ['src/APITest.mjs:5', ['src/APITest.mjs']], ['tests/a.test.mjs:2.', ['tests/a.test.mjs']],
+    ['tests/a.test.mjs:2 (src/a.js:3, docs/notes.md:4, chart.js)', ['tests/a.test.mjs']], ['src/a.js:3 is called', []],
+    ['pkg/a_test.go:3 passes', []], ['inert fixture assertion', []], ['tests/a.test.mjs:2|tests/a b.mjs:3', ['tests/a.test.mjs', 'tests/a b.mjs']],
+  ]) assert.deepEqual(targets(evidence), { unmatched: false, tests }, evidence)
+})
+
+await test('acceptanceTargets escalates a cited path git does not list and any test file named without :L', () => {
+  for (const evidence of [
+    // R1: a .js/.mjs/.cjs path:L that resolves to no listed name, test-shaped or not.
+    'tests/missing.test.mjs:2', 'src/missing.js:3', 'tests/b.test.mjs:2', 'zab.test.mjs:2', 'ütests/a.test.mjs:2', 'src/routes/[idx].test.mjs:4',
+    '../tests/a.test.mjs:2', 'tests/../tests/a.test.mjs:2', '~/tests/a.test.mjs:2', '/abs/tests/a.test.mjs:2', 'https://h.io/tests/a.test.mjs:2',
+    'x=tests/a.test.mjs:2', 'AC1:tests/a.test.mjs:2', 'p?f=tests/a.test.mjs:2', 'p#tests/a.test.mjs:2', 'tests\\a.test.mjs:2',
+    'tests/a.test.mjs-src/a.js:3', 'a.test.mjs-foo/b.js:3', 'tests/a.test.mjs:2 and tests/other.test.mjs:4',
+    // R2: a listed test file named without a valid :L, in any characters.
+    'tests/a.test.mjs passes', '`tests/a b.mjs` passes', 'src/routes/[id].test.mjs', '"tests/ü.mjs"', 'tests/a.test.mjs.bak',
+    'tests/a.test.mjs:0', 'tests/a.test.mjs:12345678', 'see src/APITest.mjs',
+    // R3: an unlisted test-shaped name without :L.
+    'tests/missing.test.mjs passes', 'tests/zz.spec.js was added',
+  ]) assert.equal(targets(evidence).unmatched, true, evidence)
+})
+
+await test('acceptanceTargets checks each MET on its own and reads only MET criteria with string evidence', () => {
+  assert.equal(targets('tests/a.test.mjs:2', 'tests/a.test.mjs passes').unmatched, true)
+  assert.deepEqual(targets('tests/a.test.mjs:2', 'src/APITest.mjs:5', 'tests/a.test.mjs:7'),
+    { unmatched: false, tests: ['tests/a.test.mjs', 'src/APITest.mjs'] })
+  assert.deepEqual(acceptanceTargets([{ status: 'UNMET', evidence: 'tests/b.test.mjs' }, { status: 'MET', evidence: 3 }, null, 'x'], LISTED),
+    { unmatched: false, tests: [] })
+  assert.deepEqual(acceptanceTargets([met('tests/a.test.mjs:2')], new Set(LISTED)), { unmatched: false, tests: ['tests/a.test.mjs'] })
+  assert.equal(acceptanceTargets([met('tests/a.test.mjs:2')], null).unmatched, true, 'nothing listed: nothing resolves')
+})
+
+await test('confirm resolves citations against every listed name before keeping the served ones', () => {
+  const abs = '/abs/repo/tests/x.mjs'
+  const served = [{ path: 'tests/x.mjs', abs, kind: 'node', source: "import test from 'node:test'\ntest('x', () => {})\n",
+    result: { code: 0, events: [{ type: 'pass', file: abs, line: 2, nesting: 0, skip: false, todo: false }], counts: null, stdout: '' } }]
+  const crit = [{ id: 'AC1', status: 'MET', evidence: 'src/a tests/x.mjs:2' }]
+  // Against the served names alone the citation reads as tests/x.mjs:2; with the listed longer name it cites that file.
+  assert.equal(confirm(crit, served).criteria[0].evidence.endsWith('passed on the host'), true)
+  assert.deepEqual(confirm(crit, served, ['src/a tests/x.mjs', 'tests/x.mjs']), { criteria: crit, outcome: 'ok', code: null })
+})
+
+await test('mentionsJs is true only when evidence holds a .js, .mjs or .cjs ending', () => {
+  for (const s of ['src/a.js:3', 'tests/a b.mjs', 'x.cjs.', '[id].test.mjs']) assert.equal(mentionsJs(s), true, s)
+  for (const s of ['inert', 'a.json', 'a.jsx', 'tests/a.ts:3', 'a_test.go:3', 'pkg.mjsx']) assert.equal(mentionsJs(s), false, s)
 })
 
 await test('harnessName returns literal names and null for non-literals', () => {

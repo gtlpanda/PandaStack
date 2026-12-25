@@ -3,6 +3,7 @@
 // MET cites, keeps or downgrades the MET from the host result, and refuses a MET naming a JS test file it does not
 // serve (trust rule A). Every cited test file is written into the repo by the test itself, never by a leaf.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test, summary } from '../scripts/workflow-harness.mjs'
@@ -130,10 +131,50 @@ await test('AC11: rule A is per MET: a bare mention escalates even when another 
   assert.deepEqual(evidenceDirs(c, report), [])
 })
 
+await test('AC12: test names with brackets, spaces or non-ASCII letters are served and run, never skipped', async () => {
+  for (const rel of ['src/routes/[id].test.mjs', 'tests/a b.mjs', 'tests/ü.mjs', 'src/(group)/page.test.mjs']) {
+    const c = makeCase()
+    put(c, rel, PASSING)
+    audited(c, '`' + rel + ':2`')
+    const report = assertReport(c, await run(c, NEW), 'done')
+    assert.ok(evidenceOf(c).endsWith(SUFFIX), rel + ': ' + evidenceOf(c))
+    assert.ok(evidenceDirs(c, report).length > 0, rel)
+  }
+  const failing = makeCase()
+  put(failing, 'src/routes/[id].test.mjs', FAILING)
+  audited(failing, 'src/routes/[id].test.mjs:2')
+  assertReport(failing, await run(failing, NEW), 'escalate')
+  assert.deepEqual(ledgerOf(failing).history.find(h => h.node === 'accept').unmet, ['AC1'], 'the host ran it and it failed')
+})
+
+await test('AC13: a cited JS path git does not list escalates, test-shaped or not', async () => {
+  for (const evidence of ['src/missing.js:3 is called', 'src/routes/[idx].test.mjs:2', 'tests/a b.mjs:2']) {
+    const c = makeCase()
+    put(c, 'src/routes/[id].test.mjs', PASSING)
+    audited(c, evidence)
+    const report = assertReport(c, await run(c, NEW), 'escalate')
+    assert.equal(row(c, report).completion.code, 'HOST_ACCEPT_UNMATCHED', evidence)
+    assert.deepEqual(evidenceDirs(c, report), [], evidence)
+  }
+})
+
+await test('AC14: in a partial clone with its ignore files present, a MET citing a JS source line passes unchanged', async () => {
+  const c = makeCase()
+  const r = spawnSync('git', ['-C', c.repo, 'config', 'remote.origin.promisor', 'true'], { encoding: 'utf8', env: { PATH: c.bin, HOME: c.dir } })
+  assert.equal(r.status, 0, r.stderr)
+  put(c, 'src/greet.js', "export const greet = () => 'hi'\n\n\n")
+  const evidence = 'tests/greet.test.ts:5 asserts greet(); implemented at src/greet.js:3'
+  audited(c, evidence)
+  const report = assertReport(c, await run(c, NEW), 'done')
+  assert.equal(evidenceOf(c), evidence)
+  assert.deepEqual(readdirSync(runDirOf(c, report)).filter(name => name.startsWith('accept-')), [])
+})
+
 await test('AC6: a MET naming no JS test file passes through unchanged and runs no test', async () => {
   for (const evidence of ['inert fixture assertion', 'pkg/a_test.go:3 passes', 'src/a.js:3 is called']) {
     const c = makeCase()
     put(c, 'tests/greet.test.mjs', PASSING)
+    put(c, 'src/a.js', 'export const a = 1\n\n\n')
     audited(c, evidence)
     const report = assertReport(c, await run(c, NEW), 'done')
     assert.equal(evidenceOf(c), evidence)

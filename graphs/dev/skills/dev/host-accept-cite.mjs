@@ -7,53 +7,91 @@ import { posix } from 'node:path'
 const DECL = String.raw`^\s*(?:await\s+)?test\(`
 const DECL_RE = new RegExp(DECL)
 const NAME_RE = new RegExp(DECL + /\s*(?:'((?:[^'\\\n]|\\['"\\])*)'|"((?:[^"\\\n]|\\['"\\])*)"|`([^`\\\n]*)`)\s*(?:,|$)/.source)
-// The one scanner for JS paths in evidence: a run of path characters, and in it the longest prefix that ends in a JS
-// extension not followed by a word character. So a `.js` directory or basename stays inside its path
-// (packages/chart.js/test/a.test.mjs), while glued-on text after the path is cut off (a.test.mjs.bak names a.test.mjs).
+// Citations are resolved against the names git lists, never by tokenising the evidence, so a name may hold any
+// character (src/routes/[id].test.mjs, tests/a b.mjs, tests/ü.mjs). A name is cited where its exact bytes end at a
+// .js/.mjs/.cjs ending followed by `:L`, and where the character before it cannot continue a path (or it follows a
+// leading './' that itself starts there). The longest such name wins, so x/a.test.mjs is never read as a.test.mjs.
+const JS_END_RE = /\.(?:mjs|cjs|js)(?![\p{L}\p{N}\p{M}_])/gu
+const JS_NAME_RE = /\.(?:mjs|cjs|js)$/
+const LINE_RE = /^:([1-9]\d{0,6})(?!\d)/
+// A character that continues a path, or makes it part of a URL, query, assignment, label, Windows or home path.
+const CONTINUES = /[\p{L}\p{N}\p{M}_.\/@+\-\\:~%?#&=]$/u
+const AFTER_NAME = /^[\p{L}\p{N}\p{M}_]/u
+// The ASCII run scanner, kept only to catch an unlisted test-shaped name written without `:L` (rule R3 below).
 const RUN_RE = /[\w.\/@+-]+/g
 const JS_PREFIX_RE = /\.(?:mjs|cjs|js)(?!\w)/g
-const LINE_RE = /^:([1-9]\d{0,6})(?!\d)/
-// A run right after one of these is part of a URL, query, assignment, label, Windows or home path: never repo-relative.
-const FOREIGN_BEFORE = new Set(['\\', ':', '~', '%', '?', '#', '&', '='])
 const NODE_RE = /\bfrom\s*(['"])node:test\1|\b(?:require|import)\(\s*(['"])node:test\2\s*\)/
 // One alternation on purpose: the \3 backreference counts groups across both branches. Use only with matchAll (g flag).
 const HARNESS_RE = /\bfrom\s*(['"])(\.\.?\/[^'"\n]*)\1|\b(?:require|import)\(\s*(['"])(\.\.?\/[^'"\n]*)\3\s*\)/g
 
-// Every JS path mention in evidence, in order: { path (one leading './' removed), line (null unless a valid `:L`
-// follows the whole run), valid (repo-relative: no leading '/', no empty, '.' or '..' segment, not after a
-// FOREIGN_BEFORE character), test (some JS prefix of the run is a test-file shape) }.
-export function mentions(evidence) {
-  if (typeof evidence !== 'string') return []
+// A name may start at `at` when nothing before it continues a path; a leading './' is allowed on the same terms.
+function startsAt(evidence, at) {
+  if (at === 0 || !CONTINUES.test(evidence.slice(Math.max(0, at - 2), at))) return true
+  return evidence.slice(at - 2, at) === './' && (at === 2 || !CONTINUES.test(evidence.slice(Math.max(0, at - 4), at - 2)))
+}
+const lineAt = (evidence, at) => {
+  const m = LINE_RE.exec(evidence.slice(at))
+  return m !== null && Number(m[1]) <= 1000000 ? Number(m[1]) : null
+}
+const jsNames = names => [...new Set(names instanceof Set ? names : Array.isArray(names) ? names : [])]
+  .filter(n => typeof n === 'string' && JS_NAME_RE.test(n))
+
+// Every `.js/.mjs/.cjs:L` in evidence, in order, as { path (the longest listed name cited there, or null), line }.
+function cited(evidence, names) {
   const out = []
-  for (const run of evidence.matchAll(RUN_RE)) {
-    const ends = [...run[0].matchAll(JS_PREFIX_RE)].map(m => m.index + m[0].length)
-    if (ends.length === 0) continue
-    const longest = run[0].slice(0, ends[ends.length - 1])
-    const test = ends.some(end => isTestFile(run[0].slice(0, end).replace(/^\.\//, '')))
-    const path = longest.startsWith('./') ? longest.slice(2) : longest
-    const valid = !FOREIGN_BEFORE.has(evidence[run.index - 1]) && !path.split('/').some(s => s === '' || s === '.' || s === '..')
-    const lineMatch = longest.length === run[0].length ? LINE_RE.exec(evidence.slice(run.index + run[0].length)) : null
-    const line = lineMatch !== null && Number(lineMatch[1]) <= 1000000 ? Number(lineMatch[1]) : null
-    out.push({ path, line, valid, test })
+  for (const m of evidence.matchAll(JS_END_RE)) {
+    const end = m.index + m[0].length, line = lineAt(evidence, end)
+    if (line === null) continue
+    const path = names.filter(n => n.length <= end && evidence.slice(end - n.length, end) === n && startsAt(evidence, end - n.length))
+      .reduce((a, b) => (a === null || b.length > a.length ? b : a), null)
+    out.push({ path, line })
   }
   return out
 }
 
-// Valid repo-relative .js/.mjs/.cjs `path:L` citations in first-appearance order, deduplicated on path + line.
-export function citations(evidence) {
+// The listed names cited as `path:L`, in first-appearance order, deduplicated on path + line. names: an array or Set.
+export function citations(evidence, names) {
+  if (typeof evidence !== 'string') return []
   const byKey = new Map() // insertion order is first appearance
-  for (const { path, line, valid } of mentions(evidence)) {
-    if (valid && line !== null && !byKey.has(path + '\n' + line)) byKey.set(path + '\n' + line, { path, line })
+  for (const { path, line } of cited(evidence, jsNames(names))) {
+    if (path !== null && !byKey.has(path + '\n' + line)) byKey.set(path + '\n' + line, { path, line })
   }
   return [...byKey.values()]
 }
 
-// Trust rule A, per MET and never pooled: true when a MET mentions a test-shaped JS path that is not a valid `path:L`
-// of a served file in that same MET's evidence. dev-host then escalates HOST_ACCEPT_UNMATCHED before any test runs.
-export function namesUnservedTest(criteria, served) {
-  const paths = new Set(served instanceof Set ? served : Array.isArray(served) ? served : [])
-  return (Array.isArray(criteria) ? criteria : []).some(c => isObj(c) && c.status === 'MET' && typeof c.evidence === 'string' &&
-    mentions(c.evidence).some(m => m.test && !(m.valid && m.line !== null && paths.has(m.path))))
+// True when evidence holds a .js/.mjs/.cjs ending: only then does host acceptance need git.
+export const mentionsJs = evidence => typeof evidence === 'string' && evidence.search(JS_END_RE) !== -1
+
+// Test-shaped ASCII run prefixes written without `:L`: an unlisted test name the resolver cannot see (R3).
+function bareTestRuns(evidence) {
+  return [...evidence.matchAll(RUN_RE)].some(run => {
+    const ends = [...run[0].matchAll(JS_PREFIX_RE)].map(m => m.index + m[0].length)
+    if (!ends.some(end => isTestFile(run[0].slice(0, end).replace(/^\.\//, '')))) return false
+    return ends[ends.length - 1] !== run[0].length || lineAt(evidence, run.index + run[0].length) === null
+  })
+}
+
+// Trust rule A, inverted and per MET, over the names git lists (listed: an array or Set):
+//   R1 every `.js/.mjs/.cjs:L` resolves to a listed name; R2 every listed test-shaped name the evidence holds is cited
+//   with `:L`; R3 no test-shaped name appears without `:L`. Any break sets unmatched. tests: the test-shaped listed
+// names cited, in first-appearance order, which the host must serve and run.
+export function acceptanceTargets(criteria, listed) {
+  const names = jsNames(listed), testNames = names.filter(isTestFile), tests = new Set()
+  let unmatched = false
+  for (const c of Array.isArray(criteria) ? criteria : []) {
+    if (!isObj(c) || c.status !== 'MET' || typeof c.evidence !== 'string') continue
+    const e = c.evidence, cites = cited(e, names)
+    if (cites.some(x => x.path === null)) unmatched = true
+    for (const { path } of cites) if (path !== null && isTestFile(path)) tests.add(path)
+    for (const n of testNames) {
+      for (let at = e.indexOf(n); at !== -1; at = e.indexOf(n, at + 1)) {
+        const end = at + n.length
+        if (startsAt(e, at) && !AFTER_NAME.test(e.slice(end, end + 2)) && lineAt(e, end) === null) unmatched = true
+      }
+    }
+    if (bareTestRuns(e)) unmatched = true
+  }
+  return { unmatched, tests: [...tests] }
 }
 
 // 'node' | 'harness' | 'mixed' | null, from the import specifiers resolved against the file's directory.
@@ -154,8 +192,8 @@ function judge(entry, file, line) {
 }
 
 // The verdict for one MET criterion: { c } kept or changed, { c, code } escalated, { c, rework } downgraded.
-function verdict(c, byPath) {
-  const cites = citations(c.evidence).filter(x => byPath.has(x.path))
+function verdict(c, byPath, names) {
+  const cites = citations(c.evidence, names).filter(x => byPath.has(x.path))
   if (cites.length === 0) return { c }
   const files = new Map()
   for (const { path } of cites) if (!files.has(path)) files.set(path, readResult(byPath.get(path)))
@@ -170,15 +208,16 @@ function verdict(c, byPath) {
   return { c: { ...c, evidence: c.evidence + ' | host: ' + matched.length + ' cited test(s) passed on the host' } }
 }
 
-// confirm(criteria, served) -> { criteria, outcome: 'ok'|'rework'|'escalate', code }. A served entry is
+// confirm(criteria, served, listed) -> { criteria, outcome: 'ok'|'rework'|'escalate', code }. A served entry is
 // { path, abs (= the reporter event's `file`), kind (the caller's testKind), source, result (one runAcceptance
 // result) }. A non-array criteria or served is treated as empty; served entries that are not non-null objects
 // with a string path are ignored; the first entry for a path wins. Escalated and untouched criteria keep their reference.
-export function confirm(criteria, served) {
+// listed (optional): every name git lists; citations resolve against it, then keep the served ones. Default: the served paths.
+export function confirm(criteria, served, listed) {
   const byPath = new Map()
   for (const s of Array.isArray(served) ? served : []) if (isObj(s) && typeof s.path === 'string' && !byPath.has(s.path)) byPath.set(s.path, s)
   const judged = (Array.isArray(criteria) ? criteria : [])
-    .map(c => (isObj(c) && c.status === 'MET' && typeof c.evidence === 'string' ? verdict(c, byPath) : { c }))
+    .map(c => (isObj(c) && c.status === 'MET' && typeof c.evidence === 'string' ? verdict(c, byPath, listed ?? [...byPath.keys()]) : { c }))
   const esc = judged.find(j => j.code !== undefined)
   const outcome = esc ? 'escalate' : judged.some(j => j.rework) ? 'rework' : 'ok'
   return { criteria: judged.map(j => j.c), outcome, code: esc ? esc.code : null }

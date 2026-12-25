@@ -46,6 +46,9 @@ exactly `{"acceptance":"host"}`. Then:
   criterion, of a test that proves it. A test file named without `:L`, or by
   an absolute, `../` or `~/` path, escalates. Do not name helpers or fixtures
   in those directories.
+- Every `.js`, `.mjs` or `.cjs` `path:L` you cite, source or test, must name
+  a file in the repository exactly as git lists it; one that does not
+  escalates.
 - If the only test proving a criterion is a JS file outside these shapes,
   mark it `UNMET` and say that the host cannot run it.
 - The host downgrades a cited test that fails to `UNMET`, and escalates a

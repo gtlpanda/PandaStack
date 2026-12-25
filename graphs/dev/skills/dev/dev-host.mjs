@@ -7,8 +7,8 @@ import { sha, canonical } from '../../../../core/skills/native-runtime/boundary.
 import { snapshot, verify } from './scope-check.mjs'
 import { locate } from './dev-native.mjs'
 import { checkKit, runVerification } from './host-verify.mjs'
-import { candidates, runAcceptance } from './host-accept.mjs'
-import { citations, confirm, namesUnservedTest } from './host-accept-cite.mjs'
+import { candidates, listFiles, runAcceptance } from './host-accept.mjs'
+import { acceptanceTargets, confirm, mentionsJs } from './host-accept-cite.mjs'
 
 function configure(input, instructions, cwd) {
   const { installationRoot: root, runDir, invocationId, args, provider } = input
@@ -114,17 +114,20 @@ function configure(input, instructions, cwd) {
     const met = c => c !== null && typeof c === 'object' && c.status === 'MET' && typeof c.evidence === 'string'
     const criteria = parsed.criteria.map(c => met(c) ? { ...c, evidence: c.evidence.split(repo + '/').join('') } : c)
     const mets = criteria.filter(met)
+    // Evidence with no .js/.mjs/.cjs ending needs no host discovery, so git is never read for it.
+    if (!mets.some(c => mentionsJs(c.evidence))) return completion
     try {
-      const paths = [...new Set(mets.flatMap(c => citations(c.evidence).map(x => x.path)))]
-      const served = paths.length ? await candidates({ repo, paths }) : []
-      // Trust rule A, per MET: every JS test file a MET names must be a served `path:L` of that MET. Escalates before any test runs.
-      if (namesUnservedTest(mets, served.map(s => s.path))) {
+      // Trust rule A, per MET, against the names git lists: every JS path:L resolves to a listed file, and every test
+      // file named is cited with :L and served. Escalates before any test runs.
+      const listed = await listFiles({ repo }), { unmatched, tests } = acceptanceTargets(mets, listed)
+      const served = unmatched || !tests.length ? [] : await candidates({ repo, paths: tests })
+      if (unmatched || served.length !== tests.length) {
         return failedCompletion({ selection, invocationId: id, code: 'HOST_ACCEPT_UNMATCHED' })
       }
       if (!served.length) return completion
       const results = await runAcceptance({ root, repo, runDir, signal, deadlineMs,
         files: served.map(s => ({ path: s.path, harness: s.kind !== 'node' })) })
-      const verdict = confirm(criteria, served.map(s => ({ ...s, result: results.find(r => r.path === s.path) })))
+      const verdict = confirm(criteria, served.map(s => ({ ...s, result: results.find(r => r.path === s.path) })), listed)
       if (verdict.outcome === 'escalate') return failedCompletion({ selection, invocationId: id, code: verdict.code })
       return { ...completion, wire: { json: JSON.stringify({ ...parsed, criteria: verdict.criteria }) } }
     } catch (error) {

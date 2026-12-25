@@ -11,7 +11,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { digest, outsideTempRoots, readNoLinks } from '../graphs/dev/skills/dev/host-verify.mjs'
-import { candidates } from '../graphs/dev/skills/dev/host-accept.mjs'
+import { candidates, listFiles } from '../graphs/dev/skills/dev/host-accept.mjs'
 
 const SOURCE = realpathSync(resolve(import.meta.dirname, '..'))
 // A project outside the system temp roots, as in tests/dev-native.test.mjs; .gitignore covers the prefix.
@@ -227,10 +227,34 @@ await test('a partial clone is refused before ls-files, so its configured fetch 
   writeFileSync(pack, MARK + 'exec git-upload-pack "$@"\n', { mode: 0o755 })
   git(clone, 'config', 'remote.origin.uploadpack', pack); put(clone, { 'sub/u.test.mjs': NODE })
   await assert.rejects(candidates({ repo: clone, paths: ['sub/u.test.mjs'] }), gitRefused)
+  await assert.rejects(listFiles({ repo: clone }), gitRefused)
   assert.equal(existsSync(marker), false)
   // Positive control: plain ls-files lazily fetches the omitted sub/.gitignore through that program.
   spawnSync('git', ['-C', clone, 'ls-files', '--others', '--exclude-standard', '--', 'sub/u.test.mjs'], { env: noGitEnv(), stdio: 'ignore' })
   assert.equal(existsSync(marker), true)
+})
+
+await test('listFiles lists tracked and untracked unignored files by their exact names, and nothing ignored', async () => {
+  const repo = repoWith({ 'src/routes/[id].test.mjs': NODE, 'tests/a b.mjs': NODE, '.gitignore': 'ign*\n' },
+    { 'tests/ü.mjs': NODE, "tests/it's.mjs": NODE, 'ignored.test.mjs': NODE, 'ign/x.test.mjs': NODE })
+  const got = await listFiles({ repo })
+  for (const p of ['src/routes/[id].test.mjs', 'tests/a b.mjs', 'tests/ü.mjs', "tests/it's.mjs", '.gitignore']) assert.ok(got.includes(p), p)
+  for (const p of ['ignored.test.mjs', 'ign/x.test.mjs']) assert.ok(!got.some(g => g.startsWith(p.split('/')[0])), p)
+  await assert.rejects(listFiles({ repo: join(repo, 'src') }), gitRefused)
+  await assert.rejects(listFiles({ repo: 'relative' }))
+})
+
+await test('a blobless clone with every ignore file present is read, and its fetch program never runs', async () => {
+  const origin = repoWith({ 'sub/.gitignore': 'ign.test.mjs\n', 'sub/x.test.mjs': NODE, 'top.txt': 'y\n' })
+  for (const key of ['uploadpack.allowFilter', 'uploadpack.allowAnySHA1InWant']) git(origin, 'config', key, 'true')
+  const clone = join(mkdtempSync(join(BOX, 'blobless-')), 'clone'), pack = join(BOX, 'upload-pack-full.sh'), marker = pack + '.ran'
+  git(BOX, 'clone', '-q', '--filter=blob:none', pathToFileURL(origin).href, clone)
+  writeFileSync(pack, MARK + 'exec git-upload-pack "$@"\n', { mode: 0o755 })
+  git(clone, 'config', 'remote.origin.uploadpack', pack); put(clone, { 'sub/u.test.mjs': NODE, 'sub/ign.test.mjs': NODE })
+  const listed = await listFiles({ repo: clone })
+  assert.ok(listed.includes('sub/u.test.mjs') && !listed.includes('sub/ign.test.mjs'), listed.join(','))
+  assert.deepEqual((await candidates({ repo: clone, paths: ['sub/u.test.mjs'] })).map(e => e.path), ['sub/u.test.mjs'])
+  assert.equal(existsSync(marker), false)
 })
 
 await test('inherited GIT_DIR and GIT_WORK_TREE do not change the result and are restored', async () => {
