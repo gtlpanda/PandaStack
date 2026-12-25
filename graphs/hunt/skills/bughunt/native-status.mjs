@@ -129,6 +129,7 @@ function validateRefusal(r, common) {
   requireValue(r.version === 1 && r.kind === 'provider_refusal' && r.retryable === false && r.repository === common && string(common) && isAbsolute(common));
   exact(r.run, ['id', 'directory']); runDirectory(r.run.directory);
   requireValue(r.run.id === basename(r.run.directory) && r.statusPath === `${r.run.directory}/status.json`);
+  requireValue(r.target != null);
   const hasUrl = Object.hasOwn(r.target, 'url');
   exact(r.target, ['kind', 'label', 'base', 'head', ...(hasUrl ? ['url'] : [])]);
   if (hasUrl) requireValue(string(r.target.url) && nativeTargetPrIdentity(r.target) !== null);
@@ -173,9 +174,15 @@ function atomicWrite(common, path, bytes, exclusive = false) {
   } finally { if (created) { try { unlinkSync(temp); } catch (e) { if (e.code !== 'ENOENT') throw e; } } }
 }
 function receiptTarget(target) {
-  const number = nativeTargetPrIdentity(target);
-  const { kind, label, base, head, url } = target;
-  return { kind, label, base, head, ...(number && url != null ? { url } : {}) };
+  const { kind, label, base, head, url, pr } = target;
+  const saved = { kind, label, base, head };
+  // Always validate the mandatory identity before considering optional URL evidence.
+  const number = nativeTargetPrIdentity(Object.hasOwn(target, 'pr') ? { ...saved, pr } : saved);
+  if (number && string(url)) {
+    try { nativeTargetPrIdentity(target); saved.url = url; }
+    catch (error) { if (error.code !== 'REFUSAL_STATE_INVALID') throw error; }
+  }
+  return saved;
 }
 function makeRefusal({ common, intake, runDir, leaf, protocol }) {
   const directory = nativeRelativePath(common, runDir);

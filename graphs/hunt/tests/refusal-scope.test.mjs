@@ -284,3 +284,22 @@ await test('new primary and additional PR receipts retain validated repository i
   add(second.args);
   assert.deepEqual(inventory(f.common).map(e => e.refusal.target.url), [url, url]);
 }));
+await test('unrecognized PR URLs omit only the URL on both publication paths', () => {
+  for (const url of ['https://github.com/mona_octo/repo/pull/7', 'http://enterprise/acme/app/pull/7',
+    'https://github.com/example/project/pull/9', 'https://github.com/acme/' + 'a'.repeat(4096) + '/pull/7']) fixture(f => {
+    const target = { ...pr(a), url };
+    primary(f.run('first', target).args);
+    add(f.run('second', target).args);
+    for (const { refusal } of inventory(f.common))
+      assert.deepEqual(refusal.target, { ...branch(), kind: 'pr', label: 'PR #7' });
+  });
+});
+await test('malformed receipt sections always raise the coded refusal error', () => fixture(f => {
+  const receipt = primary(f.run('first').args);
+  for (const field of ['target', 'run', 'leaf', 'protocol']) {
+    for (const bad of [null, false, 7, 'x', [], {}]) {
+      write(f.file, json({ ...receipt, [field]: bad }));
+      assert.throws(() => native.readRefusalAtCommon(f.common), invalid);
+    }
+  }
+}));
