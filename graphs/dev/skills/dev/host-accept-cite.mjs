@@ -16,7 +16,9 @@ const JS_NAME_RE = /\.(?:mjs|cjs|js)$/
 const LINE_RE = /^:([1-9]\d{0,6})(?!\d)/
 // A character that continues a path, or makes it part of a URL, query, assignment, label, Windows or home path.
 const CONTINUES = /[\p{L}\p{N}\p{M}_.\/@+\-\\:~%?#&=]$/u
-const AFTER_NAME = /^[\p{L}\p{N}\p{M}_]/u
+// A name ends where the next character is not a letter, digit, mark or underscore (as JS_END_RE's lookahead).
+const NAME_AFTER = /^[\p{L}\p{N}\p{M}_]/u
+const SPACE = /\s/
 // The ASCII run scanner, kept only to catch an unlisted test-shaped name written without `:L` (rule R3 below).
 const RUN_RE = /[\w.\/@+-]+/g
 const JS_PREFIX_RE = /\.(?:mjs|cjs|js)(?!\w)/g
@@ -33,27 +35,90 @@ const lineAt = (evidence, at) => {
   const m = LINE_RE.exec(evidence.slice(at))
   return m !== null && Number(m[1]) <= 1000000 ? Number(m[1]) : null
 }
-const jsNames = names => [...new Set(names instanceof Set ? names : Array.isArray(names) ? names : [])]
-  .filter(n => typeof n === 'string' && JS_NAME_RE.test(n))
+const jsNames = names => names.filter(n => JS_NAME_RE.test(n))
 
-// Every `.js/.mjs/.cjs:L` in evidence, in order, as { path (the longest listed name cited there, or null), line }.
-function cited(evidence, names) {
+// Every occurrence in evidence of a listed name, of any extension, that starts cleanly and ends at a name boundary.
+function spansIn(evidence, names) {
   const out = []
-  for (const m of evidence.matchAll(JS_END_RE)) {
-    const end = m.index + m[0].length, line = lineAt(evidence, end)
-    if (line === null) continue
-    const path = names.filter(n => n.length <= end && evidence.slice(end - n.length, end) === n && startsAt(evidence, end - n.length))
-      .reduce((a, b) => (a === null || b.length > a.length ? b : a), null)
-    out.push({ path, line })
+  for (const n of names) {
+    for (let at = evidence.indexOf(n); at !== -1; at = evidence.indexOf(n, at + 1)) {
+      const end = at + n.length
+      if (startsAt(evidence, at) && !NAME_AFTER.test(evidence.slice(end, end + 2))) out.push({ start: at, end })
+    }
   }
   return out
+}
+// True when a listed span with no whitespace holds [start, end] and is longer (or, with orEqual, the same): the text
+// there names that longer file (tests/a.test.mjs.snap, foo.test.js.bak, tests/config.js.test.mjs). A name holding
+// whitespace never consumes, which keeps the names citationCandidates must ask about few.
+const covered = (spans, evidence, start, end, orEqual = false) => spans.some(o => o.start <= start && o.end >= end &&
+  (orEqual || o.end - o.start > end - start) && !SPACE.test(evidence.slice(o.start, o.end)))
+
+// One mention per .js/.mjs/.cjs ending in evidence, in order: { path (the longest listed JS name with a clean start that
+// ends there, or null), line (a valid `:L` right after it, or null) }. A named mention inside a longer listed name of
+// any extension is part of that name and dropped: tests/a.test.mjs inside tests/a.test.mjs.snap is no mention.
+function mentionsIn(evidence, names, spans) {
+  return [...evidence.matchAll(JS_END_RE)].map(m => {
+    const end = m.index + m[0].length
+    const path = names.filter(n => n.length <= end && evidence.slice(end - n.length, end) === n && startsAt(evidence, end - n.length))
+      .reduce((a, b) => (a === null || b.length > a.length ? b : a), null)
+    return { path, line: lineAt(evidence, end), start: path === null ? end : end - path.length, end }
+  }).filter(m => m.path === null || !covered(spans, evidence, m.start, m.end))
+}
+const listedNames = names => [...new Set(names instanceof Set ? names : Array.isArray(names) ? names : [])]
+  .filter(n => typeof n === 'string' && n !== '')
+// Every `.js/.mjs/.cjs:L` in evidence, in order, as { path (the listed name cited there, or null), line }.
+function cited(evidence, listed) {
+  const all = listedNames(listed)
+  return mentionsIn(evidence, jsNames(all), spansIn(evidence, all)).filter(m => m.line !== null)
+}
+
+// Bounds on what one acceptance asks git: a name reaches back at most LOOKBACK bytes (macOS PATH_MAX; a longer cited
+// name resolves to nothing and escalates), at most MAX_ENDINGS JS endings across all MET evidence, and at most
+// MAX_CANDIDATE_BYTES of distinct names. Past a bound the host refuses rather than ask git about an unbounded set.
+const LOOKBACK = 1024, MAX_ENDINGS = 256, MAX_CANDIDATE_BYTES = 4 * 1048576
+const tooMany = () => Object.assign(Error('Host acceptance refused: the evidence names too many possible paths'),
+  { code: 'HOST_ACCEPT_TOO_MANY' })
+
+// Every name a citation in these MET criteria could resolve to, or a longer listed name could consume it with: each
+// clean-start substring of at most LOOKBACK characters, a plain relative path, that ends at a .js/.mjs/.cjs ending, or
+// holds no whitespace and ends at a name boundary after one. Git is asked about these names only, so discovery is bounded
+// by the evidence, not the repository, and resolves as it would against a full listing. Throws HOST_ACCEPT_TOO_MANY
+// past a bound.
+export function citationCandidates(criteria) {
+  const out = new Set()
+  let endings = 0, bytes = 0
+  for (const c of Array.isArray(criteria) ? criteria : []) {
+    if (!isObj(c) || c.status !== 'MET' || typeof c.evidence !== 'string') continue
+    const e = c.evidence
+    for (const m of e.matchAll(JS_END_RE)) {
+      if (++endings > MAX_ENDINGS) throw tooMany()
+      const end = m.index + m[0].length, stops = [end]
+      for (let k = end + 1; k <= Math.min(e.length, end + LOOKBACK) && !SPACE.test(e[k - 1]); k++) {
+        if (!NAME_AFTER.test(e.slice(k, k + 2))) stops.push(k)
+      }
+      // Names past the ending hold no whitespace (covered), so they start after the last whitespace before it.
+      let word = end
+      while (word > 0 && !SPACE.test(e[word - 1])) word--
+      for (const stop of stops) {
+        for (let s = Math.max(0, stop - LOOKBACK, stop === end ? 0 : word); s < end; s++) {
+          if (!startsAt(e, s)) continue
+          const name = e.slice(s, stop)
+          if (out.has(name) || name.includes('\0') || name.split('/').some(seg => seg === '' || seg === '.' || seg === '..')) continue
+          if ((bytes += Buffer.byteLength(name)) > MAX_CANDIDATE_BYTES) throw tooMany()
+          out.add(name)
+        }
+      }
+    }
+  }
+  return [...out]
 }
 
 // The listed names cited as `path:L`, in first-appearance order, deduplicated on path + line. names: an array or Set.
 export function citations(evidence, names) {
   if (typeof evidence !== 'string') return []
   const byKey = new Map() // insertion order is first appearance
-  for (const { path, line } of cited(evidence, jsNames(names))) {
+  for (const { path, line } of cited(evidence, names)) {
     if (path !== null && !byKey.has(path + '\n' + line)) byKey.set(path + '\n' + line, { path, line })
   }
   return [...byKey.values()]
@@ -62,12 +127,17 @@ export function citations(evidence, names) {
 // True when evidence holds a .js/.mjs/.cjs ending: only then does host acceptance need git.
 export const mentionsJs = evidence => typeof evidence === 'string' && evidence.search(JS_END_RE) !== -1
 
-// Test-shaped ASCII run prefixes written without `:L`: an unlisted test name the resolver cannot see (R3).
-function bareTestRuns(evidence) {
+// R3: a test-shaped JS prefix of an ASCII run that is not the whole run followed by `:L`, and not a listed name or
+// inside one (spans; those R2 judges): an unlisted test name the resolver cannot see.
+function bareTestRuns(evidence, spans) {
   return [...evidence.matchAll(RUN_RE)].some(run => {
-    const ends = [...run[0].matchAll(JS_PREFIX_RE)].map(m => m.index + m[0].length)
-    if (!ends.some(end => isTestFile(run[0].slice(0, end).replace(/^\.\//, '')))) return false
-    return ends[ends.length - 1] !== run[0].length || lineAt(evidence, run.index + run[0].length) === null
+    const lead = run[0].startsWith('./') ? 2 : 0, runEnd = run.index + run[0].length
+    return [...run[0].matchAll(JS_PREFIX_RE)].some(m => {
+      const p = m.index + m[0].length
+      if (!isTestFile(run[0].slice(lead, p))) return false
+      if (p === run[0].length && lineAt(evidence, runEnd) !== null) return false
+      return !covered(spans, evidence, run.index + lead, run.index + p, true)
+    })
   })
 }
 
@@ -76,20 +146,16 @@ function bareTestRuns(evidence) {
 //   with `:L`; R3 no test-shaped name appears without `:L`. Any break sets unmatched. tests: the test-shaped listed
 // names cited, in first-appearance order, which the host must serve and run.
 export function acceptanceTargets(criteria, listed) {
-  const names = jsNames(listed), testNames = names.filter(isTestFile), tests = new Set()
+  const all = listedNames(listed), names = jsNames(all), tests = new Set()
   let unmatched = false
   for (const c of Array.isArray(criteria) ? criteria : []) {
     if (!isObj(c) || c.status !== 'MET' || typeof c.evidence !== 'string') continue
-    const e = c.evidence, cites = cited(e, names)
-    if (cites.some(x => x.path === null)) unmatched = true
-    for (const { path } of cites) if (path !== null && isTestFile(path)) tests.add(path)
-    for (const n of testNames) {
-      for (let at = e.indexOf(n); at !== -1; at = e.indexOf(n, at + 1)) {
-        const end = at + n.length
-        if (startsAt(e, at) && !AFTER_NAME.test(e.slice(end, end + 2)) && lineAt(e, end) === null) unmatched = true
-      }
+    const spans = spansIn(c.evidence, all)
+    for (const { path, line } of mentionsIn(c.evidence, names, spans)) {
+      if (path === null ? line !== null : isTestFile(path) && line === null) unmatched = true // R1 : R2
+      else if (path !== null && isTestFile(path)) tests.add(path)
     }
-    if (bareTestRuns(e)) unmatched = true
+    if (bareTestRuns(c.evidence, spans)) unmatched = true // R3
   }
   return { unmatched, tests: [...tests] }
 }

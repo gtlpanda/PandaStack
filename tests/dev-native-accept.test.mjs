@@ -170,6 +170,37 @@ await test('AC14: in a partial clone with its ignore files present, a MET citing
   assert.deepEqual(readdirSync(runDirOf(c, report)).filter(name => name.startsWith('accept-')), [])
 })
 
+await test('AC15: a listed name inside a longer cited listed name is part of it: the longer test is served and run', async () => {
+  for (const [short, long] of [['tests/config.js', 'tests/config.js.test.mjs'], ['foo.test.js', 'foo.test.js-copy.test.js']]) {
+    const c = makeCase()
+    put(c, short, 'export const config = 1\n')
+    put(c, long, PASSING)
+    audited(c, long + ':2')
+    const report = assertReport(c, await run(c, NEW), 'done')
+    assert.ok(evidenceOf(c).endsWith(SUFFIX), long + ': ' + evidenceOf(c))
+    assert.ok(evidenceDirs(c, report).length > 0, long)
+  }
+  // A snapshot sibling of another extension, named bare beside the cited test.
+  const c = makeCase()
+  put(c, 'tests/greet.test.mjs', PASSING)
+  put(c, 'tests/greet.test.mjs.snap', 'exports[`greet 1`] = `hi`\n')
+  audited(c, 'tests/greet.test.mjs:2 matches the snapshot tests/greet.test.mjs.snap')
+  const report = assertReport(c, await run(c, NEW), 'done')
+  assert.ok(evidenceOf(c).endsWith(SUFFIX), evidenceOf(c))
+  assert.ok(evidenceDirs(c, report).length > 0)
+})
+
+await test('AC16: evidence that could name too many paths escalates HOST_ACCEPT_TOO_MANY before git or any test runs', async () => {
+  const c = makeCase()
+  put(c, 'tests/greet.test.mjs', PASSING)
+  audited(c, 'tests/greet.test.mjs:2 ' + Array.from({ length: 256 }, (_, i) => 'a' + i + '.js').join(' '))
+  const report = assertReport(c, await run(c, NEW), 'escalate')
+  const accept = row(c, report)
+  assert.equal(accept.completion.code, 'HOST_ACCEPT_TOO_MANY')
+  assert.match(readFileSync(join(runDirOf(c, report), 'accept-' + accept.callId + '-refused.txt'), 'utf8'), /too many possible paths/)
+  assert.deepEqual(evidenceDirs(c, report), [])
+})
+
 await test('AC6: a MET naming no JS test file passes through unchanged and runs no test', async () => {
   for (const evidence of ['inert fixture assertion', 'pkg/a_test.go:3 passes', 'src/a.js:3 is called']) {
     const c = makeCase()

@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { readFileSync } from 'node:fs'
-import { citations, testKind, isTestFile, harnessName, harnessStatus, confirm, TEST_SHAPES, testShapeProse, acceptanceTargets, mentionsJs }
+import { citations, testKind, isTestFile, harnessName, harnessStatus, confirm, TEST_SHAPES, testShapeProse, acceptanceTargets, mentionsJs,
+  citationCandidates }
   from '../graphs/dev/skills/dev/host-accept-cite.mjs'
 
 const ev = (file, line, type, skip = false, todo = false) => ({ type, file, line, nesting: 0, skip, todo })
@@ -126,10 +127,16 @@ const LISTED = ['tests/a.test.mjs', 'packages/chart.js/test/foo.test.mjs', 'test
   // A suffix of a listed name that also starts cleanly there: the longer name must win.
   'b.mjs']
 const met = evidence => ({ id: 'AC', status: 'MET', evidence })
+const SIBLINGS = ['tests/config.js', 'tests/config.js.test.mjs', 'tests/a.test.mjs', 'tests/a.test.mjs-old.test.mjs', 'y.test.mjs',
+  'tests/x y.test.mjs', 'foo.test.js', 'foo.test.js-copy.test.js', 'lib/util.js', 'lib/util.js.test.mjs', 'tests/a.test.mjs.snap',
+  'foo.test.js.bak', 'x.test.js', '__snapshots__/x.test.js.snap', 'a.test.mjs', 'a.test.mjs-foo/b.js', 'foo.test.js copy']
+const SIBLING_EVIDENCE = ['tests/config.js.test.mjs:2', 'tests/a.test.mjs-old.test.mjs:3', 'foo.test.js-copy.test.js:2',
+  'tests/a.test.mjs:2, snapshot tests/a.test.mjs.snap', 'foo.test.js:2 kept; foo.test.js.bak is old', 'a.test.mjs-foo/b.js:3',
+  '__snapshots__/x.test.js.snap updated; x.test.js:3', 'tests/config.js passes', 'tests/a.test.mjs.orig', 'x.test.js.snap.old',
+  'foo.test.js copy is stale']
 const targets = (...evidence) => acceptanceTargets(evidence.map(met), LISTED)
 
-await test('acceptanceTargets resolves each path:L to the git-listed name, whatever characters it holds', () => {
-  for (const [evidence, tests] of [
+const RESOLVES = [
     ['src/routes/[id].test.mjs:4', ['src/routes/[id].test.mjs']], ['tests/a b.mjs:4', ['tests/a b.mjs']], ['tests/ü.mjs:4', ['tests/ü.mjs']],
     ["tests/it's.test.mjs:2", ["tests/it's.test.mjs"]], ['tests/`q`.test.mjs:2', ['tests/`q`.test.mjs']],
     ['src/(group)/page.test.mjs:2', ['src/(group)/page.test.mjs']], ['`tests/a b.mjs:4`', ['tests/a b.mjs']], ['"tests/ü.mjs:4"', ['tests/ü.mjs']],
@@ -139,11 +146,12 @@ await test('acceptanceTargets resolves each path:L to the git-listed name, whate
     ['tests/config.js.test.mjs:2', ['tests/config.js.test.mjs']], ['src/APITest.mjs:5', ['src/APITest.mjs']], ['tests/a.test.mjs:2.', ['tests/a.test.mjs']],
     ['tests/a.test.mjs:2 (src/a.js:3, docs/notes.md:4, chart.js)', ['tests/a.test.mjs']], ['src/a.js:3 is called', []],
     ['pkg/a_test.go:3 passes', []], ['inert fixture assertion', []], ['tests/a.test.mjs:2|tests/a b.mjs:3', ['tests/a.test.mjs', 'tests/a b.mjs']],
-  ]) assert.deepEqual(targets(evidence), { unmatched: false, tests }, evidence)
+]
+await test('acceptanceTargets resolves each path:L to the git-listed name, whatever characters it holds', () => {
+  for (const [evidence, tests] of RESOLVES) assert.deepEqual(targets(evidence), { unmatched: false, tests }, evidence)
 })
 
-await test('acceptanceTargets escalates a cited path git does not list and any test file named without :L', () => {
-  for (const evidence of [
+const ESCALATES = [
     // R1: a .js/.mjs/.cjs path:L that resolves to no listed name, test-shaped or not.
     'tests/missing.test.mjs:2', 'src/missing.js:3', 'tests/b.test.mjs:2', 'zab.test.mjs:2', 'ütests/a.test.mjs:2', 'src/routes/[idx].test.mjs:4',
     '../tests/a.test.mjs:2', 'tests/../tests/a.test.mjs:2', '~/tests/a.test.mjs:2', '/abs/tests/a.test.mjs:2', 'https://h.io/tests/a.test.mjs:2',
@@ -154,7 +162,9 @@ await test('acceptanceTargets escalates a cited path git does not list and any t
     'tests/a.test.mjs:0', 'tests/a.test.mjs:12345678', 'see src/APITest.mjs',
     // R3: an unlisted test-shaped name without :L.
     'tests/missing.test.mjs passes', 'tests/zz.spec.js was added',
-  ]) assert.equal(targets(evidence).unmatched, true, evidence)
+]
+await test('acceptanceTargets escalates a cited path git does not list and any test file named without :L', () => {
+  for (const evidence of ESCALATES) assert.equal(targets(evidence).unmatched, true, evidence)
 })
 
 await test('acceptanceTargets checks each MET on its own and reads only MET criteria with string evidence', () => {
@@ -175,6 +185,73 @@ await test('confirm resolves citations against every listed name before keeping 
   // Against the served names alone the citation reads as tests/x.mjs:2; with the listed longer name it cites that file.
   assert.equal(confirm(crit, served).criteria[0].evidence.endsWith('passed on the host'), true)
   assert.deepEqual(confirm(crit, served, ['src/a tests/x.mjs', 'tests/x.mjs']), { criteria: crit, outcome: 'ok', code: null })
+  // A listed name of another extension consumes the citation, as acceptanceTargets reads it: nothing to judge.
+  const glued = [{ id: 'AC1', status: 'MET', evidence: 'tests/x.mjs:2.txt' }], listed = ['tests/x.mjs:2.txt', 'tests/x.mjs']
+  assert.deepEqual(acceptanceTargets(glued, listed), { unmatched: false, tests: [] })
+  assert.deepEqual(confirm(glued, served, listed), { criteria: glued, outcome: 'ok', code: null })
+})
+
+await test('acceptanceTargets: a listed name inside a longer listed name is consumed by it, as prefix or suffix', () => {
+  const listed = SIBLINGS
+  const at = (...evidence) => acceptanceTargets(evidence.map(met), listed)
+  for (const [evidence, tests] of [
+    ['tests/config.js.test.mjs:2', ['tests/config.js.test.mjs']], ['tests/a.test.mjs-old.test.mjs:3', ['tests/a.test.mjs-old.test.mjs']],
+    ['tests/x y.test.mjs:2', ['tests/x y.test.mjs']], ['foo.test.js-copy.test.js:2', ['foo.test.js-copy.test.js']],
+    ['lib/util.js.test.mjs:4 covers lib/util.js:9', ['lib/util.js.test.mjs']],
+    ['tests/a.test.mjs:2 and tests/a.test.mjs-old.test.mjs:3', ['tests/a.test.mjs', 'tests/a.test.mjs-old.test.mjs']],
+    ['y.test.mjs:1', ['y.test.mjs']],
+    // A longer listed name of any extension consumes the test name inside it: a snapshot, a backup, a directory.
+    ['tests/a.test.mjs:2, snapshot tests/a.test.mjs.snap', ['tests/a.test.mjs']], ['tests/a.test.mjs.snap', []],
+    ['foo.test.js:2 kept; foo.test.js.bak is old', ['foo.test.js']], ['__snapshots__/x.test.js.snap updated; x.test.js:3', ['x.test.js']],
+    ['a.test.mjs-foo/b.js:3', []], ['`tests/a.test.mjs.snap`, tests/a.test.mjs:2', ['tests/a.test.mjs']],
+  ]) assert.deepEqual(at(evidence), { unmatched: false, tests }, evidence)
+  // The shorter name on its own is still a mention of its own, and needs :L.
+  for (const evidence of ['tests/config.js passes', 'tests/config.js.test.mjs:2 and tests/config.js', 'foo.test.js was run',
+    'tests/a.test.mjs-old.test.mjs passes', '`y.test.mjs`',
+    // An unlisted longer name consumes nothing: the test name inside it still needs :L.
+    'tests/a.test.mjs.orig', 'foo.test.js.bak2', 'tests/a.test.mjs.snapshot', 'x.test.js.snap.old',
+    // A listed name holding whitespace never consumes: the test name inside it still needs :L.
+    'foo.test.js copy is stale']) {
+    assert.equal(at(evidence).unmatched, true, evidence)
+  }
+})
+
+await test('resolving against only the names citationCandidates asks git about gives the full listing\'s answer', () => {
+  // A name the generator misses would be the fail-open direction: R2 would stop seeing a bare listed test.
+  const rows = [...RESOLVES.map(([evidence]) => [evidence, LISTED]), ...ESCALATES.map(evidence => [evidence, LISTED]),
+    ...SIBLING_EVIDENCE.map(evidence => [evidence, SIBLINGS])]
+  for (const [evidence, listed] of rows) {
+    const asked = new Set(citationCandidates([met(evidence)]))
+    assert.deepEqual(acceptanceTargets([met(evidence)], listed.filter(n => asked.has(n))), acceptanceTargets([met(evidence)], listed), evidence)
+  }
+})
+
+await test('citationCandidates lists every clean-start name ending at a .js/.mjs/.cjs ending, so git is asked only for those', () => {
+  const got = citationCandidates([met('see src/routes/[id].test.mjs:4, `tests/a b.mjs` and ./lib/x.js; /abs/y.js ../z.js a/./b.js'),
+    { status: 'UNMET', evidence: 'u/unmet.js:1' }, met(3), null])
+  for (const name of ['src/routes/[id].test.mjs', 'tests/a b.mjs', 'b.mjs', 'lib/x.js']) assert.ok(got.includes(name), name)
+  for (const name of ['/abs/y.js', 'abs/y.js', '../z.js', 'z.js', 'a/./b.js', './lib/x.js', 'u/unmet.js', 'routes/[id].test.mjs', '[id].test.mjs']) {
+    assert.ok(!got.includes(name), name)
+  }
+  assert.equal(new Set(got).size, got.length, 'each name once')
+  assert.deepEqual(citationCandidates([met('no paths here')]), [])
+  assert.deepEqual(citationCandidates(null), [])
+  // Bounded: names reach back at most 1024 bytes (macOS PATH_MAX); a longer cited name resolves to nothing and escalates.
+  // Two stops here: the JS ending and the end of its `:1` tail.
+  const long = citationCandidates([met(('word '.repeat(2000)) + 'x.js:1')])
+  assert.ok(long.length <= 410 && long.every(n => n.length <= 1024), String(long.length))
+})
+
+await test('citationCandidates refuses HOST_ACCEPT_TOO_MANY, fast, when the evidence could name too many paths', () => {
+  const tooMany = { message: /^Host acceptance refused/, code: 'HOST_ACCEPT_TOO_MANY' }
+  const started = Date.now()
+  // 257 JS endings, and 200 distinct endings each with ~200 clean starts (over 4 MiB of names).
+  assert.throws(() => citationCandidates([met(Array.from({ length: 257 }, (_, i) => 'a' + i + '.js').join(' '))]), tooMany)
+  assert.throws(() => citationCandidates([met(Array.from({ length: 200 }, (_, i) => 'w '.repeat(300) + 'a' + i + '.js').join(' '))]), tooMany)
+  assert.ok(Date.now() - started < 2000, 'bounded work: ' + (Date.now() - started) + ' ms')
+  // The cap counts endings across all MET criteria, never per criterion only.
+  assert.throws(() => citationCandidates(Array.from({ length: 257 }, (_, i) => met('a' + i + '.js'))), tooMany)
+  assert.equal(citationCandidates(Array.from({ length: 256 }, (_, i) => met('a' + i + '.js'))).length, 256)
 })
 
 await test('mentionsJs is true only when evidence holds a .js, .mjs or .cjs ending', () => {

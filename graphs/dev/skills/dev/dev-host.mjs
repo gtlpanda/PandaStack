@@ -8,7 +8,7 @@ import { snapshot, verify } from './scope-check.mjs'
 import { locate } from './dev-native.mjs'
 import { checkKit, runVerification } from './host-verify.mjs'
 import { candidates, listFiles, runAcceptance } from './host-accept.mjs'
-import { acceptanceTargets, confirm, mentionsJs } from './host-accept-cite.mjs'
+import { acceptanceTargets, citationCandidates, confirm, mentionsJs } from './host-accept-cite.mjs'
 
 function configure(input, instructions, cwd) {
   const { installationRoot: root, runDir, invocationId, args, provider } = input
@@ -118,8 +118,10 @@ function configure(input, instructions, cwd) {
     if (!mets.some(c => mentionsJs(c.evidence))) return completion
     try {
       // Trust rule A, per MET, against the names git lists: every JS path:L resolves to a listed file, and every test
-      // file named is cited with :L and served. Escalates before any test runs.
-      const listed = await listFiles({ repo }), { unmatched, tests } = acceptanceTargets(mets, listed)
+      // file named is cited with :L and served. Escalates before any test runs. Git is asked only about the names the
+      // evidence could cite, so discovery is bounded by the evidence, not the size of the repository.
+      const listed = await listFiles({ repo, paths: citationCandidates(mets) })
+      const { unmatched, tests } = acceptanceTargets(mets, listed)
       const served = unmatched || !tests.length ? [] : await candidates({ repo, paths: tests })
       if (unmatched || served.length !== tests.length) {
         return failedCompletion({ selection, invocationId: id, code: 'HOST_ACCEPT_UNMATCHED' })
