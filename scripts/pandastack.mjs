@@ -45,6 +45,7 @@ export async function main(args) {
     return 1
   }
 }
-// A symlinked bin resolves to this file too; argv[1] from node -e is not a file.
-const isMain = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false } }
-if (process.argv[1] && isMain()) process.exitCode = await main(process.argv.slice(2))
+// Direct run only, also through a symlinked bin: import.meta.main (Node 24.2+) is never true for an import,
+// whatever argv holds. Older Node falls back to comparing real paths, which `node -e` can fool.
+const legacyMain = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false } }
+if (import.meta.main ?? (process.argv[1] && legacyMain())) process.exitCode = await main(process.argv.slice(2))
