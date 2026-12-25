@@ -475,3 +475,14 @@ export function prepareRefusalAdoption({ repo, common, intakeFile, runDir, leaf,
     return { intake, protocol, leaves, resultFile, result, candidate };
   } catch { throw Object.assign(new Error('Saved refusal evidence does not match the reviewed binding.'), { code: 'REFUSAL_ADOPTION_INVALID' }); }
 }
+
+// Preserve the exact receipt serialization, including legacy whitespace.
+export function retainedReceiptBytes(common, digest, primary) {
+  requireValue(hash(digest));
+  const bytes = readNativeArtifact(common, primary ? RECEIPT : extraName(digest), RECEIPT_LIMIT);
+  requireValue(nativeArtifactHash(bytes) === digest);
+  return bytes;
+}
+export function publishExclusiveArtifact(common, path, bytes) {
+  atomicWrite(common, path, bytes, true);
+}
