@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
@@ -8,6 +9,11 @@ export async function main(args) {
   if (args?.[0] === 'decision') {
     const { decisionMain } = await import('./decision-cli.mjs')
     return decisionMain(args.slice(1))
+  }
+  // The owner's plan approval: `pandastack approve ID [--repo PATH]`. Only approve; request stays agent-side.
+  if (args?.[0] === 'approve') {
+    const { approvalMain } = await import('../graphs/hunt/skills/bughunt/plan-approval.mjs')
+    return approvalMain(args)
   }
   try {
     if (args[0] !== 'doctor') throw Error('usage')
@@ -39,4 +45,6 @@ export async function main(args) {
     return 1
   }
 }
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
+// A symlinked bin resolves to this file too; argv[1] from node -e is not a file.
+const isMain = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false } }
+if (process.argv[1] && isMain()) process.exitCode = await main(process.argv.slice(2))
