@@ -393,6 +393,17 @@ await test('a hunt that saves no finished run brakes; a hunt with nothing to rev
   assert.match(driverLog(merged), /bug hunt skipped: .*nothing to review/)
 })
 
+await test('an incomplete refusal inventory stops the build without retry advice', () => {
+  const b = box({ S1: good('S1'), S2: good('S2') })
+  const root = repo()
+  writeFileSync(join(root, '.git', 'native-hunt-refusal-' + '0'.repeat(64) + '.json'), '{}')
+  const r = drive(b, root, { env: { HARNESS_BUILD_BUGHUNT: '1', HARNESS_BUILD_HUNT_CLI: '', FAKE_QA_STEP: '{}' } })
+  assert.equal(r.code, 3, r.out)
+  assert.equal(b.callsOf(null).length, 0)
+  assert.match(status(root).message, /refusal.*inspect/i)
+  assert.doesNotMatch(status(root).message, /resume|to retry/i)
+})
+
 await test('the real hunt CLI accepts the driver\'s arguments (--backend codex --mode fix) and drives the fake codex; with no scripted leaves the run brakes, never falls back', () => {
   const b = box({ S1: good('S1'), S2: good('S2') })
   const root = repo()
