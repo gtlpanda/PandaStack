@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { citations, testKind, isTestFile, harnessName, harnessStatus, confirm, TEST_SHAPES, testShapeProse, acceptanceTargets, mentionsJs,
   citationCandidates }
   from '../graphs/dev/skills/dev/host-accept-cite.mjs'
@@ -75,16 +76,30 @@ await test('testKind classifies node, harness, mixed and neither', () => {
     [t, "// import { test } from 'node:test'", 'node']]) assert.equal(testKind(path, source), kind, source)
 })
 
-await test('testKind is vitest for a file importing only vitest, and null for vitest mixed with another runner', () => {
+await test('testKind is vitest only for a file importing neither node:test nor the harness', () => {
   const t = 'src/__tests__/a.test.js', v = "import { describe, it, expect, vi } from 'vitest'"
   const nodeImport = "import { test } from 'node:test'", harnessImport = "import { test } from '../scripts/workflow-harness.mjs'"
   for (const [path, source, kind] of [[t, v, 'vitest'], [t, "import { it } from \"vitest\"", 'vitest'],
     [t, "const { it } = require('vitest')", 'vitest'], [t, "const v = await import('vitest')", 'vitest'],
-    // Another runner in the same file: not served (the host cannot run one file under two runners).
-    [t, v + '\n' + nodeImport, null], ['tests/a.test.mjs', v + '\n' + harnessImport, null],
+    // node:test or the harness decides: such a file runs under node exactly as before vitest support (a harness test
+    // that writes a vitest fixture as a string stays a harness test). A vitest file mis-read this way finds no
+    // declaration event under node and escalates.
+    [t, v + '\n' + nodeImport, 'node'], ['tests/a.test.mjs', v + '\n' + harnessImport, 'harness'],
+    ['tests/a.test.mjs', v + '\n' + nodeImport + '\n' + harnessImport, 'mixed'],
     // Lookalikes are not vitest: a config import, a scoped or suffixed package, a comment-free string.
     [t, "import { defineConfig } from 'vitest/config'", null], [t, "import x from '@vitest/expect'", null],
     [t, "import x from 'vitest-mock'", null], [t, "const s = 'vitest'", null]]) assert.equal(testKind(path, source), kind, source)
+})
+
+await test('every PandaStack test file that mentions vitest keeps its node:test or harness kind', () => {
+  const root = new URL('..', import.meta.url).pathname
+  const files = ['acceptance/ci-optimizer/co-01-discover.test.mjs', 'tests/dev-host-accept-cite.test.mjs', 'tests/dev-host-accept-files.test.mjs',
+    'tests/dev-host-accept-run.test.mjs', 'tests/dev-host-accept-vitest.test.mjs', 'tests/dev-native-accept.test.mjs']
+  for (const f of files) {
+    const source = readFileSync(join(root, f), 'utf8')
+    assert.ok(/['"]vitest['"]/.test(source), f + ' still mentions vitest')
+    assert.ok(['node', 'harness', 'mixed'].includes(testKind(f, source)), f + ': ' + testKind(f, source))
+  }
 })
 
 await test('isTestFile accepts the js test shapes of node --test, jest, vitest, mocha, jasmine and playwright', () => {
@@ -316,6 +331,21 @@ await test('confirm judges a vitest file by its events alone; not collected, no 
   escalates('HOST_ACCEPT_UNMATCHED', v2, [V(res(0, [vev(3, 'pass')], null, "  ok   p"))])
   // NOT_COLLECTED is only a vitest result; on a node file it is an unreadable result.
   escalates('HOST_ACCEPT_NO_RESULT', n2, [N({ ...res(1, null), error: 'HOST_ACCEPT_NOT_COLLECTED' })])
+})
+
+await test('confirm: every cited test file needs its own matched declaration; a pass elsewhere never covers it', () => {
+  const V_ABS = '/abs/repo/server/src/__tests__/v.test.js', v3 = 'server/src/__tests__/v.test.js:3'
+  const V = result => ({ path: 'server/src/__tests__/v.test.js', abs: V_ABS, kind: 'vitest', result, source: ["import { it } from 'vitest'",
+    "it('p', () => {})", '  expect(1).toBe(1)'].join('\n') })
+  // A vitest file collected and passing, cited only at a line with no event, beside a passing node declaration.
+  escalates('HOST_ACCEPT_UNMATCHED', n2 + ' ' + v3, [N(res(0, [pass(2)])), V(res(0, [ev(V_ABS, 2, 'pass')]))])
+  // The same for every kind: a node file cited only at an assertion line, a harness file at a non-literal line.
+  escalates('HOST_ACCEPT_UNMATCHED', h2 + ' tests/n.test.mjs:3', [N(res(0, [pass(2)])), H(H_RUNS.pass)])
+  escalates('HOST_ACCEPT_UNMATCHED', n2 + ' tests/h.test.mjs:3', [N(res(0, [pass(2)])), H(H_RUNS.pass)])
+  // Even when the confirmed file fails: an unconfirmable citation escalates rather than starting a rework.
+  escalates('HOST_ACCEPT_UNMATCHED', n5 + ' ' + v3, [N(res(1, [fail(5)])), V(res(0, [ev(V_ABS, 2, 'pass')]))])
+  // Assertion lines still ride along with a matched declaration in the same file.
+  ok(n2 + ' tests/n.test.mjs:3 ' + 'server/src/__tests__/v.test.js:2 ' + v3, [N(res(0, [pass(2)])), V(res(0, [ev(V_ABS, 2, 'pass')]))], 2)
 })
 
 await test('confirm judges harness name citations that pass, fail, skip or miss', () => {

@@ -299,7 +299,7 @@ await test('inherited GIT_DIR and GIT_WORK_TREE do not change the result and are
   assert.deepEqual({ GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE }, saved)
 })
 
-await test('a vitest file is served with its own package runner; no runner refuses NO_RUNNER; mixed is not served', async () => {
+await test('a vitest file is served with its own package runner; no runner refuses NO_RUNNER; with node:test it is a node file', async () => {
   const VITEST = "import { it } from 'vitest'\nit('v', () => {})\n"
   const runner = { 'server/node_modules/vitest/package.json': '{"name":"vitest","version":"5.1.1"}',
     'server/node_modules/vitest/vitest.mjs': '\n' }
@@ -309,6 +309,7 @@ await test('a vitest file is served with its own package runner; no runner refus
   assert.deepEqual(served, [
     { path: 'server/src/__tests__/a.test.js', abs: join(repo, 'server/src/__tests__/a.test.js'), kind: 'vitest', source: VITEST,
       vitest: { dir: join(repo, 'server'), entry: join(repo, 'server/node_modules/vitest/vitest.mjs') } },
+    { path: 'server/src/__tests__/both.test.js', abs: join(repo, 'server/src/__tests__/both.test.js'), kind: 'node', source: VITEST + NODE },
     { path: 'tests/n.test.mjs', abs: join(repo, 'tests/n.test.mjs'), kind: 'node', source: NODE }])
   // No install: the whole discovery refuses, naming the file, so the person knows to install dependencies.
   const bare = repoWith({ 'server/package.json': '{"scripts":{"test":"vitest run"}}', 'server/src/__tests__/a.test.js': VITEST })
