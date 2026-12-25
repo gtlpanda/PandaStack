@@ -357,7 +357,19 @@ function setgidSkipReason() {
   }
 }
 
-await test('F1 allows setgid only on a private journal directory', { skip: setgidSkipReason() }, () => fixture(({ dir, args, register, reject }) => {
+function testSetgid(work) {
+  const name = 'F1 allows setgid only on a private journal directory'
+  let skip
+  try {
+    skip = setgidSkipReason()
+  } catch (error) {
+    // The harness catches callback failures, but cannot catch errors building its options.
+    return test(name, () => { throw error })
+  }
+  return test(name, { skip }, () => fixture(work))
+}
+
+await testSetgid(({ dir, args, register, reject }) => {
   fs.mkdirSync(dir)
   fs.chmodSync(dir, 0o2700)
   assert.equal(mode(fs.lstatSync(dir)), 0o2700)
@@ -367,7 +379,7 @@ await test('F1 allows setgid only on a private journal directory', { skip: setgi
   fs.chmodSync(event, 0o2600)
   assert.equal(mode(fs.lstatSync(event)), 0o2600)
   reject(args('start', task, attempt), 'UNSAFE_STORAGE')
-}))
+})
 
 await test('AC9 rejects symlinks and unsafe permissions without repairing or writing', () => fixture(({ base, cwd, dir, args, register }) => {
   const argv = args('register', id(4), attempt, 'dev', 'codex')
