@@ -8,17 +8,14 @@ import { fileURLToPath } from 'node:url'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy, classifyPath, readRepoPolicy } from '../../../hunt/skills/bughunt/repo-policy.mjs'
 import { readApprovedPlan } from '../../../hunt/skills/bughunt/plan-approval.mjs'
-import { isDocPath, reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
+import { reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
+import { isPlainDoc } from '../../../hunt/skills/bughunt/instruction-paths.mjs'
 import { evaluate } from './merge-policy.mjs'
 
 const OID = /^[0-9a-f]{40}$/
 const SHA256 = /^[0-9a-f]{64}$/
-// Agent instructions decide what agents do, so for the merge policy they are code, not docs: any markdown under a
-// skills/ or agents/ directory, and SKILL.md, CLAUDE.md or AGENTS.md at any depth, in any case. The review gate's
-// isDocPath still counts them as docs (its frozen tests pin that); only this policy is stricter.
-const INSTRUCTIONS = /(^|\/)(skills|agents)\/.+\.(md|markdown)$|(^|\/)(skill|claude|agents)\.md$/i
-export const isInstructionPath = path => INSTRUCTIONS.test(path)
-const isPlainDoc = path => isDocPath(path) && !isInstructionPath(path)
+// Agent instructions are code for the merge policy: docs here are isPlainDoc (instruction-paths.mjs, the one
+// definition), for commits and for reviewStatus alike. The review gate keeps isDocPath.
 const TRAILER = 'PandaStack-Plan'
 
 function run(repo, args, what) {
@@ -183,12 +180,11 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   const facts = {
     pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: view.baseRefOid },
     localBaseOid: localBase,
-    hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number })),
+    hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc })),
     requiredChecks: requiredChecksOf(gh, view.baseRefName, policy),
     checks: checksOf(gh, view.number),
     files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),
   }
-  if (files.some(f => isInstructionPath(f.path))) facts.hunt.docsOnly = false // the gate's docs-only is not this policy's
   facts.pr.headRefOidAfter = ghJson(gh, ['pr', 'view', String(pr), '--json', 'headRefOid']).headRefOid // last: did the head move meanwhile?
   return { facts, policyResult }
 }

@@ -90,7 +90,7 @@ function patchIdOf(repo, sha, cache) {
 
 // Why commit sha is exempt after a hunt recorded in ledger, or null.
 // {because, fixed?: finding id}
-function exemptBecause(repo, sha, ledger, cache) {
+function exemptBecause(repo, sha, ledger, cache, isDoc) {
   const facts = commitFacts(repo, sha, cache)
   if (facts.merge) return null
   for (const f of ledger.findings || []) {
@@ -102,7 +102,7 @@ function exemptBecause(repo, sha, ledger, cache) {
       if (mine && mine === patchIdOf(repo, fixCommit, cache)) return { because: `verified repair of ${f.finding_id} (same patch as ${fixCommit.slice(0, 12)})`, fixed: f.finding_id }
     }
   }
-  if (facts.paths.length && facts.paths.every(isDocPath)) return { because: 'docs only' }
+  if (facts.paths.length && facts.paths.every(isDoc)) return { because: 'docs only' }
   return null
 }
 
@@ -153,8 +153,9 @@ function reviewBlock(common) {
   }
 }
 
-// {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}
-export function reviewStatus(repo, head, { base = null, pr = null } = {}) {
+// {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}. isDoc decides what counts as docs
+// (docs-only changes, and commits after a hunt that keep it): the gate's isDocPath, or the merge policy's isPlainDoc.
+export function reviewStatus(repo, head, { base = null, pr = null, isDoc = isDocPath } = {}) {
   const sha = commitOf(repo, head)
   if (!sha) return { hunted: false, docsOnly: false, reason: `${head} is not a commit in this repo (fetch it first)` }
   let mergeBase = null, rangeError = null
@@ -170,7 +171,7 @@ export function reviewStatus(repo, head, { base = null, pr = null } = {}) {
       const diff = git(repo, ['diff', '--no-renames', '--name-only', '-z', mergeBase, sha])
       if (!diff.ok) rangeError = 'cannot compare the local Git trees. Restore the required objects and check the range again.'
       const paths = diff.ok ? diff.out.split('\0').filter(Boolean) : []
-      if (paths.length && paths.every(isDocPath)) return { hunted: false, docsOnly: true, head: sha, reason: 'the change touches documentation only' }
+      if (paths.length && paths.every(isDoc)) return { hunted: false, docsOnly: true, head: sha, reason: 'the change touches documentation only' }
     }
   }
   const common = nativeCommonDirectory(repo)
@@ -193,7 +194,7 @@ export function reviewStatus(repo, head, { base = null, pr = null } = {}) {
       const after = lines(mustGit(repo, ['rev-list', '--reverse', `${h}..${sha}`], 'listing commits after the hunt'))
       if (after.length > MAX_EXEMPT) continue
       const why = []
-      for (const c of after) { const w = exemptBecause(repo, c, ledger, cache); if (!w) break; why.push({ commit: c, ...w }) }
+      for (const c of after) { const w = exemptBecause(repo, c, ledger, cache, isDoc); if (!w) break; why.push({ commit: c, ...w }) }
       if (why.length !== after.length) continue
       exempt = why
     }

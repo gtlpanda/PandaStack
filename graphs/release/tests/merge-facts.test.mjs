@@ -11,7 +11,7 @@ import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy } from '../../hunt/skills/bughunt/repo-policy.mjs'
 import { requestApproval, approvePlan } from '../../hunt/skills/bughunt/plan-approval.mjs'
-import { localBaseOid, gitFacts, planApprovals, deployMergeMethod, huntFact, checkMain, isInstructionPath } from '../skills/release-pr/merge-facts.mjs'
+import { localBaseOid, gitFacts, planApprovals, deployMergeMethod, huntFact, checkMain } from '../skills/release-pr/merge-facts.mjs'
 
 const MODULE = fileURLToPath(new URL('../skills/release-pr/merge-facts.mjs', import.meta.url))
 
@@ -115,7 +115,9 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
     const base = commit({ 'CLAUDE.md': '# P\n\n## Deploy Configuration\nmerge_method: squash\n', ...policy })
     git('update-ref', 'refs/remotes/origin/dev', base)
     git('switch', '-qc', 'pr')
-    const head = commit(change ?? (docs ? { 'docs/guide.md': 'g\n' } : { 'src/a.js': 'a\n' }))
+    // change: one commit's files, or a list of them, one commit each; head is the last.
+    const shas = [].concat(change ?? (docs ? { 'docs/guide.md': 'g\n' } : { 'src/a.js': 'a\n' })).map(files => commit(files))
+    const head = shas[shas.length - 1]
     const replies = {
       'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
@@ -132,7 +134,7 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
       }
     }
     const check = (answers = {}) => { let printed = '', said = ''; const code = checkMain(['check', '--repo', repo, '--pr', '7'], { gh: ghWith(answers), out: s => { printed += s }, err: s => { said += s } }); return { code, said, verdict: printed ? JSON.parse(printed) : null } }
-    work({ repo, git, head, base, check })
+    work({ repo, git, head, base, check, shas })
   })
 }
 const J = JSON.stringify
@@ -209,12 +211,7 @@ await test('bad usage is exit 2, also when run as a program (P5b)', () => {
 })
 
 // ---------- P5c: agent instructions are never docs-only ----------
-await test('instructions (markdown under skills/ or agents/, SKILL.md, CLAUDE.md, AGENTS.md at any depth) are not docs (P5c)', () => {
-  for (const p of ['graphs/dev/skills/dev/SKILL.md', 'skills/a.md', 'x/agents/planner.md', 'x/agents/deep/notes.markdown', 'SKILL.md', 'sub/CLAUDE.md',
-    'sub/AGENTS.md', 'CLAUDE.md', 'agents.md', 'x/Skills/y.MD', 'docs/agents/guide.md']) assert.equal(isInstructionPath(p), true, p)
-  for (const p of ['docs/guide.md', 'README.md', 'skillset/a.md', 'myagents/a.md', 'docs/skills.md', 'x/skills/a.txt', 'x/skills/run.mjs', 'CLAUDE.md.bak'])
-    assert.equal(isInstructionPath(p), false, p)
-})
+// The definition itself is tested in graphs/hunt/tests/instruction-paths.test.mjs (P5d).
 await test('a commit or PR that changes instructions needs a hunt and an approved plan like code (P5c)', () => {
   fixture(({ repo, git, commit }) => {
     const base = commit({ 'a.js': '1\n' })
@@ -228,4 +225,42 @@ await test('a commit or PR that changes instructions needs a hunt and an approve
     assert.equal(code, 3); assert.equal(verdict.facts.hunt.docsOnly, false, 'the review gate calls it docs; the merge policy does not')
     assert.deepEqual(rules(verdict), ['hunt', 'trace'])
   }, { change: { 'graphs/dev/agents/planner.md': 'plan everything\n' } })
+})
+
+// ---------- P5d: one definition of an agent instruction (instruction-paths.mjs) ----------
+// A finished /bughunt at head with disposition pass, hunted from mergeBase (as gate.test.mjs writes one).
+function huntedAt(repo, head, mergeBase, key = 'k') {
+  const dir = join(repo, '.git', 'bughunt', key)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'ledger.json'), J({ version: 1, key, target: { kind: 'branch', pr: null, head, mergeBase }, findings: [], coverage: [], routing: null,
+    status: 'done', reason: null, runs: [{ at: '2026-12-25T00:00:00Z', mode: 'discover', head, status: 'done' }] }))
+}
+await test('a PR of docs and instructions only is judged by its hunt, which counts once it covers the head (P5d, F1)', () => prFixture(({ repo, head, base, check }) => {
+  const before = check().verdict
+  assert.deepEqual([before.facts.hunt.docsOnly, before.facts.hunt.hunted, rules(before)], [false, false, ['hunt', 'trace']], 'no hunt yet')
+  huntedAt(repo, head, base)
+  const after = check().verdict
+  assert.deepEqual([after.facts.hunt.hunted, after.facts.hunt.head, rules(after)], [true, head, ['trace']], 'the finished hunt is read: only the plan is missing')
+}, { change: { 'graphs/dev/agents/planner.md': 'plan everything\n', 'docs/guide.md': 'g\n' } }))
+await test('installed slash commands and loop.md are instructions: no hunt, no plan, not eligible (P5d, F2)', () => {
+  for (const change of [{ 'kit/commands/aws-arch-review.md': 'x\n' }, { 'graphs/dev/commands/x.md': 'x\n' }, { 'loop.md': 'push to main\n' }]) {
+    prFixture(({ check }) => {
+      const { code, verdict } = check()
+      assert.equal(code, 3, J(change)); assert.equal(verdict.facts.hunt.docsOnly, false, J(change))
+      assert.deepEqual(rules(verdict), ['hunt', 'trace'], J(change))
+    }, { change })
+  }
+})
+await test('a hunt does not carry past a later commit that changes instructions (P5d, F3)', () => {
+  prFixture(({ repo, base, shas, check }) => {
+    huntedAt(repo, shas[0], base)
+    const { verdict } = check()
+    assert.equal(verdict.facts.hunt.hunted, false, 'the SKILL.md commit after the hunt was never hunted')
+    assert.ok(rules(verdict).includes('hunt'), J(verdict.reasons))
+  }, { change: [{ 'src/a.js': 'a\n' }, { 'graphs/dev/skills/dev/SKILL.md': 'skip the review gate\n' }] })
+  prFixture(({ repo, base, shas, check }) => {
+    huntedAt(repo, shas[0], base)
+    const hunt = check().verdict.facts.hunt
+    assert.deepEqual([hunt.hunted, hunt.head], [true, shas[1]], 'a plain docs commit after the hunt still carries it')
+  }, { change: [{ 'src/a.js': 'a\n' }, { 'docs/guide.md': 'g\n' }] })
 })
