@@ -128,7 +128,8 @@ function configure(input, instructions, cwd) {
       }
       if (!served.length) return completion
       const results = await runAcceptance({ root, repo, runDir, signal, deadlineMs,
-        files: served.map(s => ({ path: s.path, harness: s.kind !== 'node' })) })
+        files: served.map(s => s.kind === 'vitest' ? { path: s.path, harness: false, vitest: s.vitest }
+          : { path: s.path, harness: s.kind !== 'node' }) })
       const verdict = confirm(criteria, served.map(s => ({ ...s, result: results.find(r => r.path === s.path) })), listed)
       if (verdict.outcome === 'escalate') return failedCompletion({ selection, invocationId: id, code: verdict.code })
       return { ...completion, wire: { json: JSON.stringify({ ...parsed, criteria: verdict.criteria }) } }
@@ -136,7 +137,8 @@ function configure(input, instructions, cwd) {
       if (signal.aborted || error?.uncertain) throw error
       const message = typeof error?.message === 'string' ? error.message.slice(0, 2000) : ''
       writeFileSync(join(runDir, 'accept-' + callId + '-refused.txt'), message, { mode: 0o600, flag: 'w' })
-      const code = ['HOST_ACCEPT_GIT', 'HOST_ACCEPT_READ', 'HOST_ACCEPT_TOO_MANY'].includes(error?.code) ? error?.code : 'HOST_ACCEPT_FAILED'
+      const named = ['HOST_ACCEPT_GIT', 'HOST_ACCEPT_READ', 'HOST_ACCEPT_TOO_MANY', 'HOST_ACCEPT_NO_RUNNER']
+      const code = named.includes(error?.code) ? error?.code : 'HOST_ACCEPT_FAILED'
       return failedCompletion({ selection, invocationId: id, code })
     }
   }
