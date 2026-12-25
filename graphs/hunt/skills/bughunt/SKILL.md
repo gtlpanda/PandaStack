@@ -99,6 +99,10 @@ node "$CONFIG/skills/bughunt/intake.mjs" "$REPO" <one of: --pr <n> | --branch <n
 
 ## 1b. The fix worktree (`--propose`, `--fix` only)
 
+For `--draft-pr`, first reserve a private directory for this run with
+`DRAFT="$(mktemp -d "$D/draft.XXXXXXXX")" && cp "$D/intake.json" "$DRAFT/intake.json"`.
+Keep its literal path for steps 4 and 8. Stop on failure.
+
 Repairs happen only in `$D/fix`, a separate worktree at the head under review.
 
 ```bash
@@ -183,7 +187,10 @@ PandaStack checkout and restart Claude Code, then stop.
    - When it corrected anything, list each `corrected` line for the human. A
      correction means the graph's runner transcribed a result the rerun did not
      reproduce.
-4. Print the report:
+4. For `--draft-pr` with fix commits, print and save the full report and prepare
+   its bounded draft body in the same invocation:
+   `node "$CONFIG/skills/findings/findings.mjs" draft-report "$D/ledger.json" "$D/evidence" "$DRAFT"`.
+   On failure stop without pushing. For all other runs print the report with:
    `node "$CONFIG/skills/findings/findings.mjs" report "$D/ledger.json" "$D/evidence"`.
    Show it to the human as it is. Then add, in your own words:
    - the disposition;
@@ -212,11 +219,9 @@ PandaStack checkout and restart Claude Code, then stop.
      If it fails (a local-only branch, or a PR from a fork), say the draft PR
      cannot open there, and push nothing.
 
-   Before asking, save the full report and prepare the draft body:
-   `node "$CONFIG/skills/findings/findings.mjs" report "$D/ledger.json" "$D/evidence" > "$D/report.md"`, then
-   `node "$CONFIG/skills/findings/findings.mjs" draft-body "$D/report.md" > "$D/draft-body.md"`.
-   If either step fails, stop without pushing. Show the proposed body and point
-   out any truncation. The full report stays in `$D/report.md`.
+   Before asking, show `$DRAFT/draft-body.md` from step 4 and point out any
+   truncation. The full report stays in `$DRAFT/report.md`. Stop if either
+   file is missing. Use this same private directory through publication.
 
    This is the one outward step, so then ask the human with AskUserQuestion,
    naming exactly what happens:
@@ -229,7 +234,7 @@ PandaStack checkout and restart Claude Code, then stop.
    gate reads a command before the shell expands it, so it refuses `$REPO` and
    `$KEY`):
    `git -C <repo path> push -u origin bughunt/<KEY>`, then
-   `gh pr create --draft --base <reviewed branch> --head bughunt/<KEY> --title "bughunt: fixes for <label>" --body-file <state dir>/draft-body.md`
+   `gh pr create --draft --base <reviewed branch> --head bughunt/<KEY> --title "bughunt: fixes for <label>" --body-file <private draft dir>/draft-body.md`
    Give the human the URL. Never merge it, and
    never push anything else. On anything but a yes, push nothing and say so.
 

@@ -444,6 +444,13 @@ export function metrics(ledger, truth) {
 // finding's reproduction declared.
 export function renderReport(ledger, evidence = {}) {
   const line = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+  // A code span longer than every embedded backtick run keeps links literal.
+  const literal = value => {
+    const text = line(value)
+    if (!text) return ''
+    const ticks = '`'.repeat(1 + (text.match(/`+/g) || []).reduce((n, run) => Math.max(n, run.length), 0))
+    return ticks + ' ' + text + ' ' + ticks
+  }
   const t = ledger.target || {}
   const short = s => (typeof s === 'string' ? s.slice(0, 7) : '?')
   const d = disposition(ledger)
@@ -487,7 +494,7 @@ export function renderReport(ledger, evidence = {}) {
     if (f.root_cause) L.push(`- **Root cause:** ${f.root_cause}`)
     const fa = f.fix_artifact
     for (const s of Array.isArray(fa?.summaries) ? fa.summaries : []) {
-      if (Number.isInteger(s?.attempt) && line(s.text)) L.push(`- **Repairer (attempt ${s.attempt}):** ${line(s.text)}`)
+      if (Number.isInteger(s?.attempt) && line(s.text)) L.push(`- **Repairer (attempt ${s.attempt}):** ${literal(s.text)}`)
     }
     if (f.fix_status === 'verified') L.push(`- **Fix:** verified and committed${fa && fa.commit ? ` in \`${fa.commit.slice(0, 12)}\`` : ''} on ${fa && fa.branch ? `\`${fa.branch}\`` : 'the fix worktree'}${fa && fa.attempts ? ` (attempt ${fa.attempts})` : ''}: the reproduction passes with it and fails without it, the suite passes, and an independent verifier accepted it. It is not in the PR until someone merges it there.`)
     else if (f.fix_status === 'proposed') L.push(`- **Fix:** proposed${fa && fa.commit ? ` in \`${fa.commit.slice(0, 12)}\`` : ''}: it passed the fix check, but no independent verifier has reviewed it.`)
@@ -514,14 +521,15 @@ export function renderReport(ledger, evidence = {}) {
   for (const c of ledger.coverage || []) {
     L.push(`- ${c.lens}: ${c.status}${c.note ? ` (${c.note})` : ''}`)
     for (const loc of Array.isArray(c.locations) ? c.locations : []) {
-      if (line(loc?.status)) L.push(`  - ${line(loc.status)}: ${line(loc.area)}${line(loc.note) ? ` (${line(loc.note)})` : ''}`)
+      if (['clean', 'finding', 'not_relevant', 'not_covered', 'settled by acceptance'].includes(loc?.status)) L.push(`  - ${line(loc.status)}: ${literal(loc.area)}${line(loc.note) ? ` (${literal(loc.note)})` : ''}`)
     }
     // Areas a hunter read with no bug found, with the question only a run can answer (needs_run). A stored
     // ledger is re-checked here: an entry without text is skipped, and text is kept on one line.
     for (const q of Array.isArray(c.questions) ? c.questions : []) {
       const area = typeof q?.area === 'string' ? q.area.replace(/\s+/g, ' ').trim() : ''
       const question = typeof q?.question === 'string' ? q.question.replace(/\s+/g, ' ').trim() : ''
-      if (area && question) L.push(`  - Only a run can answer (${area}): ${question}`)
+      const show = /:\d+/.test(area + ' ' + question) ? literal : line
+      if (area && question) L.push(`  - Only a run can answer (${show(area)}): ${show(question)}`)
     }
   }
   return L.join('\n') + '\n'
@@ -538,7 +546,7 @@ export function draftBody(report) {
 
 // ---------- command line ----------
 
-const USAGE = 'usage: findings.mjs check <ledger.json> | save <ledger.json> <intake.json> <result.json> [--repo <tree>] | report <ledger.json> [evidence dir] | draft-body <report.md> | input <ledger.json> <intake.json> <out.json>'
+const USAGE = 'usage: findings.mjs check <ledger.json> | save <ledger.json> <intake.json> <result.json> [--repo <tree>] | report <ledger.json> [evidence dir] | draft-report <ledger.json> <evidence dir> <private draft dir> | input <ledger.json> <intake.json> <out.json>'
 
 function readJson(path) {
   try { return JSON.parse(readFileSync(path, 'utf8')) } catch (e) { throw new Error(`${path}: ${e.message}`) }
@@ -599,8 +607,19 @@ function main(argv) {
       console.log(`FINDINGS: INPUT ${ledger.findings.length} earlier finding(s) -> ${rest[2]}`)
       return 0
     }
-    if (cmd === 'draft-body' && rest.length === 1) {
-      process.stdout.write(draftBody(readFileSync(rest[0], 'utf8')))
+    if (cmd === 'draft-report' && rest.length === 3) {
+      const [file, evidence, dir] = rest
+      const intake = readJson(join(dir, 'intake.json'))
+      const ledger = readLedger(file, intake.key)
+      const run = ledger.runs.at(-1)
+      if (run?.mode !== 'fix' || run.status !== 'done' || run.head !== intake.target.head ||
+          ledger.key !== intake.key || !['head', 'base', 'mergeBase'].every(k => ledger.target[k] === intake.target[k])) {
+        throw new Error('the latest ledger does not match the completed fix hunt')
+      }
+      const report = renderReport(ledger, readEvidence(evidence))
+      writeFileSync(join(dir, 'report.md'), report, { flag: 'wx' })
+      writeFileSync(join(dir, 'draft-body.md'), draftBody(report), { flag: 'wx' })
+      process.stdout.write(report)
       return 0
     }
     if (cmd === 'report' && (rest.length === 1 || rest.length === 2)) {

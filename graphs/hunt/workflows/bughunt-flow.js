@@ -473,6 +473,15 @@ function acceptanceArea(area) {
   return false
 }
 
+// Acceptance covers only the feature file, even when a caller names it.
+function otherLocation(value) {
+  for (const match of (value || '').matchAll(/:\d+/g)) {
+    const path = value.slice(0, match.index)
+    if (!path.endsWith(ACCEPTANCE_FILE) || /[A-Za-z0-9._/-]$/.test(path.slice(0, -ACCEPTANCE_FILE.length))) return true
+  }
+  return false
+}
+
 // The claim as the hunter froze it, without its reasoning (description), so
 // the skeptic forms its own view.
 function claimOf(f) {
@@ -678,7 +687,9 @@ lenses.forEach((lens, i) => {
   const questions = h.coverage.filter(c => c.status === 'needs_run' && oneLine(c.note))
     .map(c => ({ area: oneLine(c.area), question: oneLine(c.note) }))
   const notCovered = h.coverage.filter(c => c.status === 'not_covered' || (c.status === 'needs_run' && !oneLine(c.note)))
-  const settled = notCovered.filter(c => acceptanceArea(c.area)).length
+  const settledAreas = notCovered.filter(c => acceptanceArea(c.area) &&
+    !otherLocation(c.area) && !otherLocation(c.note))
+  const settled = settledAreas.length
   const open = notCovered.length - settled
   const empty = !h.coverage.length && !h.findings.length
   const note = [
@@ -690,7 +701,7 @@ lenses.forEach((lens, i) => {
   const locations = h.coverage.filter(c => /:\d+/.test(c.area) || /:\d+/.test(c.note))
     .filter(c => c.status !== 'needs_run' || !oneLine(c.note))
     .map(c => ({
-      status: notCovered.includes(c) ? (acceptanceArea(c.area) ? 'settled by acceptance' : 'not_covered') : c.status,
+      status: notCovered.includes(c) ? (settledAreas.includes(c) ? 'settled by acceptance' : 'not_covered') : c.status,
       area: oneLine(c.area), note: oneLine(c.note),
     }))
   ledger.coverage.push({ lens, status: open || empty ? 'partial' : 'covered', note, areas: h.coverage.length,
@@ -874,6 +885,7 @@ async function repairOne(f) {
     // fails stops all repair, so no leftover is swept into the next commit.
     const rejectAttempt = async why => {
       feedback = why
+      f.fix_artifact = { mode: MODE, summaries, branch: FIX_BRANCH, commit: null, attempts: attempt, last_feedback: why }
       transition(f, 'fix_status', 'rejected', `attempt ${attempt}: ${why}`)
       const back = await runEvidence(f, 'revert')
       return back.verdict === 'DONE' ? null : `the fix worktree could not be reverted after a rejected attempt (${back.reason}); repair stopped so nothing unchecked is committed`

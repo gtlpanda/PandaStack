@@ -439,8 +439,8 @@ await test('published sibling coverage distinguishes examined locations from gap
   const { result } = await go({ 'impact-mapper': [IMPACT()], hunter: [HUNT('logic', [], { coverage })] }, ARGS({ intake: INTAKE(['logic']) }))
   const report = published(result)
   assert.match(report, /logic: partial/)
-  assert.match(report, /clean: src\/update.mjs:24/)
-  assert.match(report, /not_covered: remove .*src\/remove.mjs:41 untouched/)
+  assert.match(report, /clean: ` src\/update.mjs:24 `/)
+  assert.match(report, /not_covered: ` remove ` .*src\/remove.mjs:41 untouched/)
 })
 await test('fix: check passes, the verifier accepts, adversarial tests pass -> committed and verified on the fix branch', async () => {
   const { result, calls } = await run(fn, REPRODUCED({ runner: RUNNER({ repro: [['REPRODUCED']], fix: [['PASS']], adversarial: [['PASS', '2 adversarial test(s) pass']], commit: [['DONE', 'c', SHA]] }), repairer: [REP({ summary: 'Out of scope:\nsrc/legacy-update.mjs:42' })], 'fix-verifier': [ACCEPT({ remaining_risks: ['none seen'] })] }), ARGS({ mode: 'fix', fixBranch: 'bughunt/pr-7' }))
@@ -545,8 +545,10 @@ await test('BLOCKED ends that finding without a retry (reverted, unresolved), an
   assert.equal(result.findings[1].fix_status, 'proposed')
 })
 await test('a revert that fails after a rejected attempt stops all repair', async () => {
-  const { result, calls } = await run(fn, REPRODUCED({ runner: RUNNER({ repro: [['REPRODUCED']], fix: [['FAIL', 'still fails']], revert: [['FAIL', 'reset failed']] }), repairer: [REP()] }), ARGS({ mode: 'fix' }))
+  const { result, calls } = await run(fn, REPRODUCED({ runner: RUNNER({ repro: [['REPRODUCED']], fix: [['FAIL', 'still fails']], revert: [['FAIL', 'reset failed']] }), repairer: [REP({ summary: 'Out of scope: src/legacy-update.mjs:42' })] }), ARGS({ mode: 'fix' }))
   assert.equal(calls.filter(c => c.agentType === 'repairer').length, 1)
+  assert.equal(f1(result).fix_status, 'rejected')
+  assert.match(published(result), /Repairer.*Out of scope: src\/legacy-update.mjs:42/)
   assert.match(result.reason, /stopped: the fix worktree could not be reverted after a rejected attempt/)
 })
 await test('an accept whose own checks disagree (root cause not addressed, callers broken, unrelated changes) is a rejection', async () => {
@@ -586,4 +588,19 @@ await test('a reproduction failing at both commits is the change\'s bug when the
   assert.match(f1(result).history.at(-1).why, /the change wrote these lines/)
   ;({ result } = await run(fn, { ...ONE(OLD()), skeptic: [SKEP('confirmed')], reproducer: [WROTE()], runner: [RAN('PREEXISTING', 'F1', 'fails with its marker at the merge-base too')] }, ARGS()))
   assert.equal(f1(result).verification_status, 'preexisting', 'lines 40-41 are outside every hunk')
+})
+
+await test('acceptance settles only feature locations, never a sibling mentioned alongside them', async () => {
+  const intake = INTAKE(['logic'], { acceptance: { file: 'features.json' } })
+  const coverage = [
+    { area: 'src/update.mjs:42 (consumer of features.json)', note: '' },
+    { area: 'features.json:5', note: 'also src/remove.mjs:2' },
+    { area: 'flags in features.json:6', note: '' },
+  ].map(c => ({ ...c, status: 'not_covered' }))
+  const { result } = await go({ 'impact-mapper': [IMPACT()], hunter: [HUNT('logic', [], { coverage })] }, ARGS({ intake }))
+  const lens = result.coverage.find(c => c.lens === 'logic')
+  assert.equal(lens.status, 'partial')
+  assert.equal(lens.settled, 1)
+  assert.deepEqual(lens.locations.map(c => c.status), ['not_covered', 'not_covered', 'settled by acceptance'])
+  assert.match(published(result), /not_covered.*src\/update.mjs:42/)
 })
