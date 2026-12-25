@@ -7,6 +7,8 @@ import { sha, canonical } from '../../../../core/skills/native-runtime/boundary.
 import { snapshot, verify } from './scope-check.mjs'
 import { locate } from './dev-native.mjs'
 import { checkKit, runVerification } from './host-verify.mjs'
+import { candidates, listFiles, runAcceptance } from './host-accept.mjs'
+import { acceptanceTargets, citationCandidates, confirm, mentionsJs } from './host-accept-cite.mjs'
 
 function configure(input, instructions, cwd) {
   const { installationRoot: root, runDir, invocationId, args, provider } = input
@@ -96,11 +98,56 @@ function configure(input, instructions, cwd) {
     },
   })
 
+  // The auditor's sandbox cannot run JS tests. The host runs every cited test file itself (accepted below).
+  async function accepted(request) {
+    const { selection, callId, workflowPath, signal, deadlineMs } = request
+    const id = 'host-accept:' + callId
+    const prefix = instructions.get('acceptance-auditor') + '\n\n'
+    if (JSON.stringify(workflowPath) !== '["dev-build"]' || request.workflowId !== 'dev-build' ||
+        !request.prompt.startsWith(prefix)) return failedCompletion({ selection, invocationId: id, code: 'HOST_ACCEPT_FAILED' })
+    const completion = await provider.runLeaf(request)
+    if (completion.outcome !== 'returned') return completion
+    let parsed
+    try { parsed = JSON.parse(completion.wire.json) } catch { return completion }
+    // A malformed answer goes back as is: the runtime's own contract check rejects it.
+    if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.criteria)) return completion
+    const met = c => c !== null && typeof c === 'object' && c.status === 'MET' && typeof c.evidence === 'string'
+    const criteria = parsed.criteria.map(c => met(c) ? { ...c, evidence: c.evidence.split(repo + '/').join('') } : c)
+    const mets = criteria.filter(met)
+    // Evidence with no .js/.mjs/.cjs ending needs no host discovery, so git is never read for it.
+    if (!mets.some(c => mentionsJs(c.evidence))) return completion
+    try {
+      // Trust rule A, per MET, against the names git lists: every JS path:L resolves to a listed file, and every test
+      // file named is cited with :L and served. Escalates before any test runs. Git is asked only about the names the
+      // evidence could cite, so discovery is bounded by the evidence, not the size of the repository.
+      const listed = await listFiles({ repo, paths: citationCandidates(mets) })
+      const { unmatched, tests } = acceptanceTargets(mets, listed)
+      const served = unmatched || !tests.length ? [] : await candidates({ repo, paths: tests })
+      if (unmatched || served.length !== tests.length) {
+        return failedCompletion({ selection, invocationId: id, code: 'HOST_ACCEPT_UNMATCHED' })
+      }
+      if (!served.length) return completion
+      const results = await runAcceptance({ root, repo, runDir, signal, deadlineMs,
+        files: served.map(s => ({ path: s.path, harness: s.kind !== 'node' })) })
+      const verdict = confirm(criteria, served.map(s => ({ ...s, result: results.find(r => r.path === s.path) })), listed)
+      if (verdict.outcome === 'escalate') return failedCompletion({ selection, invocationId: id, code: verdict.code })
+      return { ...completion, wire: { json: JSON.stringify({ ...parsed, criteria: verdict.criteria }) } }
+    } catch (error) {
+      if (signal.aborted || error?.uncertain) throw error
+      const message = typeof error?.message === 'string' ? error.message.slice(0, 2000) : ''
+      writeFileSync(join(runDir, 'accept-' + callId + '-refused.txt'), message, { mode: 0o600, flag: 'w' })
+      const code = ['HOST_ACCEPT_GIT', 'HOST_ACCEPT_READ', 'HOST_ACCEPT_TOO_MANY'].includes(error?.code) ? error?.code : 'HOST_ACCEPT_FAILED'
+      return failedCompletion({ selection, invocationId: id, code })
+    }
+  }
+
   for (const name of ['implementer', 'fixer']) {
     instructions.set(name, JSON.stringify({ verification: 'host' }) + '\n' + instructions.get(name))
   }
+  instructions.set('acceptance-auditor', '{"acceptance":"host"}\n' + instructions.get('acceptance-auditor'))
   input.runLeaf = async request => {
     if (writer(request.agentType)) return scoped(request)
+    if (request.agentType === 'acceptance-auditor') return accepted(request)
     if (request.agentType !== 'checker') return provider.runLeaf(request)
     const { selection, callId, workflowPath, signal, deadlineMs } = request
     const id = 'host-verify:' + callId

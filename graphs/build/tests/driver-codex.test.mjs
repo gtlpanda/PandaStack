@@ -97,7 +97,7 @@ function drive(b, root, { env = {}, flags = ['--no-pr', '--backend', 'codex'], c
   const r = spawnSync(process.execPath, [driver, cmd, '--repo', root, '--app', APP, ...flags], { encoding: 'utf8', env: e, timeout: 120_000 })
   // The invariant of every case: a Codex build never starts claude.
   assert.ok(!existsSync(b.claudeLog), `claude was called: ${existsSync(b.claudeLog) ? readFileSync(b.claudeLog, 'utf8') : ''}`)
-  return { code: r.status, out: r.stdout + r.stderr }
+  return { code: r.status, out: r.stdout + r.stderr, driverEnv: e }
 }
 const readdirLog = (root, re) => readdirSync(join(stateDir(root), 'logs')).find(f => re.test(f))
 const withRemote = root => {
@@ -114,7 +114,7 @@ await test('a two-slice backlog builds on Codex: one codex exec per slice, host 
   const root = repo()
   const remote = withRemote(root)
   const fix = { subject: 'bughunt: fix F1', files: { 'src/S1.js': 'export const S1 = 2\n' } }
-  const { code, out } = drive(b, root, {
+  const { code, out, driverEnv } = drive(b, root, {
     flags: ['--backend', 'codex'],
     env: {
       HARNESS_BUILD_BUGHUNT: '1', HARNESS_BUILD_GH: FAKE_GH, FAKE_GH_LOG: b.ghLog, TMPDIR: tmpdir(),
@@ -159,9 +159,11 @@ await test('a two-slice backlog builds on Codex: one codex exec per slice, host 
   assert.equal(qa.args.repo, gitOut(root, 'rev-parse', '--show-toplevel'))
   assert.equal(qa.args.installationRoot, INSTALL_ROOT)
   assert.equal(qa.args.codexBin, b.codex)
-  // D139: the session's TMPDIR reaches the leaf; nothing else from the driver's env does.
-  assert.deepEqual(Object.keys(qa.args.env).sort(), ['HOME', 'PATH', 'TMPDIR'])
-  assert.equal(qa.args.env.TMPDIR, tmpdir())
+  // D139: check the entire leaf environment against the driver's actual inputs.
+  const { HOME, PATH, TMPDIR, CODEX_HOME } = driverEnv
+  const expectedEnv = { HOME, PATH, TMPDIR }
+  if (CODEX_HOME) expectedEnv.CODEX_HOME = CODEX_HOME
+  assert.deepEqual(qa.args.env, expectedEnv)
   assert.equal(qa.args.base, 'main')
   assert.equal(qa.args.maxFixRounds, 3)
   assert.equal(qa.mode, 0o600, 'the args file is private')
@@ -421,7 +423,8 @@ await test('the real QA loop accepts the driver\'s args file and, on the product
 // of the tree whose core/skills/verify/verify.sh is an inert script (cp-05d does the same), and the driver is the copy's.
 const INERT_VERIFY = '# INERT: a test fixture, never the repository\'s verify.sh.\nbash scripts/test.sh\ncode=$?\nprintf \'  [%s] bash scripts/test.sh\\n\' "$code"\n[ "$code" -eq 0 ] && printf \'VERIFY: PASS\\n\' || printf \'VERIFY: FAIL\\n\'\nexit "$code"\n'
 await test('the final QA passes through the real QA loop now that dev is Codex-partial: every slice landed, the loop leaves ran, no OFFERING_UNSUPPORTED', async () => {
-  const copy = mkdtempSync(join(tmpdir(), 'build-codex-root-'))
+  // Match the driver's resolved installation root in role prompts (/var can alias /private/var).
+  const copy = realpathSync(mkdtempSync(join(tmpdir(), 'build-codex-root-')))
   for (const dir of ['core', 'graphs', 'spec', 'scripts']) cpSync(join(INSTALL_ROOT, dir), join(copy, dir), { recursive: true, verbatimSymlinks: true })
   cpSync(join(INSTALL_ROOT, 'agent-config.json'), join(copy, 'agent-config.json'))
   writeFileSync(join(copy, 'core', 'skills', 'verify', 'verify.sh'), INERT_VERIFY)
