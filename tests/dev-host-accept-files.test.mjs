@@ -11,7 +11,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { digest, outsideTempRoots, readNoLinks } from '../graphs/dev/skills/dev/host-verify.mjs'
-import { candidates } from '../graphs/dev/skills/dev/host-accept.mjs'
+import { candidates, listFiles } from '../graphs/dev/skills/dev/host-accept.mjs'
 
 const SOURCE = realpathSync(resolve(import.meta.dirname, '..'))
 // A project outside the system temp roots, as in tests/dev-native.test.mjs; .gitignore covers the prefix.
@@ -55,7 +55,7 @@ const padded = bytes => { const head = "import { test } from 'node:test'\n//"; r
 const MAIN = repoWith({ 'tests/n.test.mjs': NODE, 'tests/m.test.mjs': NODE + HARNESS, 'tests/gone.test.mjs': NODE,
   'sub/in.test.mjs': NODE, 'tests/dir.test.mjs': NODE, '.gitignore': 'ignored.test.mjs\n' },
 { 'tests/h.test.mjs': HARNESS, 'ignored.test.mjs': NODE, 'tests/big.test.mjs': padded(1048577),
-  'tests/mib.test.mjs': padded(1048576), 'tests/x.test.ts': NODE, 'tests/helper.mjs': NODE,
+  'tests/mib.test.mjs': padded(1048576), 'tests/x.test.ts': NODE, 'src/helper.mjs': NODE,
   'tests/plain.test.mjs': 'export const x = 1\n' })
 rmSync(join(MAIN, 'tests/gone.test.mjs'))
 symlinkSync('tests/n.test.mjs', join(MAIN, 'link.test.mjs'))
@@ -76,7 +76,7 @@ await test('tracked, untracked and mixed test files are served with exact fields
 
 await test('unservable cited paths are skipped without a throw', async () => {
   for (const p of ['ignored.test.mjs', '.git/config', 'tests/none.test.mjs', 'tests/gone.test.mjs', 'link.test.mjs',
-    'sub/in.test.mjs', 'tests/dir.test.mjs', 'tests/big.test.mjs', 'tests/x.test.ts', 'tests/helper.mjs',
+    'sub/in.test.mjs', 'tests/dir.test.mjs', 'tests/big.test.mjs', 'tests/x.test.ts', 'src/helper.mjs',
     'tests/plain.test.mjs']) assert.deepEqual(await candidates({ repo: MAIN, paths: [p] }), [], p)
 })
 
@@ -227,10 +227,60 @@ await test('a partial clone is refused before ls-files, so its configured fetch 
   writeFileSync(pack, MARK + 'exec git-upload-pack "$@"\n', { mode: 0o755 })
   git(clone, 'config', 'remote.origin.uploadpack', pack); put(clone, { 'sub/u.test.mjs': NODE })
   await assert.rejects(candidates({ repo: clone, paths: ['sub/u.test.mjs'] }), gitRefused)
+  await assert.rejects(listFiles({ repo: clone, paths: ['sub/u.test.mjs'] }), gitRefused)
   assert.equal(existsSync(marker), false)
   // Positive control: plain ls-files lazily fetches the omitted sub/.gitignore through that program.
   spawnSync('git', ['-C', clone, 'ls-files', '--others', '--exclude-standard', '--', 'sub/u.test.mjs'], { env: noGitEnv(), stdio: 'ignore' })
   assert.equal(existsSync(marker), true)
+})
+
+await test('listFiles returns exactly the given names git tracks or sees untracked and unignored, by exact bytes', async () => {
+  const repo = repoWith({ 'src/routes/[id].test.mjs': NODE, 'tests/a b.mjs': NODE, '.gitignore': 'ign*\n', 'pkg/lib.js/x.test.mjs': NODE },
+    { 'tests/ü.mjs': NODE, "tests/it's.mjs": NODE, 'ignored.test.mjs': NODE, 'ign/x.test.mjs': NODE })
+  const asked = ['src/routes/[id].test.mjs', 'tests/a b.mjs', 'tests/ü.mjs', "tests/it's.mjs", 'ignored.test.mjs', 'ign/x.test.mjs',
+    'tests/missing.mjs', 'pkg/lib.js', 'src/routes/[id].test.mjs', '*.mjs', 'tests/a?b.mjs']
+  // Literal names only: a directory, a glob or a wildcard never expands to the files it would match.
+  assert.deepEqual(await listFiles({ repo, paths: asked }), ['src/routes/[id].test.mjs', 'tests/a b.mjs', 'tests/ü.mjs', "tests/it's.mjs"])
+  assert.deepEqual(await listFiles({ repo, paths: [] }), [])
+  await assert.rejects(listFiles({ repo: join(repo, 'src'), paths: ['a.mjs'] }), gitRefused)
+  await assert.rejects(listFiles({ repo: 'relative', paths: [] }))
+  await assert.rejects(listFiles({ repo, paths: 'tests/a b.mjs' }), /Invalid host acceptance/)
+})
+
+await test('discovery never asks git for an unbounded listing: a 17 MiB whole-repo answer cannot refuse it', async () => {
+  // A git on PATH that floods any ls-files call naming no path, as a repo with ~150k files would.
+  const repo = repoWith({ 'tests/n.test.mjs': NODE, '.gitignore': 'x\n', 'sub/.gitignore': 'y\n' }, { 'tests/u.test.mjs': NODE })
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim(), bin = mkdtempSync(join(BOX, 'flood-'))
+  writeFileSync(join(bin, 'git'), `#!/bin/sh
+case " $* " in *" ls-files "*) case " $* " in *" -- "*) ;; *) /usr/bin/head -c 17825792 /dev/zero | /usr/bin/tr '\\0' a; exit 0;; esac;; esac
+exec ${JSON.stringify(real)} "$@"
+`, { mode: 0o755 })
+  const saved = process.env.PATH
+  try {
+    process.env.PATH = bin + ':' + saved
+    assert.deepEqual(await listFiles({ repo, paths: ['tests/n.test.mjs', 'tests/u.test.mjs'] }), ['tests/n.test.mjs', 'tests/u.test.mjs'])
+    assert.deepEqual((await candidates({ repo, paths: ['tests/n.test.mjs'] })).map(e => e.path), ['tests/n.test.mjs'])
+  } finally { process.env.PATH = saved }
+})
+
+await test('listFiles asks about names past the argument-size limit in batches and still finds each listed one', async () => {
+  const repo = repoWith({ 'tests/n.test.mjs': NODE }, { 'tests/u.test.mjs': NODE })
+  // 400 names of ~4 KB each is ~1.6 MB, past macOS ARG_MAX (1 MiB) for a single git call.
+  const long = Array.from({ length: 400 }, (_, i) => Array.from({ length: 20 }, () => 'd' + i + 'x'.repeat(190)).join('/') + '/a.mjs')
+  assert.deepEqual(await listFiles({ repo, paths: [...long.slice(0, 200), 'tests/u.test.mjs', ...long.slice(200), 'tests/n.test.mjs'] }),
+    ['tests/u.test.mjs', 'tests/n.test.mjs'])
+})
+
+await test('a blobless clone with every ignore file present is read, and its fetch program never runs', async () => {
+  const origin = repoWith({ 'sub/.gitignore': 'ign.test.mjs\n', 'sub/x.test.mjs': NODE, 'top.txt': 'y\n' })
+  for (const key of ['uploadpack.allowFilter', 'uploadpack.allowAnySHA1InWant']) git(origin, 'config', key, 'true')
+  const clone = join(mkdtempSync(join(BOX, 'blobless-')), 'clone'), pack = join(BOX, 'upload-pack-full.sh'), marker = pack + '.ran'
+  git(BOX, 'clone', '-q', '--filter=blob:none', pathToFileURL(origin).href, clone)
+  writeFileSync(pack, MARK + 'exec git-upload-pack "$@"\n', { mode: 0o755 })
+  git(clone, 'config', 'remote.origin.uploadpack', pack); put(clone, { 'sub/u.test.mjs': NODE, 'sub/ign.test.mjs': NODE })
+  assert.deepEqual(await listFiles({ repo: clone, paths: ['sub/u.test.mjs', 'sub/ign.test.mjs'] }), ['sub/u.test.mjs'])
+  assert.deepEqual((await candidates({ repo: clone, paths: ['sub/u.test.mjs'] })).map(e => e.path), ['sub/u.test.mjs'])
+  assert.equal(existsSync(marker), false)
 })
 
 await test('inherited GIT_DIR and GIT_WORK_TREE do not change the result and are restored', async () => {
