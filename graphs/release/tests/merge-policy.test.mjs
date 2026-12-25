@@ -1,8 +1,9 @@
-// merge-policy.test.mjs - the pure merge-policy evaluator (skills/release-pr/merge-policy.mjs): input shapes (P4a).
+// merge-policy.test.mjs - the pure merge-policy evaluator (skills/release-pr/merge-policy.mjs): input shapes (P4a)
+// and the rules (P4b).
 // Run by scripts/test-workflow.mjs.
 import assert from 'node:assert/strict'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { factsProblem, policyProblem } from '../skills/release-pr/merge-policy.mjs'
+import { evaluate, factsProblem, policyProblem } from '../skills/release-pr/merge-policy.mjs'
 
 const H = c => c.repeat(40)
 const PLAN = 'd'.repeat(64)
@@ -93,3 +94,98 @@ await test('a policy result that is unusable is a problem naming why (P4a)', () 
   problem(policyProblem, edit(POLICY, ['policy', 'mergeMethod'], 'squash'), null, 'squash is a valid method')
 })
 
+// ---------- P4b: the rules ----------
+// Applies [path, value] pairs to base, in order.
+const change = (base, ...pairs) => pairs.reduce((o, [path, value]) => edit(o, path, value), base)
+const ruleIds = (facts, policy = POLICY) => { let v; assert.doesNotThrow(() => { v = evaluate(facts, policy) }); return v }
+// The verdict is ineligible and its reasons are exactly these rules, in this order.
+function fails(want, facts, policy = POLICY, why = JSON.stringify(want)) {
+  const v = ruleIds(facts, policy)
+  assert.equal(v.eligible, false, why)
+  assert.deepEqual(v.reasons.map(r => r.rule), want, `${why}: ${JSON.stringify(v.reasons)}`)
+  for (const r of v.reasons) assert.ok(typeof r.message === 'string' && r.message.length > 0, `${why}: every reason has a message`)
+}
+const passes = (facts, policy = POLICY, why = 'eligible') => { const v = ruleIds(facts, policy); assert.deepEqual(v, { eligible: true, reasons: [] }, why) }
+// No protected file, so a trace row fails only 'trace' (a protected file needs a traced plan too).
+const PLAIN = edit(FACTS, ['files'], [{ path: 'src/a.js', class: null }])
+const commit = (c, more = {}) => ({ sha: H(c), merge: false, docsOnly: false, plans: [PLAN], ...more })
+
+await test('the baseline is eligible, and the accepted variants stay eligible (P4b)', () => {
+  passes(FACTS)
+  passes(edit(FACTS, ['pr', 'mergeStateStatus'], 'HAS_HOOKS'), POLICY, 'HAS_HOOKS')
+  passes(edit(FACTS, ['requiredChecks', 'names'], ['test', 'test']), POLICY, 'a duplicate required name counts once')
+  passes(change(FACTS, [['files'], [{ path: 'docs/a.md', class: 'protected' }]], [['approvals', PLAN, 'protectedChanges'], ['docs/']]), POLICY, 'a dir entry covers its files')
+  passes(edit(FACTS, ['commits'], [commit('c'), commit('e', { merge: true, plans: [] }), commit('f', { docsOnly: true, plans: [] })]), POLICY, 'merge and docs-only commits need no trace')
+  passes(edit(FACTS, ['deployMergeMethod'], null), edit(POLICY, ['policy', 'mergeMethod'], 'squash'), 'the policy method stands in for a missing deploy method')
+})
+await test('each failing fact fails exactly its own rule (P4b)', () => {
+  const rows = [
+    ...['BEHIND', 'BLOCKED', 'DIRTY', 'UNSTABLE', 'UNKNOWN', 'DRAFT', 'whatever'].map(v => ['state', [['pr', 'mergeStateStatus'], v]]),
+    ['state', [['pr', 'isDraft'], true]], ['state', [['pr', 'state'], 'CLOSED']], ['state', [['pr', 'state'], 'MERGED']],
+    ['head', [['pr', 'headRefOidAfter'], H('e')]],
+    ['base', [['localBaseOid'], H('e')]], ['base', [['pr', 'baseRefName'], 'release']],
+    ['hunt', [['hunt', 'hunted'], false]], ...['fail', 'blocked', 'partial', 'mystery', null].map(v => ['hunt', [['hunt', 'disposition'], v]]),
+    ['hunt', [['hunt', 'head'], H('e')]], ['hunt', [['hunt', 'head'], null]],
+    ['checks', [['requiredChecks', 'names'], []]], ['checks', [['requiredChecks', 'names'], ['lint']]],
+    ['checks', [['checks'], [{ name: 'test', bucket: 'pass' }, { name: 'test', bucket: 'fail' }]]],
+    ...['fail', 'pending', 'skipping', 'cancel', 'odd'].map(v => ['checks', [['checks', 0, 'bucket'], v]]), ['checks', [['checks'], []]],
+    ['files', [['files'], []]], ['files', [['files', 0, 'class'], 'guarded']],
+    ['files', [['approvals', PLAN, 'protectedChanges'], []]],
+    ['files', [['files', 1, 'path'], 'claude.md'], [['approvals', PLAN, 'protectedChanges'], ['CLAUDE.md']]],
+    ['files', [['files'], [{ path: 'docs/a.md', class: 'protected' }]], [['approvals', PLAN, 'protectedChanges'], ['Docs/']]],
+    ['files', [['files'], [{ path: 'docs/a.md', class: 'protected' }]], [['approvals', PLAN, 'protectedChanges'], ['docs']]],
+    ['method', [['deployMergeMethod'], null]],
+  ]
+  for (const [rule, ...pairs] of rows) fails([rule], change(FACTS, ...pairs), POLICY, `${rule} <- ${JSON.stringify(pairs)}`)
+  // docs-only: no hunt needed, but a protected CLAUDE.md still needs an approved plan listing it.
+  const docsOnly = { hunted: false, docsOnly: true, head: null, disposition: null }
+  passes(edit(FACTS, ['hunt'], docsOnly), POLICY, 'a docs-only PR needs no hunt')
+  fails(['files'], change(FACTS, [['hunt'], docsOnly], [['approvals', PLAN, 'protectedChanges'], []]), POLICY, 'docs-only still judges files')
+  // A real docs-only PR: every commit is docs-only, so none is traced. Unprotected docs merge; a protected
+  // CLAUDE.md always needs a person (fail closed: a plan on a docs-only commit is never traced).
+  const docsPr = change(FACTS, [['hunt'], docsOnly], [['commits'], [commit('c', { docsOnly: true })]])
+  passes(edit(docsPr, ['files'], [{ path: 'docs/guide.md', class: null }]), POLICY, 'a docs-only PR of unprotected docs')
+  fails(['files'], docsPr, POLICY, 'a docs-only PR changing protected CLAUDE.md')
+})
+await test('every non-merge, non-docs commit traces to an approved plan (P4b)', () => {
+  for (const [why, pairs] of [
+    ['untraced commit', [[['commits'], [commit('c'), commit('e', { plans: [] })]]]],
+    ['empty commits', [[['commits'], []]]],
+    ['ok:false approval', [[['approvals', PLAN], { ok: false, reason: 'plan edited after approval' }]]],
+    ['no approval entry', [[['approvals'], {}]]],
+    ['inherited constructor plan', [[['commits', 0, 'plans'], ['constructor']], [['approvals'], {}]]],
+    ['non-hex plan sha', [[['commits', 0, 'plans'], ['z'.repeat(64)]]]],
+    ['uppercase plan sha', [[['commits', 0, 'plans'], [PLAN.toUpperCase()]]]],
+  ]) fails(['trace'], change(PLAIN, ...pairs), POLICY, why)
+  const notApproved = evaluate(edit(PLAIN, ['approvals', PLAN], { ok: false, reason: 'plan edited after approval' }), POLICY)
+  assert.ok(notApproved.reasons[0].message.includes('plan edited after approval'), 'the approval reason is passed on')
+  fails(['files', 'trace'], edit(FACTS, ['approvals', PLAN], { ok: false, reason: 'x' }), POLICY, 'an unapproved plan covers nothing')
+  const inherited = Object.create({ [PLAN]: { ok: true, protectedChanges: ['CLAUDE.md'] } })
+  fails(['files', 'trace'], edit(FACTS, ['approvals'], inherited), POLICY, 'an inherited approval is no approval')
+  // Only commits that need a trace contribute plans: a plan on a merge or docs-only commit covers nothing, and a
+  // PR that is not docs-only must trace at least one commit.
+  fails(['files', 'trace'], edit(FACTS, ['commits'], [commit('c', { docsOnly: true })]), POLICY, 'a plan on a docs-only commit')
+  fails(['files', 'trace'], edit(FACTS, ['commits'], [commit('c', { merge: true })]), POLICY, 'a plan on a merge commit')
+})
+await test('the policy: off, unusable, and which sub-checks it gates (P4b)', () => {
+  fails(['policy'], FACTS, edit(POLICY, ['policy', 'autoMerge'], false), 'autoMerge false')
+  const unusable = { ok: false, error: 'merge-policy.json is not valid JSON' }
+  fails(['policy'], FACTS, unusable, 'an unusable policy')
+  fails(['policy'], edit(FACTS, ['pr', 'baseRefName'], 'release'), unusable, 'the production-branch check needs a policy')
+  fails(['policy', 'method'], edit(FACTS, ['deployMergeMethod'], null), unusable, 'without a policy the deploy method decides')
+  fails(['policy', 'state', 'hunt'], change(FACTS, [['pr', 'state'], 'CLOSED'], [['hunt', 'hunted'], false]), unusable, 'the other rules still run')
+  fails(['method'], edit(FACTS, ['deployMergeMethod'], null), POLICY, 'null policy method and null deploy method')
+  fails(['method'], edit(FACTS, ['deployMergeMethod'], 'rebase'), POLICY, 'rebase is not a method auto-merge uses')
+  passes(edit(FACTS, ['deployMergeMethod'], 'rebase'), edit(POLICY, ['policy', 'mergeMethod'], 'squash'), 'the policy method overrides the deploy method')
+  passes(edit(FACTS, ['deployMergeMethod'], 'squash'), POLICY, 'deploy squash')
+})
+await test('every failing rule is reported, in rule order; malformed facts give only facts (P4b)', () => {
+  fails(['state', 'head', 'base', 'hunt', 'checks', 'files', 'method'], change(FACTS,
+    [['deployMergeMethod'], null], [['files', 0, 'class'], 'guarded'], [['checks', 0, 'bucket'], 'fail'], [['hunt', 'disposition'], 'fail'],
+    [['localBaseOid'], H('e')], [['pr', 'headRefOidAfter'], H('e')], [['pr', 'isDraft'], true]), POLICY, 'seven at once')
+  for (const facts of [undefined, null, [], 'x', edit(FACTS, ['pr', 'headRefOid'], 'nope')]) {
+    fails(['facts'], facts, POLICY, `facts ${JSON.stringify(facts)}`)
+    fails(['policy', 'facts'], facts, { ok: false, error: 'x' }, `facts ${JSON.stringify(facts)} with a bad policy`)
+  }
+  assert.match(evaluate(edit(FACTS, ['pr', 'headRefOid'], 'nope'), POLICY).reasons[0].message, /pr\.headRefOid/)
+})
