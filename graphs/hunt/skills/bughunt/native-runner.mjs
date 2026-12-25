@@ -18,7 +18,7 @@ import { commitOf, refusalPresentation, scopedRefusalPreflight } from './review-
 import { readHunt } from './land.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { types } from 'node:util';
-import { readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
+import { readLedger, priorRunInput, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../../../..');
@@ -298,6 +298,10 @@ export async function runNativeHunt(options) {
   } finally { if (!owner.retained) rmSync(lock, { recursive: true }); }
 }
 
+export function nativeGraphInput(ledger, { repo, tree, configDir, stateDir, mode, fixBranch, intake }) {
+  return { repo, tree, configDir, stateDir, mode, fixBranch, ...priorRunInput(ledger, intake) };
+}
+
 /** Run a prepared intake/fix worktree. Never launches Claude, pushes, or lands.
  * The caller retains the existing landHunt checks and full project test gate.
  */
@@ -444,7 +448,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   }));
   const body = readFileSync(GRAPH, 'utf8').replace(/^export const meta/, 'const meta');
   const graph = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', body);
-  const args = { repo, tree, configDir, stateDir, mode, fixBranch, intake, prior: prior.findings };
+  const args = nativeGraphInput(prior, { repo, tree, configDir, stateDir, mode, fixBranch, intake });
   let result = await graph(agent, parallel, pipeline, name => log(`hunt phase: ${name}`), log, args, null);
   const protectedChanged = gitControlChanges(cfg, control).length || git(cfg, ['rev-parse', 'HEAD']).output.trim() !== beforeHead
     || git({ ...cfg, root: tree }, ['status', '--porcelain']).output !== beforeTree

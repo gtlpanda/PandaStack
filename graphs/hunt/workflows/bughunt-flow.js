@@ -611,6 +611,13 @@ if (!T || typeof T.head !== 'string' || typeof T.mergeBase !== 'string' || !Arra
   return finish('escalate', 'args.intake must be the intake.json that intake.mjs wrote')
 }
 if (!MODES.includes(MODE)) return finish('escalate', `mode "${MODE}" is not one of ${MODES.join(', ')}`)
+const exclusionSource = INJECTED_INPUT === null ? RAW_ARGS : INJECTED
+const exclusionIds = Object.hasOwn(exclusionSource, 'dispatchExcluded') ? exclusionSource.dispatchExcluded : []
+const dispatchExcluded = new Set(Array.isArray(exclusionIds) ? exclusionIds : [])
+if (!Array.isArray(exclusionIds) || dispatchExcluded.size !== exclusionIds.length
+  || [...dispatchExcluded].some(id => typeof id !== 'string' || !PRIOR.some(f => f?.finding_id === id))) {
+  return finish('escalate', 'dispatchExcluded must be a list of unique prior finding IDs')
+}
 log(`${T.label}: ${IN.files.length} changed file(s); ${PRIOR.length} earlier finding(s)`)
 
 // ----- impact -----
@@ -795,7 +802,7 @@ if (contested.length && !overBudget('Referee')) {
 
 // ----- reproduce -----
 const confirmed = ledger.findings
-  .filter(f => !f.stale && f.verification_status === 'confirmed')
+  .filter(f => !dispatchExcluded.has(f.finding_id) && !f.stale && f.verification_status === 'confirmed')
   .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || b.confidence - a.confidence)
 const toRepro = confirmed.slice(0, MAX_REPROS)
 if (confirmed.length > toRepro.length) log(`reproducing the ${MAX_REPROS} most severe of ${confirmed.length} confirmed finding(s); the rest keep static evidence only`)
@@ -837,10 +844,13 @@ if (toRepro.length && !overBudget('Reproduce')) {
 let repairStopped = null
 if (MODE !== 'discover') {
   const targets = ledger.findings
-    .filter(f => !f.stale && ['none', 'proposed', 'rejected', 'unresolved'].includes(f.fix_status))
+    .filter(f => !dispatchExcluded.has(f.finding_id) && !f.stale && ['none', 'proposed', 'rejected', 'unresolved'].includes(f.fix_status))
     .filter(f => f.verification_status === 'reproduced' || (APPROVE.has(f.finding_id) && ['confirmed', 'not_reproduced'].includes(f.verification_status)))
     .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || b.confidence - a.confidence)
-  for (const id of APPROVE) if (!targets.some(f => f.finding_id === id)) log(`approve: ${id} is not a live confirmed, unreproduced finding with a fix still to do; skipped`)
+  for (const id of APPROVE) {
+    if (dispatchExcluded.has(id)) log(`approve: ${id} has a saved run limitation for this head; skipped`)
+    else if (!targets.some(f => f.finding_id === id)) log(`approve: ${id} is not a live confirmed, unreproduced finding with a fix still to do; skipped`)
+  }
   if (!targets.length) log('nothing to repair: no reproduced or approved finding is open')
   for (const f of targets) {
     if (overBudget('Repair')) break

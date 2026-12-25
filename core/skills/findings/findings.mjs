@@ -200,6 +200,9 @@ export {
 const VERIFICATION = Object.keys(MOVES.verification_status)
 const FIX = Object.keys(MOVES.fix_status)
 const MAX_RUNS = 20
+const LIMITATION_KEYS = ['role', 'finding_id', 'run', 'head']
+const hasLimitations = row => row != null && Object.hasOwn(row, 'limitations')
+const isFindingId = id => typeof id === 'string' && /^F[1-9][0-9]*$/.test(id)
 
 export function emptyLedger(key) {
   return { version: 1, key, target: null, findings: [], coverage: [], routing: null, status: null, reason: null, runs: [] }
@@ -234,7 +237,7 @@ export function ledgerProblems(l) {
   const ids = new Set()
   for (const f of l.findings) {
     const id = f && f.finding_id
-    if (typeof id !== 'string' || !/^F[1-9][0-9]*$/.test(id)) { p.push(`finding id must look like F1, got ${JSON.stringify(id)}`); continue }
+    if (!isFindingId(id)) { p.push(`finding id must look like F1, got ${JSON.stringify(id)}`); continue }
     if (ids.has(id)) p.push(`${id} appears twice`)
     ids.add(id)
     for (const c of candidateProblems(f)) p.push(`${id}: ${c}`)
@@ -244,7 +247,48 @@ export function ledgerProblems(l) {
     if (!Array.isArray(f.history)) p.push(`${id}: history must be a list`)
     if (!Array.isArray(f.test_results)) p.push(`${id}: test_results must be a list`)
   }
+  return Array.isArray(l.runs) ? p.concat(limitationProblems(l.runs, ids)) : p
+}
+
+function limitationProblems(runs, ids) {
+  const p = []
+  for (const [i, row] of runs.entries()) {
+    if (!hasLimitations(row)) continue
+    const { limitations, status, at, head } = row
+    const label = `runs[${i}].limitations`
+    if (!Array.isArray(limitations)) { p.push(`${label} must be a list`); continue }
+    if (!limitations.length) continue
+    if (status !== 'done' || typeof at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(at)
+      || !Number.isFinite(Date.parse(at)) || new Date(at).toISOString() !== at
+      || typeof head !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) {
+      p.push(`${label} requires a completed run with a canonical timestamp and full head`)
+    }
+    const seen = new Set()
+    for (const entry of limitations) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Reflect.ownKeys(entry).length !== LIMITATION_KEYS.length
+        || !LIMITATION_KEYS.every(key => Object.hasOwn(entry, key)) || entry.role !== 'reproducer'
+        || !ids.has(entry.finding_id) || entry.run !== at || entry.head !== head) {
+        p.push(`${label} must bind each reproducer to a known finding and this run's timestamp and head`)
+      } else if (seen.has(entry.finding_id)) p.push(`${label} repeats ${entry.finding_id}`)
+      else seen.add(entry.finding_id)
+    }
+  }
   return p
+}
+
+function assertSoundLimitations(runs, findings) {
+  if (!runs.some(hasLimitations)) return
+  const ids = new Set((Array.isArray(findings) ? findings : []).map(f => f?.finding_id).filter(isFindingId))
+  const problems = limitationProblems(runs, ids)
+  if (problems.length) throw new Error(`unsound ledger: ${problems.slice(0, 5).join('; ')}`)
+}
+
+export function priorRunInput(ledger, intake) {
+  assertSoundLimitations(ledger.runs, ledger.findings)
+  const dispatchExcluded = [...new Set(ledger.runs
+    .filter(row => hasLimitations(row) && row.head === intake.target?.head)
+    .flatMap(row => row.limitations.map(entry => entry.finding_id)))]
+  return { intake, prior: ledger.findings, ...(dispatchExcluded.length ? { dispatchExcluded } : {}) }
 }
 
 export function readLedger(path, key) {
@@ -292,7 +336,9 @@ export function saveRun(ledger, intake, result, at, started = null) {
     duration_s: started && Number.isFinite(Date.parse(started)) && Number.isFinite(Date.parse(at)) ? Math.round((Date.parse(at) - Date.parse(started)) / 1000) : null,
     budget_stop: result.budgetStop || null,
   }
-  next.runs = [...(ledger.runs || []), run].slice(-MAX_RUNS)
+  const runs = [...(ledger.runs || []), run]
+  assertSoundLimitations(runs, ledger.findings)
+  next.runs = runs.filter((row, i) => i >= runs.length - MAX_RUNS || (hasLimitations(row) && row.limitations.length))
   return next
 }
 
@@ -572,11 +618,11 @@ function main(argv) {
       console.log(`FINDINGS: SAVED ${next.findings.length} finding(s), disposition ${d.disposition}`)
       return 0
     }
-    // The run's input, {intake, prior}, for run-script.mjs to write into the workflow.
+    // The run's input for run-script.mjs to write into the workflow.
     if (cmd === 'input' && rest.length === 3) {
       const intake = readJson(rest[1])
       const ledger = readLedger(rest[0], intake.key)
-      writeFileSync(rest[2], JSON.stringify({ intake, prior: ledger.findings }, null, 2) + '\n')
+      writeFileSync(rest[2], JSON.stringify(priorRunInput(ledger, intake), null, 2) + '\n')
       console.log(`FINDINGS: INPUT ${ledger.findings.length} earlier finding(s) -> ${rest[2]}`)
       return 0
     }
