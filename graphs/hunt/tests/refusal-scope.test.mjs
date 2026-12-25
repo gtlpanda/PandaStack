@@ -119,7 +119,7 @@ await test('scope requires verified local history and canonical PR identity', as
         const strict = () => refusalScopeDecision(f.repo, receipt, target);
         if (name === 'too large') assert.throws(strict, /object walk.*64 MiB/i);
         if (['legacy', 'missing URL', 'conflicting URL'].includes(name)) assert.throws(strict, invalid);
-        if (['fork', 'enterprise'].includes(name)) assert.equal(strict(), false);
+        if (['fork', 'enterprise'].includes(name)) assert.throws(strict, invalid);
         return refusalAppliesToTarget(f.repo, receipt, target);
       }));
       assert.equal(badCall, undefined, name);
@@ -341,3 +341,76 @@ await test('legacy primary labels round trip and malformed neighbors do not hide
   write(f.file, '{'); assert.equal(get(f.common, digest).report.state, 'current');
   assert.throws(() => get(f.common, corrupt), invalid);
 }));
+await test('failed refresh retires old evidence at every publication boundary', () => {
+  for (const step of [0, 1, 2, 3, 4, 5, 6]) fixture(f => {
+    baseline(f); const other = f.run('refresh'), { digest } = add(other.args);
+    const args = { common: f.common, digest, leaves: other.leaves };
+    status(args); let calls = 0;
+    if (!step) assert.throws(() => status({ ...args, result: { coverage: [{ lens: 'logic', status: 'partial', areas: 1.5 }] } }), invalid);
+    else stub(fs, step === 6 ? 'unlinkSync' : 'renameSync', (original, ...params) => {
+      if (++calls === (step === 6 ? 1 : step)) throw error('EIO');
+      return original(...params);
+    }, () => {
+      try { status(args); } catch (e) { assert.equal(e.code, 'EIO'); }
+      assert.ok(calls >= (step === 6 ? 1 : step));
+    });
+    assert.notEqual(get(f.common, digest).report.state, 'current', String(step));
+  });
+});
+await test('inventory inspection partitions good and bad rows even at capacity', () => fixture(f => {
+  const { receipt } = baseline(f);
+  for (const count of [0, 1, 3, 255]) {
+    for (let n = inventory(f.common).length - 1; n < count; n++) {
+      const dir = 'bughunt/fixture/native/x' + n;
+      f.seed(json(receiptForRun(receipt, 'x' + n, dir, { ...receipt.protocol, path: dir + '/001-hunter.jsonl' })));
+    }
+    for (const bad of [1, 3]) {
+      const names = Array.from({ length: bad }, (_, n) => join(f.common, 'native-hunt-refusal-bad' + n + '.json'));
+      for (const name of names) write(name, '{');
+      const rows = native.inspectRefusalInventoryAtCommon(f.common);
+      assert.equal(rows.filter(row => row.refusal).length, count + 1);
+      assert.equal(rows.filter(row => row.code).length, bad);
+      names.forEach(name => unlink(name));
+    }
+  }
+  const other = f.run('last'), lock = join(f.common, 'native-receipt.lock');
+  mkdir(lock); f.rejects(() => add(other.args)); fs.rmdirSync(lock);
+  const { digest } = add(other.args);
+  const overflow = f.run('overflow'); f.rejects(() => add(overflow.args));
+  write(join(f.common, 'native-hunt-refusal-backup.json'), '{}');
+  assert.equal(get(f.common, digest).refusal.run.id, 'last');
+}));
+await test('renamed repositories need matching stable identity', async () => {
+  const { refusalScopeDecision } = await import('../skills/bughunt/refusal-scope.mjs');
+  fixture(f => {
+    const git = (...args) => cp.execFileSync('git', ['-C', f.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
+      { encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+    git('init', '-q'); const tree = git('write-tree'), head = name => git('commit-tree', tree, '-m', name);
+    const named = (name, repositoryId) => ({ ...pr(head(name)), repositoryId, url: 'https://github.com/acme/' + name + '/pull/7' });
+    const saved = primary(f.run('stable', named('before', 'R_7')).args);
+    const record = { ...saved, repository: join(f.repo, '.git') };
+    assert.equal(inventory(f.common)[0].refusal.target.repositoryId, 'R_7');
+    assert.equal(refusalScopeDecision(f.repo, record, named('after', 'R_7')), true);
+    assert.equal(refusalScopeDecision(f.repo, record, named('other', 'R_8')), false);
+    assert.throws(() => refusalScopeDecision(f.repo, record, named('unknown', undefined)), invalid);
+  });
+});
+await test('descriptor size includes the final hashes and newline on both paths', () => {
+  for (const additional of [false, true]) fixture(f => {
+    if (additional) baseline(f);
+    const run = f.run('x'.repeat(250)), entry = additional ? add(run.args) : primary(run.args);
+    const publish = leaves => additional ? status({ common: f.common, digest: entry.digest, leaves }) : primaryStatus(entry, leaves);
+    const rows = Array.from({ length: 999 }, (_, n) => {
+      const prefix = String(n + 2).padStart(4, '0'), id = prefix + '-hunter';
+      const ref = file => ({ path: run.directory + '/' + file, bytes: 10, sha256: '0'.repeat(64) });
+      return { id, role: 'hunter', label: 'a', state: 'completed', protocol: ref(id + '.jsonl'), output: ref(prefix + '.result.json') };
+    });
+    const leaves = [...run.leaves, ...rows], start = publish(leaves);
+    const pending = { ...start, report: { ...start.report, state: 'pending', bytes: null, sha256: null, semanticSha256: null } };
+    let gap = 1048500 - Buffer.byteLength(json(pending));
+    for (const row of rows) { const n = Math.min(255, gap); row.label += 'a'.repeat(n); gap -= n; }
+    assert.equal(gap, 0);
+    assert.equal(publish(leaves).report.state, 'pending');
+    assert.equal((additional ? get(f.common, entry.digest) : native.readPartialStatusAtCommon(f.common)).report.state, 'pending');
+  });
+});

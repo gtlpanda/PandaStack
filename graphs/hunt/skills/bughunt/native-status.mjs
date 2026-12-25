@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { types } from 'node:util';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { nativeTargetPrIdentity } from "./refusal-scope.mjs";
+import { nativeTargetPrIdentity, validRepositoryId } from "./refusal-scope.mjs";
 import { mkdirSync, rmdirSync, readdirSync, constants, openSync, closeSync, readSync, fstatSync, lstatSync, realpathSync,
   writeFileSync, renameSync, linkSync, unlinkSync, chmodSync } from 'node:fs';
 import { LENSES, MOVES, emptyLedger, ledgerProblems } from '../../../../core/skills/findings/findings.mjs';
@@ -36,7 +36,7 @@ function validateData(value, bounded) {
     requireValue((!bounded || ++nodes <= 50000) && depth <= 30);
     if (v === null || typeof v === 'boolean') return;
     if (typeof v === 'string') { requireValue(!bounded || Buffer.byteLength(v) <= STATUS_LIMIT); return; }
-    if (typeof v === 'number') { requireValue(Number.isSafeInteger(v)); return; }
+    if (typeof v === 'number') { requireValue(!bounded || Number.isSafeInteger(v)); return; }
     requireValue(typeof v === 'object' && !types.isProxy(v) && !seen.has(v));
     const array = Array.isArray(v);
     requireValue(Object.getPrototypeOf(v) === (array ? Array.prototype : Object.prototype));
@@ -134,7 +134,9 @@ function validateRefusal(r, common) {
   requireValue(r.run.id === basename(r.run.directory) && r.statusPath === `${r.run.directory}/status.json`);
   requireValue(r.target != null);
   const hasUrl = Object.hasOwn(r.target, 'url');
-  exact(r.target, ['kind', 'label', 'base', 'head', ...(hasUrl ? ['url'] : [])]);
+  const hasId = Object.hasOwn(r.target, 'repositoryId');
+  exact(r.target, ['kind', 'label', 'base', 'head', ...(hasUrl ? ['url'] : []), ...(hasId ? ['repositoryId'] : [])]);
+  if (hasId) requireValue(hasUrl && validRepositoryId(r.target.repositoryId));
   if (hasUrl) requireValue(string(r.target.url) && nativeTargetPrIdentity(r.target, true) !== null);
   requireValue(['branch', 'pr', 'range', 'detached'].includes(r.target.kind) && string(r.target.label) && string(r.target.base) && oid(r.target.head));
   exact(r.leaf, ['id', 'role', 'label']); leafIdentity(r.leaf);
@@ -186,6 +188,7 @@ function receiptTarget(target) {
     try { nativeTargetPrIdentity(target, true); saved.url = url; }
     catch (error) { if (error.code !== 'REFUSAL_STATE_INVALID') throw error; }
   }
+  if (saved.url && validRepositoryId(target.repositoryId)) saved.repositoryId = target.repositoryId;
   return saved;
 }
 function makeRefusal({ common, intake, runDir, leaf, protocol }) {
@@ -200,7 +203,9 @@ export function publishNativeRefusal(options) {
   const r = makeRefusal(options), common = r.repository;
   const prior = readRefusalAtCommon(common);
   if (prior) return prior;
-  try { atomicWrite(common, RECEIPT, JSON.stringify(r) + '\n', true); }
+  const bytes = JSON.stringify(r) + '\n';
+  requireValue(Buffer.byteLength(bytes) <= RECEIPT_LIMIT);
+  try { atomicWrite(common, RECEIPT, bytes, true); }
   catch (e) { if (e.code !== 'EEXIST') throw e; return readRefusalAtCommon(common); }
   return r;
 }
@@ -230,10 +235,14 @@ function inventory(common, candidate = null, inspect = false) {
   try {
     requireValue(string(common) && isAbsolute(common) && realpathSync(common) === common);
     const names = readdirSync(common).filter(name => /^native-hunt-refusal-/i.test(name)).sort();
-    requireValue(names.length <= 256);
+
     for (const name of [RECEIPT, ...names]) {
       const primary = name === RECEIPT;
+      let state = 'malformed';
       try {
+        const path = nativeArtifactPath(common, name);
+        try { if (lstatSync(path).size > RECEIPT_LIMIT) state = 'oversized'; }
+        catch (error) { if (primary && !names.length && error.code === 'ENOENT') continue; throw error; }
         const bytes = primary ? receiptBytes(common) : readNativeArtifact(common, name, RECEIPT_LIMIT);
         if (primary && bytes === null && !names.length) continue;
         requireValue(bytes !== null);
@@ -241,13 +250,14 @@ function inventory(common, candidate = null, inspect = false) {
         requireValue(primary || name === extraName(digest));
         const refusal = validateRefusal(parse(bytes), common);
         checkRun(common, refusal, paths, identities);
-        entries.push({ digest, refusal, bytes });
+        state = refusal.target.kind === 'pr' && !refusal.target.url ? 'legacy' : 'valid';
+        entries.push({ digest, refusal, bytes, state });
       } catch {
-        if (!inspect) throw invalid();
         const digest = /^native-hunt-refusal-([a-f0-9]{64})\.json$/.exec(name)?.[1] ?? null;
-        entries.push({ name, digest, code: 'REFUSAL_STATE_INVALID' });
+        entries.push({ name, digest, state, code: 'REFUSAL_STATE_INVALID' });
       }
     }
+    if (!inspect) requireValue(entries.every(row => row.refusal) && names.length <= 256);
     if (candidate) {
       requireValue(entries.length && names.length < 256);
       checkRun(common, candidate, paths, identities);
@@ -271,13 +281,17 @@ export function publishAdditionalNativeRefusal(options) {
   const bytes = JSON.stringify(refusal) + '\n';
   requireValue(Buffer.byteLength(bytes) <= RECEIPT_LIMIT);
   const digest = nativeArtifactHash(bytes);
-  // Reserve the run, not the timestamp-dependent digest. An interrupted
-  // reservation prevents another writer for this run only.
+  // The per-run reservation protects aliases. The shared reservation
+  // serializes count-and-publish for the last available repository slot.
   const lock = nativeArtifactPath(common, `${refusal.run.directory}/receipt.lock`);
   try { mkdirSync(lock, { mode: 0o700 }); } catch { throw invalid(); }
   try {
-    inventory(common, refusal);
-    atomicWrite(common, extraName(digest), bytes, true);
+    const slot = nativeArtifactPath(common, 'native-receipt.lock');
+    try { mkdirSync(slot, { mode: 0o700 }); } catch { throw invalid(); }
+    try {
+      inventory(common, refusal);
+      atomicWrite(common, extraName(digest), bytes, true);
+    } finally { rmdirSync(slot); }
   } finally { rmdirSync(lock); }
   return { digest, refusal };
 }
@@ -292,10 +306,10 @@ export function readAdditionalPartialStatusAtCommon(common, digest) {
 }
 export function publishAdditionalNativePartialStatus(options) {
   validateData(options, false);
-  requireValue(options && Object.keys(options).every(key => ['common', 'digest', 'leaves', 'resultFile', 'result'].includes(key)));
+  requireValue(options);
   const { common, digest, leaves, resultFile = null, result = null } = options;
   const { refusal, bytes } = additional(common, digest);
-  return publishPartial(refusal, bytes, leaves, resultFile, result);
+  return publishPartial(refusal, bytes, leaves, resultFile, result, options);
 }
 function canonical(v) {
   if (Array.isArray(v)) return v.map(canonical);
@@ -361,7 +375,7 @@ function validateStatus(s, r = null, bytes = null) {
     const blocked = s.leaves.find(l => l.id === r.leaf.id);
     requireValue(blocked?.state === 'blocked' && blocked.role === r.leaf.role && blocked.label === r.leaf.label && blocked.protocol?.path === r.protocol.path && blocked.protocol.sha256 === r.protocol.sha256 && blocked.protocol.bytes === r.protocol.bytes);
   }
-  requireValue(Buffer.byteLength(JSON.stringify(s)) <= STATUS_LIMIT);
+  requireValue(Buffer.byteLength(JSON.stringify(s)) + 1 <= STATUS_LIMIT);
   return s;
 }
 const display = text => String(text).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]).replace(/[\\`*_{}\[\]()#+.!|~-]/g, '\\$&');
@@ -409,12 +423,21 @@ export function publishNativePartialStatus(refusal, leaves, resultFile = null, r
   requireValue(JSON.stringify(saved) === JSON.stringify(refusal));
   return publishPartial(refusal, bytes, leaves, resultFile, result);
 }
-function publishPartial(refusal, bytes, leaves, resultFile, result) {
+function publishPartial(refusal, bytes, leaves, resultFile, result, options = null) {
   const common = refusal.repository;
   // Mark publication before any fallible projection or pending-status replacement.
   // A failed update leaves this private marker, so old self-consistent prose is stale.
   const marker = publicationMarker(refusal.run.directory);
-  atomicWrite(common, marker, 'Native partial status publication is pending.\n');
+  const notice = 'Native partial status publication is pending.\n';
+  try { atomicWrite(common, marker, notice); }
+  catch (error) {
+    // Even when atomic replacement failed, an exclusive marker can retire
+    // old prose without replacing an existing marker or touching evidence.
+    try { writeFileSync(nativeArtifactPath(common, marker), notice, { flag: 'wx', mode: 0o600 }); }
+    catch (second) { if (second.code !== 'EEXIST') throw second; }
+    throw error;
+  }
+  if (options) requireValue(Object.keys(options).every(key => ['common', 'digest', 'leaves', 'resultFile', 'result'].includes(key)));
   // Invalidate old prose before computing or validating the next projection.
   // If capacity/index admission fails, the prior snapshot remains explicitly pending.
   const priorBytes = readNativeArtifact(common, refusal.statusPath, STATUS_LIMIT, { absent: true });
@@ -432,6 +455,7 @@ function publishPartial(refusal, bytes, leaves, resultFile, result) {
     requireValue(Buffer.byteLength(prose) <= STATUS_LIMIT);
     atomicWrite(common, status.report.path, prose);
     status.report = { state: 'current', path: status.report.path, sha256: nativeArtifactHash(prose), bytes: Buffer.byteLength(prose), semanticSha256: semanticHash(status) };
+    validateStatus(status, refusal, bytes);
     atomicWrite(common, refusal.statusPath, JSON.stringify(status) + '\n');
     unlinkSync(nativeArtifactPath(common, marker));
   } catch { status.report = pendingReport(refusal.run.directory); /* Disk retains the pending descriptor. */ }

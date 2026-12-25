@@ -15,7 +15,7 @@ export function nativeTargetPrIdentity(target, historical = false) {
     requireFact(target.pr == null);
     return null;
   }
-  const label = historical ? target.label.replace(/^(PR #[1-9][0-9]*): .+$/, '$1') : target.label;
+  const label = historical ? target.label.replace(/^(PR #[1-9][0-9]*): [\s\S]+$/, '$1') : target.label;
   const number = Number(label.slice(4));
   requireFact(Number.isSafeInteger(number) && number > 0 && label === `PR #${number}`
     && (!Object.hasOwn(target, 'pr') || target.pr === number));
@@ -23,6 +23,9 @@ export function nativeTargetPrIdentity(target, historical = false) {
   return number;
 }
 
+export function validRepositoryId(id) {
+  return (typeof id === 'string' && /^[A-Za-z0-9_=-]{1,256}$/.test(id)) || (Number.isSafeInteger(id) && id > 0);
+}
 function prRepository(target, number) {
   requireFact(typeof target.url === 'string');
   const match = /^https:\/\/([A-Za-z0-9.-]+(?::[0-9]+)?\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)$/.exec(target.url);
@@ -71,7 +74,15 @@ export function refusalScopeDecision(repo, receipt, target) {
   const saved = nativeTargetPrIdentity(receipt.target, true);
   if (saved !== current) return false;
   // A legacy number alone neither proves a match nor proves independence.
-  return prRepository(receipt.target, saved) === prRepository(target, current);
+  const before = prRepository(receipt.target, saved), after = prRepository(target, current);
+  const left = receipt.target.repositoryId, right = target.repositoryId;
+  if (left != null && right != null) {
+    requireFact(validRepositoryId(left) && validRepositoryId(right) && typeof left === typeof right);
+    requireFact(before.split('/')[0] === after.split('/')[0]);
+    return left === right;
+  }
+  requireFact(before === after); // Different paths can be a rename.
+  return true;
 }
 
 // Positive evidence of a match only. A negative result does not prove independence.
