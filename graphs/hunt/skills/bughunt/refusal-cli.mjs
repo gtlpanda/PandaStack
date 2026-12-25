@@ -1,5 +1,5 @@
 // The owner enters resolution directly. The agent hooks enforce the cooperative boundary.
-import { resolve } from 'node:path'
+import { realpathSync } from 'node:fs'
 import { refusalCommon, refusalInventory, resolveEntry, selectIncident } from './refusal-resolution.mjs'
 
 function parse(argv) {
@@ -15,7 +15,7 @@ function parse(argv) {
     flags.set(name, value)
   }
   if ((action === 'resolve') !== flags.has('--reason')) usage()
-  return { action, id, reason: flags.get('--reason'), repo: resolve(flags.get('--repo') ?? '.') }
+  return { action, id, reason: flags.get('--reason'), repo: realpathSync.native(flags.get('--repo') ?? '.') }
 }
 
 function describe({ digest, refusal, decision }) {
