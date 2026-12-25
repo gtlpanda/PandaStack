@@ -47,7 +47,8 @@ export function isDocPath(p) {
 }
 
 function git(repo, args, input) {
-  const r = spawnSync('git', ['-C', repo, ...SAFE_GIT, ...args], { encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024, timeout: 15_000 })
+  const r = spawnSync('git', ['-C', repo, ...SAFE_GIT, ...args], { env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024, timeout: 15_000 })
   return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() || (r.error ? r.error.message : '') }
 }
 function mustGit(repo, args, what) {
@@ -202,8 +203,8 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null 
     const baseSha = commitOf(repo, base)
     // Without the base, the hunted range cannot be checked: unknown, not covered.
     if (!baseSha) return { hunted: false, docsOnly: false, head: sha, baseMissing: true, reason: `the base ${base} is not in this clone (fetch it first)` }
-    const mb = git(repo, ['merge-base', baseSha, sha])
-    if (mb.ok && mb.out) {
+    const mb = git(repo, ['merge-base', '--all', baseSha, sha])
+    if (mb.ok && !mb.err && mb.out.length === sha.length && /^[0-9a-f]+$/.test(mb.out)) {
       mergeBase = mb.out
       const paths = mustGit(repo, ['diff', '--no-renames', '--name-only', '-z', mergeBase, sha], 'diffing against the base').split('\0').filter(Boolean)
       if (paths.length && paths.every(isDocPath)) return { hunted: false, docsOnly: true, head: sha, reason: 'the change touches documentation only' }
@@ -213,6 +214,9 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null 
   const block = reviewBlock(repo, common, () => pr == null ? { kind: 'branch', label: 'review head', head: sha }
     : { kind: 'pr', label: `PR #${pr}`, pr, url: prUrl, head: sha })
   if (block) return { hunted: false, docsOnly: false, head: sha, ...block }
+  // A missing or ambiguous range must not turn a based review into a head-only lookup.
+  if (base && !mergeBase) return { hunted: false, docsOnly: false, head: sha, baseMissing: true,
+    reason: 'cannot establish a unique merge base from local history' }
   const cache = new Map()
   const covering = []
   for (const { key, ledger } of ledgers(common)) {
