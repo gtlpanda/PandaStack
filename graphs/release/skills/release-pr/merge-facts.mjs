@@ -112,11 +112,11 @@ export function deployMergeMethod(repo, oid) {
 
 // ---------- P5b: the GitHub facts, the hunt, and the check CLI ----------
 
-// gh (or the program bin) in the repo's directory, so gh resolves the repository from its remote. Never throws.
-export function defaultGh(repo, bin = 'gh') {
+// gh in the repo's directory, so gh resolves the repository from its remote. Never throws.
+function defaultGh(repo) {
   return args => {
     try {
-      const r = spawnSync(bin, args, { cwd: repo, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
+      const r = spawnSync('gh', args, { cwd: repo, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
       return { ok: r.status === 0, status: r.status, stdout: r.stdout || '', error: (r.stderr || '').trim() || r.error?.message || `gh exited ${r.status}` }
     } catch (e) { return { ok: false, status: null, stdout: '', error: String(e?.message || e) } }
   }

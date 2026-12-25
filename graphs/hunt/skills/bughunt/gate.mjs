@@ -3,7 +3,10 @@
 // code out of pull requests and off the default branch, in every repo.
 //
 //   gh pr create | gh pr new   needs a finished /bughunt covering the PR head
-//   gh pr merge                needs that, and its result must be pass
+//   gh pr merge                needs that, and its result must be pass; never --admin or --auto
+//                              (merge-guards.mjs). The merge message is not read: a
+//                              PandaStack-Merged-By trailer is a label, never an authority
+//   pandastack approve         denied: only the owner approves a plan (merge-guards.mjs)
 //   gh api .../pulls/N/merge   denied (also GraphQL merges): use gh pr merge
 //   git push to the default    denied: changes reach it through a reviewed PR
 //   branch
@@ -24,7 +27,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/driver/hooks/guard-rules.mjs'
 import { reviewStatus, commitOf } from './review-status.mjs'
-import { mergeClaimProblem, planApprovalProblem } from './merge-claim.mjs'
+import { mergeForceProblem, planApprovalProblem } from './merge-guards.mjs'
 
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const OVERRIDE = 'A person can run it themselves in their own terminal (in Claude Code, `! <command>`), or start the agent (Claude Code or Codex) with PANDASTACK_REVIEW_GATE=0.'
@@ -159,13 +162,13 @@ function prCreate(dir, args, ghRepo) {
   return null
 }
 
-function prMerge(dir, args, ghBin, ghRepo, alone) {
+function prMerge(dir, args, ghBin, ghRepo) {
   const { flags, positional } = parseFlags(args, [...GH_GLOBAL_VALUE, ...PR_MERGE_VALUE])
   if (flags['--disable-auto'] !== undefined) return null
   const other = wrongRepo(dir, flags, ghRepo)
   if (other) return other
-  const claim = mergeClaimProblem(dir, { flags, target: positional[0], args }, ghBin, { literal: LITERAL, alone })
-  if (claim) return deny(...claim)
+  const forced = mergeForceProblem(flags)
+  if (forced) return deny(...forced)
   const target = positional[0]
   if (target !== undefined && unexpanded(target)) return deny(`cannot tell which PR \`${target}\` is.`, LITERAL)
   const viewArgs = ['pr', 'view', ...(target ? [target] : []), '--json', 'number,headRefOid,headRefName,baseRefName']
@@ -280,9 +283,7 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
   const ghBin = env.PANDASTACK_GATE_GH || 'gh'
   let dir = cwd && existsSync(cwd) ? cwd : null
   const exported = {}   // export VAR=value earlier in this command line
-  const commands = simpleCommands(text)
-  const alone = commands.filter(c => c.word !== 'cd' && c.word !== 'pushd').length === 1   // for a --body-file merge
-  for (const c of commands) {
+  for (const c of simpleCommands(text)) {
     const { word, args } = c
     if (c.tooDeep || c.stdinScript) {
       if (GATED_TEXT.test(text)) return deny(c.tooDeep ? 'a command nested too deeply to check.' : 'a script fed to a shell on its input cannot be checked.', 'Run the commands directly.')
@@ -306,7 +307,7 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
       // gh takes -R anywhere: every argument but the group and verb words.
       const own = args.filter((_, i) => i !== g && i !== v)
       if (group === 'pr' && (verb === 'create' || verb === 'new')) reason = dir ? prCreate(dir, own, ghRepo) : unknownDir
-      else if (group === 'pr' && verb === 'merge') reason = dir ? prMerge(dir, own, ghBin, ghRepo, alone) : unknownDir
+      else if (group === 'pr' && verb === 'merge') reason = dir ? prMerge(dir, own, ghBin, ghRepo) : unknownDir
       else if (group === 'api') reason = ghApi(args.filter((_, i) => i !== g))
       else if (group === 'alias' && (verb === 'set' || verb === 'import')) {
         if (verb === 'import' || /\b(pr\s+(create|new|merge)|api)\b/.test(args.join(' '))) reason = deny('a gh alias for opening or merging PRs would skip the review check.', 'Use `gh pr create` / `gh pr merge` directly.')
