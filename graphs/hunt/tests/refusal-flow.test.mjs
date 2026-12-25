@@ -207,3 +207,44 @@ await test('saveRun rejects an unsound limitation even when the row would age ou
   assert.throws(() => saveRun(saved, intake, { status: 'done', findings }, '2026-12-02T00:00:00.000Z'), error)
   assert.equal(saved.runs[0], invalid)
 })
+
+const claims = () => findings.map(f => ({ ...f, confidence: 97, verification_status: 'reproduced',
+  reproduction_artifact: { written: true }, test_results: [{ verdict: 'PASS' }],
+  fix_status: 'verified', fix_artifact: { commit: f.finding_id === 'F1' ? head : otherHead } }))
+await test('dispatch exclusions leave static verdicts and stored claims unchanged', () => fixture(async f => {
+  const { readLedger } = await import('../../../core/skills/findings/findings.mjs')
+  const saved = ledger([limited], claims())
+  const refuted = [{ ...findings[0], verification_status: 'refuted' }, findings[1]]
+  const next = saveRun(saved, intake, { status: 'done', findings: refuted }, at)
+  assert.deepEqual(next.findings, refuted)
+  assert.equal(disposition(next).because.includes('F1'), false)
+  for (const input of [f.fromCli(saved), await f.fromNative(saved)]) {
+    assert.deepEqual(input.prior, claims())
+    assert.deepEqual(input.dispatchExcluded, ['F1'])
+  }
+  assert.deepEqual(readLedger(join(f.args.stateDir, 'ledger.json'), intake.key), saved)
+}))
+
+await test('host recheck skips both limited claims and checks an ordinary missing artifact', () => fixture(async f => {
+  const { recheck } = await import('../skills/bughunt/evidence.mjs')
+  const dir = f.args.stateDir
+  const ordinary = { ...findings[1], reproduction_artifact: { written: true } }
+  f.fromCli(ledger([limited], [claims()[0], ordinary]), { ...intake, repo: dir })
+  const result = recheck(dir)
+  assert.equal(result.checked, 1)
+  assert.doesNotMatch(result.lines.join('\n'), /F1/)
+  assert.match(result.lines.join('\n'), /F2/)
+  assert.deepEqual(read(join(dir, 'ledger.json')).findings[0], claims()[0])
+}))
+
+await test('direct commands deny limited IDs before evidence access, even with stale flags', () => fixture(async f => {
+  const evidence = await import('../skills/bughunt/evidence.mjs')
+  const dir = f.args.stateDir
+  f.fromCli(ledger([limited], claims()), { ...intake, repo: dir })
+  for (const name of ['repro', 'fix', 'adversarial', 'commit']) {
+    assert.throws(() => evidence[name](dir, 'F1'), /saved limitation/, name)
+    assert.ok(!existsSync(join(dir, 'evidence')))
+  }
+  write(join(dir, 'ledger.json'), ledger([{ ...limited, limitations: [null] }]))
+  assert.throws(() => evidence.repro(dir, 'F2'), /limitations/)
+}))

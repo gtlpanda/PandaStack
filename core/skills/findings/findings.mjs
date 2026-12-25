@@ -283,11 +283,14 @@ function assertSoundLimitations(runs, findings) {
   if (problems.length) throw new Error(`unsound ledger: ${problems.slice(0, 5).join('; ')}`)
 }
 
-export function priorRunInput(ledger, intake) {
+export function excludedFindings(ledger, head) {
   assertSoundLimitations(ledger.runs, ledger.findings)
-  const dispatchExcluded = [...new Set(ledger.runs
-    .filter(row => hasLimitations(row) && row.head === intake.target?.head)
-    .flatMap(row => row.limitations.map(entry => entry.finding_id)))]
+  return new Set(ledger.runs.filter(row => hasLimitations(row) && row.head === head)
+    .flatMap(row => row.limitations.map(entry => entry.finding_id)))
+}
+
+export function priorRunInput(ledger, intake) {
+  const dispatchExcluded = [...excludedFindings(ledger, intake.target?.head)]
   return { intake, prior: ledger.findings, ...(dispatchExcluded.length ? { dispatchExcluded } : {}) }
 }
 

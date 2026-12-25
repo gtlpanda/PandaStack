@@ -44,7 +44,7 @@ import { invocation, reference, verifyManifest, noSymlinks, STEP_LIMIT } from '.
 import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
 import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
-import { readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
+import { excludedFindings, readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
 import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
 export const VERDICTS = ['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'ERROR']
@@ -503,12 +503,19 @@ function readIntake(stateDir) {
   return doc
 }
 
-// Runs one finding's reproduction and writes its evidence file. Never throws
-// past a finding: anything that goes wrong is an ERROR verdict. Returns
+function evidenceIntake(stateDir, id) {
+  const intake = readIntake(stateDir)
+  const ledger = readLedger(join(stateDir, 'ledger.json'), intake.key)
+  if (excludedFindings(ledger, intake.target.head).has(id)) throw new Error(id + ': saved limitation prevents evidence dispatch at this head')
+  return intake
+}
+
+// Admission errors stop before evidence access. After admission, failures
+// during a reproduction are recorded as ERROR verdicts. Returns
 // {id, verdict, reason, runs, lines}.
 export function repro(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const lines = []
-  const intake = readIntake(stateDir)
+  const intake = evidenceIntake(stateDir, id)
   const done = (verdict, reason, extra = {}) => {
     lines.push(`EVIDENCE ${id}: ${reason}`, `EVIDENCE: ${verdict} ${id}`)
     const runs = extra.runs || []
@@ -561,10 +568,12 @@ export function recheck(stateDir, opts = {}) {
   const intake = readIntake(stateDir)
   const ledgerFile = join(stateDir, 'ledger.json')
   let ledger = readLedger(ledgerFile, intake.key)
+  const excluded = excludedFindings(ledger, intake.target.head)
   const lines = []
   const corrected = []
   let checked = 0
   for (const f of ledger.findings) {
+    if (excluded.has(f.finding_id)) continue
     if (f.stale || !['confirmed', 'reproduced', 'preexisting', 'not_reproduced'].includes(f.verification_status)) continue
     const written = Boolean(f.reproduction_artifact && f.reproduction_artifact.written === true)
     const claimsRun = f.verification_status !== 'confirmed'
@@ -586,6 +595,7 @@ export function recheck(stateDir, opts = {}) {
   }
   // A committed repair is proven again from its commit.
   for (const f of ledger.findings) {
+    if (excluded.has(f.finding_id)) continue
     const sha = f.fix_artifact && f.fix_artifact.commit
     if (f.stale || !sha || !['verified', 'proposed'].includes(f.fix_status)) continue
     const r = recheckFix(stateDir, intake, f.finding_id, sha, f.fix_artifact.branch, opts)
@@ -756,7 +766,7 @@ function clock(budgetMs) {
 // can pass the check as things stand (a human decides). ERROR: the check
 // cannot run at all.
 export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeoutMs = SUITE_TIMEOUT_MS, budgetMs = FIX_BUDGET_MS } = {}) {
-  const intake = readIntake(stateDir)
+  const intake = evidenceIntake(stateDir, id)
   const time = clock(budgetMs)
   const out = (verdict, reason, fields = {}, runs = []) => {
     writeEvidence(stateDir, id, 'fix', runs, { verdict, reason, ...fields })
@@ -848,7 +858,7 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
 // assert correct behavior, so each must pass; the staged tree must be exactly
 // the one fix checked (the verifier never edits the worktree).
 export function adversarial(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, budgetMs = FIX_BUDGET_MS } = {}) {
-  const intake = readIntake(stateDir)
+  const intake = evidenceIntake(stateDir, id)
   const time = clock(budgetMs)
   const out = (verdict, reason, runs = []) => {
     writeEvidence(stateDir, id, 'adversarial', runs, { verdict, reason })
@@ -892,7 +902,7 @@ export function adversarial(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, budg
 // Commits exactly the tree fix checked, with plumbing (commit-tree and
 // update-ref), so no hook can run and nothing unchecked rides along.
 export function commit(stateDir, id) {
-  const intake = readIntake(stateDir)
+  const intake = evidenceIntake(stateDir, id)
   const out = (verdict, reason, sha = '') => {
     writeEvidence(stateDir, id, 'commit', [], { verdict, reason, commit: sha || null })
     return { verdict, reason, sha, lines: report('COMMIT', id, verdict, reason, sha) }
