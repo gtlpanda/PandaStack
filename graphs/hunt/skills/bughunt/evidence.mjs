@@ -36,7 +36,7 @@
 // fsmonitor, in the sandbox environment.
 // Exit 0 when it ran, 1 on an error it could not run past, 2 on usage.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync } from 'node:fs'
-import { join, dirname, extname, normalize, relative, basename, resolve, isAbsolute } from 'node:path'
+import { join, dirname, extname, normalize, relative, basename, resolve, isAbsolute, delimiter } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -70,9 +70,16 @@ const VERIFY_SH = join(HERE, '..', '..', '..', '..', 'core', 'skills', 'verify',
 // webhook, or how this machine signs in to Claude.
 const ENV_ALLOW = /^(PATH|HOME|LANG|LANGUAGE|LC_[A-Z_]+|TERM|TMPDIR|TMP|TEMP|USER|LOGNAME|SHELL|TZ|NODE_ENV|NODE_PATH|GOPATH|GOROOT|GOCACHE|GOMODCACHE|GOFLAGS|GOTOOLCHAIN|PYTHONPATH|PYTHONHOME|VIRTUAL_ENV|CONDA_PREFIX|JAVA_HOME|CARGO_HOME|RUSTUP_HOME)$/
 const SECRET = /(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|SESSION)/i
+// A sandboxed run starts its tools by bare name (unshare, sh, ip, setpriv, timeout) from a
+// directory that holds code under test. A relative or empty PATH entry resolves against that
+// directory, so only absolute entries pass. An empty PATH also means the working directory, so
+// it becomes the system default instead.
+const SYSTEM_PATH = ['/usr/bin', '/bin'].join(delimiter)
+const absolutePathEntries = path => path.split(delimiter).filter(entry => isAbsolute(entry)).join(delimiter) || SYSTEM_PATH
 export function sandboxEnv(base = process.env) {
   const env = {}
   for (const [key, value] of Object.entries(base)) if (ENV_ALLOW.test(key) && !SECRET.test(key)) env[key] = value
+  if (typeof env.PATH === 'string') env.PATH = absolutePathEntries(env.PATH)
   return Object.assign(env, { CI: 'true', NO_COLOR: '1' })
 }
 
