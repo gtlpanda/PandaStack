@@ -84,3 +84,43 @@ await test('an interrupted archive has no effect until a matching owner decision
   assert.equal(resolveIncident(f.repo, f.id, reason).digest, f.id)
   assert.deepEqual(readFileSync(f.archive), f.bytes)
 }))
+
+await test('only writer staging names are ignored without deleting anything', () => fixture(f => {
+  const extra = publishAdditionalNativeRefusal(f.seed('second'))
+  resolveIncident(f.repo, f.id, reason)
+  const tmp = join(f.dir, '.native-status-8d8c6df8-7326-45ac-b62f-871f94267265.tmp')
+  writeFileSync(tmp, 'unused staging bytes')
+  assert.equal(refusalInventory(f.common)[0].decision.digest, f.id)
+  assert.equal(resolveIncident(f.repo, extra.digest, reason).digest, extra.digest)
+  assert.equal(readFileSync(tmp, 'utf8'), 'unused staging bytes')
+  writeFileSync(join(f.dir, '.native-status-unknown.tmp'), '')
+  assert.throws(() => refusalInventory(f.common), { code: 'REFUSAL_STATE_INVALID' })
+}))
+
+await test('resolution CLI returns its committed record without a second inventory scan', async () => {
+  const { refusalMain } = await import('../skills/bughunt/refusal-cli.mjs')
+  const { default: fs } = await import('node:fs')
+  const { syncBuiltinESMExports } = await import('node:module')
+  fixture(f => {
+    publishAdditionalNativeRefusal(f.seed('second'))
+    const read = fs.readdirSync, log = console.log
+    let output
+    try {
+      fs.readdirSync = (dir, ...args) => {
+        if (dir === f.common && fs.existsSync(f.decision)) throw Object.assign(new Error('unrelated read'), { code: 'EIO' })
+        return read(dir, ...args)
+      }
+      syncBuiltinESMExports()
+      console.log = line => { output = line }
+      assert.equal(refusalMain(['resolve', f.id, '--repo', f.repo, '--reason', reason]), 0)
+    } finally { console.log = log; fs.readdirSync = read; syncBuiltinESMExports() }
+    assert.deepEqual(JSON.parse(output).decision, JSON.parse(readFileSync(f.decision)))
+  })
+})
+
+await test('owner reasons reject Unicode line breaks before publishing', () => fixture(f => {
+  for (const sep of ['\u2028', '\u2029', '\u0085']) {
+    assert.throws(() => resolveIncident(f.repo, f.id, 'first' + sep + 'second'), /single-line/)
+  }
+  assert.equal(refusalInventory(f.common)[0].decision, null)
+}))
