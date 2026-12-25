@@ -93,9 +93,22 @@ function repository(value, defaultHost = null) {
   if (!host || !slug || !/^[A-Za-z0-9.-]+(?::\d+)?$/.test(host)) return null
   const ssh = url?.[1].toLowerCase() === 'ssh'
   try {
-    const authority = new URL((ssh ? 'ssh://' : 'https://') + host).host.toLowerCase()
+    let authority = new URL((ssh ? 'ssh://' : 'https://') + host).host.toLowerCase()
+    if (ssh && /^ssh\.github\.com(?::22|:443)?$/.test(authority)) authority = 'github.com'
     return (ssh ? authority.replace(/:22$/, '') : authority) + '/' + slug.toLowerCase().replace(/\.git$/, '')
   } catch { return null }
+}
+function originIdentity(dir) {
+  const origin = git(dir, ['remote', 'get-url', 'origin'])
+  if (!/^https:\/\//i.test(origin)) return repository(origin)
+  try {
+    const parsed = new URL(origin)
+    if (parsed.search || parsed.hash) return null
+    return repository(parsed.origin + parsed.pathname)
+  } catch { return null }
+}
+function selectsDestination(flags, ghRepo, ghHost, target) {
+  return flag(flags, '-R', '--repo') !== undefined || ghRepo || ghHost || target?.includes('://')
 }
 function prIdentity(value, number) {
   const m = /^(https:\/\/[A-Za-z0-9.:-]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(value)
@@ -104,16 +117,15 @@ function prIdentity(value, number) {
 function wrongRepo(dir, flags, ghRepo, ghHost, target) {
   const explicit = flag(flags, '-R', '--repo')
   const r = explicit ?? ghRepo
-  const isUrl = target?.includes('://')
-  if (explicit === undefined && !r && !ghHost && !isUrl) return null
-  const named = explicit !== undefined ? '-R ' + r : ghRepo ? 'GH_REPO=' + r : ghHost ? 'GH_HOST=' + ghHost : target
+  if (!selectsDestination(flags, ghRepo, ghHost, target)) return null
+  const named = explicit !== undefined ? '-R' : ghRepo ? (/^[\w.-]+\/[\w.-]+$/.test(r) ? 'GH_REPO=' + r : 'GH_REPO') : ghHost ? 'GH_HOST' : 'PR URL'
   if (unexpanded(r)) return deny('cannot tell which repo gh will act on.', LITERAL)
-  const here = repository(git(dir, ['remote', 'get-url', 'origin']))
+  const here = originIdentity(dir)
   const host = ghHost || 'github.com'
   if (here && explicit !== '' && (!r || repository(r, host) === here)
     && (!ghHost || repository(here.slice(here.indexOf('/') + 1), host) === here)
-    && (!isUrl || prIdentity(target) === here)) return null
-  return deny(named + " names a repo other than this checkout's origin.", 'Run the command from that checkout.')
+    && (!target?.includes('://') || prIdentity(target) === here)) return null
+  return deny(named + " names a repo other than this checkout's origin.", 'Use the default destination in the intended checkout or select its canonical host and repository.')
 }
 
 // Every commit that could become the PR head for a branch: the local tip and
@@ -209,10 +221,9 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   const pinned = flag(flags, '--match-head-commit')
   if (typeof pinned === 'string' && unexpanded(pinned)) return deny(`cannot tell which commit \`--match-head-commit ${pinned}\` is.`, LITERAL)
   // gh must answer: the PR's base decides what range the hunt had to cover.
-  if (!Number.isSafeInteger(pr?.number) || pr.number <= 0 || !pr.headRefOid || !pr.baseRefName) return deny(`could not read the PR (\`gh ${viewArgs.join(' ')}\` failed), so the gate cannot tell what it contains.`, 'Check gh auth and the PR number, then retry.')
-  const origin = repository(git(dir, ['remote', 'get-url', 'origin']))
-  if ((origin || pr.url != null) && (!origin || prIdentity(pr.url, pr.number) !== origin)) {
-    return 'review gate: Cannot determine refusal scope. The returned PR does not identify this checkout. Do not retry.'
+  if (!Number.isSafeInteger(pr?.number) || pr.number <= 0 || !pr.headRefOid || !pr.baseRefName) return deny('could not read the PR (gh pr view failed).', 'Check gh auth and the PR number, then retry.')
+  if (selectsDestination(flags, ghRepo, ghHost, target) && prIdentity(pr.url, pr.number) !== originIdentity(dir)) {
+    return deny('The returned PR does not identify this checkout.', 'Check the selected repository and its origin.')
   }
   const head = typeof pinned === 'string' && pinned ? pinned : pr.headRefOid
   const label = pr ? `PR #${pr.number}` : `the PR at ${String(head).slice(0, 12)}`

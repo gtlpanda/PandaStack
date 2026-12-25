@@ -93,8 +93,8 @@ console.log(JSON.stringify(repo === '${slug}' ? response : { ...response, url: '
     ...[' -R ', ' --repo='].map(flag => [merge + flag + slug, ambient, ambient, slug]),
     ...[`GH_REPO=${slug} `, `export GH_REPO=${slug}; `].map(prefix => [prefix + merge, ambient, slug]),
     [merge, slug, slug], ['GH_REPO= ' + merge, ambient, undefined],
-    [merge, slug, slug, null, { ...pr, url: undefined }, /Cannot determine refusal scope/],
-    [merge, slug, slug, null, { ...pr, url: url.replace(slug, ambient) }, /Cannot determine refusal scope/],
+    [merge, slug, slug, null, { ...pr, url: undefined }, /returned PR/i],
+    [merge, slug, slug, null, { ...pr, url: url.replace(slug, ambient) }, /returned PR/i],
     ...[undefined, 0, '7'].map(number => [merge, slug, slug, null, { ...pr, number }, lookup]),
     [merge, slug, slug, null, null, lookup], [merge, ambient, undefined, null, pr, wrong],
   ]) {
@@ -103,7 +103,7 @@ console.log(JSON.stringify(repo === '${slug}' ? response : { ...response, url: '
     if (expected === wrong) { assert.equal(fs.existsSync(log), false); continue; }
     const { args, env, repo } = JSON.parse(read(log)), repoFlag = args.indexOf('--repo');
     assert.deepEqual([repoFlag < 0 ? null : args[repoFlag + 1], env, repo, args[args.indexOf('--json') + 1].split(',').includes('url')], [explicit, child, slug, true], command);
-    if (expected && expected !== lookup) noAdvice(decision); }
+    if (expected === refusal) noAdvice(decision); }
 }));
 await test('corruption and later unknown scope block review', fixtureCases(['primary', 'digest', 'missing commit', 'capacity'], async (f, fault) => {
   native.publishNativeRefusal(f.seed()); if (fault === 'primary') write(f.file, '{');
@@ -172,7 +172,7 @@ await test('repository selectors must match the origin host before lookup and th
     assert.equal(decide(merge + ' --repo github.com/' + slug), null);
   }
   respond('https://' + other + '/pull/7');
-  assert.match(decide(merge), /Cannot determine refusal scope/);
+  assert.match(decide(merge + ' -R ' + slug), /returned PR/i);
   f.git('remote', 'set-url', 'origin', 'https://' + other);
   assert.equal(decide('GH_HOST=elsewhere.example ' + merge + ' -R ' + slug), null);
   assert.equal(read(log, 'utf8'), 'elsewhere.example');
@@ -187,4 +187,34 @@ await test('a blocked tip outranks a ledger error in either order', fixtureCases
   const decision = gateDecision('gh pr create --head topic', f.repo);
   assert.match(decision, which === 'neither' ? /cannot read/i : /Provider refusal.*Do not retry/);
   noAdvice(decision);
+}));
+
+await test('bare merges use checkout defaults while explicit destinations must be provable', () => fixture(f => {
+  f.pass(f.b);
+  const gh = join(f.repo, 'fake-view'), marker = ['private', 'fixture', 'value'].join('-');
+  const userInfo = ['x-access-token', marker].join(':');
+  const response = { number: 7, headRefOid: f.b, baseRefName: 'main', url };
+  write(gh, '#!' + process.execPath + '\nconsole.log(' + JSON.stringify(JSON.stringify(response)) + ')', { mode: 0o700 });
+  const decide = suffix => gateDecision('gh pr merge 7' + suffix, f.repo, { env: { PANDASTACK_GATE_GH: gh } });
+  for (const [origin, known] of [
+    ['https://github.com/acme/widget.git', true], ['git@github.com:acme/widget.git', true],
+    ['ssh://git@github.com:22/acme/widget.git', true], ['ssh://git@ssh.github.com:443/acme/widget.git', true],
+    ['git@ssh.github.com:acme/widget.git', true], ['https://user@github.com/acme/widget', true],
+    ['https://' + userInfo + '@github.com/acme/widget', true],
+    ['git@github-work:acme/widget.git', false], ['ssh://git@work/acme/widget', false],
+  ]) {
+    f.git('remote', 'set-url', 'origin', origin);
+    for (const [suffix, pass] of [['', true], [' -R acme/widget', known], [' -R other.example/acme/widget', false]]) {
+      const reason = decide(suffix);
+      if (pass) assert.equal(reason, null);
+      else {
+        assert.match(reason, /checkout/i);
+        assert.doesNotMatch(reason, /refusal|do not retry/i);
+        assert.ok(!reason.includes(marker));
+      }
+    }
+  }
+  for (const suffix of [' -R https://' + userInfo + '@other.example/acme/widget',
+    ' -R acme/widget --repo https://' + userInfo + '@other.example/acme/widget'])
+    assert.ok(!decide(suffix).includes(marker));
 }));
