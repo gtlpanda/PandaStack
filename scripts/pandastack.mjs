@@ -6,6 +6,10 @@ import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
 import { HostProviderUsageError, detectHostProvider } from '../core/skills/native-runtime/host-provider.mjs'
 
 export async function main(args) {
+  if (args?.[0] === 'refusal') {
+    const { refusalMain } = await import('../graphs/hunt/skills/bughunt/refusal-cli.mjs')
+    return refusalMain(args.slice(1))
+  }
   if (args?.[0] === 'decision') {
     const { decisionMain } = await import('./decision-cli.mjs')
     return decisionMain(args.slice(1))

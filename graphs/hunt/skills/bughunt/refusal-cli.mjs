@@ -1,0 +1,37 @@
+// The owner enters resolution directly. The agent hooks enforce the cooperative boundary.
+import { resolve } from 'node:path'
+import { refusalCommon, refusalInventory, resolveIncident, selectIncident } from './refusal-resolution.mjs'
+
+function parse(argv) {
+  const [action, ...args] = argv
+  const usage = () => { throw new Error('Usage: pandastack refusal (list | show ID | resolve ID --reason TEXT) [--repo PATH]') }
+  if (!['list', 'show', 'resolve'].includes(action)) usage()
+  const id = action === 'list' ? null : args.shift()
+  if (action !== 'list' && !id) usage()
+  const flags = new Map()
+  for (let i = 0; i < args.length; i += 2) {
+    const name = args[i], value = args[i + 1]
+    if (!['--repo', '--reason'].includes(name) || flags.has(name) || !value?.trim() || value.startsWith('--')) usage()
+    flags.set(name, value)
+  }
+  if ((action === 'resolve') !== flags.has('--reason')) usage()
+  return { action, id, reason: flags.get('--reason'), repo: resolve(flags.get('--repo') ?? '.') }
+}
+
+function describe({ digest, refusal, decision }) {
+  const { target, leaf, observedAt } = refusal
+  return { digest, target, leaf, observedAt, state: decision ? 'resolved_with_limitation' : 'active', decision }
+}
+
+export function refusalMain(argv) {
+  try {
+    const { action, id, repo, reason } = parse(argv)
+    const decision = action === 'resolve' ? resolveIncident(repo, id, reason) : null
+    const rows = refusalInventory(refusalCommon(repo))
+    console.log(JSON.stringify(action === 'list' ? rows.map(describe) : describe(selectIncident(rows, decision?.digest ?? id))))
+    return 0
+  } catch (error) {
+    console.error('pandastack refusal: ' + error.message)
+    return 1
+  }
+}
