@@ -35,7 +35,8 @@ exactly `{"acceptance":"host"}`. Then:
 - For each `MET` proven by such a test, cite it as a repo-relative `path:L`,
   where `L` is the line that declares the test (its `test(` or
   `await test(` line; in a vitest file, its `it(` or `test(` line).
-  Assertion lines may follow.
+  Assertion lines may follow, each in the same file as a cited
+  declaration: every test file you cite needs its own declaration line.
 - The host counts a `.js`, `.mjs` or `.cjs` file as a test file when its
   name, without the extension, ends in `.`, `-` or `_` followed by `test`,
   `spec`, `e2e`, `acceptance` or `cases`; starts with `test` or `spec`
@@ -59,6 +60,10 @@ exactly `{"acceptance":"host"}`. Then:
   mark it `UNMET` and say that the host cannot run it.
 - The host downgrades a cited test that fails to `UNMET`, and escalates a
   `MET` whose cited test it cannot match or run.
+- A host pass means only that the checkout's own test process reported the
+  test as passing. Code that process runs (the test's imports, including
+  ignored `node_modules`, and a package's vitest) could fake it, so read the
+  code a cited test imports and the assertions it makes, not only its result.
 - Run tests in other languages as in step 2, TypeScript included (`.ts`,
   `.tsx`, `.mts`, `.cts`): the host runs only JavaScript.
 

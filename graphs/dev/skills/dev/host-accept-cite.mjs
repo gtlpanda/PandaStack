@@ -168,9 +168,10 @@ export function testKind(relPath, source) {
   const node = NODE_RE.test(source)
   const harness = [...source.matchAll(HARNESS_RE)]
     .some(m => posix.join(posix.dirname(relPath), m[2] ?? m[4]) === 'scripts/workflow-harness.mjs')
-  // A vitest file runs under the package's vitest (host-accept-vitest.mjs); mixed with another runner it is not served.
-  if (VITEST_RE.test(source)) return node || harness ? null : 'vitest'
-  return node && harness ? 'mixed' : node ? 'node' : harness ? 'harness' : null
+  // node:test or the harness decides, exactly as before vitest support: a harness test that writes a vitest fixture as a
+  // string stays a harness test. Only a file importing neither runs under its package's vitest (host-accept-vitest.mjs).
+  if (node || harness) return node && harness ? 'mixed' : node ? 'node' : 'harness'
+  return VITEST_RE.test(source) ? 'vitest' : null
 }
 
 // The JS test-file shapes of node --test, jest, vitest, mocha, jasmine and playwright, plus named acceptance, e2e and
@@ -276,7 +277,10 @@ function verdict(c, byPath, names) {
   if (uncollected) return { c, code: uncollected.error }
   const matched = cites.map(x => ({ ...x, j: judge(byPath.get(x.path), files.get(x.path), x.line) }))
     .filter(x => x.j !== null)
-  if (matched.length === 0) return { c, code: 'HOST_ACCEPT_UNMATCHED' }
+  // Every cited test file needs its own matched declaration; its other cited lines are assertion lines. A match in one
+  // file never covers another file whose citations all miss.
+  const confirmed = new Set(matched.map(x => x.path))
+  if ([...files.keys()].some(path => !confirmed.has(path))) return { c, code: 'HOST_ACCEPT_UNMATCHED' }
   const hit = matched.find(x => x.j.failed)
   const where = hit ? hit.path + ':' + hit.line : [...files].find(([, f]) => f.failed)?.[0]
   if (where !== undefined) return { c: { ...c, status: 'UNMET', evidence: c.evidence + ' | host: UNMET, ' + where + ' failed on the host' }, rework: true }
