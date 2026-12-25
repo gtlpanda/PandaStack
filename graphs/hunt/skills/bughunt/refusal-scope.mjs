@@ -30,13 +30,18 @@ function prRepository(target, number) {
   requireFact(typeof target.url === 'string');
   const match = /^https:\/\/([A-Za-z0-9.-]+(?::[0-9]+)?\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)$/.exec(target.url);
   requireFact(match && match[2] === String(number));
-  return match[1].toLowerCase();
+  let url;
+  try { url = new URL(target.url); } catch { requireFact(false); }
+  const path = match[1].slice(match[1].indexOf('/'));
+  requireFact(url.pathname === path + '/pull/' + number);
+  return url.host + path.toLowerCase();
 }
 
 // Only a proven disjoint target returns false. Invalid or incomplete history
 // must never give a caller permission to admit a hunt or use cached coverage.
 export function refusalScopeDecision(repo, receipt, target) {
   const current = nativeTargetPrIdentity(target);
+  requireFact(receipt?.target && typeof receipt.target === 'object' && !Array.isArray(receipt.target));
   const from = receipt.target.head, to = target.head;
   const root = realpathSync(repo), common = receipt.repository;
   const env = { PATH: process.env.PATH, LC_ALL: 'C', GIT_NO_REPLACE_OBJECTS: '1',

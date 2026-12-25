@@ -115,7 +115,8 @@ export function nativeArtifactReference(common, file) {
     return { path, sha256: hash.digest('hex'), bytes };
   } finally { if (fd !== undefined) closeSync(fd); }
 }
-function parse(bytes) { try { const v = JSON.parse(bytes.toString('utf8')); assertNativeData(v); return v; } catch { throw invalid(); } }
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+function parse(bytes) { try { const v = JSON.parse(utf8.decode(bytes)); assertNativeData(v); return v; } catch { throw invalid(); } }
 function ref(v) { exact(v, ['path', 'sha256', 'bytes']); relativePath(v.path); requireValue(hash(v.sha256) && integer(v.bytes)); }
 function leafIdentity(v, runner = false) {
   requireValue(string(v.id, 256) && string(v.label, 256) && [...ROLES, ...(runner ? ['runner'] : [])].includes(v.role));
@@ -174,7 +175,9 @@ function atomicWrite(common, path, bytes, exclusive = false) {
   const temp = join(dirname(file), `.native-status-${randomUUID()}.tmp`);
   let created = false;
   try {
-    writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 }); created = true;
+    const fd = openSync(temp, 'wx', 0o600);
+    created = true;
+    try { writeFileSync(fd, bytes); } finally { closeSync(fd); }
     chmodSync(temp, 0o600);
     if (exclusive) linkSync(temp, file); else renameSync(temp, file);
   } finally { if (created) { try { unlinkSync(temp); } catch (e) { /* The publication outcome is independent of temp cleanup. */ } } }

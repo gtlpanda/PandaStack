@@ -333,6 +333,27 @@ await test('inventory partitions good and bad rows without a shared reservation 
   write(join(f.common, 'native-hunt-refusal-backup.json'), '{}');
   assert.equal(inspect(f.common).find(row => row.digest === digest).refusal.run.id, 'last');
 }));
+await test('invalid UTF-8 cannot replace metadata in primary or additional receipts', () => fixture(f => {
+  const { bytes } = baseline(f), broken = Buffer.from(bytes);
+  const offset = broken.indexOf('branch fixture'); assert.ok(offset > 0); broken[offset] = 0xff;
+  const digest = f.seed(broken);
+  assert.equal(inspect(f.common).find(row => row.digest === digest).state, 'malformed');
+  assert.equal(inspect(f.common)[0].state, 'valid');
+  assert.throws(() => inventory(f.common), invalid);
+  write(f.file, broken); assert.throws(() => native.readRefusalAtCommon(f.common), invalid);
+}));
+await test('failed partial receipt writes clean up owned temp files', () => fixture(f => {
+  baseline(f); const next = f.run('next'), before = f.snapshot();
+  stub(fs, 'writeFileSync', (save, file, data, opts) => {
+    save(file, data.slice(0, 3), opts); throw error('ENOSPC');
+  }, () => assert.throws(() => add(next.args), { code: 'ENOSPC' }));
+  assert.deepEqual(f.snapshot(), before);
+}));
+await test('malformed saved targets raise the coded error before Git lookup', async () => {
+  const { refusalScopeDecision } = await import('../skills/bughunt/refusal-scope.mjs');
+  for (const target of [null, 1, [], 'branch', undefined])
+    assert.throws(() => refusalScopeDecision(null, { target }, branch()), invalid);
+});
 await test('renamed repositories need matching stable identity', async () => {
   const { refusalScopeDecision } = await import('../skills/bughunt/refusal-scope.mjs');
   fixture(f => {
@@ -349,7 +370,11 @@ await test('renamed repositories need matching stable identity', async () => {
     assert.notEqual(numeric.target.head, rewritten.head);
     assert.equal(refusalScopeDecision(f.repo, numeric, rewritten), true);
     assert.throws(() => refusalScopeDecision(f.repo, numeric, named('before', 456)), invalid);
-    assert.equal(refusalScopeDecision(f.repo, record, named('after', 'R_7')), true);
+    const renamed = named('after', 'R_7');
+    const check = origin => refusalScopeDecision(f.repo, record, { ...renamed, url: origin + '/acme/after/pull/7' });
+    for (const origin of ['https://github.com', 'https://GitHub.com:443', 'https://github.com:0443']) assert.equal(check(origin), true);
+    for (const origin of ['https://github.com:8443', 'https://github.com:99999', 'http://github.com:80', 'ssh://github.com:22'])
+      assert.throws(() => check(origin), invalid);
     assert.equal(refusalScopeDecision(f.repo, record, named('other', 'R_8')), false);
     assert.throws(() => refusalScopeDecision(f.repo, record, named('unknown', undefined)), invalid);
   });
