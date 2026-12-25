@@ -1,5 +1,7 @@
 // Decisions preserve the incident. Applying them to admission is a separate step.
-import { mkdirSync, readdirSync, realpathSync, rmdirSync } from 'node:fs'
+import { randomInt } from 'node:crypto'
+import { isatty } from 'node:tty'
+import { readSync, writeSync, mkdirSync, readdirSync, realpathSync, rmdirSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { safeGit } from './git-env.mjs'
@@ -67,15 +69,33 @@ export function resolveIncident(repo, id, reason) {
   return resolveEntry(repo, id, reason).decision
 }
 
+// A cooperative confirmation, never proof of identity. Do not hold the hunt lock while waiting.
+function confirm(common, entry, reason) {
+  if (['CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT'].some(k => Object.hasOwn(process.env, k)))
+    throw new Error('Resolution is unavailable in an agent session. Use an independent terminal.')
+  if (![0, 1, 2].every(fd => isatty(fd))) throw new Error('Resolution requires an interactive terminal.')
+  const code = randomInt(100000, 1000000)
+  const details = JSON.stringify({ common, digest: entry.digest, target: entry.refusal.target, reason }, null, 2)
+    .replace(/[\u0080-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+  writeSync(2, details + '\nThis does not grant review coverage. Type ' + code + ' to resolve: ')
+  const answer = Buffer.alloc(64)
+  const size = readSync(0, answer, 0, answer.length, null)
+  if (!answer.subarray(0, size).equals(Buffer.from(code + '\n'))) throw new Error('Resolution cancelled')
+}
+
 export function resolveEntry(repo, id, reason) {
   if (!validText(reason)) throw new Error('A nonempty single-line reason is required')
   const common = refusalCommon(repo)
+  const selected = selectIncident(refusalInventory(common), id)
+  if (selected.decision) throw new Error('Receipt already resolved')
+  confirm(common, selected, reason.trim())
   const lock = join(common, 'native-hunt.lock')
   try { mkdirSync(lock, { mode: 0o700 }) }
   catch { throw new Error('Cannot acquire native-hunt.lock. Inspect retained work.') }
   let committed
   try {
-    const entry = selectIncident(refusalInventory(common), id)
+    if (refusalCommon(repo) !== common) throw new Error('Repository changed during confirmation')
+    const entry = selectIncident(refusalInventory(common), selected.digest)
     const { digest, index, decision } = entry
     if (decision) throw new Error('Receipt already resolved')
     const bytes = retainedReceiptBytes(common, digest, index === 0)

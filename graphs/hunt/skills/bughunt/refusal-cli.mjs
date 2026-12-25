@@ -1,4 +1,4 @@
-// The owner enters resolution directly. The agent hooks enforce the cooperative boundary.
+// The owner enters resolution directly. The shared writer requires interactive confirmation.
 import { realpathSync } from 'node:fs'
 import { refusalCommon, refusalInventory, resolveEntry, selectIncident } from './refusal-resolution.mjs'
 
@@ -25,6 +25,11 @@ function describe({ digest, refusal, decision }) {
 
 export function refusalMain(argv) {
   try {
+    if (argv.length === 1 && argv[0] === '--help') {
+      console.log('pandastack refusal (list | show ID | resolve ID --reason TEXT) [--repo PATH]')
+      console.log('Resolve in an independent terminal. Confirmation deters cooperating agents. Terminal automation and same-user writes remain possible.')
+      return 0
+    }
     const { action, id, repo, reason } = parse(argv)
     if (action === 'resolve') {
       console.log(JSON.stringify(describe(resolveEntry(repo, id, reason))))
