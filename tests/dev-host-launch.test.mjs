@@ -143,7 +143,8 @@ await test('a launch has one outcome by fixed precedence: abort, deadline, signa
     [['spawn', 'abort'], 'abort'], [['overflow'], 'signal', null, 'SIGTERM']]) {
     const controller = new AbortController()
     const makeChild = () => {
-      const c = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), unref() {}, kill() {} })
+      // kill() reports delivery the way ChildProcess.kill does.
+      const c = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), unref() {}, kill: () => true })
       setImmediate(() => {
         for (const name of order) steps[name](c, controller)
         setTimeout(() => c.emit('close', null, by), deadlineMs ? deadlineMs + 100 : 20)
@@ -153,5 +154,18 @@ await test('a launch has one outcome by fixed precedence: abort, deadline, signa
     const opts = { signal: controller.signal, deadline: Date.now() + (deadlineMs ?? 10000) }
     await withSpawn(makeChild, () => assert.rejects(run('', opts), { ...failed, reason }, order.join('+') + ' ' + by))
   }
+})
+await test('a SIGKILL launch did not deliver, because its kill failed, is an outside signal', async () => {
+  // The child already died from an outside SIGKILL: kill() returns false, then buffered output overflows.
+  const makeChild = () => {
+    const c = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), unref() {} })
+    c.kill = () => false
+    setImmediate(() => {
+      c.stdout.write(Buffer.alloc(1048577))
+      setTimeout(() => c.emit('close', null, 'SIGKILL'), 20)
+    })
+    return c
+  }
+  await withSpawn(makeChild, () => assert.rejects(run(''), { ...failed, reason: 'signal' }))
 })
 if (summary().fail) process.exitCode = 1

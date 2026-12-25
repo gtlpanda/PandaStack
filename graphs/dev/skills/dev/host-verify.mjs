@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, closeSync, constants, fstatSync, openSync, readdirSync, readlinkSync, lstatSync, mkdtempSync, readFileSync, readSync,
   realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir, userInfo } from 'node:os'
+import { constants as osConstants, tmpdir, userInfo } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -41,6 +41,7 @@ export function checkKit(root, repo) {
 // macOS 11+ <sys/fcntl.h> O_NOFOLLOW_ANY: open fails with ELOOP on a symlink in any path component. Node does
 // not export it, and it cannot be combined with O_NOFOLLOW (EINVAL).
 const NOFOLLOW_ANY = 0x20000000
+const { errno } = osConstants
 // A regular file's bytes, read through the one handle that passed every check, so nothing a concurrent
 // checkout swaps in after a check is read. Null when the file is absent, a symlink sits anywhere in the path,
 // it is not a regular file, or it is over max bytes. Throws on any other error, which callers treat as void.
@@ -54,6 +55,9 @@ export function readNoLinks(path, max) {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (linux ? constants.O_NOFOLLOW : NOFOLLOW_ANY))
   } catch (error) {
     if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null
+    // A socket cannot be opened: EOPNOTSUPP on macOS (Node names it only by number), ENXIO on Linux. It is not a
+    // regular file, so it is skipped like one.
+    if ([errno.EOPNOTSUPP, errno.ENXIO].includes(-error.errno)) return null
     throw error
   }
   try {
@@ -90,13 +94,15 @@ export function launch(argv, { cwd, env, deadline, signal, fd3 = false }) {
     if (fd3) kept.set(child.stdio[3], [])
     // Everything that happened to this child; outcome() picks one reason from the set.
     const seen = new Set()
-    let killed = false, cleanup
+    // stopping: launch has begun to stop the child. killed: its SIGKILL was delivered, so a close by SIGKILL is
+    // launch's own; a kill that failed (the child had already died) leaves an outside SIGKILL a 'signal'.
+    let stopping = false, killed = false, cleanup
     function stop(reason) {
       seen.add(reason)
-      if (killed) return
-      killed = true
+      if (stopping) return
+      stopping = true
       clearTimeout(timer)
-      child.kill('SIGKILL')
+      killed = child.kill('SIGKILL') === true
       cleanup = setTimeout(() => {
         for (const stream of streams) stream.destroy()
         child.unref()

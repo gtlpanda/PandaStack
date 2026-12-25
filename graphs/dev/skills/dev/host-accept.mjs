@@ -98,19 +98,60 @@ const READ_FAILURE = /^(?:warning|error|fatal): (?:unable to access|could not (?
 // and no lazy fetch of omitted objects, no inherited GIT_* redirection, and git itself found only on toolPath
 // (no PATH entry inside the repo). A status outside `allowed`, a READ_FAILURE line on stderr, or any failure
 // refuses, including a synchronous throw (an argument holding a NUL byte, or no trusted PATH entry). Git exits 0
-// after warning that it cannot read an ignore file, and lists what that file would have excluded.
-function git(repo, args, allowed = [0]) {
+// after warning that it cannot read an ignore file, and lists what that file would have excluded. Pathspecs are
+// literal unless literal is false (only for the fixed glob in checkedRepo).
+function git(repo, args, { allowed = [0], input = undefined, literal = true } = {}) {
   let r
   try {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
     Object.assign(env, { PATH: toolPath(repo), GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C', GIT_ADVICE: '0' })
     r = spawnSync('git', ['-C', repo, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
-      '-c', 'protocol.allow=never', '--literal-pathspecs', ...args],
-    { shell: false, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 16 * 1048576, env, encoding: 'utf8' })
+      '-c', 'protocol.allow=never', ...(literal ? ['--literal-pathspecs'] : []), ...args],
+    { shell: false, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], input, timeout: 30000,
+      maxBuffer: 16 * 1048576, env, encoding: 'utf8' })
   } catch { throw refused('HOST_ACCEPT_GIT') }
   const stderr = typeof r.stderr === 'string' ? r.stderr : ''
   if (r.error || r.signal || !allowed.includes(r.status) || READ_FAILURE.test(stderr)) throw refused('HOST_ACCEPT_GIT', stderr)
   return r
+}
+
+// The repo's checked top level. A partial clone can lack the blob of a tracked .gitignore (a sparse or not yet checked
+// out entry); with lazy fetch off git would then skip its rules silently and list ignored files. So refuse when a
+// tracked .gitignore's blob is missing, read with lazy fetch and transport off so no configured fetch program runs. A
+// partial clone whose ignore files are all present is read like any other.
+function checkedRepo(repo) {
+  check(typeof repo === 'string' && realpathSync(repo) === repo)
+  const top = git(repo, ['rev-parse', '--show-toplevel']).stdout
+  if ((top.endsWith('\n') ? top.slice(0, -1) : top) !== repo) throw refused('HOST_ACCEPT_GIT')
+  // Only the tracked .gitignore entries are listed, never the whole index, so the answer stays small in any repo.
+  const ignores = git(repo, ['ls-files', '-z', '--stage', '--cached', '--', ':(glob)**/.gitignore'], { literal: false }).stdout
+    .split('\0').map(entry => entry.split('\t')).filter(([, path]) => path === '.gitignore' || path?.endsWith('/.gitignore'))
+    .map(([meta]) => meta.split(' ')[1])
+  if (ignores.length === 0) return
+  const found = git(repo, ['cat-file', '--batch-check'], { input: ignores.join('\n') + '\n' }).stdout.split('\n').filter(Boolean)
+  if (found.length !== ignores.length || found.some(line => !/^[0-9a-f]+ blob \d+$/.test(line))) {
+    throw refused('HOST_ACCEPT_GIT', 'a tracked .gitignore is not present in this clone')
+  }
+}
+
+// The given names that git tracks or sees as untracked and unignored, by exact bytes, once each in first-given order.
+// Git is asked about these names only (literal pathspecs, in argument batches under 128 KiB), never for the whole
+// repository, so the answer is bounded by the names asked; a directory name is not expanded to its files. Refuses as
+// checkedRepo does, and HOST_ACCEPT_GIT when git refuses a name (empty, outside the repo, or holding a NUL byte).
+export async function listFiles({ repo, paths }) {
+  check(Array.isArray(paths) && paths.every(p => typeof p === 'string'))
+  checkedRepo(repo)
+  const asked = [...new Set(paths)]
+  const found = new Set()
+  for (let i = 0; i < asked.length;) {
+    const batch = []
+    for (let bytes = 0; i < asked.length && (batch.length === 0 || bytes + Buffer.byteLength(asked[i]) < 131072); i++) {
+      bytes += Buffer.byteLength(asked[i]) + 1
+      batch.push(asked[i])
+    }
+    for (const name of git(repo, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...batch]).stdout.split('\0')) found.add(name)
+  }
+  return asked.filter(p => found.has(p))
 }
 
 // The cited paths git tracks or sees as untracked and unignored that are servable test files, as
@@ -119,21 +160,11 @@ function git(repo, args, allowed = [0]) {
 // test file, absent, a symlink anywhere in the path, not a regular file, over 1 MiB, or no test kind.
 // Async because host-accept-cite.mjs is loaded on demand: the copied trees of the runAcceptance tests omit it.
 export async function candidates({ repo, paths }) {
-  check(typeof repo === 'string' && realpathSync(repo) === repo && Array.isArray(paths) && paths.every(p => typeof p === 'string'))
+  check(typeof repo === 'string' && Array.isArray(paths) && paths.every(p => typeof p === 'string'))
   const { isTestFile, testKind } = await import('./host-accept-cite.mjs')
-  const top = git(repo, ['rev-parse', '--show-toplevel']).stdout
-  if ((top.endsWith('\n') ? top.slice(0, -1) : top) !== repo) throw refused('HOST_ACCEPT_GIT')
-  // A partial clone can omit a .gitignore blob; without lazy fetch git would silently skip its rules. Refuse.
-  // Exit 1 means no such key is set.
-  if (git(repo, ['config', '--get-regexp', String.raw`^(extensions\.partialclone|remote\..+\.promisor)$`], [0, 1]).status !== 1) {
-    throw refused('HOST_ACCEPT_GIT')
-  }
-  const distinct = [...new Set(paths)]
-  if (distinct.length === 0) return []
-  const listed = new Set(git(repo, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...distinct]).stdout.split('\0'))
   const served = []
-  for (const path of distinct) {
-    if (!listed.has(path) || !isTestFile(path)) continue
+  for (const path of await listFiles({ repo, paths })) {
+    if (!isTestFile(path)) continue
     const abs = join(repo, path)
     let bytes
     try { bytes = readNoLinks(abs, 1048576) } catch (error) { throw refused('HOST_ACCEPT_READ', path + ': ' + (error?.code ?? 'read failed')) }
