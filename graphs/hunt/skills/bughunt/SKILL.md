@@ -127,13 +127,13 @@ git -C "$REPO" worktree add --detach "$D/fix" "$HEAD_SHA"            # --propose
 ## 2. Prepare the run
 
 ```bash
-node "$CONFIG/skills/findings/findings.mjs" input "$D/ledger.json" "$D/intake.json" "$D/input.json"
+node "$CONFIG/skills/bughunt/intake.mjs" graph-input "$D"
 node "$CONFIG/skills/workflow-state/run-script.mjs" INJECTED_INPUT "$D/input.json" "$CONFIG/workflows/bughunt-flow.js" "$D/run.js"
 ```
 
 - **Earlier findings.** The first command carries the earlier findings in the
   ledger, if there is one, so a re-run keeps their ids.
-- **Failures.** If the first command fails because the ledger is unsound, report
+- **Failures.** If the first command does not print `GRAPH INPUT: OK`, report
   it and stop; never overwrite it. If the second command's output does not
   start with `run-script: wrote`, report it and stop.
 
@@ -239,7 +239,7 @@ the human decides what to do with them.
 |---|---|
 | `INTAKE: FAIL <reason>` | Report the reason and stop. Fix the target (PR number, branch, range or `--base` ref) before running intake again. |
 | `native-hunt.lock` in the git common dir, or `native.lock` in the target state | Another provider owns retained work there: stop before intake, and never remove an unknown lock. |
-| `findings.mjs input` fails because the ledger is unsound | Report it and stop; never overwrite the ledger. |
+| `intake.mjs graph-input` fails because the ledger is unsound | Report it and stop; never overwrite the ledger. |
 | `run-script: FAIL <why>` (no `run-script: wrote` line) | Report the line and stop; nothing was written. |
 | The workflow reports an agent type that is not found | The hunt agents are not installed in this session: tell the human to run `./install.sh` in their PandaStack checkout and restart Claude Code, then stop. |
 | `findings.mjs save` prints no `FINDINGS: SAVED` line | Report its error; print no report from an unsaved ledger. |
