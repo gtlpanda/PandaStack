@@ -5,8 +5,9 @@ import fs, { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSy
   writeFileSync }
   from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
+import net from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { digest, outsideTempRoots, readNoLinks } from '../graphs/dev/skills/dev/host-verify.mjs'
@@ -109,6 +110,14 @@ await test('a git program inside the repository on PATH never runs', async () =>
   assert.deepEqual([got.map(e => e.path), existsSync(marker)], [['tests/n.test.mjs'], false])
 })
 
+// Mode 000 denies a read only to a process without the permission bypass root keeps: probe it once and skip the
+// permission tests where it does not deny.
+const NO_DENY = (() => {
+  const file = join(mkdtempSync(join(BOX, 'perm-')), 'f')
+  writeFileSync(file, 'x'); chmodSync(file, 0)
+  try { fs.readFileSync(file); return 'mode 000 does not deny reads for this user' } catch { return false }
+})()
+
 // Run fn while act() fires once around discovery's open of abs: just before it, or just after it returns.
 async function aroundOpen(abs, when, act, fn) {
   const original = fs.openSync
@@ -134,8 +143,35 @@ await test('readNoLinks reads a regular file through one handle and refuses a li
   for (const [p, max] of [['ld/f', 3], ['lf', 3], ['d', 3], ['d/f', 2], ['none', 3], ['d/f/x', 3]]) {
     assert.equal(readNoLinks(join(dir, p), max), null, p)
   }
-  chmodSync(join(dir, 'd/f'), 0)
-  assert.throws(() => readNoLinks(join(dir, 'd/f'), 3), { code: 'EACCES' })
+})
+
+await test('readNoLinks throws when the file cannot be read', { skip: NO_DENY }, () => {
+  const file = join(mkdtempSync(join(BOX, 'read-')), 'f')
+  writeFileSync(file, 'abc'); chmodSync(file, 0)
+  assert.throws(() => readNoLinks(file, 3), { code: 'EACCES' })
+})
+
+// A listening Unix socket at path, closed when fn settles. Opening one fails (EOPNOTSUPP on macOS, ENXIO on Linux).
+// It binds a short relative name from inside its directory: socket paths are limited to about 104 bytes.
+async function withSocket(path, fn) {
+  const server = net.createServer(), cwd = process.cwd()
+  process.chdir(dirname(path))
+  try { await new Promise((ok, fail) => server.once('error', fail).listen(basename(path), ok)) } finally { process.chdir(cwd) }
+  try { return await fn() } finally { await new Promise(ok => server.close(ok)) }
+}
+
+await test('readNoLinks returns null for a Unix socket, like any other non-regular file', async () => {
+  const dir = mkdtempSync(join(BOX, 'sock-'))
+  await withSocket(join(dir, 's'), () => assert.equal(readNoLinks(join(dir, 's'), 3), null))
+})
+
+await test('a socket at a cited tracked test path is skipped and the other cited file is served', async () => {
+  const repo = repoWith({ 'tests/n.test.mjs': NODE, 'tests/s.test.mjs': NODE })
+  rmSync(join(repo, 'tests/s.test.mjs'))
+  await withSocket(join(repo, 'tests/s.test.mjs'), async () => {
+    const got = await candidates({ repo, paths: ['tests/s.test.mjs', 'tests/n.test.mjs'] })
+    assert.deepEqual(got.map(e => e.path), ['tests/n.test.mjs'])
+  })
 })
 
 await test('a test file that grows past 1 MiB after it is opened is not served', async () => {
@@ -153,14 +189,14 @@ await test('a parent directory swapped for a symlink just before the open is not
   assert.deepEqual((await candidates({ repo, paths: ['tests/s.test.mjs'] })).map(e => e.source), [NODE], 'control: restored')
 })
 
-await test('a cited test file the host cannot read voids discovery with HOST_ACCEPT_READ', async () => {
+await test('a cited test file the host cannot read voids discovery with HOST_ACCEPT_READ', { skip: NO_DENY }, async () => {
   const repo = repoWith({ 'tests/a.test.mjs': NODE, 'tests/r.test.mjs': NODE })
   chmodSync(join(repo, 'tests/r.test.mjs'), 0)
   await assert.rejects(candidates({ repo, paths: ['tests/a.test.mjs', 'tests/r.test.mjs'] }),
     { message: 'Host acceptance refused: tests/r.test.mjs: EACCES', code: 'HOST_ACCEPT_READ' })
 })
 
-await test('an ignore file git cannot read refuses with HOST_ACCEPT_GIT', async () => {
+await test('an ignore file git cannot read refuses with HOST_ACCEPT_GIT', { skip: NO_DENY }, async () => {
   const repo = repoWith({ 'sub/.gitignore': 'x.test.mjs\n' }, { 'sub/x.test.mjs': NODE })
   chmodSync(join(repo, 'sub/.gitignore'), 0)
   const plain = spawnSync('git', ['-C', repo, 'ls-files', '--others', '--exclude-standard', '--', 'sub/x.test.mjs'],
