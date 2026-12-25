@@ -210,6 +210,42 @@ test("workflow identity: path first, then a nonempty name, then the run; each ki
   }
 });
 
+test("attempts of one run share its identity: a retry missing path or name still supersedes its failure, and the reverse", () => {
+  const gaps = [{ workflowPath: null }, { workflowPath: "" }, { workflow: null }, { workflow: "" }, { workflowPath: null, workflow: null }, { workflowPath: "", workflow: "" }];
+  for (const gap of gaps) {
+    for (const onRetry of [true, false]) {
+      const label = `${JSON.stringify(gap)} on the ${onRetry ? "retry" : "first attempt"}`;
+      const first = wf(".github/workflows/test.yml", 42, "failure", at(10), { workflow: "test", ...(onRetry ? {} : gap) });
+      const retry = wf(".github/workflows/test.yml", 42, "success", at(11), { workflow: "test", attempt: 2, ...(onRetry ? gap : {}) });
+      expectCi(statusOf([first, retry]), retry, "none", `${label}: success clears`);
+      const okFirst = { ...first, conclusion: "success" };
+      const failRetry = { ...retry, conclusion: "failure" };
+      expectCi(statusOf([failRetry, okFirst]), failRetry, "fix-failure", `${label}: failed retry is not hidden`);
+      const other = wf("opt.yml", 7, "failure", at(9));
+      expectCi(statusOf([first, retry, other]), other, "fix-failure", `${label}: another workflow's failure stays`);
+    }
+  }
+});
+
+test("within a run the highest attempt number is the latest, whatever its startedAt", () => {
+  for (const startedAt of [null, at(9), at(10)]) {
+    const first = wf("req.yml", 42, "failure", at(10));
+    const retry = wf("req.yml", 42, "success", startedAt, { attempt: 2, workflowPath: null });
+    expectCi(statusOf([first, retry]), retry, "none", `retry started at ${startedAt}`);
+  }
+  const unnumbered = wf("req.yml", 42, "success", at(11), { attempt: null });
+  const first = wf("req.yml", 42, "failure", at(10));
+  expectCi(statusOf([unnumbered, first]), first, "fix-failure", "an attempt without a number never outranks a numbered one");
+});
+
+test("an attempt without a run id is its own run: it shares a path or name, never an absent identity", () => {
+  const anon = (conclusion, startedAt) => wf(null, null, conclusion, startedAt, { workflow: null });
+  const fail = anon("failure", at(10));
+  expectCi(statusOf([anon("success", at(11)), fail]), fail, "fix-failure", "two anonymous attempts without run ids");
+  const named = wf("req.yml", null, "success", at(11));
+  expectCi(statusOf([wf("req.yml", null, "failure", at(10)), named]), named, "none", "no run ids, the same path");
+});
+
 test("attempts for other heads never mask or clear a failure at HEAD", () => {
   const OTHER = "b".repeat(40);
   const fail = wf("req.yml", 1, "failure", at(10));
