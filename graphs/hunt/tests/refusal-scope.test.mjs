@@ -61,6 +61,8 @@ await test('scope requires verified local history and canonical PR identity', as
     ['rewrite', { ...pr(c), url: url.toLowerCase() }, true],
     ['fork', { ...pr(c), url: url.replace('Owner', 'Other') }, false],
     ['enterprise', { ...pr(c), url: url.replace('github.com', 'git.example.org') }, false],
+    ['historical title', { ...pr(c), url }, true, { saved: { ...pr(a), label: 'PR #7: Update docs' } }],
+    ['historical label branch', branch(c), false, { saved: { ...pr(a), label: 'PR #07' } }],
     ['legacy', { ...pr(c), url }, false], ['missing URL', pr(c), false],
     ['conflicting URL', { ...pr(c), url: url.replace('/7', '/8') }, false],
     ['too large', branch(), false], ['different PR', pr(c, 8), false], ['lookalike', { ...branch(c), label: 'PR #7' }, false],
@@ -302,4 +304,40 @@ await test('malformed receipt sections always raise the coded refusal error', ()
       assert.throws(() => native.readRefusalAtCommon(f.common), invalid);
     }
   }
+}));
+await test('large intake and failed refresh preserve the receipt but retire old prose', () => fixture(f => {
+  baseline(f); const second = f.run('large');
+  second.args.intake.files = Array(50001).fill('ordinary.js');
+  const { digest } = add(second.args), options = { common: f.common, digest, leaves: second.leaves };
+  status(options); assert.equal(get(f.common, digest).report.state, 'current');
+  assert.throws(() => status({ ...options, leaves: Array(1001).fill(second.leaves[0]) }), invalid);
+  assert.notEqual(get(f.common, digest).report.state, 'current');
+}));
+await test('a reserved run cannot publish twice or block a different run', () => fixture(f => {
+  baseline(f); const second = f.run('reserved'), lock = join(second.args.runDir, 'receipt.lock');
+  mkdir(lock);
+  f.rejects(() => add(second.args));
+  add(f.run('other').args);
+  fs.rmdirSync(lock); add(second.args); f.rejects(() => add(second.args));
+  assert.equal(inventory(f.common).length, 3);
+}));
+await test('legacy primary labels round trip and malformed neighbors do not hide healthy evidence', () => fixture(f => {
+  const { receipt } = baseline(f);
+  for (const label of ['PR #07', 'PR #7: Update docs', 'unrecognized']) {
+    const saved = { ...receipt, target: { ...receipt.target, kind: 'pr', label } };
+    write(f.file, json(saved)); assert.deepEqual(inventory(f.common)[0].refusal, saved);
+  }
+  const second = f.run('other'), { digest } = add(second.args);
+  const corrupt = f.seed('{');
+  const rows = native.inspectRefusalInventoryAtCommon(f.common);
+  assert.equal(rows.find(row => row.digest === corrupt).code, invalid.code);
+  assert.equal(rows.find(row => row.digest === digest).refusal.run.id, 'other');
+  assert.throws(() => inventory(f.common), invalid);
+  status({ common: f.common, digest, leaves: second.leaves });
+  assert.equal(get(f.common, digest).report.state, 'current');
+  const oversized = f.seed('x'.repeat(65537));
+  assert.equal(native.inspectRefusalInventoryAtCommon(f.common).find(row => row.digest === oversized).code, invalid.code);
+  assert.equal(get(f.common, digest).report.state, 'current');
+  write(f.file, '{'); assert.equal(get(f.common, digest).report.state, 'current');
+  assert.throws(() => get(f.common, corrupt), invalid);
 }));

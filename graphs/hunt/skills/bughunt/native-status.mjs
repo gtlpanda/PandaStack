@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { types } from 'node:util';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { nativeTargetPrIdentity } from "./refusal-scope.mjs";
-import { readdirSync, constants, openSync, closeSync, readSync, fstatSync, lstatSync, realpathSync,
+import { mkdirSync, rmdirSync, readdirSync, constants, openSync, closeSync, readSync, fstatSync, lstatSync, realpathSync,
   writeFileSync, renameSync, linkSync, unlinkSync, chmodSync } from 'node:fs';
 import { LENSES, MOVES, emptyLedger, ledgerProblems } from '../../../../core/skills/findings/findings.mjs';
 import { readCodexResult } from '../../../autobuild/tool/lib/codex.mjs';
@@ -26,13 +26,16 @@ const integer = v => Number.isSafeInteger(v) && v >= 0;
 export const nativeArtifactHash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 // Reject hooks before inspecting values; pure rendering also accepts only inert JSON.
-export function assertNativeData(value) {
+export function assertNativeData(value) { validateData(value, true); }
+// Inspect all descriptors before projection. Capacity applies to the persisted
+// artifact, not to unrelated intake fields or an as-yet unpublished refresh.
+function validateData(value, bounded) {
   let nodes = 0;
   const seen = new Set();
   function walk(v, depth) {
-    requireValue(++nodes <= 50000 && depth <= 30);
+    requireValue((!bounded || ++nodes <= 50000) && depth <= 30);
     if (v === null || typeof v === 'boolean') return;
-    if (typeof v === 'string') { requireValue(Buffer.byteLength(v) <= STATUS_LIMIT); return; }
+    if (typeof v === 'string') { requireValue(!bounded || Buffer.byteLength(v) <= STATUS_LIMIT); return; }
     if (typeof v === 'number') { requireValue(Number.isSafeInteger(v)); return; }
     requireValue(typeof v === 'object' && !types.isProxy(v) && !seen.has(v));
     const array = Array.isArray(v);
@@ -40,7 +43,7 @@ export function assertNativeData(value) {
     seen.add(v);
     const descriptors = Object.getOwnPropertyDescriptors(v);
     requireValue(Reflect.ownKeys(descriptors).every(k => typeof k === 'string'));
-    if (array) requireValue(v.length <= 1000 && Object.keys(v).length === v.length);
+    if (array) requireValue((!bounded || v.length <= 1000) && Object.keys(v).length === v.length);
     for (const [key, d] of Object.entries(descriptors)) {
       if (array && key === 'length') continue;
       requireValue('value' in d && d.enumerable && (!array || /^(0|[1-9][0-9]*)$/.test(key)));
@@ -132,7 +135,7 @@ function validateRefusal(r, common) {
   requireValue(r.target != null);
   const hasUrl = Object.hasOwn(r.target, 'url');
   exact(r.target, ['kind', 'label', 'base', 'head', ...(hasUrl ? ['url'] : [])]);
-  if (hasUrl) requireValue(string(r.target.url) && nativeTargetPrIdentity(r.target) !== null);
+  if (hasUrl) requireValue(string(r.target.url) && nativeTargetPrIdentity(r.target, true) !== null);
   requireValue(['branch', 'pr', 'range', 'detached'].includes(r.target.kind) && string(r.target.label) && string(r.target.base) && oid(r.target.head));
   exact(r.leaf, ['id', 'role', 'label']); leafIdentity(r.leaf);
   exact(r.protocol, ['path', 'sha256', 'bytes', 'event', 'line']);
@@ -177,9 +180,10 @@ function receiptTarget(target) {
   const { kind, label, base, head, url, pr } = target;
   const saved = { kind, label, base, head };
   // Always validate the mandatory identity before considering optional URL evidence.
-  const number = nativeTargetPrIdentity(Object.hasOwn(target, 'pr') ? { ...saved, pr } : saved);
+  const numbered = Object.hasOwn(target, 'pr') ? { ...saved, pr } : saved;
+  const number = nativeTargetPrIdentity(numbered, true);
   if (number && string(url)) {
-    try { nativeTargetPrIdentity(target); saved.url = url; }
+    try { nativeTargetPrIdentity(target, true); saved.url = url; }
     catch (error) { if (error.code !== 'REFUSAL_STATE_INVALID') throw error; }
   }
   return saved;
@@ -219,52 +223,67 @@ function checkRun(common, refusal, paths, identities) {
   identities.add(identity);
 }
 
-function inventory(common, candidate = null) {
+// Keep each diagnostic attached to its own file. Admission still requires
+// a complete, valid inventory. An unrelated error cannot hide known reports.
+function inventory(common, candidate = null, inspect = false) {
   const paths = new Set(), identities = new Set(), entries = [];
   try {
     requireValue(string(common) && isAbsolute(common) && realpathSync(common) === common);
     const names = readdirSync(common).filter(name => /^native-hunt-refusal-/i.test(name)).sort();
-    const first = receiptBytes(common);
-    requireValue(names.length <= 256 && (first !== null || !names.length));
-    function include(bytes, name) {
-      const digest = nativeArtifactHash(bytes);
-      requireValue(name === RECEIPT || name === extraName(digest));
-      const refusal = validateRefusal(parse(bytes), common);
-      nativeTargetPrIdentity(refusal.target);
-      checkRun(common, refusal, paths, identities);
-      entries.push({ digest, refusal, bytes });
-    }
-    if (first !== null) include(first, RECEIPT);
-    for (const name of names) {
-      requireValue(/^native-hunt-refusal-[a-f0-9]{64}\.json$/.test(name));
-      include(readNativeArtifact(common, name, RECEIPT_LIMIT), name);
+    requireValue(names.length <= 256);
+    for (const name of [RECEIPT, ...names]) {
+      const primary = name === RECEIPT;
+      try {
+        const bytes = primary ? receiptBytes(common) : readNativeArtifact(common, name, RECEIPT_LIMIT);
+        if (primary && bytes === null && !names.length) continue;
+        requireValue(bytes !== null);
+        const digest = nativeArtifactHash(bytes);
+        requireValue(primary || name === extraName(digest));
+        const refusal = validateRefusal(parse(bytes), common);
+        checkRun(common, refusal, paths, identities);
+        entries.push({ digest, refusal, bytes });
+      } catch {
+        if (!inspect) throw invalid();
+        const digest = /^native-hunt-refusal-([a-f0-9]{64})\.json$/.exec(name)?.[1] ?? null;
+        entries.push({ name, digest, code: 'REFUSAL_STATE_INVALID' });
+      }
     }
     if (candidate) {
-      requireValue(first !== null && names.length < 256);
+      requireValue(entries.length && names.length < 256);
       checkRun(common, candidate, paths, identities);
     }
     return entries;
   } catch { throw invalid(); }
 }
+export function inspectRefusalInventoryAtCommon(common) {
+  return inventory(common, null, true).map(({ bytes, ...row }) => row);
+}
 export function readRefusalInventoryAtCommon(common) {
   return inventory(common).map(({ digest, refusal }) => ({ digest, refusal }));
 }
 export function publishAdditionalNativeRefusal(options) {
-  assertNativeData(options);
+  validateData(options, false);
   exact(options, ['common', 'intake', 'runDir', 'leaf', 'protocol']);
   const { common, intake } = options;
-  requireValue(intake?.target);
+  requireValue(intake?.target && string(common) && isAbsolute(common) && realpathSync(common) === common);
   const refusal = makeRefusal(options);
-  inventory(common, refusal);
+
   const bytes = JSON.stringify(refusal) + '\n';
   requireValue(Buffer.byteLength(bytes) <= RECEIPT_LIMIT);
   const digest = nativeArtifactHash(bytes);
-  atomicWrite(common, extraName(digest), bytes, true);
+  // Reserve the run, not the timestamp-dependent digest. An interrupted
+  // reservation prevents another writer for this run only.
+  const lock = nativeArtifactPath(common, `${refusal.run.directory}/receipt.lock`);
+  try { mkdirSync(lock, { mode: 0o700 }); } catch { throw invalid(); }
+  try {
+    inventory(common, refusal);
+    atomicWrite(common, extraName(digest), bytes, true);
+  } finally { rmdirSync(lock); }
   return { digest, refusal };
 }
 function additional(common, digest) {
   requireValue(hash(digest));
-  const entry = inventory(common).slice(1).find(row => row.digest === digest);
+  const entry = inventory(common, null, true).slice(1).find(row => row.refusal && row.digest === digest);
   requireValue(entry);
   return entry;
 }
@@ -272,7 +291,7 @@ export function readAdditionalPartialStatusAtCommon(common, digest) {
   return readPartial(common, additional(common, digest).bytes);
 }
 export function publishAdditionalNativePartialStatus(options) {
-  assertNativeData(options);
+  validateData(options, false);
   requireValue(options && Object.keys(options).every(key => ['common', 'digest', 'leaves', 'resultFile', 'result'].includes(key)));
   const { common, digest, leaves, resultFile = null, result = null } = options;
   const { refusal, bytes } = additional(common, digest);

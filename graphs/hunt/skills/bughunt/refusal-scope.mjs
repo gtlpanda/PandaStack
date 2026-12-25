@@ -7,7 +7,7 @@ function requireFact(ok) {
   if (!ok) throw Object.assign(new Error('Cannot determine refusal scope.'), { code: 'REFUSAL_STATE_INVALID' });
 }
 
-export function nativeTargetPrIdentity(target) {
+export function nativeTargetPrIdentity(target, historical = false) {
   requireFact(target && ['branch', 'pr', 'range', 'detached'].includes(target.kind)
     && typeof target.head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(target.head)
     && typeof target.label === 'string' && target.label.length);
@@ -15,8 +15,9 @@ export function nativeTargetPrIdentity(target) {
     requireFact(target.pr == null);
     return null;
   }
-  const number = Number(target.label.slice(4));
-  requireFact(Number.isSafeInteger(number) && number > 0 && target.label === `PR #${number}`
+  const label = historical ? target.label.replace(/^(PR #[1-9][0-9]*): .+$/, '$1') : target.label;
+  const number = Number(label.slice(4));
+  requireFact(Number.isSafeInteger(number) && number > 0 && label === `PR #${number}`
     && (!Object.hasOwn(target, 'pr') || target.pr === number));
   if (target.url != null) prRepository(target, number);
   return number;
@@ -32,7 +33,7 @@ function prRepository(target, number) {
 // Only a proven disjoint target returns false. Invalid or incomplete history
 // must never give a caller permission to admit a hunt or use cached coverage.
 export function refusalScopeDecision(repo, receipt, target) {
-  const saved = nativeTargetPrIdentity(receipt.target), current = nativeTargetPrIdentity(target);
+  const current = nativeTargetPrIdentity(target);
   const from = receipt.target.head, to = target.head;
   const root = realpathSync(repo), common = receipt.repository;
   const env = { PATH: process.env.PATH, LC_ALL: 'C', GIT_NO_REPLACE_OBJECTS: '1',
@@ -57,6 +58,7 @@ export function refusalScopeDecision(repo, receipt, target) {
     catch (error) { if (error.code === 'ENOENT') continue; }
     requireFact(false);
   }
+  requireFact(typeof from === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(from));
   const heads = [...new Set([from, to])];
   for (const head of heads) requireFact(git('cat-file', '-t', head).stdout === 'commit\n');
   const walk = git('rev-list', '--objects', '--missing=print', '--no-object-names', ...heads).stdout;
@@ -65,7 +67,9 @@ export function refusalScopeDecision(repo, receipt, target) {
   const ancestry = git('merge-base', '--is-ancestor', from, to);
   requireFact(ancestry.stdout === '');
   if (ancestry.status === 0) return true;
-  if (saved === null || saved !== current) return false;
+  if (current === null) return false;
+  const saved = nativeTargetPrIdentity(receipt.target, true);
+  if (saved !== current) return false;
   // A legacy number alone neither proves a match nor proves independence.
   return prRepository(receipt.target, saved) === prRepository(target, current);
 }
