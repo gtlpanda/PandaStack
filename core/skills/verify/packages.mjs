@@ -1,8 +1,81 @@
-// Immediate Node subprojects only; never traverse dependencies or directory symlinks.
+// Contract: on Linux and macOS, cooperating processes in one user account
+// and local network namespace use the same physical absolute lock name.
+// Node alone holds a kernel lease until the last verifier/capture descriptor
+// closes, including crashes and SIGKILL. No PID, heartbeat or marker cleanup.
+// The name is reserved for this protocol. Switch callers together. The parent
+// is private and trusted. Other accounts changing ACLs or directory entries,
+// hostile code, mixed installations and remote coordination are out of scope.
+
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { readdirSync, lstatSync, readFileSync, existsSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { createServer } from 'node:net'
+import { dirname, resolve, join, basename } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
+function portFor(path) {
+  const uid = process.getuid()
+  if (resolve(path) !== path || dirname(path) === '/') throw Error('invalid lock name')
+  for (let dir = dirname(path); dir !== '/'; dir = dirname(dir)) {
+    const s = lstatSync(dir)
+    if (!s.isDirectory() || (s.uid !== uid && s.uid !== 0) ||
+        ((s.mode & 0o022) && !(s.mode & 0o1000)) ||
+        (dir === dirname(path) && (s.uid !== uid || (s.mode & 0o077)))) throw Error('invalid lock parent')
+  }
+  const existing = lstatSync(path, { throwIfNoEntry: false })
+  if (existing && (!existing.isDirectory() || existing.uid !== uid)) throw Error('invalid lock path')
+  // Below the usual ephemeral range. A collision can only serialize unrelated
+  // callers or time out. Never try another port for a busy lock.
+  const physical = existing ? realpathSync.native(path) : join(realpathSync.native(dirname(path)), basename(path))
+  // The reserved leaf need not exist. Fold case on macOS conservatively,
+  // including on case-sensitive volumes where this only adds contention.
+  const key = process.platform === 'darwin' ? physical.normalize('NFD').toLowerCase() : physical
+  return 10000 + createHash('sha256').update(key).digest().readUInt32BE() % 22000
+}
+
+async function acquireVerificationLease(path, signal, onWait) {
+  const port = portFor(path)
+  const deadline = performance.now() + 600000
+  for (let ms = 250; performance.now() < deadline; ms = Math.min(ms * 2, 4000)) {
+    signal?.throwIfAborted()
+    const server = createServer(socket => socket.destroy())
+    try {
+      server.listen({ host: '127.0.0.1', port, exclusive: true })
+      await once(server, 'listening')
+      return server
+    } catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error
+      if (ms === 250) onWait?.()
+      await delay(ms, undefined, { signal })
+    }
+  }
+  throw Error('verification lock timeout')
+}
+
+export async function withVerificationLease(path, signal, action, onWait) {
+  const lease = await acquireVerificationLease(path, signal, onWait)
+  try {
+    signal?.throwIfAborted()
+    const fd = lease._handle?.fd
+    if (!Number.isInteger(fd) || fd < 3) throw Error('no lease descriptor')
+    return await action(fd)
+  } finally { lease.close() }
+}
+
+async function runLocked(fd) {
+  delete process.env.PANDASTACK_VERIFY_LOCK
+  const script = fileURLToPath(new URL('./verify.sh', import.meta.url))
+  const child = spawn('/bin/bash', [script, ...process.argv.slice(3)], {
+    stdio: ['inherit', 'inherit', 'inherit', fd],
+  })
+  const [code] = await once(child, 'exit')
+  return code ?? 1
+}
+
+// Keep both entry points in the installed verifier file set (P2-09).
+// Immediate Node subprojects only; never traverse dependencies or directory symlinks.
 export function packageDirs(root, { runnableOnly = false } = {}) {
   const dirs = []
   for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -19,6 +92,16 @@ export function packageDirs(root, { runnableOnly = false } = {}) {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { for (const dir of packageDirs(process.argv[2], { runnableOnly: true })) process.stdout.write(`${dir}\0`) }
-  catch (e) { console.error(e.message); process.exitCode = 1 }
+  if (process.argv[2] === '--verify-locked') {
+    try {
+      process.exitCode = await withVerificationLease(process.env.PANDASTACK_VERIFY_LOCK, undefined,
+        runLocked, () => console.log('Waiting for verification lock'))
+    } catch {
+      console.log('Cannot acquire verification lock\nVERIFY: FAIL')
+      process.exitCode = 1
+    }
+  } else {
+    try { for (const dir of packageDirs(process.argv[2], { runnableOnly: true })) process.stdout.write(`${dir}\0`) }
+    catch (e) { console.error(e.message); process.exitCode = 1 }
+  }
 }

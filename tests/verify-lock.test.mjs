@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { sliceChecks, bughuntChecks } from '../graphs/build/skills/build-app/driver/checks.mjs'
-import { chmodSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, chmodSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { REPO as root, test, summary } from '../scripts/workflow-harness.mjs'
-import { runVerification } from '../graphs/dev/skills/dev/host-verify.mjs'
+import { launch, runVerification } from '../graphs/dev/skills/dev/host-verify.mjs'
 
 const repo = realpathSync(mkdtempSync(join(tmpdir(), 'verify lock-')))
 const runDir = mkdtempSync(join(root, '.lock-runs-'))
@@ -14,12 +14,12 @@ const lock = join(repo, 'shared.lockdir')
 const script = join(repo, 'scripts/test.sh')
 mkdirSync(join(repo, 'scripts'))
 const step = body => writeFileSync(script, '#!/bin/bash\n' + body + '\n', { mode: 0o755 })
-function verify(path, role = '') {
+function verify(path, role = '', entry = join(root, 'core/skills/verify/verify.sh')) {
   const env = { ...process.env, PANDASTACK_VERIFY_LOCK: path, ROLE: role,
     VERIFY_EVIDENCE_DIR: mkdtempSync(join(runDir, 'evidence-')), VERIFY_CAPTURE_SESSION: undefined }
   let output = ''
   const done = new Promise(resolve => {
-    const child = execFile('/bin/bash', [join(root, 'core/skills/verify/verify.sh'), repo],
+    const child = execFile('/bin/bash', [entry, repo],
       { env, timeout: 20000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }))
     child.stdout.on('data', data => { output += data })
   })
@@ -31,6 +31,77 @@ async function until(predicate) {
 }
 
 try {
+  await test('native abort stops the verifier and frees the lease before returning', async () => {
+    // One inert Bash verifier. No nested capture, project command or descendant.
+    const controller = new AbortController()
+    const pidFile = join(repo, 'scheduler')
+    const env = { ...process.env, PANDASTACK_VERIFY_LOCK: lock }
+    const start = (body, signal) => launch(['/bin/bash', '-c', body], {
+      cwd: repo, env, signal, deadline: Date.now() + 15000,
+    })
+    const pending = start('echo $$ > scheduler; while (( SECONDS < 10 )); do :; done', controller.signal)
+    const rejected = assert.rejects(pending, /^Error: Verifier failed$/)
+    try {
+      await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim())
+      const pid = Number(readFileSync(pidFile))
+      const group = Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)]))
+      assert.equal(group, pid)
+      const waiting = new AbortController()
+      const queued = start('touch unexpected-start', waiting.signal)
+      const cancelled = assert.rejects(queued)
+      await delay(200)
+      waiting.abort()
+      await cancelled
+      assert.ok(!existsSync(join(repo, 'unexpected-start')))
+    } finally {
+      controller.abort()
+      await rejected
+    }
+    assert.throws(() => process.kill(Number(readFileSync(pidFile)), 0), { code: 'ESRCH' })
+    const again = await start('echo resumed')
+    assert.equal(again.stdout, 'resumed\n')
+  })
+
+  await test('locked installed verifier uses only the P2-09 file set and preserves evidence', async () => {
+    const source = join(runDir, 'source')
+    mkdirSync(source)
+    for (const name of ['verify.sh', 'retention.mjs', 'retention.sh', 'packages.mjs', 'scope-record.mjs', 'capture-owner.sh']) {
+      copyFileSync(join(root, 'core/skills/verify', name), join(source, name))
+    }
+    const link = join(runDir, 'installed')
+    symlinkSync(source, link, 'dir')
+    for (const exit of [0, 7]) {
+      step('echo ACTUAL_TASK_RAN; exit ' + exit)
+      const result = await verify(lock, '', join(link, 'verify.sh')).done
+      assert.match(result.stdout, /ACTUAL_TASK_RAN/, result.stderr)
+      assert.equal(result.code, exit === 0 ? 0 : 1)
+      const manifest = result.stdout.match(/^VERIFY_EVIDENCE: (.+)$/m)[1]
+      const [record] = JSON.parse(readFileSync(manifest)).steps
+      assert.equal(record.exitCode, exit)
+      assert.equal(record.log.complete, true)
+    }
+  })
+
+  await test('case aliases of the private parent share the same lease', {
+    skip: existsSync(join(repo, 'SCRIPTS')) ? false : 'case-sensitive volume',
+  }, async () => {
+    const parent = join(repo, 'Locks')
+    mkdirSync(parent, { mode: 0o700 })
+    const start = (path, body, signal) => launch(['/bin/bash', '-c', body], {
+      cwd: repo, env: { ...process.env, PANDASTACK_VERIFY_LOCK: path }, signal, deadline: Date.now() + 15000,
+    })
+    const controller = new AbortController()
+    const held = start(join(parent, 'shared'), 'touch holding; while (( SECONDS < 10 )); do :; done', controller.signal)
+    const stopped = assert.rejects(held)
+    try {
+      await until(() => existsSync(join(repo, 'holding')))
+      await assert.rejects(start(join(repo, 'locks/shared'), 'echo entered', AbortSignal.timeout(400)))
+    } finally {
+      controller.abort()
+      await stopped
+    }
+  })
+
   await test('unset and empty preserve ordinary verification, invalid locks fail before tests', async () => {
     step('touch ran')
     for (const path of [undefined, '']) assert.equal((await verify(path).done).code, 0)
@@ -109,6 +180,12 @@ test -z "\${PANDASTACK_VERIFY_LOCK+x}"`)
     commit('bughunt: fix F1')
     const verified = [git('rev-parse', 'HEAD')]
     git('checkout', '-q', 'base')
+    const timed = sliceChecks({
+      repo: project, integration: 'base', branch: 'base', frozen: [], allowEmpty: true,
+      verifyCommand: 'trap "exit 0" TERM; echo "VERIFY: PASS"; echo warning >&2; while (( SECONDS < 2 )); do :; done',
+      verifyTimeoutMs: 150,
+    })
+    assert.equal(timed.problems.length, 1)
     for (const [verifyCommand, pass] of [
       ['echo "VERIFY: PASS"; echo warning >&2', true],
       ['echo "VERIFY: FAIL"; echo "VERIFY: PASS" >&2', false],

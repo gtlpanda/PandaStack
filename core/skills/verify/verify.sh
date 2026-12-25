@@ -13,7 +13,7 @@ set -uo pipefail
 VERIFY_SCRIPT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/verify.sh"
 if [[ -n ${PANDASTACK_VERIFY_LOCK:-} ]]; then
   command -v node >/dev/null || { echo "Verification lock requires Node"; echo "VERIFY: FAIL"; exit 1; }
-  exec node "$(dirname "$VERIFY_SCRIPT")/verify-lock.mjs" "$@"
+  exec node "$(dirname "$VERIFY_SCRIPT")/packages.mjs" --verify-locked "$@"
 fi
 ROOT="${1:-.}"
 cd "$ROOT" || { echo "VERIFY: FAIL"; echo "  cannot cd to $ROOT"; exit 1; }

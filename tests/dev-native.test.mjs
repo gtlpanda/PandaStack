@@ -525,12 +525,12 @@ await test('nested verification accepts only linked evidence and redacts subproj
   assertReport(c, await run(c, NEW), 'done')
   assert.equal(ledgerOf(c).qa.lastVerify, '  [0] verify subproject\nVERIFY: PASS')
 })
-await test('all seven production verifier pins match and each rejects drift', async () => {
+await test('all six production verifier pins match and each rejects drift', async () => {
   const c = makeCase(), tree = endpointTree(c.dir)
   const { checkKit } = await import(pathToFileURL(join(tree, 'graphs/dev/skills/dev/host-verify.mjs')))
   // Use the unmodified production copy before any inert script substitution.
   const kit = checkKit(tree, c.repo)
-  for (const file of ['verify.sh', 'verify-lock.mjs', 'capture-owner.sh', 'retention.sh', 'packages.mjs', 'retention.mjs', 'scope-record.mjs']) {
+  for (const file of ['verify.sh', 'capture-owner.sh', 'retention.sh', 'packages.mjs', 'retention.mjs', 'scope-record.mjs']) {
     const path = join(tree, 'core/skills/verify', file)
     const bytes = readFileSync(path)
     writeFileSync(path, Buffer.concat([bytes, Buffer.from('\n')]))
