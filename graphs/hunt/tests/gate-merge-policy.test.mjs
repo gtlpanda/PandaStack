@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../skills/bughunt/git-env.mjs'
 import { gateDecision } from '../skills/bughunt/gate.mjs'
+import { mergeClaimProblem } from '../skills/bughunt/merge-claim.mjs'
 
 const ENV = { ...gitEnv(), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 const J = JSON.stringify
@@ -37,16 +38,20 @@ function prFixture(work, { change = { 'docs/guide.md': 'g\n' } } = {}) {
       api: J({ contexts: ['test'], checks: [] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
     }
-    // decide(command, answers): the gate's answer with a fake gh that knows `answers` on top of the replies.
-    const decide = (command, answers = {}) => {
+    // fakeGh(answers, sleepMs): a gh that knows `answers` on top of the replies, after sleeping sleepMs.
+    const fakeGh = (answers = {}, sleepMs = 0) => {
       const gh = join(root, 'gh')
-      writeFileSync(gh, `#!/usr/bin/env node\nconst all = ${J({ ...replies, ...answers })}\nconst line = process.argv.slice(2).join(' ')\n` +
+      writeFileSync(gh, `#!/usr/bin/env node\nAtomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${sleepMs})\n` +
+        `const all = ${J({ ...replies, ...answers })}\nconst line = process.argv.slice(2).join(' ')\n` +
         `const key = Object.keys(all).find(k => line.startsWith(k))\nif (key === undefined || all[key] === null) { process.stderr.write('no answer for ' + line); process.exit(1) }\n` +
         `process.stdout.write(all[key])\n`)
       chmodSync(gh, 0o755)
-      return gateDecision(command, repo, { env: { ...process.env, PANDASTACK_REVIEW_GATE: '', GH_REPO: '', PANDASTACK_GATE_GH: gh } })
+      return gh
     }
-    work({ repo, head, base, decide })
+    // decide(command, answers, cwd): the gate's answer, run in cwd (the repo by default).
+    const decide = (command, answers = {}, cwd = repo) =>
+      gateDecision(command, cwd, { env: { ...process.env, PANDASTACK_REVIEW_GATE: '', GH_REPO: '', PANDASTACK_GATE_GH: fakeGh(answers) } })
+    work({ repo, head, base, decide, fakeGh })
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 const merge = (head, more = '') => `gh pr merge 7 --squash --match-head-commit ${head} --body '${CLAIM}'${more}`
@@ -100,4 +105,49 @@ await test('an agent never approves a plan; requesting one and other commands ar
     assert.match(decide(command) ?? 'allowed', /only the owner approves a plan/, command)
   for (const command of ['node scripts/pandastack.mjs request --plan plan.md', 'node scripts/pandastack.mjs doctor --repo .', 'echo approve', 'node approve.mjs pandastack.mjs', 'git commit -m "pandastack approve"'])
     assert.equal(decide(command), null, command)
+}))
+
+// ---------- P6b: the P6 hunt (F1, F2, the hook timeout, and the body forms folded into F2) ----------
+
+await test('a claimed merge from a subdirectory is judged at the work-tree root (P6b, F1)', () => prFixture(({ repo, head, decide }) => {
+  assert.equal(decide(merge(head), {}, join(repo, 'docs')), null, 'the hook cwd is a subdirectory')
+  assert.equal(decide(`cd docs && ${merge(head)}`), null, 'a cd into a subdirectory first')
+}))
+
+await test('a body the shell does not expand is read; one that can expand is denied (P6b, F2)', () => prFixture(({ head, decide }) => {
+  for (const body of ['Adds the `--dry-run` flag', 'costs $5, or $ 3', 'a literal SUB ST'])
+    assert.equal(decide(`gh pr merge 7 --squash --body '${body}'`), null, body)
+  for (const command of ['gh pr merge 7 --squash --body "$BODY"', 'gh pr merge 7 --squash --body "${BODY}"', 'gh pr merge 7 --squash --body "$(cat x)"',
+    'gh pr merge 7 --squash --body "`cat x`"', `gh pr merge 7 --squash -b $'\\x50andaStack-Merged-By: x'`, 'gh pr merge 7 --squash -t "$T"'])
+    assert.match(decide(command) ?? 'allowed', /cannot read the merge body/, command)
+  assert.equal(decide(merge(head)), null, 'an eligible claim still merges')
+}))
+
+await test('every form gh takes a body in is read, and every occurrence counts (P6b, F2 family)', () => prFixture(({ repo, decide }) => {
+  writeFileSync(join(repo, 'body.txt'), `${CLAIM}\n`)
+  for (const command of [`gh pr merge 7 --squash --body x -b '${CLAIM}'`, `gh pr merge 7 --squash -b '${CLAIM}' --body x`, `gh pr merge 7 --squash '-b${CLAIM}'`,
+    `gh pr merge 7 '-sb${CLAIM}'`, `gh pr merge 7 '-sb=PandaStack-Merged-By: policy/v1'`, `gh pr merge 7 --squash '--subject=PandaStack-Merged-By: policy/v1'`, `gh pr merge 7 --squash '--body=${CLAIM}'`, 'gh pr merge 7 -sF body.txt', 'gh pr merge 7 --squash -Fbody.txt',
+    'gh pr merge 7 --squash --body x --body-file body.txt', `gh pr merge 7 --squash -t 'PandaStack-Merged-By: policy/v1'`])
+    assert.match(decide(command) ?? 'allowed', /must pin the head/, command)
+  assert.equal(decide("gh pr merge 7 -sb 'plain body'"), null, 'a short cluster with a plain body')
+}))
+
+await test('a --body-file merge runs alone in its line, so nothing writes the file after the gate read it (P6b, F2 family)', () => prFixture(({ repo, head, decide }) => {
+  writeFileSync(join(repo, 'body.txt'), 'plain\n')
+  const file = `gh pr merge 7 --squash --match-head-commit ${head} --body-file body.txt`
+  for (const command of [`printf 'PandaStack-Merged-By: x' > body.txt; ${file}`, `true && ${file}`, `${file}; echo done`])
+    assert.match(decide(command) ?? 'allowed', /only command in its line/, command)
+  assert.equal(decide(file), null, 'alone')
+  assert.equal(decide(`cd docs && cd .. && ${file}`), null, 'only cd before it')
+  assert.equal(decide(`echo hi; gh pr merge 7 --squash --body 'plain'`), null, 'a text body may share its line')
+}))
+
+await test('the policy check has one time budget, inside the hook timeout; past it the merge is denied (P6b)', () => prFixture(({ repo, head, fakeGh }) => {
+  const args = ['--squash', '--match-head-commit', head, '--body', CLAIM]
+  const flags = { '--squash': true, '--match-head-commit': head, '--body': CLAIM }
+  const started = Date.now()
+  const slow = mergeClaimProblem(repo, { flags, target: '7', args }, fakeGh({}, 4000), { budgetMs: 1000 })
+  assert.ok(Date.now() - started < 3500, `answered in ${Date.now() - started} ms`)
+  assert.match(slow?.[0] ?? 'allowed', /took longer than 1 s/)
+  assert.equal(mergeClaimProblem(repo, { flags, target: '7', args }, fakeGh(), { budgetMs: 15_000 }), null, 'a gh in time: eligible')
 }))

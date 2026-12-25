@@ -159,12 +159,12 @@ function prCreate(dir, args, ghRepo) {
   return null
 }
 
-function prMerge(dir, args, ghBin, ghRepo) {
+function prMerge(dir, args, ghBin, ghRepo, alone) {
   const { flags, positional } = parseFlags(args, [...GH_GLOBAL_VALUE, ...PR_MERGE_VALUE])
   if (flags['--disable-auto'] !== undefined) return null
   const other = wrongRepo(dir, flags, ghRepo)
   if (other) return other
-  const claim = mergeClaimProblem(dir, flags, positional[0], ghBin, { literal: LITERAL })
+  const claim = mergeClaimProblem(dir, { flags, target: positional[0], args }, ghBin, { literal: LITERAL, alone })
   if (claim) return deny(...claim)
   const target = positional[0]
   if (target !== undefined && unexpanded(target)) return deny(`cannot tell which PR \`${target}\` is.`, LITERAL)
@@ -280,7 +280,9 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
   const ghBin = env.PANDASTACK_GATE_GH || 'gh'
   let dir = cwd && existsSync(cwd) ? cwd : null
   const exported = {}   // export VAR=value earlier in this command line
-  for (const c of simpleCommands(text)) {
+  const commands = simpleCommands(text)
+  const alone = commands.filter(c => c.word !== 'cd' && c.word !== 'pushd').length === 1   // for a --body-file merge
+  for (const c of commands) {
     const { word, args } = c
     if (c.tooDeep || c.stdinScript) {
       if (GATED_TEXT.test(text)) return deny(c.tooDeep ? 'a command nested too deeply to check.' : 'a script fed to a shell on its input cannot be checked.', 'Run the commands directly.')
@@ -304,7 +306,7 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
       // gh takes -R anywhere: every argument but the group and verb words.
       const own = args.filter((_, i) => i !== g && i !== v)
       if (group === 'pr' && (verb === 'create' || verb === 'new')) reason = dir ? prCreate(dir, own, ghRepo) : unknownDir
-      else if (group === 'pr' && verb === 'merge') reason = dir ? prMerge(dir, own, ghBin, ghRepo) : unknownDir
+      else if (group === 'pr' && verb === 'merge') reason = dir ? prMerge(dir, own, ghBin, ghRepo, alone) : unknownDir
       else if (group === 'api') reason = ghApi(args.filter((_, i) => i !== g))
       else if (group === 'alias' && (verb === 'set' || verb === 'import')) {
         if (verb === 'import' || /\b(pr\s+(create|new|merge)|api)\b/.test(args.join(' '))) reason = deny('a gh alias for opening or merging PRs would skip the review check.', 'Use `gh pr create` / `gh pr merge` directly.')
