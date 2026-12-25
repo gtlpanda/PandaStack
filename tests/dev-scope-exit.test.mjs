@@ -1,40 +1,59 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REPO, load, run, test } from '../scripts/workflow-harness.mjs'
 
-const scopeCheck = join(REPO, 'graphs/dev/skills/dev/scope-check.mjs')
-const instructions = readFileSync(join(REPO, 'core/agents/checker.md'), 'utf8')
-// Before the fix the checker simply ran the second line verbatim.
-const wrapper = instructions.match(/```bash\n([\s\S]*?)\n```/)?.[1] ?? '<scope-command>'
+const expected = String.raw`rc=0
+<scope-command> || rc=$?
+printf 'DEV_SCOPE_EXIT=%s\n' "$rc"`
 
+function matchesWrapper(text) {
+  const blocks = [...text.matchAll(/^```bash\n([\s\S]*?)\n```$/gm)]
+  return blocks.length === 1 && blocks[0][1] === expected
+}
+
+await test('only the exact documented scope wrapper matches', () => {
+  const instructions = readFileSync(join(REPO, 'core/agents/checker.md'), 'utf8')
+  const block = ['```bash', expected, '```'].join('\n')
+  assert.equal(matchesWrapper(instructions), true)
+  for (const other of ['', block + '\n' + block, block.replace('rc=$?', 'rc=0'),
+    block.replace('<scope-command>', '<other>'), block.replace('rc=0', 'extra line\nrc=0')]) {
+    assert.equal(matchesWrapper(instructions.replace(block, () => other)), false)
+  }
+})
+
+// Only test-owned literals become executable files. Neither Markdown nor
+// workflow prompts supply shell source or arguments to the child process.
 async function fixture(name, check) {
   await test(name, async () => {
     const repo = mkdtempSync(join(tmpdir(), "dev scope '"))
+    const script = join(repo, 'wrapper.sh')
+    const scopeCheck = join(repo, 'scope-check.mjs')
     try {
-      execFileSync('git', ['init', '-q', repo])
-      await check(repo)
+      writeFileSync(script, expected.replace('<scope-command>', '"$@"') + '\n')
+      writeFileSync(scopeCheck, `
+        console.error('called')
+        console.log(process.argv[2])
+        process.exitCode = Number(process.argv[3])
+      `)
+      function invoke(data, exit) {
+        const stdout = JSON.stringify(data)
+        const r = spawnSync('bash', ['-e', script, process.execPath, scopeCheck, stdout, String(exit)],
+          { encoding: 'utf8' })
+        assert.equal(r.stderr, 'called\n')
+        assert.equal(r.status, 0, r.stdout)
+        assert.equal(r.stdout, stdout + '\nDEV_SCOPE_EXIT=' + exit + '\n')
+        const [line, marker] = r.stdout.split('\n')
+        return { stdout: line + '\n', exit: Number(marker.split('=')[1]) }
+      }
+      await check({ repo, scopeCheck, invoke })
     } finally { rmSync(repo, { recursive: true, force: true }) }
   })
 }
 
-function checker(prompt) {
-  const [mode, line] = prompt.split('\n')
-  assert.equal(mode, 'DEV_SCOPE')
-  // Record each real invocation independently of the tool-visible stdout.
-  const script = 'node() { echo called >&2; command node "$@"; }\n' +
-    wrapper.replace('<scope-command>', () => line)
-  const r = spawnSync('bash', ['-ec', script], { encoding: 'utf8' })
-  assert.equal(r.stderr, 'called\n')
-  assert.equal(r.status, 0, r.stdout)
-  // Model the reported checker with no process metadata and no retry result.
-  const match = /^([^\n]+\n)DEV_SCOPE_EXIT=([012])\n$/.exec(r.stdout)
-  return match ? { exit: Number(match[2]), stdout: match[1] } : { exit: -1, stdout: r.stdout }
-}
-
-await fixture('a token with no Bash status metadata still reaches the writer', async repo => {
+await fixture('a token with no Bash status metadata still reaches the writer', async ({ repo, scopeCheck, invoke }) => {
   const { fn } = load(join(REPO, 'graphs/dev/workflows/dev-build.js'))
   const plan = {
     goal: 'edit one file', behavior_changes: [], out_of_scope: [], risks: [], questions: [],
@@ -43,26 +62,25 @@ await fixture('a token with no Bash status metadata still reaches the writer', a
   }
   const { calls, result } = await run(fn, {
     scout: [{ reuse: [], must_preserve: [], interfaces: [], edge_cases: [], test_patterns: 'node' }],
-    checker: [checker, checker], implementer: [null],
+    checker: [
+      () => invoke({ token: 'abc' }, 0),
+      () => invoke({ token: 'abc', violations: [], ignored: [] }, 0),
+    ], implementer: [null],
   }, { repo, scopeCheck, plan, planApproved: true }, { allowLeftover: true })
   assert.deepEqual(calls.map(c => c.agentType), ['scout', 'checker', 'implementer', 'checker'], result.reason)
+  const quote = s => "'" + s.replace(/'/g, "'\\''") + "'"
+  const request = (op, arg) => 'DEV_SCOPE\nnode ' + [scopeCheck, op, repo, arg].map(quote).join(' ')
+  assert.deepEqual(calls.filter(c => c.agentType === 'checker').map(c => c.prompt),
+    [request('snapshot', '["a.js"]'), request('verify', 'abc')])
 })
 
-await fixture('scope operations preserve one JSON line and the actual exit under errexit', repo => {
-  const quote = s => "'" + s.replace(/'/g, "'\\''") + "'"
-  function invoke(op, arg, expected) {
-    const line = [scopeCheck, op, repo, arg].map(quote).join(' ')
-    const { exit, stdout } = checker('DEV_SCOPE\nnode ' + line)
-    const data = JSON.parse(stdout)
-    assert.equal(exit, expected, stdout)
-    assert.equal(stdout, JSON.stringify(data) + '\n')
-    return data
+await fixture('scope operations preserve one JSON line and the actual exit under errexit', ({ invoke }) => {
+  for (const [data, exit] of [
+    [{ token: 'abc' }, 0],
+    [{ token: 'abc', violations: [], ignored: [] }, 0],
+    [{ token: 'abc', violations: ["sibling's.js"], ignored: [] }, 1],
+    [{ error: 'unknown scope token' }, 2],
+  ]) {
+    assert.deepEqual(invoke(data, exit), { stdout: JSON.stringify(data) + '\n', exit })
   }
-  const snapshot = () => invoke('snapshot', JSON.stringify(["owner's.js"]), 0).token
-  const first = snapshot()
-  assert.deepEqual(invoke('verify', first, 0), { token: first, violations: [], ignored: [] })
-  const second = snapshot()
-  writeFileSync(join(repo, "sibling's.js"), 'change')
-  assert.deepEqual(invoke('verify', second, 1), { token: second, violations: ["sibling's.js"], ignored: [] })
-  assert.deepEqual(invoke('verify', 'unknown', 2), { error: 'unknown scope token' })
 })
