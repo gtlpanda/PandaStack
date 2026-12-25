@@ -24,6 +24,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { nativeCommonDirectory, readRefusalAtCommon, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
+import { acceptedForReview } from './followups.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads.
@@ -152,13 +153,25 @@ function reviewBlock(common) {
   }
 }
 
+// The existing agent gate never opts in. An acceptance cannot follow a repair or docs commit.
+function dispositionWithFollowups(repo, common, best, { pr, head, base }) {
+  const acceptedFollowups = best.head === head && pr
+    ? acceptedForReview(repo, common, best.ledger, { pr, head, base })
+    : []
+  const acceptedIds = new Set(acceptedFollowups.map(record => record.id))
+  const d = acceptedIds.size
+    ? disposition({ ...best.ledger, findings: best.ledger.findings.filter(f => !acceptedIds.has(f.finding_id)) })
+    : best.d
+  return { ...d, acceptedFollowups, requiresHumanMerge: acceptedIds.size > 0 }
+}
+
 // {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}
-export function reviewStatus(repo, head, { base = null, pr = null } = {}) {
+export function reviewStatus(repo, head, { base = null, pr = null, includeFollowups = false } = {}) {
   const sha = commitOf(repo, head)
   if (!sha) return { hunted: false, docsOnly: false, reason: `${head} is not a commit in this repo (fetch it first)` }
-  let mergeBase = null
+  let mergeBase = null, baseSha = null
   if (base) {
-    const baseSha = commitOf(repo, base)
+    baseSha = commitOf(repo, base)
     // Without the base, the hunted range cannot be checked: unknown, not covered.
     if (!baseSha) return { hunted: false, docsOnly: false, head: sha, baseMissing: true, reason: `the base ${base} is not in this clone (fetch it first)` }
     const mb = git(repo, ['merge-base', baseSha, sha])
@@ -199,7 +212,8 @@ export function reviewStatus(repo, head, { base = null, pr = null } = {}) {
   const pool = forPr.length ? forPr : near
   const best = pool.reduce((a, b) => ((WORST[b.d.disposition] ?? 1) > (WORST[a.d.disposition] ?? 1) ? b : a))
   return {
-    hunted: true, docsOnly: false, key: best.key, head: best.head, target: sha, disposition: best.d.disposition, because: best.d.because,
+    hunted: true, docsOnly: false, key: best.key, head: best.head, target: sha,
+    ...(includeFollowups ? dispositionWithFollowups(repo, common, best, { pr, head: sha, base: baseSha }) : best.d),
     exempt: best.exempt.map(e => ({ commit: e.commit, because: e.because })),
   }
 }

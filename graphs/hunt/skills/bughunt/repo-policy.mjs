@@ -11,7 +11,7 @@ const POLICY_FILE = '.pandastack/merge-policy.json'
 // the three CODEOWNERS locations), then this policy's own directory and the agents' and git hooks' config.
 const GUARDED = ['.github/', 'CODEOWNERS', 'docs/CODEOWNERS', '.pandastack/', '.claude/', '.codex/', '.githooks/', '.husky/']
 const PROTECTED = ['CLAUDE.md', 'AGENTS.md', CONFIG_FILE]
-const KEYS = ['version', 'autoMerge', 'productionBranches', 'requiredChecks', 'protected', 'guarded', 'hashPins', 'mergeMethod', 'carryOver']
+const KEYS = ['version', 'autoMerge', 'productionBranches', 'requiredChecks', 'protected', 'guarded', 'hashPins', 'mergeMethod', 'carryOver', 'followupCap']
 const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x)
 const isText = x => typeof x === 'string' && x.length > 0
 // Every configured path is compared literally, as git lists paths (autobuild passes frozen entries to git
@@ -33,6 +33,9 @@ function validatePolicy(policyText, defaultBranch) {
     const unknown = Object.keys(raw).filter(k => !KEYS.includes(k))
     if (unknown.length) fail(`${POLICY_FILE} has unknown keys: ${unknown.join(', ')}`)
     if (raw.version !== 1) fail(`${POLICY_FILE} version must be 1`)
+    if (Object.hasOwn(raw, 'followupCap') && (!Number.isInteger(raw.followupCap) || raw.followupCap < 0 || raw.followupCap > 12)) {
+      fail('followupCap must be an integer from 0 to 12')
+    }
     const config = { autoMerge: true, productionBranches: [defaultBranch], requiredChecks: [], protected: [], guarded: [], hashPins: [], mergeMethod: null, carryOver: true, ...raw }
     for (const k of ['autoMerge', 'carryOver']) if (typeof config[k] !== 'boolean') fail(`${k} must be a boolean`)
     for (const k of ['productionBranches', 'requiredChecks']) listOf(config[k], isText, k)
@@ -101,8 +104,9 @@ export function buildPolicy(input) {
       return [...pinned, manifest]
     })
     const unique = list => [...new Set(list)]
-    const { autoMerge, productionBranches, requiredChecks, mergeMethod, carryOver } = config
+    const { autoMerge, productionBranches, requiredChecks, mergeMethod, carryOver, followupCap } = config
     return { ok: true, policy: { autoMerge, productionBranches, requiredChecks, mergeMethod, carryOver,
+      ...(followupCap === undefined ? {} : { followupCap }),
       guarded: unique([...GUARDED, ...config.guarded]), protected: unique([...PROTECTED, ...config.protected, ...frozen, ...pins]) } }
   } catch (e) { return { ok: false, error: errorOf(e) } }
 }

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { acceptFollowup, acceptMain, findingFingerprint, readFollowups } from '../skills/bughunt/followups.mjs'
 import { gitEnv } from '../skills/bughunt/git-env.mjs'
-import { emptyLedger, writeLedger } from '../../../core/skills/findings/findings.mjs'
+import { emptyLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 
 const head = 'a'.repeat(40)
 const finding = {
@@ -31,18 +31,34 @@ test('finding identity includes exact location and wording', () => {
 test('record belongs to the open PR head and retains the first reason', t => {
   const repo = mkdtempSync(join(tmpdir(), 'followup-records-'))
   t.after(() => rmSync(repo, { recursive: true, force: true }))
-  assert.equal(spawnSync('git', ['init', '-q', repo], { env: gitEnv() }).status, 0)
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com',
+      ...args], { env: gitEnv(), encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  git('init', '-q')
+  git('commit', '-qm', 'base', '--allow-empty')
+  const baseRefOid = git('rev-parse', 'HEAD')
+  mkdirSync(join(repo, 'src'))
+  writeFileSync(join(repo, 'src/example.js'), 'if (!value) return')
+  git('add', 'src/example.js')
+  git('commit', '-qm', 'head')
+  const head = git('rev-parse', 'HEAD')
   const common = join(repo, '.git')
-  const target = { pr: 17, head }
-  const write = f => writeLedger(join(common, 'bughunt/pr-17/ledger.json'), {
-    ...emptyLedger('pr-17'), target, findings: [f], status: 'done',
-    runs: [{ head, status: 'done' }],
-  })
-  write(finding)
+  const target = { pr: 17, head, mergeBase: baseRefOid }
+  const current = { ...finding, head }
+  const write = f => {
+    const result = { status: 'done', findings: [f], coverage: [{ lens: 'logic', status: 'covered' }] }
+    const first = saveRun(emptyLedger('pr-17'), { target }, { ...result, added: ['F1'] }, '2026-12-24T00:00:00Z')
+    const second = saveRun(first, { target }, { ...result, merged: [{ finding_id: 'F1' }] }, '2026-12-24T00:01:00Z')
+    writeLedger(join(common, 'bughunt/pr-17/ledger.json'), second)
+  }
+  write(current)
   const args = {
     repo, number: '17', id: 'F1', why: 'A maintenance ticket covers it',
     tracked: 'https://github.com/example/repo/issues/42',
-    readPr: () => ({ number: 17, state: 'OPEN', headRefOid: head }),
+    readPr: () => ({ number: 17, state: 'OPEN', headRefOid: head, baseRefOid }),
   }
 
   for (const edit of [{ number: '../17' }, { id: 'F0' }, { why: '\n' }, { tracked: 'javascript:alert(1)' },
@@ -52,11 +68,11 @@ test('record belongs to the open PR head and retains the first reason', t => {
   }
   for (const edit of [{ severity: 'HIGH' }, { verification_status: 'contested' },
     { sources: ['hunter:logic', 'hunter:security'] }, { stale: true }]) {
-    write({ ...finding, ...edit })
+    write({ ...current, ...edit })
     assert.throws(() => acceptFollowup(args))
   }
   assert.deepEqual(readFollowups(common), [])
-  write(finding)
+  write(current)
   const cli = ['F1', '--pr', args.number, '--why', args.why, '--tracked', args.tracked]
   const disabled = spawnSync(process.execPath, [fileURLToPath(new URL('../../../scripts/pandastack.mjs', import.meta.url)),
     'accept', ...cli], { cwd: repo, encoding: 'utf8' })

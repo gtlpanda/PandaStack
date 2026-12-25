@@ -302,6 +302,14 @@ export function saveRun(ledger, intake, result, at, started = null) {
     duration_s: started && Number.isFinite(Date.parse(started)) && Number.isFinite(Date.parse(at)) ? Math.round((Date.parse(at) - Date.parse(started)) / 1000) : null,
     budget_stop: result.budgetStop || null,
   }
+  if (finished && intake.target.pr && !run.budget_stop && next.coverage.length &&
+      next.coverage.every(c => c.status === 'covered')) {
+    const seen = new Set([...run.added, ...(result.merged || []).map(f => f.finding_id)])
+    run.followupSightings = next.findings.filter(f => seen.has(f.finding_id) && f.head === run.head && !f.stale &&
+      ['confirmed', 'reproduced'].includes(f.verification_status) &&
+      next.coverage.some(c => c.lens === f.bug_category)).map(findingFingerprint)
+    run.followupMergeBase = intake.target.mergeBase
+  }
   next.runs = [...(ledger.runs || []), run].slice(-MAX_RUNS)
   return next
 }
