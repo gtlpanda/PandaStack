@@ -7,7 +7,7 @@ function requireFact(ok) {
   if (!ok) throw Object.assign(new Error('Cannot determine refusal scope.'), { code: 'REFUSAL_STATE_INVALID' });
 }
 
-export function nativeTargetPrIdentity(target) {
+export function nativeTargetPrIdentity(target, historical = false) {
   requireFact(target && ['branch', 'pr', 'range', 'detached'].includes(target.kind)
     && typeof target.head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(target.head)
     && typeof target.label === 'string' && target.label.length);
@@ -15,24 +15,33 @@ export function nativeTargetPrIdentity(target) {
     requireFact(target.pr == null);
     return null;
   }
-  const number = Number(target.label.slice(4));
-  requireFact(Number.isSafeInteger(number) && number > 0 && target.label === `PR #${number}`
+  const label = historical ? target.label.replace(/^(PR #[1-9][0-9]*): [\s\S]+$/, '$1') : target.label;
+  const number = Number(label.slice(4));
+  requireFact(Number.isSafeInteger(number) && number > 0 && label === `PR #${number}`
     && (!Object.hasOwn(target, 'pr') || target.pr === number));
   if (target.url != null) prRepository(target, number);
   return number;
 }
 
+export function validRepositoryId(id) {
+  return (typeof id === 'string' && /^[A-Za-z0-9_=-]{1,256}$/.test(id)) || (Number.isSafeInteger(id) && id > 0);
+}
 function prRepository(target, number) {
   requireFact(typeof target.url === 'string');
   const match = /^https:\/\/([A-Za-z0-9.-]+(?::[0-9]+)?\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)$/.exec(target.url);
   requireFact(match && match[2] === String(number));
-  return match[1].toLowerCase();
+  let url;
+  try { url = new URL(target.url); } catch { requireFact(false); }
+  const path = match[1].slice(match[1].indexOf('/'));
+  requireFact(url.pathname === path + '/pull/' + number);
+  return url.host + path.toLowerCase();
 }
 
 // Only a proven disjoint target returns false. Invalid or incomplete history
 // must never give a caller permission to admit a hunt or use cached coverage.
 export function refusalScopeDecision(repo, receipt, target) {
-  const saved = nativeTargetPrIdentity(receipt.target), current = nativeTargetPrIdentity(target);
+  const current = nativeTargetPrIdentity(target);
+  requireFact(receipt?.target && typeof receipt.target === 'object' && !Array.isArray(receipt.target));
   const from = receipt.target.head, to = target.head;
   const root = realpathSync(repo), common = receipt.repository;
   const env = { PATH: process.env.PATH, LC_ALL: 'C', GIT_NO_REPLACE_OBJECTS: '1',
@@ -57,6 +66,7 @@ export function refusalScopeDecision(repo, receipt, target) {
     catch (error) { if (error.code === 'ENOENT') continue; }
     requireFact(false);
   }
+  requireFact(typeof from === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(from));
   const heads = [...new Set([from, to])];
   for (const head of heads) requireFact(git('cat-file', '-t', head).stdout === 'commit\n');
   const walk = git('rev-list', '--objects', '--missing=print', '--no-object-names', ...heads).stdout;
@@ -65,13 +75,19 @@ export function refusalScopeDecision(repo, receipt, target) {
   const ancestry = git('merge-base', '--is-ancestor', from, to);
   requireFact(ancestry.stdout === '');
   if (ancestry.status === 0) return true;
-  if (saved === null || saved !== current) return false;
+  if (current === null) return false;
+  const saved = nativeTargetPrIdentity(receipt.target, true);
+  if (saved !== current) return false;
   // A legacy number alone neither proves a match nor proves independence.
-  return prRepository(receipt.target, saved) === prRepository(target, current);
-}
-
-// Positive evidence of a match only. A negative result does not prove independence.
-export function refusalAppliesToTarget(repo, receipt, target) {
-  try { return refusalScopeDecision(repo, receipt, target); }
-  catch { return false; }
+  const before = prRepository(receipt.target, saved), after = prRepository(target, current);
+  const left = receipt.target.repositoryId, right = target.repositoryId;
+  if (left != null && right != null) {
+    requireFact(validRepositoryId(left) && validRepositoryId(right));
+    requireFact(before.split('/')[0] === after.split('/')[0]);
+    if (String(left) === String(right)) return true;
+    requireFact(before !== after && /^\d+$/.test(left) === /^\d+$/.test(right));
+    return false;
+  }
+  requireFact(before === after); // Different paths can be a rename.
+  return true;
 }

@@ -3,7 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { types } from 'node:util';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { constants, openSync, closeSync, readSync, fstatSync, lstatSync, realpathSync,
+import { nativeTargetPrIdentity, validRepositoryId } from "./refusal-scope.mjs";
+import { readdirSync, constants, openSync, closeSync, readSync, fstatSync, lstatSync, realpathSync,
   writeFileSync, renameSync, linkSync, unlinkSync, chmodSync } from 'node:fs';
 import { LENSES, MOVES, emptyLedger, ledgerProblems } from '../../../../core/skills/findings/findings.mjs';
 import { readCodexResult } from '../../../autobuild/tool/lib/codex.mjs';
@@ -25,21 +26,24 @@ const integer = v => Number.isSafeInteger(v) && v >= 0;
 export const nativeArtifactHash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 // Reject hooks before inspecting values; pure rendering also accepts only inert JSON.
-export function assertNativeData(value) {
+export function assertNativeData(value) { validateData(value, true); }
+// Inspect all descriptors before projection. Capacity applies to the persisted
+// artifact, not to unrelated intake fields or an as-yet unpublished refresh.
+function validateData(value, bounded) {
   let nodes = 0;
   const seen = new Set();
   function walk(v, depth) {
-    requireValue(++nodes <= 50000 && depth <= 30);
+    requireValue((!bounded || ++nodes <= 50000) && depth <= 30);
     if (v === null || typeof v === 'boolean') return;
-    if (typeof v === 'string') { requireValue(Buffer.byteLength(v) <= STATUS_LIMIT); return; }
-    if (typeof v === 'number') { requireValue(Number.isSafeInteger(v)); return; }
+    if (typeof v === 'string') { requireValue(!bounded || Buffer.byteLength(v) <= STATUS_LIMIT); return; }
+    if (typeof v === 'number') { requireValue(!bounded || Number.isSafeInteger(v)); return; }
     requireValue(typeof v === 'object' && !types.isProxy(v) && !seen.has(v));
     const array = Array.isArray(v);
     requireValue(Object.getPrototypeOf(v) === (array ? Array.prototype : Object.prototype));
     seen.add(v);
     const descriptors = Object.getOwnPropertyDescriptors(v);
     requireValue(Reflect.ownKeys(descriptors).every(k => typeof k === 'string'));
-    if (array) requireValue(v.length <= 1000 && Object.keys(v).length === v.length);
+    if (array) requireValue((!bounded || v.length <= 1000) && Object.keys(v).length === v.length);
     for (const [key, d] of Object.entries(descriptors)) {
       if (array && key === 'length') continue;
       requireValue('value' in d && d.enumerable && (!array || /^(0|[1-9][0-9]*)$/.test(key)));
@@ -111,7 +115,8 @@ export function nativeArtifactReference(common, file) {
     return { path, sha256: hash.digest('hex'), bytes };
   } finally { if (fd !== undefined) closeSync(fd); }
 }
-function parse(bytes) { try { const v = JSON.parse(bytes.toString('utf8')); assertNativeData(v); return v; } catch { throw invalid(); } }
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+function parse(bytes) { try { const v = JSON.parse(utf8.decode(bytes)); assertNativeData(v); return v; } catch { throw invalid(); } }
 function ref(v) { exact(v, ['path', 'sha256', 'bytes']); relativePath(v.path); requireValue(hash(v.sha256) && integer(v.bytes)); }
 function leafIdentity(v, runner = false) {
   requireValue(string(v.id, 256) && string(v.label, 256) && [...ROLES, ...(runner ? ['runner'] : [])].includes(v.role));
@@ -122,13 +127,19 @@ function runDirectory(v) {
   const parts = v.split('/');
   requireValue(parts.length === 4 && parts[0] === 'bughunt' && parts[2] === 'native');
 }
-function validateRefusal(r, common) {
+function validateRefusal(r, common, additional = false) {
   assertNativeData(r);
   exact(r, ['version', 'kind', 'retryable', 'repository', 'run', 'target', 'leaf', 'protocol', 'observedAt', 'statusPath']);
   requireValue(r.version === 1 && r.kind === 'provider_refusal' && r.retryable === false && r.repository === common && string(common) && isAbsolute(common));
   exact(r.run, ['id', 'directory']); runDirectory(r.run.directory);
   requireValue(r.run.id === basename(r.run.directory) && r.statusPath === `${r.run.directory}/status.json`);
-  exact(r.target, ['kind', 'label', 'base', 'head']);
+  requireValue(r.target != null);
+  const hasUrl = Object.hasOwn(r.target, 'url');
+  const hasId = Object.hasOwn(r.target, 'repositoryId');
+  requireValue(additional || (!hasUrl && !hasId));
+  exact(r.target, ['kind', 'label', 'base', 'head', ...(hasUrl ? ['url'] : []), ...(hasId ? ['repositoryId'] : [])]);
+  if (hasId) requireValue(hasUrl && validRepositoryId(r.target.repositoryId));
+  if (hasUrl) requireValue(string(r.target.url) && nativeTargetPrIdentity(r.target, true) !== null);
   requireValue(['branch', 'pr', 'range', 'detached'].includes(r.target.kind) && string(r.target.label) && string(r.target.base) && oid(r.target.head));
   exact(r.leaf, ['id', 'role', 'label']); leafIdentity(r.leaf);
   exact(r.protocol, ['path', 'sha256', 'bytes', 'event', 'line']);
@@ -164,23 +175,99 @@ function atomicWrite(common, path, bytes, exclusive = false) {
   const temp = join(dirname(file), `.native-status-${randomUUID()}.tmp`);
   let created = false;
   try {
-    writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 }); created = true;
+    const fd = openSync(temp, 'wx', 0o600);
+    created = true;
+    try { writeFileSync(fd, bytes); } finally { closeSync(fd); }
     chmodSync(temp, 0o600);
     if (exclusive) linkSync(temp, file); else renameSync(temp, file);
-  } finally { if (created) { try { unlinkSync(temp); } catch (e) { if (e.code !== 'ENOENT') throw e; } } }
+  } finally { if (created) { try { unlinkSync(temp); } catch (e) { /* The publication outcome is independent of temp cleanup. */ } } }
 }
-export function publishNativeRefusal({ common, intake, runDir, leaf, protocol }) {
+function receiptTarget(target, identity = false) {
+  const { kind, label, base, head, url, pr } = target;
+  const saved = { kind, label, base, head };
+  // Always validate the mandatory identity before considering optional URL evidence.
+  const numbered = Object.hasOwn(target, 'pr') ? { ...saved, pr } : saved;
+  const number = nativeTargetPrIdentity(numbered, true);
+  if (identity && number && string(url)) {
+    try { nativeTargetPrIdentity(target, true); saved.url = url; }
+    catch (error) { if (error.code !== 'REFUSAL_STATE_INVALID') throw error; }
+  }
+  if (saved.url && validRepositoryId(target.repositoryId)) saved.repositoryId = target.repositoryId;
+  return saved;
+}
+function makeRefusal({ common, intake, runDir, leaf, protocol }, identity = false) {
   const directory = nativeRelativePath(common, runDir);
   const r = { version: 1, kind: 'provider_refusal', retryable: false, repository: common,
     run: { id: basename(runDir), directory },
-    target: { kind: intake.target.kind, label: intake.target.label, base: intake.target.base, head: intake.target.head },
+    target: receiptTarget(intake.target, identity),
     leaf, protocol, observedAt: new Date().toISOString(), statusPath: `${directory}/status.json` };
-  validateRefusal(r, common);
+  return validateRefusal(r, common, identity);
+}
+export function publishNativeRefusal(options) {
+  const r = makeRefusal(options), common = r.repository;
   const prior = readRefusalAtCommon(common);
   if (prior) return prior;
-  try { atomicWrite(common, RECEIPT, JSON.stringify(r) + '\n', true); }
+  const bytes = JSON.stringify(r) + '\n';
+  requireValue(Buffer.byteLength(bytes) <= RECEIPT_LIMIT);
+  try { atomicWrite(common, RECEIPT, bytes, true); }
   catch (e) { if (e.code !== 'EEXIST') throw e; return readRefusalAtCommon(common); }
   return r;
+}
+// The original singleton remains primary. Additional receipts are opt-in
+// and never replace it. Hash the exact bytes of each receipt.
+const extraName = digest => `native-hunt-refusal-${digest}.json`;
+export function inspectRefusalInventoryAtCommon(common) {
+  const entries = [];
+  try {
+    requireValue(string(common) && isAbsolute(common) && realpathSync(common) === common);
+    const names = readdirSync(common).filter(name => /^native-hunt-refusal-/i.test(name)).sort();
+
+    for (const name of [RECEIPT, ...names]) {
+      const primary = name === RECEIPT;
+      let state = 'malformed';
+      try {
+        const path = nativeArtifactPath(common, name);
+        try { if (lstatSync(path).size > RECEIPT_LIMIT) state = 'oversized'; }
+        catch (error) { if (primary && !names.length && error.code === 'ENOENT') continue; throw error; }
+        const bytes = primary ? receiptBytes(common) : readNativeArtifact(common, name, RECEIPT_LIMIT);
+        if (primary && bytes === null && !names.length) continue;
+        requireValue(bytes !== null);
+        const digest = nativeArtifactHash(bytes);
+        requireValue(primary || name === extraName(digest));
+        const refusal = validateRefusal(parse(bytes), common, !primary);
+        state = refusal.target.kind === 'pr' && !refusal.target.url ? 'legacy' : 'valid';
+        entries.push({ digest, refusal, state });
+      } catch {
+        const digest = /^native-hunt-refusal-([a-f0-9]{64})\.json$/.exec(name)?.[1] ?? null;
+        entries.push({ name, digest, state, code: 'REFUSAL_STATE_INVALID' });
+      }
+    }
+    return entries;
+  } catch { throw invalid(); }
+}
+export function readRefusalInventoryAtCommon(common) {
+  const entries = inspectRefusalInventoryAtCommon(common);
+  requireValue(entries.every(row => row.refusal));
+  return entries.map(({ digest, refusal }) => ({ digest, refusal }));
+}
+export function publishAdditionalNativeRefusal(options) {
+  validateData(options, false);
+  exact(options, ['common', 'intake', 'runDir', 'leaf', 'protocol']);
+  const { common, intake } = options;
+  requireValue(intake?.target && string(common) && isAbsolute(common) && realpathSync(common) === common);
+  const refusal = makeRefusal(options, true);
+
+  const bytes = JSON.stringify(refusal) + '\n';
+  requireValue(Buffer.byteLength(bytes) <= RECEIPT_LIMIT);
+  const digest = nativeArtifactHash(bytes);
+  requireValue(readRefusalAtCommon(common));
+  atomicWrite(common, extraName(digest), bytes, true);
+  return { digest, refusal };
+}
+function writeStatus(common, path, value) {
+  const data = JSON.stringify(value) + '\n';
+  requireValue(Buffer.byteLength(data) <= STATUS_LIMIT);
+  atomicWrite(common, path, data);
 }
 function canonical(v) {
   if (Array.isArray(v)) return v.map(canonical);
@@ -295,31 +382,44 @@ export function publishNativePartialStatus(refusal, leaves, resultFile = null, r
   // Mark publication before any fallible projection or pending-status replacement.
   // A failed update leaves this private marker, so old self-consistent prose is stale.
   const marker = publicationMarker(refusal.run.directory);
-  atomicWrite(common, marker, 'Native partial status publication is pending.\n');
+  const notice = 'Native partial status publication is pending.\n';
+  try { atomicWrite(common, marker, notice); }
+  catch (error) {
+    // Even when atomic replacement failed, an exclusive marker can retire
+    // old prose without replacing an existing marker or touching evidence.
+    try { writeFileSync(nativeArtifactPath(common, marker), notice, { flag: 'wx', mode: 0o600 }); }
+    catch (second) { if (second.code !== 'EEXIST') throw second; }
+    throw error;
+  }
   // Invalidate old prose before computing or validating the next projection.
   // If capacity/index admission fails, the prior snapshot remains explicitly pending.
   const priorBytes = readNativeArtifact(common, refusal.statusPath, STATUS_LIMIT, { absent: true });
   if (priorBytes !== null) {
     const prior = validateStatus(parse(priorBytes), refusal, bytes);
-    prior.report = pendingReport(refusal.run.directory);
-    atomicWrite(common, refusal.statusPath, JSON.stringify(prior) + '\n');
+    if (prior.report.state !== 'pending') {
+      prior.report = pendingReport(refusal.run.directory);
+      writeStatus(common, refusal.statusPath, prior);
+    }
   }
   const status = makeStatus(refusal, nativeArtifactHash(bytes), leaves,
     resultFile ? nativeArtifactReference(common, resultFile) : null, result);
   validateStatus(status, refusal, bytes);
-  atomicWrite(common, refusal.statusPath, JSON.stringify(status) + '\n');
+  writeStatus(common, refusal.statusPath, status);
   try {
     const prose = renderNativeHuntPartialStatus(status);
     requireValue(Buffer.byteLength(prose) <= STATUS_LIMIT);
     atomicWrite(common, status.report.path, prose);
     status.report = { state: 'current', path: status.report.path, sha256: nativeArtifactHash(prose), bytes: Buffer.byteLength(prose), semanticSha256: semanticHash(status) };
-    atomicWrite(common, refusal.statusPath, JSON.stringify(status) + '\n');
+    validateStatus(status, refusal, bytes);
+    writeStatus(common, refusal.statusPath, status);
     unlinkSync(nativeArtifactPath(common, marker));
   } catch { status.report = pendingReport(refusal.run.directory); /* Disk retains the pending descriptor. */ }
   return status;
 }
 export function readPartialStatusAtCommon(common) {
-  const bytes = receiptBytes(common);
+  return readPartial(common, receiptBytes(common));
+}
+function readPartial(common, bytes) {
   if (bytes === null) return { refusal: null, status: null, report: { state: 'absent', text: null } };
   const refusal = validateRefusal(parse(bytes), common);
   const data = readNativeArtifact(common, refusal.statusPath, STATUS_LIMIT, { absent: true });
@@ -366,7 +466,7 @@ export function prepareRefusalAdoption({ repo, common, intakeFile, runDir, leaf,
     const protocol = { ...reference, event: parsed.providerRefusal.event, line: parsed.providerRefusal.line };
     // Validate every publication index before creating the immutable receipt.
     const candidate = { version: 1, kind: 'provider_refusal', retryable: false, repository: common,
-      run: { id: basename(runDir), directory }, target: { kind: intake.target.kind, label: intake.target.label, base: intake.target.base, head: intake.target.head },
+      run: { id: basename(runDir), directory }, target: receiptTarget(intake.target),
       leaf, protocol, observedAt: new Date().toISOString(), statusPath: `${directory}/status.json` };
     validateRefusal(candidate, common);
     const leaves = [{ ...leaf, state: 'blocked', protocol: reference, output: null }];
