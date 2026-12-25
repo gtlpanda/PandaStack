@@ -3,7 +3,10 @@
 // code out of pull requests and off the default branch, in every repo.
 //
 //   gh pr create | gh pr new   needs a finished /bughunt covering the PR head
-//   gh pr merge                needs that, and its result must be pass
+//   gh pr merge                needs that, and its result must be pass; never --admin or --auto
+//                              (merge-guards.mjs). The merge message is not read: a
+//                              PandaStack-Merged-By trailer is a label, never an authority
+//   pandastack approve         denied: only the owner approves a plan (merge-guards.mjs)
 //   gh api .../pulls/N/merge   denied (also GraphQL merges): use gh pr merge
 //   git push to the default    denied: changes reach it through a reviewed PR
 //   branch
@@ -24,6 +27,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/driver/hooks/guard-rules.mjs'
 import { reviewStatus, commitOf } from './review-status.mjs'
+import { mergeForceProblem, disablesAutoMerge, planApprovalProblem } from './merge-guards.mjs'
 
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const OVERRIDE = 'A person can run it themselves in their own terminal (in Claude Code, `! <command>`), or start the agent (Claude Code or Codex) with PANDASTACK_REVIEW_GATE=0.'
@@ -208,7 +212,9 @@ function prCreate(dir, args, ghRepo, ghHost) {
 
 function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   const { flags, positional, repoFlags } = parseFlags(args, [...GH_GLOBAL_VALUE, ...PR_MERGE_VALUE])
-  if (flags['--disable-auto'] !== undefined) return null
+  const forced = mergeForceProblem(flags)
+  if (forced) return deny(...forced)
+  if (disablesAutoMerge(flags)) return null
   if (repoFlags > 1) return deny('conflicting repository flags cannot be checked.')
   const other = wrongRepo(dir, flags, ghRepo, ghHost, positional[0])
   if (other) return other
@@ -344,6 +350,8 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
       for (const a of args) { const eq = a.indexOf('='); if (eq > 0) exported[a.slice(0, eq)] = a.slice(eq + 1) }
       continue
     }
+    const approval = planApprovalProblem(word, args)
+    if (approval) return deny(...approval)
     const ghHost = c.env.GH_HOST ?? exported.GH_HOST ?? env.GH_HOST
     const ghRepo = c.env.GH_REPO ?? exported.GH_REPO ?? env.GH_REPO
     const unknownDir = deny('cannot tell which repo this command runs in (a `cd` or `-C` the gate cannot resolve).', `Run it from the repo's directory. ${LITERAL}`)
