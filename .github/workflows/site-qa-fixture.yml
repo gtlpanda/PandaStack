@@ -54,7 +54,7 @@ jobs:
         run: |
           set -eo pipefail
           tap=$(mktemp "$RUNNER_TEMP/site-qa-tap.XXXXXXXX")
-          SITE_QA_FIXTURE_LIVE=1 node --unhandled-rejections=strict --test --test-reporter=tap graphs/site-qa/tests/fixture-live.test.mjs | tee "$tap"
+          SITE_QA_FIXTURE_LIVE=1 node --test --unhandled-rejections=strict --test-reporter=tap graphs/site-qa/tests/fixture-live.test.mjs | tee "$tap"
           node - "$tap" <<'NODE'
           const assert = require('node:assert/strict')
           const lines = require('node:fs').readFileSync(process.argv[2], 'utf8').split('\n')

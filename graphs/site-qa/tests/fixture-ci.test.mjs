@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { captureBaseline } from '../../autobuild/tool/lib/ci/baseline.mjs'
+import { discoverRepo } from '../../autobuild/tool/lib/ci/discover.mjs'
 import nodeTest from 'node:test'
 import { test as workflowTest } from '../../../scripts/workflow-harness.mjs'
 
@@ -10,7 +12,21 @@ const root = realpathSync(new URL('../../../', import.meta.url))
 const test = ['test-workflow.mjs', 'workflow-file-runner.mjs'].some(name =>
   process.argv[1] && realpathSync(process.argv[1]) === join(root, 'scripts', name)) ? workflowTest : nodeTest
 const file = '.github/workflows/site-qa-fixture.yml'
-const workflow = () => readFileSync(join(root, file), 'utf8')
+const workflow = (text = readFileSync(join(root, file), 'utf8')) => text.replaceAll('\r\n', '\n')
+
+await test('fixture baseline records both offline and live test steps', async () => {
+  const profile = await discoverRepo(root)
+  const { testSteps } = captureBaseline({ profile, attempts: [], timings: [], policy: { baselineRuns: 5 } })
+  assert.deepEqual(testSteps.filter(id => id.startsWith(file + '#')), [
+    file + '#fixture#Check fixture construction', file + '#fixture#Require all live controls'
+  ])
+})
+
+await test('fixture guard reads identical workflow text on LF and CRLF checkouts', () => {
+  const lf = readFileSync(join(root, file), 'utf8').replaceAll('\r\n', '\n')
+  assert.equal(workflow(lf), lf)
+  assert.equal(workflow(lf.replaceAll('\n', '\r\n')), lf)
+})
 
 await test('site QA runs one read-only PR fixture job on matching changes', () => {
   const yaml = workflow()
@@ -37,7 +53,7 @@ await test('site QA runs one read-only PR fixture job on matching changes', () =
 
 await test('live step rejects incomplete, skipped, duplicate, failed and wrong-browser TAP', () => {
   const step = workflow().split('        run: |\n').at(-1).replace(/^          /gm, '')
-  assert.match(step, /SITE_QA_FIXTURE_LIVE=1 node --unhandled-rejections=strict --test --test-reporter=tap graphs\/site-qa\/tests\/fixture-live\.test\.mjs/)
+  assert.match(step, /SITE_QA_FIXTURE_LIVE=1 node --test --unhandled-rejections=strict --test-reporter=tap graphs\/site-qa\/tests\/fixture-live\.test\.mjs/)
   const names = ['healthy', 'regression', 'base setup failure', 'C0 diagnostics']
   const modes = ['healthy', 'missing', 'prefetch', 'redirect', 'expiry']
   const rows = modes.map(mode => ({ mode, version: '151.0.1', sandbox: true, args: ['#1 "quoted"'] }))
@@ -53,9 +69,10 @@ await test('live step rejects incomplete, skipped, duplicate, failed and wrong-b
   try {
     // Substitute only the browser test producer. Run the workflow's actual pipeline and checks.
     const run = (output, code = 0) => {
-      const stub = 'node() { if [[ "$1" == --unhandled-rejections=strict ]]; then printf "%s\\n" "$OUTPUT"; return "$STATUS"; else command node "$@"; fi; }\n'
+      // Make a bare Node lookup fail even when the host PATH supplies one.
+      const stub = 'hash -p "$RUNNER_TEMP/missing" node\nnode() { if [[ "$1" == --test ]]; then printf "%s\\n" "$OUTPUT"; return "$STATUS"; else "$NODE_EXE" "$@"; fi; }\n'
       const result = spawnSync('bash', ['--noprofile', '--norc', '-c', stub + step], { cwd: temp, timeout: 5000,
-        env: { PATH: process.env.PATH, RUNNER_TEMP: temp, OUTPUT: output, STATUS: String(code) }, encoding: 'utf8' })
+        env: { PATH: process.env.PATH, NODE_EXE: process.execPath, RUNNER_TEMP: temp, OUTPUT: output, STATUS: String(code) }, encoding: 'utf8' })
       assert.ifError(result.error)
       assert.equal(result.signal, null)
       return result.status
