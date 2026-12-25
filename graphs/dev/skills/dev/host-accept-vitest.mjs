@@ -3,22 +3,33 @@
 // Fail-closed throughout: no trusted runner refuses HOST_ACCEPT_NO_RUNNER, a file vitest did not collect is
 // HOST_ACCEPT_NOT_COLLECTED, and any report without one exact per-test result list is HOST_ACCEPT_NO_RESULT. None of
 // these is ever read as a pass. Facts below were probed with vitest 5.1.1, the only major accepted.
+import { lstatSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { readNoLinks } from './host-verify.mjs'
 
 const check = ok => { if (!ok) throw Error('Invalid host acceptance') }
 const noRunner = (path, why) => Object.assign(Error('Host acceptance refused: ' + path + ': ' + why), { code: 'HOST_ACCEPT_NO_RUNNER' })
-// A file's parsed JSON, read link-free: null when absent, linked or too large; undefined when unreadable or not JSON.
+// A file's parsed JSON, read link-free; undefined when it is absent, linked, too large, unreadable or not JSON. Callers
+// check the parsed value's shape themselves, so no JSON value (null included) is ever read as "absent".
 function readJson(abs, max) {
   let bytes
   try { bytes = readNoLinks(abs, max) } catch { return undefined }
-  if (bytes === null) return null
+  if (bytes === null) return undefined
   try { return JSON.parse(bytes.toString('utf8')) } catch { return undefined }
 }
+// True when anything at all is at abs (a file, a directory, a link, even a dangling one, or an unreadable entry); false
+// only when nothing is (ENOENT, ENOTDIR). Only then may the package search move up a directory.
+function occupied(abs) {
+  try { lstatSync(abs); return true } catch (error) { return error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR' }
+}
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+const isStr = v => typeof v === 'string'
+// Semver of major 5: optional prerelease, optional build metadata, in that order.
+const MAJOR_5 = /^5\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 
 // The package that owns a repo-relative test file: the nearest directory, up to and including the repo root, holding
-// a package.json. Its test script must be `vitest run` after trimming (verify.sh's own rule, so acceptance runs the
+// a package.json. The nearest package.json present decides: if it cannot be read as a JSON object (linked, over 1 MiB,
+// unreadable, a directory, not JSON, or a JSON null) the search refuses there and never moves on to an outer package's runner. Its test script must be `vitest run` after trimming (verify.sh's own rule, so acceptance runs the
 // suite verify runs), and its node_modules/vitest must be a real, unlinked install of major 5 with vitest.mjs present.
 // Returns { dir, entry, version }; throws HOST_ACCEPT_NO_RUNNER naming the file and the reason. No PATH lookup, no npx,
 // no .bin link, nothing above the repo root.
@@ -27,18 +38,19 @@ export function vitestPackage({ repo, path } = {}) {
     !path.split('/').some(s => s === '' || s === '.' || s === '..'))
   const segments = path.split('/')
   for (let i = segments.length - 1; i >= 0; i--) {
-    const dir = join(repo, ...segments.slice(0, i)), pkg = readJson(join(dir, 'package.json'), 1048576)
-    if (pkg === null) continue
-    if (!isObj(pkg)) throw noRunner(path, join(dir, 'package.json') + ' is not readable JSON')
+    const dir = join(repo, ...segments.slice(0, i)), manifest = join(dir, 'package.json')
+    if (!occupied(manifest)) continue
+    const pkg = readJson(manifest, 1048576)
+    if (!isObj(pkg)) throw noRunner(path, manifest + ' cannot be read as a JSON object (linked, unreadable, over 1 MiB or not JSON)')
     const script = isObj(pkg.scripts) ? pkg.scripts.test : undefined
-    if (typeof script !== 'string' || script.trim() !== 'vitest run') {
+    if (!isStr(script) || script.trim() !== 'vitest run') {
       throw noRunner(path, 'the test script in ' + join(dir, 'package.json') + ' is not "vitest run"')
     }
     const meta = readJson(join(dir, 'node_modules/vitest/package.json'), 1048576)
-    if (!isObj(meta) || typeof meta.version !== 'string') {
+    if (!isObj(meta) || !isStr(meta.version)) {
       throw noRunner(path, 'vitest is not installed in ' + join(dir, 'node_modules') + ' as a real directory (install dependencies there)')
     }
-    if (!/^5\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(meta.version)) throw noRunner(path, 'vitest ' + meta.version + ' is not major 5')
+    if (!MAJOR_5.test(meta.version)) throw noRunner(path, 'vitest ' + meta.version + ' is not major 5')
     const entry = join(dir, 'node_modules/vitest/vitest.mjs')
     let bytes = null
     try { bytes = readNoLinks(entry, 1048576) } catch { /* unreadable: refused below */ }
@@ -59,11 +71,22 @@ export function vitestArgv({ entry, abs, dest } = {}) {
 }
 
 // vitest status -> the reporter event fields. A skip reads as a skipped pass and a todo as a todo pass, exactly as
-// node:test reports them, so judge() and the outcome precedence stay one rule for both runners.
-const STATUS = {
-  passed: { type: 'pass', skip: false, todo: false }, failed: { type: 'fail', skip: false, todo: false },
-  skipped: { type: 'pass', skip: true, todo: false }, pending: { type: 'pass', skip: true, todo: false },
-  todo: { type: 'pass', skip: false, todo: true },
+// node:test reports them, so judge() and the outcome precedence stay one rule for both runners. A Map, so a lookup never
+// coerces its key: ["passed"] or "constructor" finds nothing.
+const STATUS = new Map([
+  ['passed', { type: 'pass', skip: false, todo: false }], ['failed', { type: 'fail', skip: false, todo: false }],
+  ['skipped', { type: 'pass', skip: true, todo: false }], ['pending', { type: 'pass', skip: true, todo: false }],
+  ['todo', { type: 'pass', skip: false, todo: true }],
+])
+
+// One assertion entry as a reporter event, or null unless every field read has its exact type: status one of the five
+// strings, location an object whose line is an integer >= 1, ancestorTitles an array of strings.
+function eventOf(a, abs) {
+  if (!isObj(a) || !isStr(a.status) || !STATUS.has(a.status) || !isObj(a.location)) return null
+  const { line } = a.location
+  if (!Number.isInteger(line) || line < 1 || !Array.isArray(a.ancestorTitles) || !a.ancestorTitles.every(isStr)) return null
+  const { type, skip, todo } = STATUS.get(a.status)
+  return { type, file: abs, line, nesting: a.ancestorTitles.length, skip, todo }
 }
 const NO_RESULT = { events: null, error: 'HOST_ACCEPT_NO_RESULT' }
 
@@ -72,20 +95,16 @@ const NO_RESULT = { events: null, error: 'HOST_ACCEPT_NO_RESULT' }
 // testResults when its config does not collect the file). A second file is refused, not ignored: the filter is a
 // substring. A file with no per-test entries (an import or setup failure) is NO_RESULT, so it escalates and never
 // starts a rework. Line: the it()/test() call (location.line); test.each cases share it. Nesting: the describe depth.
+// Every field read is checked at its exact type, and one entry of any other shape makes the whole report NO_RESULT:
+// a report is never partly trusted.
 export function vitestEvents({ dest, abs } = {}) {
   if (typeof dest !== 'string' || typeof abs !== 'string' || !isAbsolute(abs)) return NO_RESULT
   const report = readJson(dest, 16 * 1048576)
   if (!isObj(report) || !Array.isArray(report.testResults)) return NO_RESULT
   if (report.testResults.length === 0) return { events: null, error: 'HOST_ACCEPT_NOT_COLLECTED' }
   const [file] = report.testResults
-  if (report.testResults.length !== 1 || !isObj(file) || file.name !== abs) return NO_RESULT
+  if (report.testResults.length !== 1 || !isObj(file) || !isStr(file.name) || file.name !== abs) return NO_RESULT
   if (!Array.isArray(file.assertionResults) || file.assertionResults.length === 0) return NO_RESULT
-  const events = []
-  for (const a of file.assertionResults) {
-    const fields = isObj(a) && Object.hasOwn(STATUS, a.status) ? STATUS[a.status] : null
-    const line = isObj(a) && isObj(a.location) ? a.location.line : undefined
-    if (fields === null || !Number.isInteger(line) || line < 1 || !Array.isArray(a.ancestorTitles)) return NO_RESULT
-    events.push({ type: fields.type, file: abs, line, nesting: a.ancestorTitles.length, skip: fields.skip, todo: fields.todo })
-  }
-  return { events, error: null }
+  const events = file.assertionResults.map(a => eventOf(a, abs))
+  return events.includes(null) ? NO_RESULT : { events, error: null }
 }

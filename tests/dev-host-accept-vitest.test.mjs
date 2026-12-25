@@ -2,7 +2,7 @@
 // the reporter events confirm() already judges. Every refusal is fail-closed: no runner, no collected file or no
 // parsed per-test result is never read as a pass.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, summary } from '../scripts/workflow-harness.mjs'
@@ -84,6 +84,45 @@ await test('vitestPackage never looks above the repo root', () => {
   assert.throws(() => vitestPackage({ repo, path: 'tests/a.test.js' }), noRunner)
 })
 
+await test('vitestPackage: a nearest package.json it cannot validate refuses; the search never moves past it', () => {
+  const path = 'server/src/__tests__/a.test.js'
+  // The repo root is a valid vitest package: moving past server/ would run the cited file under the root's configuration.
+  const control = repoWith({ pkg: '' })
+  assert.equal(vitestPackage({ repo: control, path }).dir, control, 'no server/package.json: the root package owns the file')
+  const valid = join(repoWith(), 'server/package.json')
+  const cases = [['JSON null', 'null'], ['an array', '[]'], ['a string', '"vitest run"'], ['a number', '42'], ['not JSON', '{'],
+    ['empty', ''], ['over 1 MiB', JSON.stringify({ scripts: { test: 'vitest run' }, pad: 'x'.repeat(1048576) })],
+    ['a link to a valid manifest', valid], ['a dangling link', join(BOX, 'nowhere.json')], ['a directory', null]]
+  for (const [label, content] of cases) {
+    const repo = repoWith({ pkg: '' }), manifest = join(repo, 'server/package.json')
+    mkdirSync(join(repo, 'server'), { recursive: true })
+    if (content === null) mkdirSync(manifest)
+    else if (content.startsWith('/')) symlinkSync(content, manifest)
+    else writeFileSync(manifest, content)
+    assert.throws(() => vitestPackage({ repo, path }), { code: 'HOST_ACCEPT_NO_RUNNER',
+      message: /^Host acceptance refused: server\/src\/__tests__\/a\.test\.js: .*server\/package\.json/ }, label)
+  }
+  // A directory that cannot be searched (lstat fails EACCES, not ENOENT) is not "no package.json": the search refuses at
+  // the first manifest it cannot look at, under server/, and never reaches the root's runner.
+  const locked = repoWith({ pkg: '' })
+  put(locked, 'server/package.json', PKG())
+  chmodSync(join(locked, 'server'), 0o600)
+  try {
+    assert.throws(() => vitestPackage({ repo: locked, path }), { code: 'HOST_ACCEPT_NO_RUNNER',
+      message: /: \/\S+\/server\/(?:src\/__tests__\/)?package\.json cannot be read as a JSON object/ })
+  } finally { chmodSync(join(locked, 'server'), 0o700) }
+})
+
+await test('vitestPackage accepts every semver form of major 5 and nothing else', () => {
+  const path = 'server/src/__tests__/a.test.js'
+  for (const version of ['5.0.0', '5.12.30', '5.0.0-beta.2', '5.1.1+build.7', '5.0.0-beta.2+local.1', '5.1.1-rc-1.x']) {
+    assert.equal(vitestPackage({ repo: repoWith({ version }), path }).version, version, version)
+  }
+  for (const version of ['5.1.1+', '5.1.1-', '5.1.1-beta+', '5.1.1+a+b', '5.1.1 ', ' 5.1.1', '5.1', '5.1.1.1', '05.1.1x']) {
+    assert.throws(() => vitestPackage({ repo: repoWith({ version }), path }), noRunner, version)
+  }
+})
+
 await test('vitestPackage refuses malformed input with Invalid host acceptance', () => {
   const repo = repoWith(), invalid = { message: 'Invalid host acceptance' }
   for (const input of [{ repo, path: '../a.test.js' }, { repo, path: '/abs/a.test.js' }, { repo, path: 'a/./b.test.js' },
@@ -152,6 +191,25 @@ await test('vitestEvents: zero collected files is NOT_COLLECTED; every other unr
   symlinkSync(real, link)
   assert.deepEqual(vitestEvents({ dest: link, abs: ABS }), none, 'a linked report')
   assert.equal(vitestEvents({ dest: real, abs: ABS }).error, null, 'the same report read directly')
+})
+
+await test('vitestEvents reads every field at its exact type; any other shape anywhere is NO_RESULT, never a pass', () => {
+  const none = { events: null, error: 'HOST_ACCEPT_NO_RESULT' }
+  const good = A('passed', 2), file = REPORT([good]).testResults[0]
+  const shapes = [
+    // status: only the five strings vitest writes. A one-element array or a prototype name must not pass as a key.
+    ...[['passed'], ['failed'], {}, 1, null, true, 'PASSED', ' passed', 'constructor', '__proto__', 'toString', 'hasOwnProperty']
+      .map(status => ['status ' + JSON.stringify(status), REPORT([{ ...good, status }])]),
+    ...[2.5, [2], true, null, -1, '2'].map(line => ['line ' + JSON.stringify(line), REPORT([{ ...good, location: { line } }])]),
+    ...[[2], 'x', null].map(location => ['location ' + JSON.stringify(location), REPORT([{ ...good, location }])]),
+    ...[[1], [null], [['d']], [{}], { length: 0 }].map(a => ['ancestors ' + JSON.stringify(a), REPORT([{ ...good, ancestorTitles: a }])]),
+    ['an assertion that is an array', REPORT([[good]])], ['an assertion that is a string', REPORT(['passed'])],
+    ['a file that is an array', { testResults: [[file]] }], ['a name inside an array', { testResults: [{ ...file, name: [ABS] }] }],
+    ['testResults that only look like an array', { testResults: { length: 1, 0: file } }],
+    ['one bad assertion among good ones', REPORT([good, { ...good, status: ['passed'] }, good])],
+  ]
+  for (const [label, report] of shapes) assert.deepEqual(vitestEvents({ dest: write(report), abs: ABS }), none, label)
+  assert.deepEqual(vitestEvents({ dest: write(REPORT([good])), abs: ABS }), { events: [ev('pass', 2, 0)], error: null }, 'control')
 })
 
 await test('vitestEvents compares the report name with the exact absolute path it was given', () => {
