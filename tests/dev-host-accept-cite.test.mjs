@@ -72,10 +72,10 @@ await test('isTestFile accepts the js test shapes of node --test, jest, vitest, 
   for (const p of ['tests/a.test.mjs', 'test/a.mjs', 'a-test.js', 'x_test.cjs', 'test-a.cjs', 'test.js', 'tests/test/x.js',
     'tests/greet.spec.mjs', 'a.pg.test.js', 'src/__tests__/greet.mjs', 'src/__tests__/helpers/world.js', 'tests/a.mjs',
     'client/tests/ic01/T01-settings.acceptance.js', 'login.e2e.cjs', 'e2e/login.js', 'spec/a.js', 'userSpec.js', 'LoginTest.mjs',
-    'test_a.js', 'spec-helper.js', 'tests.js', 'a.tests.mjs']) assert.equal(isTestFile(p), true, p)
+    'test_a.js', 'spec-helper.js', 'tests.js', 'a.tests.mjs', 'acceptance/phase1/p1-08-binary.cases.mjs', 'acceptance/platform.mjs']) assert.equal(isTestFile(p), true, p)
   for (const p of ['latest.mjs', 'contest.mjs', 'a.test.ts', 'a.spec.tsx', '.test.mjs', 'test/a.json', 'tests/a.test.mjs.bak', 'src/a.js',
     'manifest.js', 'spectrum.mjs', 'testing.js', 'attest.js', 'src/protest-helper.js', 'src/latest/a.js', 'contests/a.js',
-    'test_a.py', 'a_test.go', 'src/__tests__/a.ts', 'specimen/a.js', 'Spec.js']) assert.equal(isTestFile(p), false, p)
+    'test_a.py', 'a_test.go', 'src/__tests__/a.ts', 'specimen/a.js', 'Spec.js', 'src/showcases.js', 'src/acceptances/a.js']) assert.equal(isTestFile(p), false, p)
 })
 
 await test('harnessName returns literal names and null for non-literals', () => {

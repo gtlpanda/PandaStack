@@ -35,8 +35,16 @@ exactly `{"acceptance":"host"}`. Then:
 - For each `MET` proven by such a test, cite it as a repo-relative `path:L`,
   where `L` is the line that declares the test (its `test(` or
   `await test(` line). Assertion lines may follow.
-- Name a JS test file only in a citation of a test that proves the
-  criterion.
+- The host counts a `.js`, `.mjs` or `.cjs` file as a test file when its
+  name ends in `.test`, `.spec`, `.e2e`, `.acceptance` or `.cases` (or
+  `-test`, `_test`), starts with `test-`, `test_` or `spec-`, ends in
+  `Test` or `Spec` (camelCase), or when it lies under a `test`, `tests`,
+  `__tests__`, `__test__`, `spec`, `specs`, `e2e` or `acceptance`
+  directory.
+- Name such a file only in a citation of a test that proves the criterion.
+  Do not name helpers or fixtures in those directories.
+- If the only test proving a criterion is a JS file outside these shapes,
+  mark it `UNMET` and say that the host cannot run it.
 - The host downgrades a cited test that fails to `UNMET`, and escalates a
   `MET` whose cited test it cannot match or run.
 - Run tests in other languages as in step 2, TypeScript included (`.ts`,

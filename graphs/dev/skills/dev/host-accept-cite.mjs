@@ -36,10 +36,10 @@ export function testKind(relPath, source) {
 }
 
 // A JS test file in the default shapes of node --test, jest, vitest, mocha, jasmine and playwright, plus named
-// acceptance and e2e suites. Deliberately broad: dev-host refuses a MET naming a test file it cannot run (trust rule A),
+// acceptance, e2e and .cases suites. The auditor's Host acceptance section states the same shapes. Deliberately broad: dev-host refuses a MET naming a test file it cannot run (trust rule A),
 // so a missed shape would let a MET stand that nobody ran, while an extra one only escalates.
-const TEST_BASE_RE = /^(?:.+[.\-_](?:test|spec|e2e|acceptance)s?|(?:test|spec)s?(?:[.\-_].+)?|.*[a-z\d](?:Test|Spec)s?)\.[cm]?js$/
-const TEST_DIRS = new Set(['test', 'tests', '__tests__', '__test__', 'spec', 'specs', 'e2e'])
+const TEST_BASE_RE = /^(?:.+[.\-_](?:test|spec|e2e|acceptance|cases)s?|(?:test|spec)s?(?:[.\-_].+)?|.*[a-z\d](?:Test|Spec)s?)\.[cm]?js$/
+const TEST_DIRS = new Set(['test', 'tests', '__tests__', '__test__', 'spec', 'specs', 'e2e', 'acceptance'])
 export function isTestFile(relPath) {
   if (typeof relPath !== 'string') return false
   const segs = relPath.split('/'), base = segs[segs.length - 1]
