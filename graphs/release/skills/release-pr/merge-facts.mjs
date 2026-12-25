@@ -13,6 +13,12 @@ import { evaluate } from './merge-policy.mjs'
 
 const OID = /^[0-9a-f]{40}$/
 const SHA256 = /^[0-9a-f]{64}$/
+// Agent instructions decide what agents do, so for the merge policy they are code, not docs: any markdown under a
+// skills/ or agents/ directory, and SKILL.md, CLAUDE.md or AGENTS.md at any depth, in any case. The review gate's
+// isDocPath still counts them as docs (its frozen tests pin that); only this policy is stricter.
+const INSTRUCTIONS = /(^|\/)(skills|agents)\/.+\.(md|markdown)$|(^|\/)(skill|claude|agents)\.md$/i
+export const isInstructionPath = path => INSTRUCTIONS.test(path)
+const isPlainDoc = path => isDocPath(path) && !isInstructionPath(path)
 const TRAILER = 'PandaStack-Plan'
 
 function run(repo, args, what) {
@@ -50,15 +56,15 @@ function isCleanBaseMerge(repo, baseOid, sha, parents) {
   return remerge.stdout.split('\n')[0] === run(repo, ['rev-parse', `${sha}^{tree}`], `reading the tree of ${sha}`).trim()
 }
 
-// One PR commit: { sha, merge, docsOnly, plans }. docsOnly means a non-empty change of documentation only, by
-// the review gate's own rule (isDocPath); an empty commit is not docs-only, so it needs a plan like any other.
+// One PR commit: { sha, merge, docsOnly, plans }. docsOnly means a non-empty change of documentation only: the
+// review gate's isDocPath, minus instructions. An empty commit is not docs-only, so it needs a plan like any other.
 function commitFact(repo, baseOid, [sha, ...parents]) {
   const plans = plansOf(repo, sha)
   if (parents.length > 1) return { sha, merge: isCleanBaseMerge(repo, baseOid, sha, parents), docsOnly: false, plans }
   const paths = nulList(run(repo, parents.length
     ? ['diff-tree', '--no-renames', '--no-commit-id', '--name-only', '-r', '-z', parents[0], sha]
     : ['ls-tree', '--full-tree', '-r', '-z', '--name-only', sha], `listing the paths of ${sha}`))
-  return { sha, merge: false, docsOnly: paths.length > 0 && paths.every(isDocPath), plans }
+  return { sha, merge: false, docsOnly: paths.length > 0 && paths.every(isPlainDoc), plans }
 }
 
 // { files, commits } for the PR at headOid against the base at baseOid: files are every path changed from
@@ -182,6 +188,7 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
     checks: checksOf(gh, view.number),
     files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),
   }
+  if (files.some(f => isInstructionPath(f.path))) facts.hunt.docsOnly = false // the gate's docs-only is not this policy's
   facts.pr.headRefOidAfter = ghJson(gh, ['pr', 'view', String(pr), '--json', 'headRefOid']).headRefOid // last: did the head move meanwhile?
   return { facts, policyResult }
 }

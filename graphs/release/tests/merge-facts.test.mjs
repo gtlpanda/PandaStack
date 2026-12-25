@@ -11,7 +11,7 @@ import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy } from '../../hunt/skills/bughunt/repo-policy.mjs'
 import { requestApproval, approvePlan } from '../../hunt/skills/bughunt/plan-approval.mjs'
-import { localBaseOid, gitFacts, planApprovals, deployMergeMethod, huntFact, checkMain } from '../skills/release-pr/merge-facts.mjs'
+import { localBaseOid, gitFacts, planApprovals, deployMergeMethod, huntFact, checkMain, isInstructionPath } from '../skills/release-pr/merge-facts.mjs'
 
 const MODULE = fileURLToPath(new URL('../skills/release-pr/merge-facts.mjs', import.meta.url))
 
@@ -109,13 +109,13 @@ await test('the deploy merge method is the merge_method line of CLAUDE.md Deploy
 // ---------- P5b: the GitHub facts, the hunt, and the check CLI ----------
 // A PR from 'pr' into 'dev' (the default branch 'main' is production), with a fake gh. answers overrides one
 // gh reply by its first words: a string is printed with exit 0, { fail } exits 1, { out, status } is raw.
-function prFixture(work, { docs = true, requiredChecks = null } = {}) {
+function prFixture(work, { docs = true, requiredChecks = null, change = null } = {}) {
   fixture(({ repo, git, commit }) => {
     const policy = requiredChecks ? { '.pandastack/merge-policy.json': J({ version: 1, requiredChecks }) } : {}
     const base = commit({ 'CLAUDE.md': '# P\n\n## Deploy Configuration\nmerge_method: squash\n', ...policy })
     git('update-ref', 'refs/remotes/origin/dev', base)
     git('switch', '-qc', 'pr')
-    const head = commit(docs ? { 'docs/guide.md': 'g\n' } : { 'src/a.js': 'a\n' })
+    const head = commit(change ?? (docs ? { 'docs/guide.md': 'g\n' } : { 'src/a.js': 'a\n' }))
     const replies = {
       'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
@@ -206,4 +206,26 @@ await test('bad usage is exit 2, also when run as a program (P5b)', () => {
     assert.equal(checkMain(argv, { out() {}, err() {} }), 2, J(argv))
   const r = spawnSync(process.execPath, [MODULE, 'check'], { encoding: 'utf8' })
   assert.equal(r.status, 2, r.stderr); assert.match(r.stderr, /usage/)
+})
+
+// ---------- P5c: agent instructions are never docs-only ----------
+await test('instructions (markdown under skills/ or agents/, SKILL.md, CLAUDE.md, AGENTS.md at any depth) are not docs (P5c)', () => {
+  for (const p of ['graphs/dev/skills/dev/SKILL.md', 'skills/a.md', 'x/agents/planner.md', 'x/agents/deep/notes.markdown', 'SKILL.md', 'sub/CLAUDE.md',
+    'sub/AGENTS.md', 'CLAUDE.md', 'agents.md', 'x/Skills/y.MD', 'docs/agents/guide.md']) assert.equal(isInstructionPath(p), true, p)
+  for (const p of ['docs/guide.md', 'README.md', 'skillset/a.md', 'myagents/a.md', 'docs/skills.md', 'x/skills/a.txt', 'x/skills/run.mjs', 'CLAUDE.md.bak'])
+    assert.equal(isInstructionPath(p), false, p)
+})
+await test('a commit or PR that changes instructions needs a hunt and an approved plan like code (P5c)', () => {
+  fixture(({ repo, git, commit }) => {
+    const base = commit({ 'a.js': '1\n' })
+    const skill = commit({ 'graphs/dev/skills/dev/SKILL.md': 'do this\n' }), guide = commit({ 'docs/guide.md': 'g\n' })
+    const by = Object.fromEntries(gitFacts(repo, { baseOid: base, headOid: guide, policy: POLICY }).commits.map(c => [c.sha, c]))
+    assert.equal(by[skill].docsOnly, false, 'an instruction commit is not docs-only'); assert.equal(by[guide].docsOnly, true)
+    assert.ok(git)
+  })
+  prFixture(({ check }) => {
+    const { code, verdict } = check()
+    assert.equal(code, 3); assert.equal(verdict.facts.hunt.docsOnly, false, 'the review gate calls it docs; the merge policy does not')
+    assert.deepEqual(rules(verdict), ['hunt', 'trace'])
+  }, { change: { 'graphs/dev/agents/planner.md': 'plan everything\n' } })
 })
