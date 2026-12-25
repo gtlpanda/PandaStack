@@ -185,11 +185,14 @@ await test('a relative repo is refused even from inside a repo, and inherited gi
   }
 }))
 // P3 hunt F1-F9 (report: "P3 hunt ... invariants"): one test per invariant.
-await test('what the owner sees is exactly what is approved: no trimming, no invisible or bidi character (P3 hunt F6, F9)', () => {
+await test('what the owner sees is exactly what is approved: no trimming, no invisible or bidi character (P3 hunt F6, F9; P2 hunt 3 F9)', () => {
   for (const [input, needle] of [
     ['Protected changes:\n- report.js\f\n', 'report.js'], ['Protected changes:\n- a.js \n', 'a.js '], ['Protected changes:\n-  a.js\n', ' a.js'],
     ['Protected changes:\n- `a.js` \n', '`a.js` '], ['Protected changes:\n- re\u202eport.js\n', 're'], ['Protected changes:\n- a\u200bb\n', 'a'],
     ['Protected changes:\n- a\u00a0b\n', 'a'], ['Protected changes:\n- a\tb\n', 'a'], ['{"protectedChanges":["re\u202eport.js"]}', 're'], ['{"protectedChanges":["a.js "]}', 'a.js '],
+    // P2 hunt 3 (shared repo-path.mjs rule): a decomposed accent, and default-ignorable characters, are refused.
+    ['Protected changes:\n- cafe\u0301.md\n', 'cafe'], ['{"protectedChanges":["cafe\u0301.md"]}', 'cafe'], ['Protected changes:\n- a\u034fb\n', 'a'],
+    ['Protected changes:\n- a\u00adb\n', 'a'], ['Protected changes:\n- a\u115fb\n', 'a'],
   ]) { const r = parsePlan(input); assert.equal(r.ok, false, JSON.stringify(input)); assert.ok(r.reason.includes(needle), r.reason) }
   assert.deepEqual(parsePlan('Protected changes:\r\n- my docs/\r\n- `é.md`\r\n').protectedChanges, ['my docs/', 'é.md'], 'CRLF, an inner space and a visible letter are kept')
 })
