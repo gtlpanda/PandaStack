@@ -32,7 +32,7 @@ Git 2.36 or newer, iproute2, util-linux, coreutils and Chromium's system librari
 and network namespaces with loopback must be available. Use a writable browser cache.
 
 ```sh
-node --test tests/fixture-live.test.mjs
+env -u SITE_QA_FIXTURE_LIVE node --test tests/fixture-live.test.mjs
 npm ci --prefix optional/site-qa --ignore-scripts --no-audit --no-fund
 node optional/site-qa/node_modules/playwright/cli.js install chromium
 SITE_QA_FIXTURE_LIVE=1 node --unhandled-rejections=strict --test --test-reporter=tap tests/fixture-live.test.mjs
