@@ -9,6 +9,7 @@ import { test as workflowTest } from '../../../scripts/workflow-harness.mjs';
 import { emptyLedger, writeLedger } from '../../../core/skills/findings/findings.mjs';
 import * as review from '../skills/bughunt/review-status.mjs';
 import * as native from '../skills/bughunt/native-status.mjs';
+import { withNativeRepoLock, runNativeHunt } from '../skills/bughunt/native-runner.mjs';
 import { gateDecision } from '../skills/bughunt/gate.mjs';
 const { readFileSync: read, writeFileSync: write, mkdirSync: mkdir, realpathSync: real } = fs;
 const test = import.meta.main ? nodeTest : workflowTest;
@@ -105,7 +106,7 @@ console.log(JSON.stringify(repo === '${slug}' ? response : { ...response, url: '
     assert.deepEqual([repoFlag < 0 ? null : args[repoFlag + 1], env, repo, args[args.indexOf('--json') + 1].split(',').includes('url')], [explicit, child, slug, true], command);
     if (expected === refusal) noAdvice(decision); }
 }));
-await test('corruption and later unknown scope block review', fixtureCases(['primary', 'digest', 'missing commit', 'capacity'], async (f, fault) => {
+await test('corruption and later unknown scope block both consumers', fixtureCases(['primary', 'digest', 'missing commit', 'capacity'], async (f, fault) => {
   native.publishNativeRefusal(f.seed()); if (fault === 'primary') write(f.file, '{');
   const extra = ['digest', 'missing commit'].includes(fault) ? native.publishAdditionalNativeRefusal(f.seed('additional', target(fault === 'digest' ? f.b : missing))) : null;
   if (fault === 'digest') fs.renameSync(f.extra(extra.digest), f.extra('0'.repeat(64)));
@@ -117,6 +118,54 @@ await test('corruption and later unknown scope block review', fixtureCases(['pri
   const s = f.status(f.a); blocked(s, 'invalid_refusal_state');
   if (fault === 'primary' || fault === 'digest') assert.match(s.reason, /^Unreadable or invalid native hunt receipt\./);
   if (fault === 'capacity') { assert.ok(reached); assert.ok(s.reason.includes('Git object walk exceeded 64 MiB. Scope remains unknown and review is blocked.')); }
+  await assert.rejects(withNativeRepoLock(f.repo, () => assert.fail('unexpected callback')), invalid);
+}));
+await test('scoped preflight and both repository lock boundaries use the requested target', () => fixture(async f => {
+  const resolve = () => target(f.b), preflight = review.scopedRefusalPreflight, list = () => native.readRefusalInventoryAtCommon(f.common);
+  const unexpected = () => assert.fail('unexpected target resolution or callback'), first = f.seed(), second = f.seed('additional', target(f.b));
+  const publish = () => native.publishAdditionalNativeRefusal(second).digest; let attempts = 0, digest;
+  const deny = (promise, expected, hold = false) => assert.rejects(promise,
+    e => e.code === 'NATIVE_HUNT_REFUSED' && e.outcome.refusalFile === expected() && held.test(e.message) === hold);
+  native.publishNativeRefusal(first); const lockForB = () => withNativeRepoLock(f.repo, unexpected, resolve);
+  f.stub(fs, 'mkdirSync', (create, path, ...args) => { if (path === f.lock) attempts++; return create(path, ...args); });
+  await deny(withNativeRepoLock(f.repo, unexpected), () => f.file); await deny(lockForB(), () => f.file, true);
+  assert.deepEqual([preflight(null, [], unexpected), preflight(f.repo, list(), resolve)], [null, null]);
+  assert.throws(() => preflight(f.repo, list(), () => target(missing)), invalid);
+  digest = publish(); const selected = () => f.extra(digest); assert.deepEqual(preflight(f.repo, list(), resolve), { ...list()[1], index: 1 });
+  f.git('update-ref', 'refs/heads/main', f.b);
+  await deny(withNativeRepoLock(f.repo, unexpected), selected);
+  await deny(lockForB(), selected); assert.equal(attempts, 0);
+  fs.unlinkSync(selected()); fs.unlinkSync(f.file); digest = undefined; await withNativeRepoLock(f.repo, () => {}, unexpected);
+  f.stub(fs, 'writeFileSync', (save, path, ...args) => {
+    save(path, ...args); if (path === join(f.lock, 'owner.json')) { native.publishNativeRefusal(first); digest = publish(); }
+  });
+  f.git('update-ref', 'refs/heads/main', f.b);
+  await deny(withNativeRepoLock(f.repo, unexpected), selected);
+  await deny(lockForB(), selected); assert.ok(digest); assert.equal(attempts, 2);
+}));
+await test('direct admission rejects intake scope before preparation or dispatch', fixtureCases(['tokenless', 'live', 'no file', 'invalid JSON', 'missing', 'malformed', 'held'], async (f, mode) => {
+  const first = f.seed(), second = f.seed('additional', target(f.b)), stateDir = join(f.repo, 'intake'), logs = [];
+  let attempts = 0, calls = 0; mkdir(stateDir);
+  const selected = mode === 'malformed' ? { head: f.b } : mode === 'missing' ? undefined : target(f.b);
+  if (mode !== 'no file') write(join(stateDir, 'intake.json'), mode === 'invalid JSON' ? '{' : JSON.stringify({ target: selected })); const run = async lockToken => { native.publishNativeRefusal(first);
+    const extra = ['tokenless', 'live'].includes(mode) ? native.publishAdditionalNativeRefusal(second) : null;
+    f.stub(fs, 'mkdirSync', (create, path, ...args) => {
+      if (path === f.lock || path === stateDir || path.startsWith(stateDir + '/')) { attempts++; assert.fail('unexpected native preparation'); }
+      return create(path, ...args); });
+    const result = await runNativeHunt({ repo: f.repo, stateDir, lockToken, log: m => logs.push(m),
+      processRunner: () => { calls++; assert.fail('unexpected process dispatch'); } });
+    assert.deepEqual([result.code, result.ledger, attempts, calls], [12, null, 0, 0]);
+    if (extra || mode === 'held') {
+      assert.deepEqual([result.outcome?.kind, result.outcome?.retryable, paths(result.outcome)],
+        ['provider_refusal', false, artifactPaths(extra ? f.extra(extra.digest) : f.file, extra ? second : first)]);
+      if (!extra) assert.match(logs.join('\n'), held);
+      else {
+        assert.equal(result.outcome.refusalSha256, extra.digest);
+        assert.ok(logs.join('\n').includes(f.extra(extra.digest)));
+        assert.doesNotMatch(logs.join('\n'), /report=|status=|partial report|inspect saved status/i);
+      }
+    } else assert.match(logs.join('\n'), /refusal state is invalid|Cannot determine refusal scope/i); };
+  if (['live', 'held'].includes(mode)) await withNativeRepoLock(f.repo, run); else await run();
 }));
 await test('review exemptions precede refusals and create reports the blocked origin tip', () => fixture(f => {
   native.publishNativeRefusal(f.seed()); write(join(f.repo, 'autobuild.json'), '{"deliveryMode":"pr-first"}'); const decide = flags => gateDecision('gh pr create --head topic ' + flags, f.repo);
