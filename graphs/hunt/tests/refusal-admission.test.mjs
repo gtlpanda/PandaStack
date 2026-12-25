@@ -314,3 +314,20 @@ await test('default preflight cannot fetch HEAD while checking retained receipts
   await assert.rejects(withNativeRepoLock(f.repo, assert.fail), invalid);
   assert.equal(seen, '1');
 }));
+
+await test('unsupported optional PR URL preserves exact and descendant denials', fixtureCases([true, false], async (f, locked) => {
+  const pr = { ...target(f.a), kind: 'pr', label: 'PR #7: docs', pr: 7, url: 'https://github.com/mona_octo/widget/pull/7' };
+  const first = f.seed('optional', pr);
+  const run = async lockToken => {
+    native.publishNativeRefusal(first);
+    for (const head of [f.a, f.merge, f.b]) {
+      write(join(f.repo, 'intake.json'), JSON.stringify({ target: { ...pr, head } }));
+      const result = await runNativeHunt({ repo: f.repo, stateDir: f.repo, lockToken, processRunner: assert.fail });
+      assert.equal(result.code, 12);
+      if (head === f.b) assert.equal(result.outcome, undefined);
+      else assert.deepEqual([result.outcome?.kind, result.outcome?.retryable, paths(result.outcome)],
+        ['provider_refusal', false, artifactPaths(f.file, first)]);
+    }
+  };
+  if (locked) await withNativeRepoLock(f.repo, run); else await run();
+}));

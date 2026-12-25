@@ -13,7 +13,7 @@ import { codexExecArgs, readCodexResult } from '../../../autobuild/tool/lib/code
 import { classifyOutcome } from '../../../autobuild/tool/lib/limits.mjs';
 import { nativeTargetPrIdentity } from './refusal-scope.mjs';
 import { readNativeArtifact, readRefusalInventoryAtCommon, nativeCommonDirectory, publishNativeRefusal, publishNativePartialStatus,
-  nativeRefusalOutcome, nativeArtifactReference, readRefusalAtCommon, prepareRefusalAdoption, assertNativeInventoryCapacity, nativeRelativePath, refusalMessage } from './native-status.mjs';
+  nativeRefusalOutcome, nativeArtifactReference, readRefusalAtCommon, prepareRefusalAdoption, assertNativeInventoryCapacity, nativeRelativePath, receiptTarget, refusalMessage } from './native-status.mjs';
 import { commitOf, refusalPresentation, scopedRefusalPreflight } from './review-status.mjs';
 import { readHunt } from './land.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
@@ -270,14 +270,14 @@ export async function runNativeHunt(options) {
   const owner = ownerFor(options.repo, options.lockToken);
   const resolveTarget = () => {
     const bytes = readNativeArtifact(options.stateDir, 'intake.json', 8 * 1024 * 1024);
-    const { target } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    const target = receiptTarget(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)).target, true);
     const pr = nativeTargetPrIdentity(target, true);
     return pr ? { ...target, label: 'PR #' + pr } : target;
   };
   try {
     if (!owner) return await withNativeRepoLock(options.repo, lockToken => runNativeHunt({ ...options, lockToken }), resolveTarget);
     assertScopedAdmission(options.repo, dirname(owner.lock), resolveTarget);
-  } catch (e) { if (!['HUNT_LOCKED', 'NATIVE_HUNT_REFUSED', 'REFUSAL_STATE_INVALID'].includes(e.code)) throw e; options.log?.(e.message); return { code: 12, ledger: null, ...(e.outcome ? { outcome: e.outcome } : {}) }; }
+  } catch (e) { if (!['HUNT_LOCKED', 'NATIVE_HUNT_REFUSED', 'REFUSAL_STATE_INVALID'].includes(e.code)) throw e; options.log?.(e.message); return { code: 12, ledger: null, ...(e.outcome ? { outcome: e.outcome } : e.code === 'REFUSAL_STATE_INVALID' ? { refusalCode: e.code } : {}) }; }
   const lock = join(options.stateDir, 'native.lock');
   try { mkdirSync(lock); }
   catch (e) {
