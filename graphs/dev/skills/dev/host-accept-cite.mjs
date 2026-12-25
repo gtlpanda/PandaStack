@@ -35,11 +35,15 @@ export function testKind(relPath, source) {
   return node && harness ? 'mixed' : node ? 'node' : harness ? 'harness' : null
 }
 
+// A JS test file in the default shapes of node --test, jest, vitest, mocha, jasmine and playwright, plus named
+// acceptance and e2e suites. Deliberately broad: dev-host refuses a MET naming a test file it cannot run (trust rule A),
+// so a missed shape would let a MET stand that nobody ran, while an extra one only escalates.
+const TEST_BASE_RE = /^(?:.+[.\-_](?:test|spec|e2e|acceptance)s?|(?:test|spec)s?(?:[.\-_].+)?|.*[a-z\d](?:Test|Spec)s?)\.[cm]?js$/
+const TEST_DIRS = new Set(['test', 'tests', '__tests__', '__test__', 'spec', 'specs', 'e2e'])
 export function isTestFile(relPath) {
   if (typeof relPath !== 'string') return false
   const segs = relPath.split('/'), base = segs[segs.length - 1]
-  return /\.(?:c|m)?js$/.test(base)
-    && (/^(?:.+[.\-_]test|test-.+|test)\.(?:c|m)?js$/.test(base) || segs.slice(0, -1).includes('test'))
+  return /^.+\.[cm]?js$/.test(base) && (TEST_BASE_RE.test(base) || segs.slice(0, -1).some(seg => TEST_DIRS.has(seg)))
 }
 
 // The single literal name a declaration passes to test(), or null. '' is valid: compare with null, not truthiness.

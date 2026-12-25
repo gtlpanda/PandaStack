@@ -81,7 +81,7 @@ const policy = '{"verification":"host"}\n'
 const { assembleRoleInstructions } = await import(pathToFileURL(join(ROOT, 'core/skills/native-runtime/role-files.mjs')).href)
 const ROLES = ['planner', 'advisor', 'scout', 'implementer', 'acceptance-auditor', 'reviewer', 'qa-auditor', 'fixer']
 // The fake codex names a leaf's role by its instructions prefix, which is assembled from the installation root.
-const prefixesFor = root => ROLES.map(role => ({ role, prefix: (['implementer', 'fixer'].includes(role) ? policy : '') + assembleRoleInstructions({ installationRoot: root, name: role }).instructions + '\n\n' }))
+const prefixesFor = root => ROLES.map(role => ({ role, prefix: (['implementer', 'fixer'].includes(role) ? policy : role === 'acceptance-auditor' ? '{"acceptance":"host"}\n' : '') + assembleRoleInstructions({ installationRoot: root, name: role }).instructions + '\n\n' }))
 const PREFIXES = prefixesFor(ROOT)
 
 const wire = value => ({ json: JSON.stringify(value) })

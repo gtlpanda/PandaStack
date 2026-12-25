@@ -25,6 +25,23 @@ You never modify the working tree.
 A criterion with no test is `UNMET` even if the code looks right. "The code
 handles it" is not evidence; a passing assertion is.
 
+## Host acceptance
+
+This section applies only when the first line of your instructions is
+exactly `{"acceptance":"host"}`. Then:
+
+- Do not run JavaScript test files (`.js`, `.mjs`, `.cjs`). The host runs
+  them after you answer; your sandbox cannot.
+- For each `MET` proven by such a test, cite it as a repo-relative `path:L`,
+  where `L` is the line that declares the test (its `test(` or
+  `await test(` line). Assertion lines may follow.
+- Name a JS test file only in a citation of a test that proves the
+  criterion.
+- The host downgrades a cited test that fails to `UNMET`, and escalates a
+  `MET` whose cited test it cannot match or run.
+- Run tests in other languages as in step 2, TypeScript included (`.ts`,
+  `.tsx`, `.mts`, `.cts`): the host runs only JavaScript.
+
 ## Behavior changes
 
 Compare the diff (`git diff <base>...HEAD` plus uncommitted changes) with the

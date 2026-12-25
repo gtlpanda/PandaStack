@@ -7,6 +7,8 @@ import { sha, canonical } from '../../../../core/skills/native-runtime/boundary.
 import { snapshot, verify } from './scope-check.mjs'
 import { locate } from './dev-native.mjs'
 import { checkKit, runVerification } from './host-verify.mjs'
+import { candidates, runAcceptance } from './host-accept.mjs'
+import { citations, isTestFile, confirm } from './host-accept-cite.mjs'
 
 function configure(input, instructions, cwd) {
   const { installationRoot: root, runDir, invocationId, args, provider } = input
@@ -96,11 +98,54 @@ function configure(input, instructions, cwd) {
     },
   })
 
+  // The auditor's sandbox cannot run JS tests. The host runs every cited test file itself (accepted below).
+  async function accepted(request) {
+    const { selection, callId, workflowPath, signal, deadlineMs } = request
+    const id = 'host-accept:' + callId
+    const prefix = instructions.get('acceptance-auditor') + '\n\n'
+    if (JSON.stringify(workflowPath) !== '["dev-build"]' || request.workflowId !== 'dev-build' ||
+        !request.prompt.startsWith(prefix)) return failedCompletion({ selection, invocationId: id, code: 'HOST_ACCEPT_FAILED' })
+    const completion = await provider.runLeaf(request)
+    if (completion.outcome !== 'returned') return completion
+    let parsed
+    try { parsed = JSON.parse(completion.wire.json) } catch { return completion }
+    // A malformed answer goes back as is: the runtime's own contract check rejects it.
+    if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.criteria)) return completion
+    const met = c => c !== null && typeof c === 'object' && c.status === 'MET' && typeof c.evidence === 'string'
+    const criteria = parsed.criteria.map(c => met(c) ? { ...c, evidence: c.evidence.split(repo + '/').join('') } : c)
+    const mets = criteria.filter(met)
+    try {
+      const paths = [...new Set(mets.flatMap(c => citations(c.evidence).map(x => x.path)))]
+      const served = paths.length ? await candidates({ repo, paths }) : []
+      // Trust rule A: a MET naming any JS test file the host does not serve escalates before any test runs.
+      // The split also cuts right after a .js/.mjs/.cjs extension glued to a following path character.
+      const named = mets.flatMap(c => c.evidence.split(/[^\w.\/@+-]+|(?<=\.[cm]?js)(?=[.\/@+-])/)
+        .map(t => t.startsWith('./') ? t.slice(2) : t).filter(t => /\.[cm]?js$/.test(t) && isTestFile(t)))
+      if (named.some(t => !served.some(s => s.path === t))) {
+        return failedCompletion({ selection, invocationId: id, code: 'HOST_ACCEPT_UNMATCHED' })
+      }
+      if (!served.length) return completion
+      const results = await runAcceptance({ root, repo, runDir, signal, deadlineMs,
+        files: served.map(s => ({ path: s.path, harness: s.kind !== 'node' })) })
+      const verdict = confirm(criteria, served.map(s => ({ ...s, result: results.find(r => r.path === s.path) })))
+      if (verdict.outcome === 'escalate') return failedCompletion({ selection, invocationId: id, code: verdict.code })
+      return { ...completion, wire: { json: JSON.stringify({ ...parsed, criteria: verdict.criteria }) } }
+    } catch (error) {
+      if (signal.aborted || error?.uncertain) throw error
+      const message = typeof error?.message === 'string' ? error.message.slice(0, 2000) : ''
+      writeFileSync(join(runDir, 'accept-' + callId + '-refused.txt'), message, { mode: 0o600, flag: 'w' })
+      const code = ['HOST_ACCEPT_GIT', 'HOST_ACCEPT_READ', 'HOST_ACCEPT_TOO_MANY'].includes(error?.code) ? error?.code : 'HOST_ACCEPT_FAILED'
+      return failedCompletion({ selection, invocationId: id, code })
+    }
+  }
+
   for (const name of ['implementer', 'fixer']) {
     instructions.set(name, JSON.stringify({ verification: 'host' }) + '\n' + instructions.get(name))
   }
+  instructions.set('acceptance-auditor', '{"acceptance":"host"}\n' + instructions.get('acceptance-auditor'))
   input.runLeaf = async request => {
     if (writer(request.agentType)) return scoped(request)
+    if (request.agentType === 'acceptance-auditor') return accepted(request)
     if (request.agentType !== 'checker') return provider.runLeaf(request)
     const { selection, callId, workflowPath, signal, deadlineMs } = request
     const id = 'host-verify:' + callId

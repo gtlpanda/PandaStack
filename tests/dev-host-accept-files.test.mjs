@@ -54,7 +54,7 @@ const padded = bytes => { const head = "import { test } from 'node:test'\n//"; r
 const MAIN = repoWith({ 'tests/n.test.mjs': NODE, 'tests/m.test.mjs': NODE + HARNESS, 'tests/gone.test.mjs': NODE,
   'sub/in.test.mjs': NODE, 'tests/dir.test.mjs': NODE, '.gitignore': 'ignored.test.mjs\n' },
 { 'tests/h.test.mjs': HARNESS, 'ignored.test.mjs': NODE, 'tests/big.test.mjs': padded(1048577),
-  'tests/mib.test.mjs': padded(1048576), 'tests/x.test.ts': NODE, 'tests/helper.mjs': NODE,
+  'tests/mib.test.mjs': padded(1048576), 'tests/x.test.ts': NODE, 'src/helper.mjs': NODE,
   'tests/plain.test.mjs': 'export const x = 1\n' })
 rmSync(join(MAIN, 'tests/gone.test.mjs'))
 symlinkSync('tests/n.test.mjs', join(MAIN, 'link.test.mjs'))
@@ -75,7 +75,7 @@ await test('tracked, untracked and mixed test files are served with exact fields
 
 await test('unservable cited paths are skipped without a throw', async () => {
   for (const p of ['ignored.test.mjs', '.git/config', 'tests/none.test.mjs', 'tests/gone.test.mjs', 'link.test.mjs',
-    'sub/in.test.mjs', 'tests/dir.test.mjs', 'tests/big.test.mjs', 'tests/x.test.ts', 'tests/helper.mjs',
+    'sub/in.test.mjs', 'tests/dir.test.mjs', 'tests/big.test.mjs', 'tests/x.test.ts', 'src/helper.mjs',
     'tests/plain.test.mjs']) assert.deepEqual(await candidates({ repo: MAIN, paths: [p] }), [], p)
 })
 
