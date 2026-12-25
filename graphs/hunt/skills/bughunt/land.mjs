@@ -136,8 +136,8 @@ export async function bughuntChecks({ repo, integration, branch, worktree, froze
     if (!git(repo, [...SAFE, 'checkout', '-q', '--detach', branch]).ok) return { problems: [`could not check out ${branch} to verify it`], commits: subjects.length }
     try {
       const v = await verifyAsync(verifyCommand, { cwd: repo, timeoutMs: verifyTimeoutMs, stopped })
-      const last = v.out.trimEnd().split('\n').pop() || ''
-      if (last !== 'VERIFY: PASS') problems.push(`the driver's own verify did not pass on ${branch} (last line ${JSON.stringify(last)}):\n${tail(v.out, 30)}`)
+      const last = v.stdout.trimEnd().split('\n').pop() || ''
+      if (!v.ok || last !== 'VERIFY: PASS') problems.push(`the driver's own verify did not pass on ${branch} (last line ${JSON.stringify(last)}):\n${tail(v.out, 30)}`)
       const left = git(repo, ['status', '--porcelain']).stdout.trim()
       if (left) problems.push(`the driver's own verify left files git does not ignore: ${left.split('\n').map(l => l.slice(3)).join(', ')}`)
     } finally {
@@ -147,23 +147,28 @@ export async function bughuntChecks({ repo, integration, branch, worktree, froze
   return { problems, commits: subjects.length }
 }
 
-// Runs `command` with bash in its own process group; resolves {out} when it ends. The group is
+// Runs `command` with bash in its own process group; resolves {ok, stdout, out} when it ends. The group is
 // ended (SIGTERM, then SIGKILL after 10 s) on the timeout, or as soon as `stopped()` is true.
 function verifyAsync(command, { cwd, timeoutMs, stopped }) {
   return new Promise(resolve => {
-    let out = ''
+    let out = '', stdout = '', stoppedEarly = false
     const child = spawn('bash', ['-c', command], { cwd, env: buildEnv(), detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const end = () => {
+      stoppedEarly = true
       try { process.kill(-child.pid, 'SIGTERM') } catch { /* already gone */ }
       setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* already gone */ } }, 10_000).unref()
     }
     const timer = setTimeout(end, timeoutMs)
     const watch = setInterval(() => { if (stopped()) end() }, 200)
-    child.stdout.on('data', d => { out += d })
+    child.stdout.on('data', d => { stdout += d; out += d })
     child.stderr.on('data', d => { out += d })
-    const done = extra => { clearTimeout(timer); clearInterval(watch); resolve({ out: out + extra }) }
-    child.on('close', () => done(''))
-    child.on('error', e => done(`\n${e.message}`))
+    const done = (ok, extra = '') => {
+      clearTimeout(timer)
+      clearInterval(watch)
+      resolve({ ok: ok && !stoppedEarly, stdout, out: out + extra })
+    }
+    child.on('close', code => done(code === 0))
+    child.on('error', e => done(false, `\n${e.message}`))
   })
 }
 

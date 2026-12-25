@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
-import { once } from 'node:events'
-import { chmodSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync } from 'node:child_process'
+import { sliceChecks, bughuntChecks } from '../graphs/build/skills/build-app/driver/checks.mjs'
+import { chmodSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -73,24 +73,52 @@ test -z "\${PANDASTACK_VERIFY_LOCK+x}"`)
     assert.ok(!existsSync(lock))
   })
 
-  await test('unknown lock is left alone until released by its owner', async () => {
-    const unknown = lock + '-unknown'
-    mkdirSync(unknown)
-    step('test -d shared.lockdir-unknown')
-    const waiter = verify(unknown)
-    try {
-      await until(() => waiter.output().includes('Waiting for verification lock'))
-      rmdirSync(unknown)
-    } finally { await waiter.done }
-    assert.equal((await waiter.done).code, 0)
-    assert.ok(!existsSync(unknown))
+  await test('empty locks and stale markers with dead or reused PIDs never block or get deleted', async () => {
+    step('test -z "$PANDASTACK_VERIFY_LOCK"')
+    for (const pid of [null, process.pid, 99999999]) {
+      const stale = lock + '-' + pid
+      mkdirSync(stale)
+      const marker = pid ? join(stale, 'owner.' + pid + '.123.456') : stale
+      if (pid) mkdirSync(marker)
+      const run = verify(stale)
+      await until(() => /Waiting for verification lock|VERIFY:/.test(run.output()))
+      if (run.output().includes('Waiting for verification lock')) {
+        rmSync(stale, { recursive: true })
+        await run.done
+        assert.fail('waited on stale filesystem state')
+      }
+      assert.equal((await run.done).code, 0)
+      assert.ok(existsSync(marker))
+    }
   })
 
-  await test('takes over a stale owner and cleans up the replacement', async () => {
-    mkdirSync(join(lock, 'owner.99999999.123.456'), { recursive: true })
-    step('test -d shared.lockdir')
+  await test('lock uses only Node and creates no marker during checks', async () => {
+    step('test ! -e shared.lockdir')
     assert.equal((await verify(lock).done).code, 0)
-    assert.ok(!existsSync(lock))
+    assert.doesNotMatch(readFileSync(join(root, 'core/skills/verify/verify.sh'), 'utf8'), /perl/i)
+  })
+
+  await test('both build checks use successful exit and stdout verdict independently of diagnostics', async () => {
+    const project = mkdtempSync(join(repo, 'driver-'))
+    const git = (...args) => execFileSync('git', args, { cwd: project, encoding: 'utf8' }).trim()
+    git('init', '-q', '-b', 'base')
+    const commit = message => git('-c', 'user.name=fixture', '-c', 'user.email=a@example.org',
+      'commit', '--allow-empty', '-qm', message)
+    commit('start')
+    git('checkout', '-qb', 'fix')
+    commit('bughunt: fix F1')
+    const verified = [git('rev-parse', 'HEAD')]
+    git('checkout', '-q', 'base')
+    for (const [verifyCommand, pass] of [
+      ['echo "VERIFY: PASS"; echo warning >&2', true],
+      ['echo "VERIFY: FAIL"; echo "VERIFY: PASS" >&2', false],
+      ['echo "VERIFY: PASS"; exit 1', false],
+    ]) {
+      const input = { repo: project, integration: 'base', branch: 'base', frozen: [], allowEmpty: true, verifyCommand }
+      const slice = sliceChecks(input)
+      const hunt = await bughuntChecks({ ...input, branch: 'fix', verified, worktree: join(project, 'missing') })
+      assert.deepEqual([!slice.problems.length, !hunt.problems.length], [pass, pass])
+    }
   })
 
   await test('only real Terraform files select the Terraform stack', async () => {
@@ -113,40 +141,14 @@ test -z "\${PANDASTACK_VERIFY_LOCK+x}"`)
     assert.ok(!existsSync(join(repo, 'unexpected')))
   })
 
-  await test('a dead marker cannot displace a held directory lease', async () => {
-    const path = lock + '-busy'
-    mkdirSync(join(path, 'owner.99999999.123.456'), { recursive: true })
-    const holder = execFile('/usr/bin/perl', ['-e', `
-      open my $dir, "<", $ARGV[0] or die;
-      flock $dir, 2 or die;
-      $|=1; print "ready"; scalar <STDIN>;
-    `, path])
-    await once(holder.stdout, 'data')
-    step('touch entered')
-    const waiter = verify(path)
-    try {
-      await until(() => waiter.output().includes('Waiting for verification lock') || existsSync(join(repo, 'entered')))
-      assert.ok(!existsSync(join(repo, 'entered')))
-    } finally {
-      holder.stdin.end()
-      await waiter.done
-    }
-    assert.equal((await waiter.done).code, 0)
-    assert.ok(!existsSync(path))
-  })
-
-  await test('the lock is held through the capture step and released as a unit', async () => {
-    step(`/usr/bin/perl -e 'open my $d, "<", "shared.lockdir" or die; exit(flock($d, 6) ? 1 : 0)'`)
-    assert.equal((await verify(lock).done).code, 0)
-    assert.ok(!existsSync(lock))
-  })
-
   await test('native pinned verifier forwards the lock and only positive safe integer job counts', async () => {
     const saved = process.env
     try {
+      process.env = { ...saved, PANDASTACK_VERIFY_LOCK: 'relative' }
+      await assert.rejects(runVerification({ root, repo, runDir, callId: 'invalid', deadlineMs: Date.now() + 30000 }))
       for (const jobs of ['4', '0', '-2', '2.5', '9007199254740992']) {
         process.env = { ...saved, PANDASTACK_VERIFY_LOCK: lock, PANDASTACK_TEST_JOBS: jobs }
-        step(`test -d shared.lockdir && test "$PANDASTACK_TEST_JOBS" = "${jobs === '4' ? jobs : ''}"`)
+        step(`test "$PANDASTACK_TEST_JOBS" = "${jobs === '4' ? jobs : ''}"`)
         const result = await runVerification({ root, repo, runDir, callId: jobs, deadlineMs: Date.now() + 30000 })
         assert.equal(result.verdict, 'PASS')
         assert.ok(!existsSync(lock))
@@ -157,7 +159,7 @@ test -z "\${PANDASTACK_VERIFY_LOCK+x}"`)
     rmSync(script)
     mkdirSync(join(repo, 'client'))
     writeFileSync(join(repo, 'client/package.json'), JSON.stringify({
-      scripts: { test: 'test -d ../shared.lockdir && test -z "$PANDASTACK_VERIFY_LOCK"' }
+      scripts: { test: 'test ! -e ../shared.lockdir && test -z "$PANDASTACK_VERIFY_LOCK"' }
     }))
     const result = await verify(lock).done
     assert.equal(result.code, 0, result.stdout)

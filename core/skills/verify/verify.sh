@@ -10,93 +10,11 @@
 # the verdict is the LAST line of output. Exit code mirrors the verdict.
 set -uo pipefail
 
-# Local cooperative lock. The capture runner inherits descriptor 9, so a
-# native host deadline killing just Bash cannot free a still-running step.
-verify_lock_op() {
-  /usr/bin/perl -MFcntl=:flock -MErrno=ESRCH,EWOULDBLOCK,EEXIST -e '
-    use strict;
-    my ($op, $path, $owner) = @ARGV;
-    if ($op eq "validate") {
-      my @parts = split m{/}, $path, -1;
-      exit 1 if shift(@parts) ne "" || @parts < 2 || grep { /^(?:\.{0,2})\z/ } @parts;
-      pop @parts;
-      my $dir = "";
-      for my $part (@parts) {
-        $dir .= "/$part";
-        my @s = lstat $dir;
-        exit 1 unless @s && -d _ && ($s[4] == 0 || $s[4] == $>);
-        # A sticky temp root protects the next trusted, owned component.
-        exit 1 if ($s[2] & 0022) && !($s[2] & 01000);
-      }
-      my @s = stat $dir;
-      exit (($s[4] == $> && !($s[2] & 0077) && -w _ && -x _) ? 0 : 1);
-    }
-    if ($op eq "prepare") {
-      if (mkdir $path, 0700) {
-        mkdir "$path/$owner", 0700 or die;
-      } elsif ($! != EEXIST) {
-        exit 1;
-      }
-      my @s = lstat $path;
-      exit 2 unless @s;
-      exit ((-d _ && $s[4] == $> && -r _ && -x _ && -w _) ? 0 : 1);
-    }
-    open my $fd, "<&=9" or die;
-    if ($op eq "claim") {
-      flock($fd, LOCK_EX | LOCK_NB) or exit ($! == EWOULDBLOCK ? 2 : 1);
-    }
-    # A prior holder may have retired this inode before flock succeeded.
-    my @held = stat $fd;
-    my @current = lstat $path;
-    exit 2 unless @current && $held[0] == $current[0] && $held[1] == $current[1];
-    if ($op eq "release") {
-      # Detach before cleanup. Failed rename preserves the recoverable marker.
-      (my $retired = $path) =~ s{[^/]+\z}{.verify-$owner};
-      die unless -d "$path/$owner" && !-e $retired && rename($path, $retired);
-      rmdir "$retired/$owner" and rmdir $retired or die;
-    } else {
-      opendir my $dir, $path or die;
-      my @entries = grep { $_ ne "." && $_ ne ".." } readdir $dir;
-      exit 2 unless @entries == 1 && $entries[0] =~ /^owner\.([1-9][0-9]{0,8})\.\d+\.\d+\z/;
-      my $pid = $1;
-      exit 0 if $entries[0] eq $owner;
-      my $old = "$path/$entries[0]";
-      exit 2 unless -d $old && !-l $old && !kill(0, $pid) && $! == ESRCH;
-      rename $old, "$path/$owner" or die;
-    }
-  ' "$1" "$verify_lock" "$verify_owner"
-}
-
-take_verify_lock() {
-  local rc delay=1 start=$SECONDS
-  verify_owner="owner.$$.$RANDOM.$RANDOM"
-  verify_lock_op validate || return 1
-  while (( SECONDS - start < 600 )); do
-    verify_lock_op prepare; rc=$?
-    if (( rc == 0 )); then
-      if ! exec 9<"$verify_lock"; then continue; fi
-      verify_lock_op claim; rc=$?
-    fi
-    if (( rc == 0 )); then
-      trap 'verify_lock_op release || echo "Verification lock cleanup failed" >&2' EXIT
-      return 0
-    fi
-    exec 9<&-
-    (( rc == 2 )) || return 1
-    if (( delay == 1 )); then echo "Waiting for verification lock"; fi
-    sleep "$delay" || return 1
-    if (( delay < 4 )); then delay=$((delay * 2)); fi
-  done
-  return 1
-}
-
-if [[ -n ${PANDASTACK_VERIFY_LOCK:-} ]]; then
-  verify_lock=$PANDASTACK_VERIFY_LOCK
-  unset PANDASTACK_VERIFY_LOCK
-  take_verify_lock || { echo "Cannot acquire verification lock"; echo "VERIFY: FAIL"; exit 1; }
-fi
-
 VERIFY_SCRIPT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/verify.sh"
+if [[ -n ${PANDASTACK_VERIFY_LOCK:-} ]]; then
+  command -v node >/dev/null || { echo "Verification lock requires Node"; echo "VERIFY: FAIL"; exit 1; }
+  exec node "$(dirname "$VERIFY_SCRIPT")/verify-lock.mjs" "$@"
+fi
 ROOT="${1:-.}"
 cd "$ROOT" || { echo "VERIFY: FAIL"; echo "  cannot cd to $ROOT"; exit 1; }
 

@@ -27,8 +27,8 @@ export function sliceChecks({ repo, integration, branch, sliceId, frozen, verify
   if (touchedFrozen.length) problems.push(`frozen tests from earlier slices changed: ${touchedFrozen.join(', ')}`)
   if (!problems.length) {
     const v = run('bash', ['-c', verifyCommand], { cwd: repo, timeoutMs: verifyTimeoutMs })
-    const last = v.out.trimEnd().split('\n').pop() || ''
-    if (last !== 'VERIFY: PASS') problems.push(`the driver's own verify did not pass (last line ${JSON.stringify(last)}):\n${tail(v.out, 30)}`)
+    const last = v.stdout.trimEnd().split('\n').pop() || ''
+    if (!v.ok || last !== 'VERIFY: PASS') problems.push(`the driver's own verify did not pass (last line ${JSON.stringify(last)}):\n${tail(v.out, 30)}`)
     // The next session starts from a clean tree, and /dev --unattended stops on a dirty one.
     const left = git(repo, ['status', '--porcelain']).stdout.trim()
     if (left) problems.push(`the driver's own verify left files git does not ignore: ${left.split('\n').map(l => l.slice(3)).join(', ')} (ignore them in .gitignore)`)

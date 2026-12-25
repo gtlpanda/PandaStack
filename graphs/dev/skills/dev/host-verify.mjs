@@ -9,7 +9,8 @@ import { pathToFileURL } from 'node:url'
 const pins = {
   'capture-owner.sh': '9ee962022bd7a90b366c4a73331413d77fb33a9a9cf1f033fb95ab554a8465a9',
   'retention.sh': '31908db3286f76719c525b244fe592d5fce14e0b912eaed4b2b293202d32c054',
-  'verify.sh': '95139dfbfe818e6fc1b7b86e34795f8c6480bcbb71e674d9a22ee10687713223',
+  'verify-lock.mjs': '825779a52a85f115f9ebfafe9b459c9128b03b9bee477ba4b523c7b6f51cfcdd',
+  'verify.sh': '74d7c07921dd313748711ce509eb94d499f07768ece7eefb96a23bea749b29d1',
   'packages.mjs': 'afedf53c53b75fde6314ba84e2255a6af596a2f8bfae704b0628aa25ae1aa1da',
   'retention.mjs': '6540ac516a8ccbaf0b1d6e50f3bd7bbca27c7105723c56a998402dbef6fc6bdb',
   'scope-record.mjs': '6f0d22df495569bc769e79b6b70b8caacbfecf15dfca3c73de1920959c350d6a',
