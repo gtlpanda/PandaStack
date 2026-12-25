@@ -10,31 +10,18 @@ import { gateDecision } from '../skills/bughunt/gate.mjs'
 import { publishNativeRefusal, nativeArtifactHash } from '../skills/bughunt/native-status.mjs'
 
 const test = import.meta.main ? nodeTest : workflowTest
-const helper = join(REPO, 'graphs/hunt/skills/bughunt')
 const cli = join(REPO, 'scripts/pandastack.mjs')
-const action = 'refusal resolve abcdef --reason reviewed'
-const commands = ['pandastack ' + action, 'node scripts/pandastack.mjs ' + action,
-  'node --no-warnings ./graphs/hunt/skills/bughunt/refusal-cli.mjs resolve abcdef --reason reviewed',
-  'env FOO=1 /opt/bin/pandastack ' + action, 'bash -lc "node /repo/scripts/pandastack.mjs ' + action + '"',
-  'cd /tmp && command pandastack refusal "resolve" abcdef --reason why', 'eval "pandastack ' + action + '"',
-  'node -e "import(\'./refusal-resolution.mjs\').then(m => m.resolveIncident())"',
-  'printf "pandastack ' + action + '" | sh']
 
-await test('owner mutation is denied across direct, wrapped and helper calls before Git checks', () => {
-  for (const command of commands) assert.match(gateDecision(command, REPO) ?? '', /owner/i, command)
-  for (const command of ['pandastack refusal list', 'node scripts/pandastack.mjs refusal show abcdef',
-    'node refusal-cli.mjs show abcdef', 'echo "pandastack refusal resolve"', 'node --test graphs/hunt/tests/refusal-resolution.test.mjs']) {
-    assert.equal(gateDecision(command, REPO), null, command)
-  }
+await test('shell text about refusal commands is independent of PR checks', () => {
+  for (const command of ['cat refusal-cli.mjs', 'node scripts/pandastack.mjs refusal list',
+    'cat refusal-resolution.mjs && echo resolveIncident']) assert.equal(gateDecision(command, REPO), null)
 })
 
-await test('Claude and Codex Bash PreToolUse entrypoints emit owner denial for resolution', () => {
-  for (const env of [{ CLAUDECODE: '1' }, { CODEX_THREAD_ID: 'fixture' }]) {
-    const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: commands[4] }, cwd: REPO })
-    const result = spawnSync(process.execPath, [join(helper, 'gate.mjs')], { input, encoding: 'utf8', env: { ...process.env, ...env } })
-    assert.equal(result.status, 0, result.stderr)
-    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, 'deny')
-  }
+await test('command help describes the limits of owner confirmation', () => {
+  const r = spawnSync(process.execPath, [cli, 'refusal', '--help'], { encoding: 'utf8' })
+  assert.equal(r.status, 0)
+  assert.match(r.stdout, /terminal automation/i)
+  assert.match(r.stdout, /same.user/i)
 })
 
 await test('owner CLI lists, shows and records a decision only in the named disposable repository', () => {
@@ -64,12 +51,10 @@ await test('owner CLI lists, shows and records a decision only in the named disp
       assert.notEqual(run(...args).status, 0)
     }
     assert.equal(ok('show', id).decision, null)
-    const row = ok('resolve', id, '--reason', 'Reviewed locally')
-    assert.equal(row.state, 'resolved_with_limitation')
-    assert.equal(row.decision.reason, 'Reviewed locally')
-    assert.deepEqual(ok('show', id), row)
-    assert.deepEqual(ok('list'), [row])
-    assert.notEqual(run('resolve', id, '--reason', 'again').status, 0)
+    const denied = run('resolve', id, '--reason', 'Reviewed locally')
+    assert.notEqual(denied.status, 0)
+    assert.match(denied.stderr, /terminal|agent/)
+    assert.equal(ok('show', id).decision, null)
     assert.deepEqual(readFileSync(file), original)
   } finally { rmSync(repo, { recursive: true, force: true }) }
 })

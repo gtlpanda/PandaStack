@@ -333,7 +333,7 @@ await test('unsupported optional PR URL preserves exact and descendant denials',
 }));
 
 await test('all matching decisions are required before a fresh review, never a cached pass', () => fixture(async f => {
-  const { resolveIncident } = await import('../skills/bughunt/refusal-resolution.mjs');
+  const { resolveIncident } = await import('./owner-terminal.mjs');
   for (const head of [f.a, f.merge, f.b]) f.pass(head);
   native.publishNativeRefusal(f.seed());
   const first = native.readRefusalInventoryAtCommon(f.common)[0].digest;
@@ -375,7 +375,7 @@ await test('review CLI accepts only checkout-bound PR URLs for a rewritten head'
 }));
 
 await test('autobuild status distinguishes a resolved stop from passing coverage', () => fixture(async f => {
-  const { resolveIncident } = await import('../skills/bughunt/refusal-resolution.mjs');
+  const { resolveIncident } = await import('./owner-terminal.mjs');
   const { huntStatus } = await import('../../autobuild/tool/lib/bughunt.mjs');
   const config = { root: f.repo, env: {}, bughuntBase: 'origin/main' };
   f.pass(f.a); f.pass(f.b);

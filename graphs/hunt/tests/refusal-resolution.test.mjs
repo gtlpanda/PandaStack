@@ -6,7 +6,8 @@ import nodeTest from 'node:test'
 import { test as workflowTest } from '../../../scripts/workflow-harness.mjs'
 import { safeGit } from '../skills/bughunt/git-env.mjs'
 import { nativeArtifactHash, publishNativeRefusal, publishAdditionalNativeRefusal } from '../skills/bughunt/native-status.mjs'
-import { refusalInventory, selectIncident, resolveIncident } from '../skills/bughunt/refusal-resolution.mjs'
+import { resolveIncident, terminal } from './owner-terminal.mjs'
+import { refusalInventory, selectIncident, resolveEntry } from '../skills/bughunt/refusal-resolution.mjs'
 
 const test = import.meta.main ? nodeTest : workflowTest
 const reason = 'Owner reviewed the saved incident'
@@ -112,7 +113,7 @@ await test('resolution CLI returns its committed record without a second invento
       }
       syncBuiltinESMExports()
       console.log = line => { output = line }
-      assert.equal(refusalMain(['resolve', f.id, '--repo', f.repo, '--reason', reason]), 0)
+      assert.equal(terminal(f.repo, () => refusalMain(['resolve', f.id, '--repo', f.repo, '--reason', reason])), 0)
     } finally { console.log = log; fs.readdirSync = read; syncBuiltinESMExports() }
     assert.deepEqual(JSON.parse(output).decision, JSON.parse(readFileSync(f.decision)))
   })
@@ -122,5 +123,29 @@ await test('owner reasons reject Unicode line breaks before publishing', () => f
   for (const sep of ['\u2028', '\u2029', '\u0085']) {
     assert.throws(() => resolveIncident(f.repo, f.id, 'first' + sep + 'second'), /single-line/)
   }
+  assert.equal(refusalInventory(f.common)[0].decision, null)
+}))
+
+await test('shared writer requires a fresh terminal confirmation outside the common lock', () => fixture(f => {
+  const work = () => resolveEntry(f.repo, f.id, reason)
+  for (const agent of ['CODEX_THREAD_ID', 'CLAUDECODE', 'CODEX_SANDBOX', 'CLAUDE_CODE_ENTRYPOINT'])
+    assert.throws(() => terminal(f.repo, work, { agent }), /agent/)
+  for (const nonTTY of [0, 1, 2]) assert.throws(() => terminal(f.repo, work, { nonTTY }), /terminal/)
+  for (const answer of ['', 'wrong\n', '251025', '251025 extras\n'])
+    assert.throws(() => terminal(f.repo, work, { answer }), /cancelled/)
+  assert.equal(refusalInventory(f.common)[0].decision, null)
+  let inspected = false
+  const entry = terminal(f.repo, work, { inspect(prompt) {
+    for (const value of [f.common, f.id, reason, 'first', '251025']) assert.ok(prompt.includes(value))
+    assert.throws(() => readFileSync(join(f.common, 'native-hunt.lock')), { code: 'ENOENT' })
+    inspected = true
+  } })
+  assert.ok(inspected)
+  assert.equal(entry.decision.digest, f.id)
+}))
+
+await test('the same short ID cannot authorize changed bytes after prompting', () => fixture(f => {
+  const work = () => resolveEntry(f.repo, f.id.slice(0, 8), reason)
+  assert.throws(() => terminal(f.repo, work, { inspect() { writeFileSync(f.file, Buffer.concat([f.bytes, Buffer.from(' ')])) } }))
   assert.equal(refusalInventory(f.common)[0].decision, null)
 }))
