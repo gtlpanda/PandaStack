@@ -1,0 +1,165 @@
+// Contract of the vitest adapter for host acceptance: runner discovery, the exact argv, and the JSON report read into
+// the reporter events confirm() already judges. Every refusal is fail-closed: no runner, no collected file or no
+// parsed per-test result is never read as a pass.
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test, summary } from '../scripts/workflow-harness.mjs'
+import { vitestArgv, vitestEvents, vitestPackage } from '../graphs/dev/skills/dev/host-accept-vitest.mjs'
+
+// Realpath'd: readNoLinks refuses the /var -> /private/var link macOS puts in tmpdir().
+const BOX = realpathSync(mkdtempSync(join(tmpdir(), 'host-accept-vitest-')))
+process.on('exit', () => rmSync(BOX, { recursive: true, force: true }))
+const put = (root, rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text) }
+const PKG = (test = 'vitest run') => JSON.stringify({ name: 'p', private: true, scripts: { test } })
+const VITEST = (version = '5.1.1') => JSON.stringify({ name: 'vitest', version })
+// A repo whose package `pkg` ('' = the repo root) has the given test script and an installed vitest.
+function repoWith({ pkg = 'server', script = 'vitest run', version = '5.1.1', install = true } = {}) {
+  const repo = mkdtempSync(join(BOX, 'repo-')), dir = join(repo, pkg)
+  put(dir, 'package.json', PKG(script))
+  if (install) {
+    put(dir, 'node_modules/vitest/package.json', VITEST(version))
+    put(dir, 'node_modules/vitest/vitest.mjs', "import './dist/cli.js'\n")
+  }
+  put(dir, 'src/__tests__/a.test.js', "import { it } from 'vitest'\nit('a', () => {})\n")
+  return repo
+}
+const noRunner = { code: 'HOST_ACCEPT_NO_RUNNER', message: /^Host acceptance refused: / }
+
+await test('vitestPackage finds the nearest package.json and its own installed vitest 5', () => {
+  const repo = repoWith()
+  assert.deepEqual(vitestPackage({ repo, path: 'server/src/__tests__/a.test.js' }),
+    { dir: join(repo, 'server'), entry: join(repo, 'server/node_modules/vitest/vitest.mjs'), version: '5.1.1' })
+  // The repo root itself can be the package; a nearer package.json wins over an outer one.
+  const root = repoWith({ pkg: '' })
+  assert.equal(vitestPackage({ repo: root, path: 'src/__tests__/a.test.js' }).dir, root)
+  put(root, 'src/package.json', PKG('jest'))
+  assert.throws(() => vitestPackage({ repo: root, path: 'src/__tests__/a.test.js' }), noRunner, 'the nearest package.json decides')
+  // verify.sh's own rule: the trimmed script is exactly `vitest run`.
+  assert.equal(vitestPackage({ repo: repoWith({ script: '  vitest run ' }), path: 'server/src/__tests__/a.test.js' }).version, '5.1.1')
+  assert.equal(vitestPackage({ repo: repoWith({ version: '5.0.0-beta.2' }), path: 'server/src/__tests__/a.test.js' }).version, '5.0.0-beta.2')
+})
+
+await test('vitestPackage refuses HOST_ACCEPT_NO_RUNNER, naming the file, for every runner it cannot trust', () => {
+  const path = 'server/src/__tests__/a.test.js'
+  for (const script of ['vitest', 'vitest run --config x.js', 'npm test', 'vitest  run', 'vitest run && rm -rf /', 'jest']) {
+    assert.throws(() => vitestPackage({ repo: repoWith({ script }), path }), noRunner, script)
+  }
+  for (const version of ['4.1.0', '6.0.0', '50.1.0', 'v5.1.1', '', '5']) {
+    assert.throws(() => vitestPackage({ repo: repoWith({ version }), path }), noRunner, version)
+  }
+  assert.throws(() => vitestPackage({ repo: repoWith({ install: false }), path }), { ...noRunner, message: /a\.test\.js/ })
+  // A link anywhere on the runner's path refuses: node_modules itself (shared checkouts), the vitest dir, its entry.
+  for (const link of ['node_modules', 'node_modules/vitest', 'node_modules/vitest/vitest.mjs']) {
+    const repo = repoWith(), real = join(repo, 'server', link), other = repoWith()
+    rmSync(real, { recursive: true, force: true })
+    symlinkSync(join(other, 'server', link), real)
+    assert.throws(() => vitestPackage({ repo, path }), noRunner, link)
+  }
+  // A linked package.json, a missing entry, unparseable JSON, and no package.json up to the repo root.
+  const linked = repoWith()
+  rmSync(join(linked, 'server/package.json'))
+  symlinkSync(join(repoWith(), 'server/package.json'), join(linked, 'server/package.json'))
+  assert.throws(() => vitestPackage({ repo: linked, path }), noRunner, 'linked package.json is not read, so no package')
+  const noEntry = repoWith()
+  rmSync(join(noEntry, 'server/node_modules/vitest/vitest.mjs'))
+  assert.throws(() => vitestPackage({ repo: noEntry, path }), noRunner)
+  const bad = repoWith()
+  writeFileSync(join(bad, 'server/package.json'), '{ not json')
+  assert.throws(() => vitestPackage({ repo: bad, path }), noRunner)
+  const badVitest = repoWith()
+  writeFileSync(join(badVitest, 'server/node_modules/vitest/package.json'), '[]')
+  assert.throws(() => vitestPackage({ repo: badVitest, path }), noRunner)
+  assert.throws(() => vitestPackage({ repo: repoWith(), path: 'other/a.test.js' }), noRunner, 'no package.json up to the repo')
+})
+
+await test('vitestPackage never looks above the repo root', () => {
+  const outer = mkdtempSync(join(BOX, 'outer-'))
+  put(outer, 'package.json', PKG())
+  put(outer, 'node_modules/vitest/package.json', VITEST())
+  put(outer, 'node_modules/vitest/vitest.mjs', '\n')
+  const repo = join(outer, 'repo')
+  put(repo, 'tests/a.test.js', '\n')
+  assert.throws(() => vitestPackage({ repo, path: 'tests/a.test.js' }), noRunner)
+})
+
+await test('vitestPackage refuses malformed input with Invalid host acceptance', () => {
+  const repo = repoWith(), invalid = { message: 'Invalid host acceptance' }
+  for (const input of [{ repo, path: '../a.test.js' }, { repo, path: '/abs/a.test.js' }, { repo, path: 'a/./b.test.js' },
+    { repo, path: '' }, { repo, path: 3 }, { repo: 'relative', path: 'a.test.js' }, { repo: null, path: 'a.test.js' }, {}]) {
+    assert.throws(() => vitestPackage(input), invalid, JSON.stringify(input))
+  }
+})
+
+await test('vitestArgv runs the package vitest on the absolute file, JSON report, no caches, no file parallelism', () => {
+  const argv = vitestArgv({ entry: '/r/server/node_modules/vitest/vitest.mjs', abs: '/r/server/-x [id].test.js', dest: '/e/0.json' })
+  assert.deepEqual(argv, [process.execPath, '/r/server/node_modules/vitest/vitest.mjs', 'run', '--reporter=json',
+    '--outputFile=/e/0.json', '--includeTaskLocation', '--no-file-parallelism', '--no-cache', '--no-fsModuleCache',
+    '--configLoader', 'runner', '/r/server/-x [id].test.js'])
+  // Never accept an empty run: a file vitest did not collect must surface as not collected.
+  assert.ok(!argv.includes('--passWithNoTests'))
+  for (const bad of [{ entry: 'rel.mjs', abs: '/a', dest: '/d' }, { entry: '/e', abs: 'a.test.js', dest: '/d' },
+    { entry: '/e', abs: '/a', dest: 'd.json' }, {}]) assert.throws(() => vitestArgv(bad), { message: 'Invalid host acceptance' })
+})
+
+// A vitest JSON report: the shape vitest 5.1.1 writes (probed), trimmed to the fields read.
+const ABS = join(BOX, 'repo/server/src/__tests__/a.test.js')
+const A = (status, line, ancestors = 0) => ({ status, location: { line, column: 3 }, ancestorTitles: Array(ancestors).fill('d'), title: 't' })
+const REPORT = (results, extra = {}) => ({ numTotalTests: results.length, success: true, testResults: [
+  { name: ABS, status: 'passed', message: '', assertionResults: results, ...extra }] })
+let n = 0
+const write = report => {
+  const dest = join(BOX, 'report-' + (n++) + '.json')
+  writeFileSync(dest, typeof report === 'string' ? report : JSON.stringify(report))
+  return dest
+}
+const ev = (type, line, nesting, skip = false, todo = false) => ({ type, file: ABS, line, nesting, skip, todo })
+
+await test('vitestEvents maps each status to the exact reporter event at the test call line', () => {
+  const dest = write(REPORT([A('passed', 2), A('passed', 5, 2), A('skipped', 7, 1), A('pending', 8, 1), A('todo', 9, 1),
+    A('failed', 10, 1), A('passed', 11, 1), A('passed', 11, 1)]))
+  assert.deepEqual(vitestEvents({ dest, abs: ABS }), { events: [ev('pass', 2, 0), ev('pass', 5, 2), ev('pass', 7, 1, true),
+    ev('pass', 8, 1, true), ev('pass', 9, 1, false, true), ev('fail', 10, 1), ev('pass', 11, 1), ev('pass', 11, 1)], error: null })
+})
+
+await test('vitestEvents: zero collected files is NOT_COLLECTED; every other unreadable report is NO_RESULT', () => {
+  const notCollected = { events: null, error: 'HOST_ACCEPT_NOT_COLLECTED' }, none = { events: null, error: 'HOST_ACCEPT_NO_RESULT' }
+  assert.deepEqual(vitestEvents({ dest: write({ testResults: [] }), abs: ABS }), notCollected)
+  const other = { name: ABS.replace('a.test.js', 'xa.test.js'), status: 'passed', assertionResults: [A('passed', 2)] }
+  for (const [label, report] of [
+    ['missing file', null], ['not JSON', '{ "testResults": ['], ['not an object', '[]'], ['no testResults', { success: true }],
+    // vitest's file filter is a substring match: a second file is refused, never ignored.
+    ['an extra file', { testResults: [REPORT([A('passed', 2)]).testResults[0], other] }],
+    ['another file only', { testResults: [other] }],
+    ['a relative name', { testResults: [{ ...REPORT([A('passed', 2)]).testResults[0], name: 'src/__tests__/a.test.js' }] }],
+    // A file that failed to load (an import or setup error) has no per-test result: escalate, never rework.
+    ['no assertions', REPORT([], { status: 'failed', message: "Cannot find module './missing.js'" })],
+    ['assertions not an array', REPORT('x')],
+    ['an unknown status', REPORT([A('passed', 2), A('flaky', 3)])], ['no location', REPORT([{ ...A('passed', 2), location: undefined }])],
+    ['line 0', REPORT([A('passed', 0)])], ['a string line', REPORT([{ ...A('passed', 2), location: { line: '2' } }])],
+    ['ancestors not an array', REPORT([{ ...A('passed', 2), ancestorTitles: 'd' }])], ['a null entry', REPORT([null])],
+  ]) {
+    const dest = report === null ? join(BOX, 'absent.json') : write(report)
+    assert.deepEqual(vitestEvents({ dest, abs: ABS }), none, label)
+  }
+  // Over 16 MiB is not read.
+  const huge = REPORT([A('passed', 2)])
+  huge.pad = 'x'.repeat(16 * 1048576)
+  assert.deepEqual(vitestEvents({ dest: write(huge), abs: ABS }), none, 'over 16 MiB')
+  // A linked report is not read.
+  const real = write(REPORT([A('passed', 2)])), link = join(BOX, 'link.json')
+  symlinkSync(real, link)
+  assert.deepEqual(vitestEvents({ dest: link, abs: ABS }), none, 'a linked report')
+  assert.equal(vitestEvents({ dest: real, abs: ABS }).error, null, 'the same report read directly')
+})
+
+await test('vitestEvents compares the report name with the exact absolute path it was given', () => {
+  const dest = write(REPORT([A('passed', 2)]))
+  assert.equal(vitestEvents({ dest, abs: ABS }).error, null)
+  for (const abs of [ABS + ' ', ABS.toUpperCase(), ABS.replace('/server/', '/server//'), 'src/__tests__/a.test.js', null, 3]) {
+    assert.equal(vitestEvents({ dest, abs }).error, 'HOST_ACCEPT_NO_RESULT', String(abs))
+  }
+})
+
+if (summary().fail) process.exitCode = 1
