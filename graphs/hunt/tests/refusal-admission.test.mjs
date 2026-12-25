@@ -331,3 +331,58 @@ await test('unsupported optional PR URL preserves exact and descendant denials',
   };
   if (locked) await withNativeRepoLock(f.repo, run); else await run();
 }));
+
+await test('all matching decisions are required before a fresh review, never a cached pass', () => fixture(async f => {
+  const { resolveIncident } = await import('../skills/bughunt/refusal-resolution.mjs');
+  for (const head of [f.a, f.merge, f.b]) f.pass(head);
+  native.publishNativeRefusal(f.seed());
+  const first = native.readRefusalInventoryAtCommon(f.common)[0].digest;
+  resolveIncident(f.repo, first, 'Reviewed first incident');
+  for (const head of [f.a, f.merge]) {
+    const s = f.status(head);
+    blocked(s, 'resolved_with_limitation');
+    assert.equal(s.reviewRequired, true);
+    assert.deepEqual(s.resolvedReceipts, [first]);
+  }
+  assert.equal(f.status(f.b).disposition, 'pass');
+  const second = native.publishAdditionalNativeRefusal(f.seed('second', target(f.merge))).digest;
+  blocked(f.status(f.merge));
+  assert.equal(f.status(f.merge).refusalFile, f.extra(second));
+  resolveIncident(f.repo, second, 'Reviewed second incident');
+  assert.deepEqual(f.status(f.merge).resolvedReceipts, [first, second]);
+  assert.deepEqual(f.status(f.a).resolvedReceipts, [first]);
+  write(join(f.common, 'native-resolutions', second + '.json'), '{}');
+  blocked(f.status(f.merge), 'invalid_refusal_state');
+}));
+
+await test('review CLI accepts only checkout-bound PR URLs for a rewritten head', () => fixture(f => {
+  f.pass(f.b);
+  native.publishNativeRefusal(f.seed());
+  const extra = native.publishAdditionalNativeRefusal(f.seed('pr', { ...target(f.a), kind: 'pr', label: 'PR #7', pr: 7, url }));
+  function cli(...args) {
+    return cp.spawnSync(process.execPath, [join(import.meta.dirname, '../skills/bughunt/review-status.mjs'),
+      'status', '--repo', f.repo, '--head', f.b, ...args], { encoding: 'utf8' });
+  }
+  const ok = cli('--pr', '7', '--pr-url', url);
+  assert.equal(ok.status, 0, ok.stderr);
+  const s = JSON.parse(ok.stdout);
+  blocked(s);
+  assert.equal(s.refusalSha256, extra.digest);
+  for (const flags of [['--pr-url', url], ['--pr', '8', '--pr-url', url],
+    ['--pr', '7', '--pr-url', url.replace(slug, 'other/widget')], ['--pr', '7', '--pr', '8']])
+    assert.notEqual(cli(...flags).status, 0);
+  blocked(JSON.parse(cli('--pr', '7').stdout), 'invalid_refusal_state');
+}));
+
+await test('autobuild status distinguishes a resolved stop from passing coverage', () => fixture(async f => {
+  const { resolveIncident } = await import('../skills/bughunt/refusal-resolution.mjs');
+  const { huntStatus } = await import('../../autobuild/tool/lib/bughunt.mjs');
+  const config = { root: f.repo, env: {}, bughuntBase: 'origin/main' };
+  f.pass(f.a); f.pass(f.b);
+  native.publishNativeRefusal(f.seed());
+  blocked(huntStatus(config));
+  resolveIncident(f.repo, native.readRefusalInventoryAtCommon(f.common)[0].digest, 'Owner decision');
+  blocked(huntStatus(config), 'resolved_with_limitation');
+  f.git('update-ref', 'refs/heads/main', f.b);
+  assert.equal(huntStatus(config).disposition, 'pass');
+}));

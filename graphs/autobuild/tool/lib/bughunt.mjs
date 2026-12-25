@@ -112,9 +112,13 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
     log(`bug hunt: no base branch ${base} to compare ${target} against; set "bughuntBase" in autobuild.json (the branch a PR would merge into), or "bughunt": false`);
     return HUNT_EXIT;
   }
+  const status = reviewStatus(repo, head0, { base: resolves(base) ? base : `origin/${base}` });
+  if (status.blocked && status.retryable === false) {
+    log(`bug hunt: ${status.reason}`);
+    return HUNT_EXIT;
+  }
   // A memo is not review evidence. Recheck the actual ledger and host gate.
   if (previous && Number.isInteger(previous.code) && sameHuntHead(config, previous.head, head0)) {
-    const status = reviewStatus(repo, head0, { base: resolves(base) ? base : `origin/${base}` });
     if (status.hunted) {
       if (previous.code !== 0) {
         log(`bug hunt: already ran at ${head0.slice(0, 8)} (${previous.disposition ?? "skipped"}); not repeated`);
@@ -133,6 +137,10 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
         return 0;
       }
     }
+  }
+  if (status.kind === "resolved_with_limitation") {
+    log("bug hunt: a resolved incident requires owner initiation. No automatic restart.");
+    return HUNT_EXIT;
   }
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
   const prep = prepareHunt({ repo, target, base, stamp, log });
@@ -175,6 +183,10 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
   if (tampered.length) {
     log(keep(`bug hunt: GIT CONTROL FILES CHANGED (hooks, config or info under .git) — stopping for a human:\n${tampered.join("\n")}`));
     return 4;
+  }
+  if (nativeResult?.refusalCode === "REFUSAL_STATE_INVALID") {
+    log("bug hunt: invalid refusal state. Preserve retained evidence for inspection. Do not retry.");
+    return HUNT_EXIT;
   }
   if (nativeResult?.outcome?.kind === 'provider_refusal') {
     log(`bug hunt: provider_refusal/nonretryable; Provider declined this work; automatic retry is blocked. status=${nativeResult.outcome.statusFile}; report=${nativeResult.outcome.reportFile}. Separately selected ordinary builds/static review remain independent work.`);

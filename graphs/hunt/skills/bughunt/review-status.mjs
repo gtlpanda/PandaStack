@@ -17,13 +17,14 @@
 // among equals, the one for this PR, else the worst result.
 // A change whose whole diff from its base is documentation needs no hunt.
 //
-//   node review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n>]
+//   node review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n> [--pr-url <url>]]
 // prints one JSON object and exits 0; exits 1 on a git error, 2 on bad usage.
 import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { nativeCommonDirectory, readRefusalInventoryAtCommon, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
+import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
+import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
 
@@ -133,8 +134,14 @@ function huntedHead(ledger) {
 function reviewBlock(repo, common, resolveTarget) {
   let inventory, receipt
   try {
-    inventory = readRefusalInventoryAtCommon(common)
-    receipt = scopedRefusalPreflight(repo, inventory, resolveTarget)
+    inventory = refusalInventory(common)
+    const matches = scopedRefusals(repo, inventory, resolveTarget)
+    receipt = matches.find(entry => !entry.decision)
+    if (matches.length && !receipt) return {
+      kind: 'resolved_with_limitation', resolvedReceipts: matches.map(entry => entry.digest),
+      blocked: true, retryable: false, reviewRequired: true,
+      reason: 'Owner resolution recorded. A new owner-initiated full review is required before coverage can count.',
+    }
   } catch (e) {
     const reason = inventory ? e.message : 'Unreadable or invalid native hunt receipt.'
     return { blocked: true, retryable: false, kind: 'invalid_refusal_state',
@@ -158,17 +165,21 @@ function reviewBlock(repo, common, resolveTarget) {
 
 const capacityMessage = 'Git object walk exceeded 64 MiB. Scope remains unknown and review is blocked.'
 export function scopedRefusalPreflight(repo, inventory, resolveTarget) {
-  if (!inventory.length) return null
+  return scopedRefusals(repo, inventory, resolveTarget)[0] ?? null
+}
+
+export function scopedRefusals(repo, inventory, resolveTarget) {
+  if (!inventory.length) return []
   let checkingHistory = false
   try {
     const root = realpathSync(mustGit(repo, ['rev-parse', '--show-toplevel'], 'finding checkout root'))
-    const target = resolveTarget(); let match = null
+    const target = resolveTarget(), matches = []
     for (const [index, entry] of inventory.entries()) {
       checkingHistory = true
-      if (refusalScopeDecision(root, entry.refusal, target)) match ??= { ...entry, index }
+      if (refusalScopeDecision(root, entry.refusal, target)) matches.push({ ...entry, index })
       checkingHistory = false
     }
-    return match
+    return matches
   } catch (e) {
     const message = checkingHistory && e instanceof Error && e.message === capacityMessage
       ? capacityMessage : 'Cannot determine refusal scope. Native refusal state is invalid.'
@@ -256,19 +267,26 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   }
 }
 
-function main(argv) {
+async function main(argv) {
   const [cmd, ...rest] = argv
   const flags = {}
   for (let i = 0; i < rest.length; i += 2) {
-    if (!['--repo', '--head', '--base', '--pr'].includes(rest[i]) || rest[i + 1] === undefined) { flags.bad = true; break }
+    if (!['--repo', '--head', '--base', '--pr', '--pr-url'].includes(rest[i]) || Object.hasOwn(flags, rest[i].slice(2)) || rest[i + 1] === undefined) { flags.bad = true; break }
     flags[rest[i].slice(2)] = rest[i + 1]
   }
   if (cmd !== 'status' || flags.bad || !flags.repo || !flags.head) {
-    console.error('usage: review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n>]')
+    console.error('usage: review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n> [--pr-url <url>]]')
     return 2
   }
   try {
-    console.log(JSON.stringify(reviewStatus(flags.repo, flags.head, { base: flags.base || null, pr: flags.pr ?? null })))
+    if (Object.hasOwn(flags, 'pr-url')) {
+      const { checkoutPrMatches } = await import('./gate.mjs')
+      if (!flags.pr || !checkoutPrMatches(flags.repo, flags['pr-url'], flags.pr)) {
+        console.error('review-status: PR URL must match the checkout origin and PR number')
+        return 2
+      }
+    }
+    console.log(JSON.stringify(reviewStatus(flags.repo, flags.head, { base: flags.base || null, pr: flags.pr ?? null, prUrl: flags['pr-url'] ?? null })))
     return 0
   } catch (e) {
     console.error(`review-status: ${e.message}`)
@@ -277,5 +295,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  process.exitCode = main(process.argv.slice(2))
+  main(process.argv.slice(2)).then(code => { process.exitCode = code })
 }

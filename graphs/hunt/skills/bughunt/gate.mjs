@@ -114,6 +114,10 @@ function prIdentity(value, number) {
   const m = /^(https:\/\/[A-Za-z0-9.:-]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(value)
   return m && (!number || m[2] === String(number)) ? repository(m[1]) : null
 }
+export function checkoutPrMatches(dir, url, number) {
+  const here = originIdentity(dir)
+  return Boolean(here && prIdentity(url, number) === here)
+}
 function wrongRepo(dir, flags, ghRepo, ghHost, target) {
   const explicit = flag(flags, '-R', '--repo')
   const r = explicit ?? ghRepo
@@ -222,7 +226,7 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   if (typeof pinned === 'string' && unexpanded(pinned)) return deny(`cannot tell which commit \`--match-head-commit ${pinned}\` is.`, LITERAL)
   // gh must answer: the PR's base decides what range the hunt had to cover.
   if (!Number.isSafeInteger(pr?.number) || pr.number <= 0 || !pr.headRefOid || !pr.baseRefName) return deny('could not read the PR (gh pr view failed).', 'Check gh auth and the PR number, then retry.')
-  if (selectsDestination(flags, ghRepo, ghHost, target) && prIdentity(pr.url, pr.number) !== originIdentity(dir)) {
+  if (selectsDestination(flags, ghRepo, ghHost, target) && !checkoutPrMatches(dir, pr.url, pr.number)) {
     return deny('The returned PR does not identify this checkout.', 'Check the selected repository and its origin.')
   }
   const head = typeof pinned === 'string' && pinned ? pinned : pr.headRefOid
