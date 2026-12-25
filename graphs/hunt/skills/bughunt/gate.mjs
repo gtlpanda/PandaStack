@@ -24,6 +24,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/driver/hooks/guard-rules.mjs'
 import { reviewStatus, commitOf } from './review-status.mjs'
+import { mergeClaimProblem, planApprovalProblem } from './merge-claim.mjs'
 
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const OVERRIDE = 'A person can run it themselves in their own terminal (in Claude Code, `! <command>`), or start the agent (Claude Code or Codex) with PANDASTACK_REVIEW_GATE=0.'
@@ -163,6 +164,8 @@ function prMerge(dir, args, ghBin, ghRepo) {
   if (flags['--disable-auto'] !== undefined) return null
   const other = wrongRepo(dir, flags, ghRepo)
   if (other) return other
+  const claim = mergeClaimProblem(dir, flags, positional[0], ghBin, { literal: LITERAL })
+  if (claim) return deny(...claim)
   const target = positional[0]
   if (target !== undefined && unexpanded(target)) return deny(`cannot tell which PR \`${target}\` is.`, LITERAL)
   const viewArgs = ['pr', 'view', ...(target ? [target] : []), '--json', 'number,headRefOid,headRefName,baseRefName']
@@ -288,6 +291,8 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
       for (const a of args) { const eq = a.indexOf('='); if (eq > 0) exported[a.slice(0, eq)] = a.slice(eq + 1) }
       continue
     }
+    const approval = planApprovalProblem(word, args)
+    if (approval) return deny(...approval)
     const ghRepo = c.env.GH_REPO ?? exported.GH_REPO ?? env.GH_REPO
     const unknownDir = deny('cannot tell which repo this command runs in (a `cd` or `-C` the gate cannot resolve).', `Run it from the repo's directory. ${LITERAL}`)
     let reason = null
