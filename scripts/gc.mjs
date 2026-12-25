@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync } from 'node:fs';
+import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs';
@@ -73,7 +73,7 @@ function gitPath(repo, ...args) { const result = git(repo, 'rev-parse', ...args)
   const value = decoder.decode(result.stdout); require(value.endsWith('\n')); return value.slice(0, -1); }
 const registration = /^worktree ([^\0]+)\0(?:bare|HEAD ([^\0]+)\0(detached|branch refs\/[^\0]*)(\0locked(?: [^\0]+)?)?(\0prunable(?: [^\0]+)?)?)$/;
 const displayBytes = raw => raw.toString('utf8') + ' [bytes=' + raw.toString('hex') + ']';
-function worktrees(repo, result, gap, linked, partial) {
+function worktrees(repo, result, gap, linked, partial, roots) {
   const seen = new Set();
   const bytes = result.stdout ?? Buffer.alloc(0); let start = 0, selected = 0;
   if (!success(result)) gap('listing-unavailable');
@@ -91,6 +91,7 @@ function worktrees(repo, result, gap, linked, partial) {
       partial('worktree', displayBytes(raw), 'listing-name-invalid', { locked: !!locked, prunable: !!prunable });
       continue;
     }
+    if (primary && head) roots.add(path);
     if (head && path === repo) selected++;
     if (seen.has(path)) { gap('duplicate-registration'); continue; }
     seen.add(path); if (!primary) linked.set(path, { locked: Boolean(locked), prunable: Boolean(prunable),
@@ -220,13 +221,14 @@ export function inventory(repo, clonesRoot) {
     directory(repo); accessible(repo); require(gitMarker(join(repo, '.git')) && gitPath(repo, '--show-toplevel') === repo);
     const path = gitPath(repo, '--path-format=absolute', '--git-common-dir'); require(canonical(path)); directory(path); accessible(path); common = path;
   } catch { gap('repo', repo, 'root-unavailable'); }
+  const roots = new Set();
   let complete = true, listing;
   if (common) {
     try { listing = guardedListing(repo, common); }
     catch { complete = false; gap('worktrees', repo, 'registration-unavailable'); }
     const selected = !listing || worktrees(repo, listing, code => {
       complete = false; gap('worktrees', repo, code);
-    }, linked, partial);
+    }, linked, partial, roots);
     try { require(selected); checkout(repo, common); }
     catch { partial('checkout', repo, 'checkout-mismatch'); gap('repo', repo, 'checkout-mismatch'); common = null; }
   }
@@ -250,7 +252,7 @@ export function inventory(repo, clonesRoot) {
   }
   if (clonesRoot !== undefined && !canonical(clonesRoot)) gap('clones', null, 'root-invalid');
   else try {
-    const optional = clonesRoot === undefined;
+    const optional = clonesRoot === undefined || clonesRoot === join(homedir(), 'autobuild');
     if (optional) { const home = homedir(); require(canonical(home)); directory(home); accessible(home); clonesRoot = join(home, 'autobuild'); }
     if (!optional || marker(clonesRoot)) { directory(clonesRoot); accessible(clonesRoot);
       source('clones')(clonesRoot, 'clone', path => {
@@ -279,10 +281,13 @@ export function inventory(repo, clonesRoot) {
     } : item);
   }
   const ordered = [...diagnostics.values()].sort((a, b) => compare(a.scope, b.scope) || compare(a.path, b.path) || compare(a.code, b.code));
-  return { items: measured, diagnostics: ordered, incomplete: diagnostics.size > 0 }; }
+  for (const item of measured) {
+    if (item.kind === 'worktree' && !item.uncertain) roots.add(item.path);
+  }
+  return { items: measured, diagnostics: ordered, incomplete: diagnostics.size > 0, roots }; }
 
 const usage = 'Usage: pandastack gc --repo ABS [--clones-root ABS]';
-const label = path => JSON.stringify(path).replace(/[\x7f-\x9f\u2028\u2029]/g,
+const label = path => JSON.stringify(path).replace(/[\x7f-\x9f\u2028\u2029\p{Bidi_Control}]/gu,
   c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 
 // The proof can include filesystem errors, exception messages or untrusted JSON.
@@ -311,9 +316,22 @@ function treeReason(reason) {
   if (/^(?:EPERM|EACCES):/.test(reason)) return 'proof-entry-inaccessible';
   return 'tree-proof-unavailable';
 }
-async function preview(repo, item, options) {
+async function recordedRoot(item, roots) {
+  const { readNativeArtifact } = await import('../graphs/hunt/skills/bughunt/native-status.mjs');
+  const common = dirname(dirname(dirname(item.path)));
+  const bytes = readNativeArtifact(common, 'bughunt/' + item.key + '/intake.json', 8 << 20, { absent: true });
+  if (!bytes) return null;
+  const { repo } = JSON.parse(decoder.decode(bytes));
+  if (!roots.has(repo) || !canonical(repo) || repo === item.path) return null;
+  directory(repo);
+  checkout(repo, common);
+  return repo;
+}
+async function preview(item, roots, options) {
   let unavailable = 'tree-proof-unavailable';
   try {
+    const repo = await (options.recordedRoot ?? recordedRoot)(item, roots);
+    if (!repo) return 'intake-identity-mismatch';
     const tree = options.inspectHuntTree ?? (await import('../graphs/hunt/skills/bughunt/tree-proof.mjs')).inspectHuntTree;
     const candidate = tree(repo, item.key);
     if (candidate.status !== 'CANDIDATE') return treeReason(candidate.reason);
@@ -326,31 +344,51 @@ async function preview(repo, item, options) {
   } catch { return unavailable; }
 }
 export async function gcMain(args, options = {}) {
+  const write = options.write ?? writeSync;
+  function line(fd, text) {
+    const bytes = Buffer.from(text + '\n');
+    for (let offset = 0; offset < bytes.length;) {
+      const n = write(fd, bytes.subarray(offset));
+      require(Number.isInteger(n) && n > 0 && n <= bytes.length - offset);
+      offset += n;
+    }
+  }
+  try { return await render(args, options, line); }
+  catch {
+    try { line(2, 'GC_INCOMPLETE output null output-unavailable'); } catch { /* No writable diagnostic stream. */ }
+    return 2;
+  }
+}
+async function render(args, options, line) {
   const flags = new Map();
   for (let i = 0; i < args.length; i += 2) {
-    const flag = args[i], path = args[i + 1];
+    const flag = args[i], value = args[i + 1];
+    const path = flag === '--clones-root' && typeof value === 'string' ? value.replace(/([^/])\/+$/, '$1') : value;
     if (!['--repo', '--clones-root'].includes(flag) || flags.has(flag) || !canonical(path)) break;
     flags.set(flag, path);
   }
   const repo = flags.get('--repo');
-  if (!repo || 2 * flags.size !== args.length) { console.error(usage); return 1; }
+  if (!repo || 2 * flags.size !== args.length) { line(2, usage); return 1; }
   let report;
   try { report = (options.inventory ?? inventory)(repo, flags.get('--clones-root')); }
-  catch { console.error('GC_INCOMPLETE inventory null inventory-unavailable'); return 2; }
+  catch { line(2, 'GC_INCOMPLETE inventory null inventory-unavailable'); return 2; }
 
   for (const item of report.items) {
     const { kind, path, bytes, locked, prunable, sizeReason, displayOnly } = item;
     let reason = item.reason;
-    if (kind === 'hunt' && !displayOnly && !locked && !prunable && !sizeReason && typeof bytes === 'bigint') {
-      reason = report.incomplete ? 'inventory-incomplete' : await preview(repo, item, options);
+    if (kind === 'hunt' && item.registered === true && !item.uncertain && !displayOnly &&
+        locked === false && prunable === false && !sizeReason && typeof bytes === 'bigint') {
+      reason = report.incomplete ? 'inventory-incomplete' : await preview(item, report.roots, options);
     }
     const action = reason === 'verified-idle' ? 'WOULD_REMOVE' : 'KEEP';
     const details = [reason, locked && 'locked', prunable && 'prunable',
-      sizeReason && sizeReason !== reason && 'size-' + sizeReason, displayOnly && 'display-only'];
-    console.log([action, kind, 'bytes=' + (bytes ?? 'unknown'), label(path), ...details.filter(Boolean)].join(' '));
+      item.registered === false && sizeReason !== 'registration-missing' && 'registration-missing',
+      item.registered === null && 'registration-unknown', locked === null && 'lock-unknown', prunable === null && 'prune-unknown',
+      sizeReason && sizeReason !== reason && (item.uncertain ? sizeReason : 'size-' + sizeReason), displayOnly && 'display-only'];
+    line(1, [action, kind, 'bytes=' + (bytes ?? 'unknown'), label(path), ...details.filter(Boolean)].join(' '));
   }
   for (const { scope, path, code } of report.diagnostics) {
-    console.error(['GC_INCOMPLETE', scope, label(path), code].join(' '));
+    line(2, ['GC_INCOMPLETE', scope, label(path), code].join(' '));
   }
   return report.incomplete ? 2 : 0;
 }

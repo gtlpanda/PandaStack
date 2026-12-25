@@ -465,10 +465,12 @@ await test('gc executable reports the selected clone root in either order withou
 }));
 async function report(args, options = {}) {
   const { gcMain } = await import('../scripts/gc.mjs');
-  const out = [], err = [], { log, error } = console;
-  console.log = line => out.push(line); console.error = line => err.push(line);
-  try { return { status: await gcMain(args, options), out, err }; }
-  finally { console.log = log; console.error = error; }
+  const out = [], err = [];
+  const write = (fd, bytes) => {
+    (fd === 1 ? out : err).push(bytes.toString().replace(/\n$/, ''));
+    return bytes.length;
+  };
+  return { status: await gcMain(args, { write, ...options }), out, err };
 }
 await test('gc validates the complete argument list before discovery and preserves legacy dispatch', async () => {
   const repo = ['--repo', '/repo'], clones = ['--clones-root', '/other'];
@@ -484,7 +486,7 @@ await test('gc validates the complete argument list before discovery and preserv
     assert.equal(result.status, 1); assert.match(result.stderr, message);
   }
 });
-const huntItem = { kind: 'hunt', key: 'h', path: '/common/bughunt/h/tree', bytes: 256n, reason: 'report-only-hunt' };
+const huntItem = { kind: 'hunt', registered: true, locked: false, prunable: false, key: 'h', path: '/common/bughunt/h/tree', bytes: 256n, reason: 'report-only-hunt' };
 const sample = (...items) => ({ items, diagnostics: [], incomplete: false });
 await test('preview requires matching Linux proof and IDLE, and masks raw failure text', async () => {
   const candidate = { status: 'CANDIDATE', path: huntItem.path }, idle = { status: 'IDLE' };
@@ -499,7 +501,7 @@ await test('preview requires matching Linux proof and IDLE, and masks raw failur
     ['linux', { ...candidate, path: '/other' }, null, 'candidate-path-mismatch'],
   ]) {
     const calls = [];
-    const result = await report(['--repo', '/repo'], { platform, inventory: () => sample(huntItem),
+    const result = await report(['--repo', '/repo'], { platform, recordedRoot: () => '/repo', inventory: () => sample(huntItem),
       inspectHuntTree(...args) { calls.push(args); return tree ?? denied(); },
       inspectHuntActivity(...args) { calls.push(args); return activity ?? denied(); } });
     const action = reason === 'verified-idle' ? 'WOULD_REMOVE' : 'KEEP';
@@ -542,16 +544,68 @@ await test('gc retains an orphan hunt and every sibling when a later source fail
   f.mock();
   const result = await report(args);
   assert.deepEqual([result.status, result.err, result.out.length], [0, [], 3]);
-  assert.ok(result.out.some(line => line.startsWith('KEEP hunt ') && line.includes(JSON.stringify(tree))));
+  assert.ok(result.out.some(line => line.startsWith('KEEP hunt ') && line.includes(JSON.stringify(tree)) && line.includes('registration-missing')));
   assert.ok(result.out.some(line => line.startsWith('KEEP installation ') && line.includes(JSON.stringify(kit))));
   f.mock();
   const missing = join(f.root, 'missing');
   const partial = await report([...args, '--clones-root', missing]);
   assert.deepEqual(partial.err, ['GC_INCOMPLETE clones ' + JSON.stringify(missing) + ' root-unavailable']);
   assert.equal(partial.status, 2); assert.equal(partial.out.length, 2);
-  assert.ok(partial.out.some(line => line.endsWith('inventory-incomplete')));
+  assert.ok(partial.out.some(line => line.includes('registration-missing')));
+  assert.ok(partial.out.every(line => line.startsWith('KEEP ')));
   assert.deepEqual(snapshot(f.root), before);
   assert.deepEqual(await report(args, { inventory: denied }), {
     status: 2, out: [], err: ['GC_INCOMPLETE inventory null inventory-unavailable'],
   });
+}));
+
+await test('all report streams escape bidirectional controls and still round trip', async () => {
+  const path = '/\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069';
+  const data = sample({ kind: 'clone', reason: 'report-only-clone', path, bytes: 2n });
+  data.diagnostics.push({ scope: 'clones', path, code: 'scan-unsafe' }); data.incomplete = true;
+  const r = await report(['--repo', '/repo'], { inventory: () => data });
+  for (const line of [...r.out, ...r.err]) {
+    assert.doesNotMatch(line, /\p{Bidi_Control}/u);
+    assert.equal(JSON.parse(line.match(/".*"/)[0]), path);
+  }
+});
+await test('failed and short writes on either stream cannot silently lose the report', async () => {
+  const data = sample({ kind: 'clone', reason: 'report-only-clone', path: '/日本', bytes: 1n });
+  for (const failure of [1, 2, 0]) {
+    const chunks = [[], [], []];
+    const write = (fd, bytes) => {
+      if (fd === failure) denied();
+      chunks[fd].push(bytes.subarray(0, 2));
+      return Math.min(2, bytes.length);
+    };
+    const result = await report(['--repo', '/repo'], { inventory: () => data, write });
+    if (failure === 1) {
+      assert.notEqual(result.status, 0);
+      assert.match(Buffer.concat(chunks[2]).toString(), /output-unavailable/);
+    } else {
+      assert.equal(result.status, 0);
+      assert.equal(Buffer.concat(chunks[1]).toString(), 'KEEP clone bytes=1 "/日本" report-only-clone\n');
+    }
+    if (failure === 2) assert.notEqual((await report([], { write })).status, 0);
+  }
+});
+await test('primary and linked selections use only the registered intake owner for proof', () => fixture(async f => {
+  const git = (...args) => cp.execFileSync('git', ['-C', f.repo, '-c', 'user.name=Fixture', '-c', 'user.email=f@example.invalid', ...args], { env: f.gitEnv });
+  git('init', '-q', '--template='); git('commit', '--allow-empty', '-qm', 'fixture');
+  const other = join(f.root, 'other'), state = join(f.common, 'bughunt/test'), tree = join(state, 'tree');
+  for (const path of [other, tree]) git('worktree', 'add', '-q', '--detach', path);
+  fs.rmSync(f.clones, { recursive: true });
+  for (const owner of [f.repo, other, join(f.root, 'untrusted')]) {
+    put(join(state, 'intake.json'), JSON.stringify({ repo: owner }));
+    const calls = [], options = { platform: 'linux',
+      inspectHuntTree(repo) { calls.push(repo); return { status: 'CANDIDATE', path: tree }; },
+      inspectHuntActivity(repo) { calls.push(repo); return { status: 'IDLE' }; } };
+    const expected = await report(['--repo', f.repo], options);
+    for (const root of [[], ['--clones-root', f.clones], ['--clones-root', f.clones + '/']]) {
+      assert.deepEqual(await report(['--repo', other, ...root], options), expected);
+    }
+    const eligible = owner === f.repo || owner === other;
+    assert.deepEqual(calls, eligible ? Array(8).fill(owner) : []);
+    assert.equal(expected.out.some(line => line.startsWith('WOULD_REMOVE hunt ')), eligible);
+  }
 }));

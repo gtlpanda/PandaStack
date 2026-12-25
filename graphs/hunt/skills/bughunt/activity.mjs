@@ -41,6 +41,7 @@ function binding(repo, candidate) {
   const rows = listing.slice(0, -2).split('\0\0'), roots = new Map();
   for (const row of rows) {
     check(row.startsWith('worktree ')); const root = row.split('\0', 1)[0].slice(9);
+    if (root === candidate.path) check(row === 'worktree ' + root + '\0HEAD ' + candidate.head + '\0detached');
     if (/\0prunable(?: |$)/.test(row) && root !== repo && root !== candidate.path && !entry(join(root, '.git'))) {
       // The checkout vanished, but its private metadata can still hold a lock or run.
       const parent = join(common, 'worktrees');
@@ -198,8 +199,13 @@ function processActive(protectedPaths) {
       check(cwd.endsWith(' (deleted)') && !entry(cwd));
       cwd = null; // No live base for relative paths. Still inspect absolute arguments and commands.
     }
-    const args = argv.slice(0, -1).split('\0'), commands = [...args];
-    for (const arg of args) {
+    const args = argv.slice(0, -1).split('\0'), commands = [];
+    const gc = +pid === process.pid ? args.findIndex((arg, i) =>
+      arg === 'gc' && i > 0 && basename(args[i - 1]) === 'pandastack.mjs') : -1;
+    for (const [i, arg] of args.entries()) {
+      // A path option on this report is not a command. Still check the path and its aliases.
+      const option = gc >= 0 && i > gc && ['--repo', '--clones-root'].includes(args[i - 1]);
+      if (!option) commands.push(arg);
       const value = arg.replace(/^--?[^=]+=/, ''); if (!value) continue;
       if (!cwd && !isAbsolute(value)) continue;
       const literal = resolve(cwd ?? '/', value);
@@ -208,7 +214,7 @@ function processActive(protectedPaths) {
       try {
         const resolved = value.split('/').includes('..') ? realpathSync.native(isAbsolute(value) ? value : cwd + '/' + value) : alias(literal);
         if (touches(resolved)) return true;
-        commands.push(resolved);
+        if (!option) commands.push(resolved);
       } catch (error) {
         if (!['ENOENT', 'ENAMETOOLONG', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error;
       }
