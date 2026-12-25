@@ -84,14 +84,15 @@ export function parsePlan(input) {
   return { ok: true, kind, protectedChanges: entries }
 }
 
-function storeDir(repo) {
+export function ownerRecordDirectory(repo, namespace) {
   // A relative path would be read against the current directory (`git -C ''` reads whatever repo holds it).
   if (typeof repo !== 'string' || !isAbsolute(repo)) refuse('NOT_A_REPO', 'an absolute repo path is required')
   const r = safeGit(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   const common = r.stdout.endsWith('\n') ? r.stdout.slice(0, -1) : r.stdout // only git's terminator: a name may end in a space
   if (!r.ok || !isAbsolute(common)) refuse('NOT_A_REPO', `${repo} is not a git repository${r.error ? ` (${r.error})` : ''}`)
-  return join(common, 'pandastack', 'plans')
+  return join(common, 'pandastack', namespace)
 }
+const storeDir = repo => ownerRecordDirectory(repo, 'plans')
 
 // Writes bytes to a private temp file beside the target, publishes it with place(tmp), then removes the temp.
 // Returns { result, warning }: once published, a failed removal is a warning, never a failure.
@@ -106,6 +107,12 @@ function viaTemp(dir, bytes, place) {
   return { result, warning: null }
 }
 const withWarning = (out, warning) => (warning ? { ...out, warning } : out)
+
+export function publishOwnerRecord(dir, file, record) {
+  return viaTemp(dir, JSON.stringify(record), tmp => {
+    try { linkSync(tmp, join(dir, file)); return true } catch (e) { if (e.code === 'EEXIST') return false; throw e }
+  })
+}
 
 // The one file reader: a regular file, opened once without blocking (a FIFO or device never hangs it), of
 // which at most max + 1 bytes are read, so an over-limit file is seen as such. Anything else refuses with code.
@@ -155,9 +162,7 @@ export function approvePlan({ repo, id, now = new Date() }) {
   if (!parsed.ok) refuse('INVALID', `stored plan ${sha} is invalid: ${parsed.reason}`)
   const result = alreadyApproved => ({ sha256: sha, shortId: sha.slice(0, 6), protectedChanges: parsed.protectedChanges, alreadyApproved })
   const approvedAt = now.toISOString()
-  const { result: created, warning } = viaTemp(dir, JSON.stringify({ sha256: sha, approvedAt }), tmp => {
-    try { linkSync(tmp, join(dir, `${sha}.approved`)); return true } catch (e) { if (e.code === 'EEXIST') return false; throw e }
-  })
+  const { result: created, warning } = publishOwnerRecord(dir, `${sha}.approved`, { sha256: sha, approvedAt })
   if (created) return withWarning({ ...result(false), approvedAt }, warning)
   const rec = recordOf(dir, sha)
   if (!rec) refuse('CORRUPT', `the approval record of ${sha} is unreadable`)

@@ -1,0 +1,116 @@
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, readdirSync, realpathSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { findingFingerprint, ledgerProblems } from '../../../../core/skills/findings/findings.mjs'
+import { nativeArtifactPath, readNativeArtifact, readRefusalAtCommon } from './native-status.mjs'
+import { ownerRecordDirectory, publishOwnerRecord } from './plan-approval.mjs'
+import { safeGit } from './git-env.mjs'
+
+export { findingFingerprint }
+const ID = /^F[1-9][0-9]*$/
+const NUMBER = /^[1-9][0-9]*$/
+const HEAD = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+const FILE = /^pr-[1-9][0-9]*-[0-9a-f]{40,64}-F[1-9][0-9]*-[0-9a-f]{64}\.json$/
+const MAX_RECORD = 8192
+const text = value => typeof value === 'string' && value === value.trim() && value.length > 0 &&
+  value.length <= 1000 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)
+const prNumber = value => NUMBER.test(String(value)) && Number.isSafeInteger(Number(value))
+const filename = r => `pr-${r.pr}-${r.head}-${r.id}-${r.fingerprint}.json`
+
+function isTrackingLink(value) {
+  if (!text(value) || !/^https?:\/\/[^\s<>]+$/i.test(value)) return false
+  const url = URL.parse(value)
+  return url !== null && !url.username && !url.password
+}
+
+function parseRecord(common, file) {
+  const r = JSON.parse(readNativeArtifact(common, `pandastack/followups/${file}`, MAX_RECORD))
+  if (!Number.isSafeInteger(r.pr) || !prNumber(r.pr) || !HEAD.test(r.head) || !ID.test(r.id) ||
+      !['MEDIUM', 'LOW'].includes(r.severity) || !/^[0-9a-f]{64}$/.test(r.fingerprint) ||
+      filename(r) !== file || !text(r.why) || !isTrackingLink(r.tracked) ||
+      typeof r.acceptedAt !== 'string' || new Date(r.acceptedAt).toISOString() !== r.acceptedAt) {
+    throw Error('Invalid follow-up record')
+  }
+  return r
+}
+
+export function readFollowups(common, pr = null, head = null) {
+  const dir = nativeArtifactPath(common, 'pandastack/followups')
+  let files
+  try { files = readdirSync(dir) } catch (e) { if (e.code === 'ENOENT') return []; throw e }
+  const prefix = pr === null ? '' : `pr-${pr}-${head === null ? '' : `${head}-`}`
+  return files.filter(f => f.startsWith(prefix) && FILE.test(f)).map(f => parseRecord(common, f))
+}
+
+function readPr(repo, number) {
+  const origin = safeGit(repo, ['remote', 'get-url', 'origin'])
+  const slug = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(origin.stdout.trim())
+  if (!origin.ok || !slug) throw Error('The origin is not a GitHub repository')
+  const r = spawnSync('gh', ['pr', 'view', number, '--repo', `github.com/${slug[1]}`,
+    '--json', 'number,state,headRefOid,baseRefName'], { cwd: repo, encoding: 'utf8', timeout: 10_000 })
+  if (r.status !== 0) throw Error('Could not read the pull request from origin')
+  return JSON.parse(r.stdout)
+}
+
+export function basicEligibility(f, head) {
+  return f?.head === head && !f.stale && ['MEDIUM', 'LOW'].includes(f.severity) &&
+    ['confirmed', 'reproduced'].includes(f.verification_status) && f.bug_category !== 'security' &&
+    Array.isArray(f.sources) && f.sources.length > 0 && ![f.source_agent, ...f.sources]
+      .some(source => /^(?:hunter:)?security$/i.test(source))
+}
+
+export function acceptFollowup({ repo, number, id, why, tracked, readPr: loadPr = readPr }) {
+  if (!prNumber(number) || typeof id !== 'string' || !ID.test(id) || !text(why) || !isTrackingLink(tracked)) {
+    throw Error('A finding ID, PR number, one-line reason and HTTP(S) tracking link are required')
+  }
+  const store = ownerRecordDirectory(repo, 'followups')
+  const common = dirname(dirname(store))
+  if (readRefusalAtCommon(common)) throw Error('The retained hunt refusal needs separate review')
+  const pr = loadPr(repo, String(number))
+  const head = pr?.headRefOid
+  if (pr?.number !== Number(number) || pr.state !== 'OPEN' || typeof head !== 'string' || !HEAD.test(head)) {
+    throw Error('The pull request must be open with a known head')
+  }
+
+  const ledger = JSON.parse(readNativeArtifact(common, `bughunt/pr-${number}/ledger.json`, 8 * 1024 * 1024))
+  if (ledgerProblems(ledger).length || ledger.target?.pr !== pr.number || ledger.target.head !== head ||
+      ledger.status !== 'done' || ledger.runs.at(-1)?.status !== 'done' || ledger.runs.at(-1).head !== head) {
+    throw Error('The pull request head has no matching finished hunt')
+  }
+  const finding = ledger.findings.find(f => f.finding_id === id)
+  if (!basicEligibility(finding, head)) throw Error('The finding is not eligible for a follow-up')
+
+  const record = { pr: pr.number, head, id, severity: finding.severity, fingerprint: findingFingerprint(finding),
+    why, tracked, acceptedAt: new Date().toISOString() }
+  const dir = nativeArtifactPath(common, 'pandastack/followups')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = filename(record)
+  const { result: created } = publishOwnerRecord(dir, file, record)
+  return created ? record : parseRecord(common, file)
+}
+
+export function acceptMain(args, { enabled = false, repo = process.cwd(), loadPr } = {}) {
+  if (!enabled) {
+    console.error('pandastack accept: owner acceptance is disabled until the review guard is installed')
+    return 2
+  }
+  const [id, ...flags] = args
+  const options = new Map()
+  for (let i = 0; i < flags.length; i += 2) {
+    const [flag, value] = [flags[i], flags[i + 1]]
+    if (!['--pr', '--why', '--tracked'].includes(flag) || options.has(flag) || !value) {
+      console.error('Usage: pandastack accept F<number> --pr <number> --why "<reason>" --tracked "<link>"')
+      return 1
+    }
+    options.set(flag, value)
+  }
+  try {
+    const record = acceptFollowup({ repo: realpathSync(repo), number: options.get('--pr'), id,
+      why: options.get('--why'), tracked: options.get('--tracked'), readPr: loadPr })
+    console.log(JSON.stringify(record))
+    return 0
+  } catch (e) {
+    console.error(`pandastack accept: ${e.message}`)
+    return 2
+  }
+}

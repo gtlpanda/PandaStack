@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync, realpathSync, exist
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { impactRecord, impactRecordProblems } from './impact-paths.mjs'
 
 // ---- shared: copied verbatim into graphs/hunt/workflows/bughunt-flow.js (workflow scripts cannot import) ----
@@ -203,6 +204,15 @@ const MAX_RUNS = 20
 
 export function emptyLedger(key) {
   return { version: 1, key, target: null, findings: [], coverage: [], routing: null, status: null, reason: null, runs: [] }
+}
+
+export function findingFingerprint(f) {
+  const { finding_id, file_path, line_range, severity, bug_category, title, description,
+    failure_scenario: { trigger, path, observable }, expected_behavior, actual_behavior, evidence } = f
+  const claim = [finding_id, file_path, line_range, severity, bug_category, title, description,
+    trigger, path, observable, expected_behavior, actual_behavior, evidence.map(e => [e.file, e.line, e.quote]),
+    f.root_cause ?? null, f.also_reported_as ?? []]
+  return createHash('sha256').update(JSON.stringify(claim)).digest('hex')
 }
 
 // Problems with a ledger, as plain strings; empty means it is sound.
