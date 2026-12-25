@@ -73,3 +73,20 @@ await test('owner CLI lists, shows and records a decision only in the named disp
     assert.deepEqual(readFileSync(file), original)
   } finally { rmSync(repo, { recursive: true, force: true }) }
 })
+
+await test('repository lookup follows symlinks before traversing parent directories', async () => {
+  const { mkdirSync, symlinkSync, writeFileSync } = await import('node:fs')
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'repo-choice-'))
+  try {
+    const intended = join(root, 'intended'), child = join(intended, 'child')
+    mkdirSync(child, { recursive: true })
+    for (const repo of [root, intended]) assert.ok(safeGit(repo, ['init', '-q']).ok)
+    symlinkSync(child, join(root, 'alias'))
+    writeFileSync(join(root, '.git', 'native-hunt-refusal.json'), '{}')
+    for (const path of ['alias/..', root + '/alias/..']) {
+      const result = spawnSync(process.execPath, [cli, 'refusal', 'list', '--repo', path], { cwd: root, encoding: 'utf8' })
+      assert.equal(result.status, 0, result.stderr)
+      assert.deepEqual(JSON.parse(result.stdout), [])
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
