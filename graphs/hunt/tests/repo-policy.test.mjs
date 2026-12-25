@@ -341,3 +341,12 @@ await test('a missing policy blob or tree object is a failure, not an absent pol
     refuse(`missing ${object} object`, () => readRepoPolicy(repo, { baseRef: base, defaultBranch: 'main' }))
   })
 })
+await test('the policy is read from the pinned tree at the work-tree root; a subdirectory or the git dir is refused (P2 hunt 4 F1)', () => repoFixture(({ repo, commit }) => {
+  commit({ [POLICY]: P({ autoMerge: false }), 'src/a.js': 'a\n', 'src/deep/b.js': 'b\n' })
+  assert.equal(readOk(repo, { baseRef: 'HEAD', defaultBranch: 'main' }).autoMerge, false, 'read from the root')
+  for (const dir of [join(repo, 'src'), join(repo, 'src', 'deep'), join(repo, '.git')]) {
+    const r = readRepoPolicy(dir, { baseRef: 'HEAD', defaultBranch: 'main' })
+    assert.equal(r.ok, false, `${dir} must be refused, not read as ${JSON.stringify(r.policy?.autoMerge)}`)
+    assert.match(r.error, /root of a git work tree/, dir)
+  }
+}))
