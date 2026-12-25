@@ -51,11 +51,13 @@ exactly `{"acceptance":"host"}`. Then:
 - Every `.js`, `.mjs` or `.cjs` `path:L` you cite, source or test, must name
   a file in the repository exactly as git lists it; one that does not
   escalates.
-- A test file importing `vitest` runs under its own package's vitest: the
-  nearest `package.json` above it must have the test script `vitest run`,
-  and vitest 5 must be installed in that package's `node_modules`. A vitest
-  file without that runner, one vitest's default config does not collect, or
-  one that also imports `node:test` escalates.
+- A test file importing `node:test` or the workflow harness runs under
+  node, even if it also mentions `vitest`. A test file importing `vitest`
+  and neither of those runs under its own package's vitest: the nearest
+  `package.json` above it must have the test script `vitest run`, and
+  vitest 5 must be installed in that package's `node_modules`. A vitest file
+  without that runner, or one vitest's default config does not collect,
+  escalates.
 - If the only test proving a criterion is a JS file outside these shapes,
   mark it `UNMET` and say that the host cannot run it.
 - The host downgrades a cited test that fails to `UNMET`, and escalates a

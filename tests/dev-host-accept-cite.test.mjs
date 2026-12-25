@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { citations, testKind, isTestFile, harnessName, harnessStatus, confirm, TEST_SHAPES, testShapeProse, acceptanceTargets, mentionsJs,
   citationCandidates }
   from '../graphs/dev/skills/dev/host-accept-cite.mjs'
@@ -92,7 +93,7 @@ await test('testKind is vitest only for a file importing neither node:test nor t
 })
 
 await test('every PandaStack test file that mentions vitest keeps its node:test or harness kind', () => {
-  const root = new URL('..', import.meta.url).pathname
+  const root = fileURLToPath(new URL('..', import.meta.url)) // a filesystem path: a space stays a space, never %20
   const files = ['acceptance/ci-optimizer/co-01-discover.test.mjs', 'tests/dev-host-accept-cite.test.mjs', 'tests/dev-host-accept-files.test.mjs',
     'tests/dev-host-accept-run.test.mjs', 'tests/dev-host-accept-vitest.test.mjs', 'tests/dev-native-accept.test.mjs']
   for (const f of files) {
