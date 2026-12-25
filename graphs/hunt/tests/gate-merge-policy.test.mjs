@@ -112,3 +112,20 @@ await test('--disable-auto skips the hunt rule only when it really turns auto-me
   for (const d of DISABLE_TRUE) assert.equal(decide(`gh pr merge 7 ${d}`), null, `turns auto-merge off: ${d}`)
   for (const d of DISABLE_NOT_TRUE) assert.equal(decide(`gh pr merge 7 --squash ${d}`), plain, `asks for a merge: ${d}`)
 }, { change: { 'src/a.js': 'a\n' } }))
+
+// A script the gate cannot read (fed to a shell on its input, or nested past depth 5) is denied when its text names a
+// plan approval, as it is for gh and push (P6 hunt F6). nest(s): s inside six levels of `bash -c '...'`.
+const nest = s => { let c = s; for (let i = 0; i < 6; i += 1) c = `bash -c '${c.replace(/'/g, `'\\''`)}'`; return c }
+const APPROVALS = ['node scripts/pandastack.mjs approve 1f2e', 'node /x/PandaStack/graphs/hunt/skills/bughunt/plan-approval.mjs approve 1f2e --repo .',
+  'pandastack approve 1f2e', '/usr/local/bin/pandastack approve 1f2e']
+
+await test('a script the gate cannot read is denied when it names a plan approval (P6 hunt F6)', () => prFixture(({ decide }) => {
+  for (const a of APPROVALS) {
+    for (const command of [`echo '${a}' | bash`, `printf '%s\\n' '${a}' | sh -s`, `echo '${a}' | zsh -`])
+      assert.match(decide(command) ?? 'allowed', /a script fed to a shell on its input cannot be checked/, command)
+    assert.match(decide(nest(a)) ?? 'allowed', /a command nested too deeply to check/, nest(a))
+  }
+  assert.ok(nest('true').split('bash -c').length === 7, 'nest builds six levels')
+  for (const command of ["echo 'node scripts/pandastack.mjs request --plan p.md' | bash", "echo 'echo approve' | bash", "echo 'ls' | bash", nest('echo approve')])
+    assert.equal(decide(command), null, command)
+}))

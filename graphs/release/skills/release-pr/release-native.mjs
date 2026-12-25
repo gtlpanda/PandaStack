@@ -6,8 +6,10 @@
 // What a Codex session drives for SKILL.md. `docs`, `ready`, `land` and `verify` each run
 // one release-flow stage on Codex leaves through the CP-02e graph host and save its ledger
 // to <git-dir>/harness-release/<pr>/ledger.json; `approve` records the human's approval
-// for one exact head. The session asks the approval question in chat and does the commits,
-// the push and every wait; this CLI never commits, pushes or merges by itself.
+// for one exact head, or with policy:true the merge policy's (merge-facts.mjs and merge-policy.mjs
+// judge the PR in code, at that head, before anything is saved). The session asks the approval
+// question in chat and does the commits, the push and every wait; this CLI never commits, pushes
+// or merges by itself.
 //
 // Safety, held here and not left to the session:
 //   - `land` runs only with an approval that `approve` saved for the head the last `ready`
@@ -31,6 +33,8 @@ import { fileURLToPath } from 'node:url'
 import { runGraphHost } from '../../../../core/skills/native-runtime/graph-host.mjs'
 import { createCodexProvider } from '../../../../core/skills/native-runtime/codex-provider.mjs'
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
+import { collectFacts } from './merge-facts.mjs'
+import { evaluate } from './merge-policy.mjs'
 
 const WORKFLOW_ID = 'release-flow'
 const OFFERING_ID = 'release-pr'
@@ -39,7 +43,7 @@ const HOST_KEYS = ['installationRoot', 'codexBin', 'env', 'timeoutMs']
 const VERBS = Object.freeze({
   docs: { allowed: ['repo', 'pr', ...HOST_KEYS], required: ['repo', 'pr', ...HOST_KEYS] },
   ready: { allowed: ['repo', 'pr', ...HOST_KEYS], required: ['repo', 'pr', ...HOST_KEYS] },
-  approve: { allowed: ['repo', 'pr', 'head', 'base'], required: ['repo', 'pr', 'head', 'base'] },
+  approve: { allowed: ['repo', 'pr', 'head', 'base', 'policy'], required: ['repo', 'pr', 'head', 'base'] },
   land: { allowed: ['repo', 'pr', ...HOST_KEYS], required: ['repo', 'pr', ...HOST_KEYS] },
   verify: { allowed: ['repo', 'pr', ...HOST_KEYS, 'verifyRound', 'prior'], required: ['repo', 'pr', ...HOST_KEYS] },
 })
@@ -53,6 +57,7 @@ const MAX_TIMEOUT_MS = 86400000
 const GIT_TIMEOUT_MS = 10000
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/
 const GIT_OID = /^[0-9a-f]{7,64}$/
+const FULL_OID = /^[0-9a-f]{40}$/
 const REF_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$/
 
 // ---------------------------------------------------------------- errors
@@ -82,6 +87,7 @@ const KEY_RULES = Object.freeze({
   base: value => typeof value === 'string' && REF_NAME.test(value),
   verifyRound: value => Number.isSafeInteger(value) && value > 0,
   prior: value => Array.isArray(value) && value.every(isPlainObject),
+  policy: value => value === true,
 })
 
 function readArgsFile(path) {
@@ -111,6 +117,7 @@ function parseInput(argv) {
     throw refuse('INVALID_ARGS', 1)
   }
   for (const [key, value] of Object.entries(args)) if (!KEY_RULES[key](value)) throw refuse('INVALID_ARGS', 1)
+  if (args.policy === true && !FULL_OID.test(args.head)) throw refuse('INVALID_ARGS', 1) // the policy judges one full head
   return { verb, args }
 }
 
@@ -258,14 +265,30 @@ async function readStage(verb, top, dir, args) {
   return runStage(verb, top, dir, args, {}, null)
 }
 
+// The merge policy's answer for PR pr at exactly head into base, read from GitHub and git now: null when
+// eligible, else the refusal. Why it is not eligible is never printed here: `merge-facts.mjs check` shows it.
+function policyRefusal(top, { pr, head, base }) {
+  let facts, policyResult
+  try { ({ facts, policyResult } = collectFacts({ repo: top, pr })) } catch { return refuse('POLICY_UNREADABLE', 3) }
+  if (facts.pr.headRefOid !== head || facts.pr.baseRefName !== base) return refuse('HEAD_MISMATCH', 2)
+  return evaluate(facts, policyResult).eligible ? null : refuse('NOT_ELIGIBLE', 2)
+}
+
 // Saves the approval for one exact head. Only for the head and base the last `ready` stage reported.
-function approve(dir, args) {
+// A person's approval is { pr, head, base }; the policy's adds by: 'policy' and is saved only when eligible.
+function approve(top, dir, args) {
   const ledger = readState(dir, FILES.ledger)
   if (ledger === null || ledger.stage !== 'ready' || ledger.status !== 'ready-to-merge' || ledger.pr !== args.pr) {
     throw refuse('NOT_READY', 2)
   }
   if (ledger.head !== args.head || ledger.base !== args.base) throw refuse('HEAD_MISMATCH', 2)
   if (readState(dir, FILES.attempt) !== null) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
+  if (args.policy === true) {
+    const refusal = policyRefusal(top, args)
+    if (refusal !== null) throw refusal
+    writeState(dir, FILES.approval, { pr: args.pr, head: args.head, base: args.base, by: 'policy' })
+    return { approved: true, head: args.head, by: 'policy' }
+  }
   writeState(dir, FILES.approval, { pr: args.pr, head: args.head, base: args.base })
   return { approved: true, head: args.head }
 }
@@ -276,6 +299,8 @@ function approve(dir, args) {
 async function land(top, dir, args) {
   const approval = readState(dir, FILES.approval)
   if (approval === null || approval.pr !== args.pr) throw refuse('NO_APPROVAL', 2)
+  // release-flow.js does not yet give the merger the policy's merge body, so a policy approval cannot merge.
+  if (approval.by !== undefined) throw refuse('POLICY_MERGE_NOT_WIRED', 2)
   const attempt = { pr: args.pr, head: approval.head, base: approval.base, at: new Date().toISOString() }
   const result = await runStage('land', top, dir, args, { approval: { pr: approval.pr, head: approval.head, base: approval.base } }, attempt)
   const { ledger } = result
@@ -304,7 +329,7 @@ async function run(argv) {
     const { top, dir } = locate(args.repo, args.pr)
     ensureDir(dir)
     let report
-    if (verb === 'approve') report = approve(dir, args)
+    if (verb === 'approve') report = approve(top, dir, args)
     else {
       const result = verb === 'land' ? await land(top, dir, args)
         : verb === 'verify' ? await verify(top, dir, args) : await readStage(verb, top, dir, args)

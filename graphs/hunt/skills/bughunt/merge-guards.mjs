@@ -6,6 +6,8 @@
 //   disablesAutoMerge    whether --disable-auto really turns auto-merge off, so gh merges nothing.
 //   planApprovalProblem  any command that runs `approve` of scripts/pandastack.mjs, plan-approval.mjs or a
 //                        pandastack program: the owner approves a plan, never an agent.
+//   namesPlanApproval    whether a command line's text names such an approve, for the scripts gate.mjs cannot
+//                        read (fed to a shell on its input, or nested too deep): those are denied.
 //
 // The gate does not read a merge's message. A PandaStack-Merged-By trailer is a label, never an authority: a merge
 // counts as made by the policy only through the record its one merging code path writes (release graph).
@@ -29,6 +31,13 @@ export function disablesAutoMerge(flags) {
 }
 
 const APPROVER = /^(pandastack|pandastack\.mjs|plan-approval\.mjs)$/
+// Text only, so it over-matches (any pandastack ... approve); it is used only where the gate cannot read the script.
+// A script in a file (`bash < f`, `bash f`) shows no text: that limit is the same as for gh and push.
+const PLAN_APPROVAL_TEXT = /\b(pandastack|pandastack\.mjs|plan-approval\.mjs)\b[\s\S]*\bapprove\b/
+export function namesPlanApproval(text) {
+  return PLAN_APPROVAL_TEXT.test(text)
+}
+
 // word and args of one simple command, as gate.mjs split them.
 export function planApprovalProblem(word, args) {
   const words = [word, ...args]
