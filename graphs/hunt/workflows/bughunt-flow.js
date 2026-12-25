@@ -329,6 +329,7 @@ const HUNT_SCHEMA = obj({
 const INJECTED_INPUT = null
 const RAW_ARGS = args && typeof args === 'object' && !Array.isArray(args) ? args : {}
 const INJECTED = INJECTED_INPUT && typeof INJECTED_INPUT === 'object' ? INJECTED_INPUT : {}
+const REPRO_SKIP_REASON = INJECTED.reproductionSkipReason
 const A = { ...RAW_ARGS, ...INJECTED }
 const abs = v => (typeof v === 'string' && v.startsWith('/') ? v : null)
 const REPO = abs(A.repo)
@@ -611,6 +612,7 @@ if (!T || typeof T.head !== 'string' || typeof T.mergeBase !== 'string' || !Arra
   return finish('escalate', 'args.intake must be the intake.json that intake.mjs wrote')
 }
 if (!MODES.includes(MODE)) return finish('escalate', `mode "${MODE}" is not one of ${MODES.join(', ')}`)
+if (REPRO_SKIP_REASON) ledger.reproductionSkipReason = REPRO_SKIP_REASON
 log(`${T.label}: ${IN.files.length} changed file(s); ${PRIOR.length} earlier finding(s)`)
 
 // ----- impact -----
@@ -797,8 +799,14 @@ if (contested.length && !overBudget('Referee')) {
 const confirmed = ledger.findings
   .filter(f => !f.stale && f.verification_status === 'confirmed')
   .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || b.confidence - a.confidence)
-const toRepro = confirmed.slice(0, MAX_REPROS)
-if (confirmed.length > toRepro.length) log(`reproducing the ${MAX_REPROS} most severe of ${confirmed.length} confirmed finding(s); the rest keep static evidence only`)
+const toRepro = REPRO_SKIP_REASON ? [] : confirmed.slice(0, MAX_REPROS)
+if (REPRO_SKIP_REASON) {
+  log(`Reproductions were skipped on this host. ${REPRO_SKIP_REASON}. Run the hunt on Linux with working isolation to reproduce findings.`)
+  for (const f of confirmed) {
+    f.reproduction_artifact = { written: false, skipped: true, reason: REPRO_SKIP_REASON }
+    f.test_results = f.test_results.filter(run => run.kind !== 'repro')
+  }
+} else if (confirmed.length > toRepro.length) log(`reproducing the ${MAX_REPROS} most severe of ${confirmed.length} confirmed finding(s); the rest keep static evidence only`)
 if (toRepro.length && !overBudget('Reproduce')) {
   phase('Reproduce')
   const outcomes = await pipeline(

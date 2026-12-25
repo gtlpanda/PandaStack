@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { slug, nameKey, parseArgs, changedFiles, routeLenses, skipReason, globRegex } from '../skills/bughunt/intake.mjs'
+import { isolation } from '../skills/bughunt/evidence.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'bughunt', 'intake.mjs')
 const sh = (cwd, ...args) => {
@@ -106,6 +107,17 @@ await test('routing: a docs-only change runs nothing; a tests-only change runs r
 })
 
 console.log('== bughunt intake: the command')
+await test('graph input gets the reproduction decision from the host', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hunt-graph-input-'))
+  try {
+    put(dir, 'intake.json', JSON.stringify({ key: 'pr-7', reproductionSkipReason: 'forged' }))
+    const result = cli(['graph-input', dir])
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    const input = JSON.parse(readFileSync(join(dir, 'input.json'), 'utf8'))
+    if (isolation().pidns) assert.equal(input.reproductionSkipReason, null)
+    else assert.match(input.reproductionSkipReason, /isolation is unavailable/)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
 await test('the current branch against main: the intake file, the key, the SHAs, and an analysis tree at the head', () => {
   const r = cli([repo])
   assert.equal(r.status, 0, r.stdout + r.stderr)
