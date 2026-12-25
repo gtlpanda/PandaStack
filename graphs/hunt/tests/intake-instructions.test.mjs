@@ -39,8 +39,16 @@ function fixture(files, work) {
     git('init', '-q', '-b', 'main')
     const mergeBase = commit({ 'src/a.js': '0\n' })
     git('switch', '-qc', 'b')
-    work({ repo, mergeBase, head: commit(files) })
+    withoutInheritedGit(() => work({ repo, mergeBase, head: commit(files) }))
   } finally { rmSync(repo, { recursive: true, force: true }) }
+}
+
+// fn() with every inherited GIT_* variable removed from process.env, as git-env.mjs removes them for the hunt's own
+// git: intake's git (proc.mjs) passes them through, so a hook's GIT_DIR would aim it at another repository.
+function withoutInheritedGit(fn) {
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('GIT_')))
+  for (const k of Object.keys(saved)) delete process.env[k]
+  try { return fn() } finally { Object.assign(process.env, saved) }
 }
 
 // site-qa's fixture-discovery.mjs deep-compares these records, so their keys are a contract.
@@ -63,4 +71,18 @@ await test('the intake of an instruction-only change routes at least logic, so i
   fixture({ 'docs/a.md': 'd\n' }, ({ repo }) => {
     assert.deepEqual(intake({ repo, range: 'main..b' }, '2026-12-25T00:00:00Z').doc.lenses.routed, [], 'a docs-only change is unchanged')
   })
+})
+
+// The P5e hunt's LOW: a hook's GIT_DIR or GIT_INDEX_FILE, inherited by the test process, aimed intake's git at
+// another repository, so the fixtures threw before any routing was asserted.
+await test('the fixtures ignore a GIT_DIR or GIT_INDEX_FILE the test process inherited (P5e, hunt LOW)', () => {
+  const saved = { GIT_DIR: process.env.GIT_DIR, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE }
+  Object.assign(process.env, { GIT_DIR: join(tmpdir(), 'no-such-git-dir'), GIT_INDEX_FILE: join(tmpdir(), 'no-such-index') })
+  try {
+    fixture({ 'graphs/dev/agents/planner.md': 'p\n' }, ({ repo }) => {
+      assert.ok(intake({ repo, range: 'main..b' }, '2026-12-25T00:00:00Z').doc.lenses.routed.includes('logic'))
+    })
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
+  }
 })
