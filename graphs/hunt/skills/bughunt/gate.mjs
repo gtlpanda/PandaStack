@@ -3,7 +3,11 @@
 // code out of pull requests and off the default branch, in every repo.
 //
 //   gh pr create | gh pr new   needs a finished /bughunt covering the PR head
-//   gh pr merge                needs that, and its result must be pass
+//   gh pr merge                needs that, and its result must be pass; never --admin or --auto.
+//                              A merge whose body claims the merge policy (a PandaStack-Merged-By
+//                              trailer) also needs --match-head-commit <head>, the policy's merge
+//                              method and the policy eligible at that head (merge-claim.mjs)
+//   pandastack approve         denied: only the owner approves a plan (merge-claim.mjs)
 //   gh api .../pulls/N/merge   denied (also GraphQL merges): use gh pr merge
 //   git push to the default    denied: changes reach it through a reviewed PR
 //   branch
