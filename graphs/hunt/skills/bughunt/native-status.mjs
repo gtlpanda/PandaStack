@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { types } from 'node:util';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { nativeTargetPrIdentity, validRepositoryId } from "./refusal-scope.mjs";
-import { mkdirSync, rmdirSync, readdirSync, constants, openSync, closeSync, readSync, fstatSync, lstatSync, realpathSync,
+import { readdirSync, constants, openSync, closeSync, readSync, fstatSync, lstatSync, realpathSync,
   writeFileSync, renameSync, linkSync, unlinkSync, chmodSync } from 'node:fs';
 import { LENSES, MOVES, emptyLedger, ledgerProblems } from '../../../../core/skills/findings/findings.mjs';
 import { readCodexResult } from '../../../autobuild/tool/lib/codex.mjs';
@@ -126,7 +126,7 @@ function runDirectory(v) {
   const parts = v.split('/');
   requireValue(parts.length === 4 && parts[0] === 'bughunt' && parts[2] === 'native');
 }
-function validateRefusal(r, common) {
+function validateRefusal(r, common, additional = false) {
   assertNativeData(r);
   exact(r, ['version', 'kind', 'retryable', 'repository', 'run', 'target', 'leaf', 'protocol', 'observedAt', 'statusPath']);
   requireValue(r.version === 1 && r.kind === 'provider_refusal' && r.retryable === false && r.repository === common && string(common) && isAbsolute(common));
@@ -135,6 +135,7 @@ function validateRefusal(r, common) {
   requireValue(r.target != null);
   const hasUrl = Object.hasOwn(r.target, 'url');
   const hasId = Object.hasOwn(r.target, 'repositoryId');
+  requireValue(additional || (!hasUrl && !hasId));
   exact(r.target, ['kind', 'label', 'base', 'head', ...(hasUrl ? ['url'] : []), ...(hasId ? ['repositoryId'] : [])]);
   if (hasId) requireValue(hasUrl && validRepositoryId(r.target.repositoryId));
   if (hasUrl) requireValue(string(r.target.url) && nativeTargetPrIdentity(r.target, true) !== null);
@@ -197,7 +198,7 @@ function makeRefusal({ common, intake, runDir, leaf, protocol }, identity = fals
     run: { id: basename(runDir), directory },
     target: receiptTarget(intake.target, identity),
     leaf, protocol, observedAt: new Date().toISOString(), statusPath: `${directory}/status.json` };
-  return validateRefusal(r, common);
+  return validateRefusal(r, common, identity);
 }
 export function publishNativeRefusal(options) {
   const r = makeRefusal(options), common = r.repository;
@@ -207,48 +208,13 @@ export function publishNativeRefusal(options) {
   requireValue(Buffer.byteLength(bytes) <= RECEIPT_LIMIT);
   try { atomicWrite(common, RECEIPT, bytes, true); }
   catch (e) { if (e.code !== 'EEXIST') throw e; return readRefusalAtCommon(common); }
-  const { url, repositoryId } = receiptTarget(options.intake.target, true);
-  if (url) {
-    const digest = nativeArtifactHash(bytes);
-    try { atomicWrite(common, companion(digest), JSON.stringify({ version: 1, digest, url, repositoryId }), true); }
-    catch { /* The primary remains authoritative without optional identity. */ }
-  }
   return r;
 }
-const companion = digest => 'native-pr-v1-' + digest + '.json';
-function enrichPrimary(common, digest, receipt) {
-  if (receipt.target.kind !== 'pr' || receipt.target.url) return receipt;
-  try {
-    const identity = parse(readNativeArtifact(common, companion(digest), RECEIPT_LIMIT));
-    const { version, digest: bound, ...fields } = identity;
-    requireValue(version === 1 && bound === digest && string(fields.url));
-    exact(fields, Object.hasOwn(fields, 'repositoryId') ? ['url', 'repositoryId'] : ['url']);
-    return validateRefusal({ ...receipt, target: { ...receipt.target, ...fields } }, common);
-  } catch { return receipt; }
-}
 // The original singleton remains primary. Additional receipts are opt-in
-// and never replace it. Keep the exact bytes for partial-status binding.
+// and never replace it. Hash the exact bytes of each receipt.
 const extraName = digest => `native-hunt-refusal-${digest}.json`;
-function checkRun(common, refusal, paths, identities) {
-  const directory = refusal.run.directory;
-  requireValue(!paths.has(directory));
-  paths.add(directory);
-  const path = nativeArtifactPath(common, directory);
-  let stat;
-  try { stat = lstatSync(path, { bigint: true }); }
-  catch (error) {
-    if (error.code === 'ENOENT') return; // Historical evidence may be missing.
-    throw invalid();
-  }
-  const identity = `${stat.dev}:${stat.ino}`;
-  requireValue(stat.isDirectory() && !identities.has(identity));
-  identities.add(identity);
-}
-
-// Keep each diagnostic attached to its own file. Admission still requires
-// a complete, valid inventory. An unrelated error cannot hide known reports.
-function inventory(common, candidate = null, inspect = false) {
-  const paths = new Set(), identities = new Set(), entries = [];
+export function inspectRefusalInventoryAtCommon(common) {
+  const entries = [];
   try {
     requireValue(string(common) && isAbsolute(common) && realpathSync(common) === common);
     const names = readdirSync(common).filter(name => /^native-hunt-refusal-/i.test(name)).sort();
@@ -265,29 +231,21 @@ function inventory(common, candidate = null, inspect = false) {
         requireValue(bytes !== null);
         const digest = nativeArtifactHash(bytes);
         requireValue(primary || name === extraName(digest));
-        const raw = validateRefusal(parse(bytes), common);
-        const refusal = primary ? enrichPrimary(common, digest, raw) : raw;
-        checkRun(common, refusal, paths, identities);
+        const refusal = validateRefusal(parse(bytes), common, !primary);
         state = refusal.target.kind === 'pr' && !refusal.target.url ? 'legacy' : 'valid';
-        entries.push({ digest, refusal, bytes, state });
+        entries.push({ digest, refusal, state });
       } catch {
         const digest = /^native-hunt-refusal-([a-f0-9]{64})\.json$/.exec(name)?.[1] ?? null;
         entries.push({ name, digest, state, code: 'REFUSAL_STATE_INVALID' });
       }
     }
-    if (!inspect) requireValue(entries.every(row => row.refusal) && names.length <= 256);
-    if (candidate) {
-      requireValue(entries.length && names.length < 256);
-      checkRun(common, candidate, paths, identities);
-    }
     return entries;
   } catch { throw invalid(); }
 }
-export function inspectRefusalInventoryAtCommon(common) {
-  return inventory(common, null, true).map(({ bytes, ...row }) => row);
-}
 export function readRefusalInventoryAtCommon(common) {
-  return inventory(common).map(({ digest, refusal }) => ({ digest, refusal }));
+  const entries = inspectRefusalInventoryAtCommon(common);
+  requireValue(entries.every(row => row.refusal));
+  return entries.map(({ digest, refusal }) => ({ digest, refusal }));
 }
 export function publishAdditionalNativeRefusal(options) {
   validateData(options, false);
@@ -299,58 +257,9 @@ export function publishAdditionalNativeRefusal(options) {
   const bytes = JSON.stringify(refusal) + '\n';
   requireValue(Buffer.byteLength(bytes) <= RECEIPT_LIMIT);
   const digest = nativeArtifactHash(bytes);
-  return reserve(common, () => {
-    inventory(common, refusal);
-    atomicWrite(common, extraName(digest), bytes, true);
-    return { digest, refusal };
-  });
-}
-function validStart(value) {
-  return string(value) && /^[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d \d{4}$/.test(value) && Number.isFinite(Date.parse(value + ' UTC'));
-}
-function started(pid) {
-  const result = spawnSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8', env: { PATH: '/bin:/usr/bin', LC_ALL: 'C', TZ: 'UTC' } });
-  requireValue(result.status === 0 && validStart(result.stdout.trim()));
-  return result.stdout.trim();
-}
-function reclaim(common, slot) {
-  const names = readdirSync(slot), token = names[0];
-  if (!names.length) return;
-  requireValue(names.length === 1 && /^[a-f0-9-]{36}$/.test(token));
-  const owner = parse(readNativeArtifact(common, 'native-receipt.lock/' + token, 512));
-  exact(owner, ['pid', 'start']);
-  requireValue(integer(owner.pid) && owner.pid > 0 && owner.pid <= 2147483647 && validStart(owner.start));
-  let gone = false;
-  try { process.kill(owner.pid, 0); } catch (error) { requireValue(error.code === 'ESRCH'); gone = true; }
-  requireValue(gone || Date.parse(owner.start + ' UTC') !== Date.parse(started(owner.pid) + ' UTC'));
-  // A stale observer can remove only this owner's unique token.
-  unlinkSync(join(slot, token));
-}
-function reserve(common, publish) {
-  const slot = nativeArtifactPath(common, 'native-receipt.lock'), token = randomUUID();
-  const temp = join(common, '.reservation-' + token);
-  mkdirSync(temp, { mode: 0o700 });
-  let held = false;
-  try {
-    try {
-      writeFileSync(join(temp, token), JSON.stringify({ pid: process.pid, start: started(process.pid) }), { flag: 'wx', mode: 0o600 });
-      try { renameSync(temp, slot); }
-      catch (error) {
-        requireValue(['ENOTEMPTY', 'EEXIST'].includes(error.code));
-        reclaim(common, slot);
-        renameSync(temp, slot);
-      }
-      held = true;
-    } catch { throw invalid(); }
-    return publish();
-  } finally {
-    if (held) {
-      try { renameSync(slot, temp); held = false; } catch { /* release by token */ }
-    }
-    const dir = held ? slot : temp;
-    try { unlinkSync(join(dir, token)); } catch {}
-    try { rmdirSync(dir); } catch {}
-  }
+  requireValue(readRefusalAtCommon(common));
+  atomicWrite(common, extraName(digest), bytes, true);
+  return { digest, refusal };
 }
 function writeStatus(common, path, value) {
   const data = JSON.stringify(value) + '\n';

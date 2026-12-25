@@ -50,7 +50,7 @@ await test('scope requires verified local history and canonical PR identity', as
   const scope = new URL('../skills/bughunt/refusal-scope.mjs', import.meta.url);
   assert.ok(fs.existsSync(scope), 'the refusal scope module is available');
   const { refusalAppliesToTarget, refusalScopeDecision } = await import(scope);
-  assert.equal(typeof refusalAppliesToTarget, 'function', 'refusal scope predicate');
+  assert.equal(refusalAppliesToTarget, undefined);
   const parents = { [b]: [a], [m]: [c, a], [a]: [root], [c]: [root], [root]: [] };
   const reaches = (from, to) => from === to || parents[from].some(parent => reaches(parent, to));
   const redirects = ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG_COUNT', 'GIT_SHALLOW_FILE'];
@@ -118,9 +118,9 @@ await test('scope requires verified local history and canonical PR identity', as
       }, () => {
         const strict = () => refusalScopeDecision(f.repo, receipt, target);
         if (name === 'too large') assert.throws(strict, /object walk.*64 MiB/i);
-        if (['legacy', 'missing URL', 'conflicting URL'].includes(name)) assert.throws(strict, invalid);
-        if (['fork', 'enterprise'].includes(name)) assert.throws(strict, invalid);
-        return refusalAppliesToTarget(f.repo, receipt, target);
+        if (expected || ['sibling', 'different PR', 'lookalike', 'historical label branch'].includes(name)) return strict();
+        assert.throws(strict, invalid, name);
+        return false;
       }));
       assert.equal(badCall, undefined, name);
       if (path) assert.ok(checked && seen.every(key => key.startsWith('rev-parse ')), name);
@@ -219,7 +219,7 @@ await test('additional publication validates PR identity and preserves exclusive
   const { digest, refusal } = inventory(f.common)[1];
   assert.deepEqual([refusal.run.id, refusal.target.label, read(f.extra(digest), 'utf8'), stat(f.extra(digest)).mode & 0o777],
     ['second', target.label, json(refusal), 0o600]);
-  for (const attempt of [candidate, () => add(withTarget(pr(b)))]) f.rejects(attempt);
+
   const saved = f.snapshot(); let collision;
   stub(fs, 'linkSync', (original, from, to) => {
     if (to === f.extra(hash(read(from)))) { collision = to; write(to, 'collision', { flag: 'wx' }); }
@@ -247,25 +247,13 @@ await test('later receipts have no mutable snapshot, and publication rejects hoo
   add(third.args);
   assert.deepEqual(fs.readdirSync(third.args.runDir), ['001-hunter.jsonl']);
 }));
-await test('receipts reject physical run aliases and keep inode precision', () => fixture(f => {
-  assert.equal(typeof add, 'function', 'additional receipt publisher');
-  const first = f.run('Run'), receipt = primary(first.args);
-  const runDir = join(first.args.runDir, '..', 'run'), directory = 'bughunt/fixture/native/run';
-  const protocol = { ...first.args.protocol, path: `${directory}/${receipt.leaf.id}.jsonl` };
-  let offset = 0n;
-  withLstat((path, real) => {
-    if (path !== first.args.runDir && path !== runDir) return;
-    const stats = real(first.args.runDir), ino = 9007199254740992n + (path === runDir ? offset : 0n);
-    return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { ino: typeof stats.ino === 'bigint' ? ino : Number(ino) });
-  }, () => {
-    f.rejects(() => add({ ...first.args, runDir, protocol }));
-    const digest = f.seed(json(receiptForRun(receipt, 'run', directory, protocol)));
-    f.rejects(() => inventory(f.common));
-    offset = 1n;
-    assert.deepEqual(inventory(f.common).map(entry => entry.refusal.run.id), ['Run', 'run']);
-  });
+await test('distinct receipts remain visible independently of run directory aliases', () => fixture(f => {
+  const { receipt } = baseline(f);
+  const digest = f.seed(json({ ...receipt, target: branch(b) }));
+  assert.deepEqual(inventory(f.common).map(row => row.refusal.target.head), [a, b]);
+  assert.equal(inventory(f.common)[1].digest, digest);
 }));
-await test('new primary and additional PR receipts retain validated repository identity', () => fixture(f => {
+await test('only additional PR receipts carry inline repository identity', () => fixture(f => {
   const url = 'https://github.com/example/project/pull/7';
   const first = f.run('first', { ...pr(a), url }), second = f.run('second', { ...pr(b), url });
   f.rejects(() => primary({ ...first.args, intake: { target: { ...pr(a), pr: 8, url } } }));
@@ -275,10 +263,11 @@ await test('new primary and additional PR receipts retain validated repository i
   primaryStatus(saved, first.leaves);
   assert.equal(native.readPartialStatusAtCommon(f.common).report.state, 'current');
   add(second.args);
-  assert.deepEqual(inventory(f.common).map(e => e.refusal.target.url), [url, url]);
-  const companion = join(f.common, 'native-pr-v1-' + hash(read(f.file)) + '.json');
-  write(companion, '{'); assert.equal(inventory(f.common)[0].refusal.target.url, undefined);
-  unlink(companion); assert.equal(inventory(f.common)[0].refusal.target.url, undefined);
+  assert.deepEqual(inventory(f.common).map(e => e.refusal.target.url), [undefined, url]);
+  assert.ok(!fs.readdirSync(f.common).some(name => name.startsWith('native-pr-v1-')));
+  write(f.file, json({ ...saved, target: { ...saved.target, url } }));
+  f.rejects(() => native.readRefusalAtCommon(f.common));
+  f.rejects(() => inventory(f.common));
 }));
 await test('unrecognized PR URLs omit only the URL on both publication paths', () => {
   for (const url of ['https://github.com/mona_octo/repo/pull/7', 'http://enterprise/acme/app/pull/7',
@@ -304,21 +293,6 @@ await test('extra receipt publication accepts large intake', () => fixture(f => 
   second.args.intake.files = Array(50001).fill('ordinary.js');
   assert.equal(add(second.args).digest, inventory(f.common)[1].digest);
 }));
-await test('only proven dead owners are reclaimed and cleanup faults preserve commits', () => fixture(f => {
-  baseline(f); const second = f.run('reserved'), lock = join(f.common, 'native-receipt.lock');
-  mkdir(lock);
-  const token = join(lock, 'baed7061-4fba-4c64-9a2e-b7193cbc0fe6');
-  const start = cp.execFileSync('ps', ['-p', String(process.pid), '-o', 'lstart='], { encoding: 'utf8', env: { PATH: '/bin:/usr/bin', LC_ALL: 'C', TZ: 'UTC' } }).trim();
-  write(token, json({ pid: process.pid, start }), { mode: 0o600 });
-  f.rejects(() => add(second.args));
-  stub(process, 'kill', () => { throw error('EPERM'); }, () => f.rejects(() => add(second.args)));
-  stub(process, 'kill', () => { throw error('ESRCH'); }, () => add(second.args));
-  f.rejects(() => add(second.args));
-  const third = f.run('other');
-  const result = stub(fs, 'rmdirSync', () => { throw error('EIO'); }, () => add(third.args));
-  assert.ok(inventory(f.common).some(row => row.digest === result.digest));
-  add(f.run('fourth').args);
-}));
 await test('legacy primary labels round trip and malformed neighbors do not hide healthy evidence', () => fixture(f => {
   const { receipt } = baseline(f);
   for (const label of ['PR #07', 'PR #7: Update docs', 'unrecognized']) {
@@ -335,7 +309,7 @@ await test('legacy primary labels round trip and malformed neighbors do not hide
   assert.equal(inspect(f.common).find(row => row.digest === oversized).code, invalid.code);
   write(f.file, '{'); assert.equal(inspect(f.common).find(row => row.digest === digest).refusal.run.id, 'other');
 }));
-await test('inventory inspection partitions good and bad rows even at capacity', () => fixture(f => {
+await test('inventory partitions good and bad rows without a shared reservation or cap', () => fixture(f => {
   const { receipt } = baseline(f);
   for (const count of [0, 1, 3, 255]) {
     for (let n = inventory(f.common).length - 1; n < count; n++) {
@@ -352,9 +326,10 @@ await test('inventory inspection partitions good and bad rows even at capacity',
     }
   }
   const other = f.run('last'), lock = join(f.common, 'native-receipt.lock');
-  mkdir(lock); write(join(lock, 'unknown'), '{'); f.rejects(() => add(other.args)); rm(lock, { recursive: true });
+  mkdir(lock); write(join(lock, 'unknown'), '{');
   const { digest } = add(other.args);
-  const overflow = f.run('overflow'); f.rejects(() => add(overflow.args));
+  add(f.run('overflow').args);
+  assert.equal(inventory(f.common).length, 258);
   write(join(f.common, 'native-hunt-refusal-backup.json'), '{}');
   assert.equal(inspect(f.common).find(row => row.digest === digest).refusal.run.id, 'last');
 }));
@@ -364,11 +339,16 @@ await test('renamed repositories need matching stable identity', async () => {
     const git = (...args) => cp.execFileSync('git', ['-C', f.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
       { encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
     git('init', '-q'); const tree = git('write-tree'), head = name => git('commit-tree', tree, '-m', name);
-    const named = (name, repositoryId) => ({ ...pr(head(name)), repositoryId, url: 'https://github.com/acme/' + name + '/pull/7' });
-    primary(f.run('stable', named('before', 'R_7')).args);
-    const saved = inventory(f.common)[0].refusal;
-    const record = { ...saved, repository: join(f.repo, '.git') };
-    assert.equal(inventory(f.common)[0].refusal.target.repositoryId, 'R_7');
+    const named = (name, repositoryId) => ({ ...pr(head(name + String(repositoryId))), repositoryId, url: 'https://github.com/acme/' + name + '/pull/7' });
+    primary(f.run('first').args);
+    const { refusal } = add(f.run('stable', named('before', 'R_7')).args);
+    const record = { ...refusal, repository: join(f.repo, '.git') };
+    assert.equal(inventory(f.common)[1].refusal.target.repositoryId, 'R_7');
+    const numeric = { ...record, target: { ...record.target, repositoryId: 123 } };
+    const rewritten = named('before', '123');
+    assert.notEqual(numeric.target.head, rewritten.head);
+    assert.equal(refusalScopeDecision(f.repo, numeric, rewritten), true);
+    assert.throws(() => refusalScopeDecision(f.repo, numeric, named('before', 456)), invalid);
     assert.equal(refusalScopeDecision(f.repo, record, named('after', 'R_7')), true);
     assert.equal(refusalScopeDecision(f.repo, record, named('other', 'R_8')), false);
     assert.throws(() => refusalScopeDecision(f.repo, record, named('unknown', undefined)), invalid);

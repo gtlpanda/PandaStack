@@ -77,16 +77,12 @@ export function refusalScopeDecision(repo, receipt, target) {
   const before = prRepository(receipt.target, saved), after = prRepository(target, current);
   const left = receipt.target.repositoryId, right = target.repositoryId;
   if (left != null && right != null) {
-    requireFact(validRepositoryId(left) && validRepositoryId(right) && typeof left === typeof right);
+    requireFact(validRepositoryId(left) && validRepositoryId(right));
     requireFact(before.split('/')[0] === after.split('/')[0]);
-    return left === right;
+    if (String(left) === String(right)) return true;
+    requireFact(before !== after && /^\d+$/.test(left) === /^\d+$/.test(right));
+    return false;
   }
   requireFact(before === after); // Different paths can be a rename.
   return true;
-}
-
-// Positive evidence of a match only. A negative result does not prove independence.
-export function refusalAppliesToTarget(repo, receipt, target) {
-  try { return refusalScopeDecision(repo, receipt, target); }
-  catch { return false; }
 }
