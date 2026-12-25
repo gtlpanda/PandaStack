@@ -16,6 +16,7 @@ import { readNativeArtifact, readRefusalInventoryAtCommon, nativeCommonDirectory
   nativeRefusalOutcome, nativeArtifactReference, readRefusalAtCommon, prepareRefusalAdoption, assertNativeInventoryCapacity, nativeRelativePath, receiptTarget, refusalMessage } from './native-status.mjs';
 import { commitOf, refusalPresentation, scopedRefusalPreflight } from './review-status.mjs';
 import { readHunt } from './land.mjs';
+import { huntGraphInput } from './intake.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { types } from 'node:util';
 import { readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
@@ -442,9 +443,11 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
     for (const stage of stages) { try { value = await stage(value, item, i); } catch { return null; } }
     return value;
   }));
-  const body = readFileSync(GRAPH, 'utf8').replace(/^export const meta/, 'const meta');
+  const input = huntGraphInput(intake, prior.findings);
+  const body = readFileSync(GRAPH, 'utf8').replace(/^export const meta/, 'const meta')
+    .replace('const INJECTED_INPUT = null', () => `const INJECTED_INPUT = JSON.parse(${JSON.stringify(JSON.stringify(input))})`);
   const graph = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', body);
-  const args = { repo, tree, configDir, stateDir, mode, fixBranch, intake, prior: prior.findings };
+  const args = { repo, tree, configDir, stateDir, mode, fixBranch };
   let result = await graph(agent, parallel, pipeline, name => log(`hunt phase: ${name}`), log, args, null);
   const protectedChanged = gitControlChanges(cfg, control).length || git(cfg, ['rev-parse', 'HEAD']).output.trim() !== beforeHead
     || git({ ...cfg, root: tree }, ['status', '--porcelain']).output !== beforeTree

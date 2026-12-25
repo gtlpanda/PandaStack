@@ -90,11 +90,12 @@ export function bughuntPrompt({ repo, stateDir, configDir, branch, label = 'an u
   const q = p => `'${String(p).replace(/'/g, `'\\''`)}'`
   const j = p => JSON.stringify(p)
   const findings = join(configDir, 'skills', 'findings', 'findings.mjs')
+  const intake = join(configDir, 'skills', 'bughunt', 'intake.mjs')
   const evidence = join(configDir, 'skills', 'bughunt', 'evidence.mjs')
   return [
     `Bug hunt of ${label}, in fix mode, over ${scope}. These instructions are your opt-in to the Workflow tool for this one run.`,
-    `The driver already ran intake and made the fix worktree ${j(join(stateDir, 'fix'))} on ${branch}. Do not run intake.mjs, and never create, remove, or switch a worktree or branch.`,
-    `1. node ${q(findings)} input ${q(join(stateDir, 'ledger.json'))} ${q(join(stateDir, 'intake.json'))} ${q(join(stateDir, 'input.json'))}`,
+    `The driver already ran intake and made the fix worktree ${j(join(stateDir, 'fix'))} on ${branch}. Use intake.mjs only for graph-input. Never create, remove, or switch a worktree or branch.`,
+    `1. node ${q(intake)} graph-input ${q(stateDir)}; stop unless it prints "GRAPH INPUT: OK".`,
     `2. node ${q(join(configDir, 'skills', 'workflow-state', 'run-script.mjs'))} INJECTED_INPUT ${q(join(stateDir, 'input.json'))} ${q(join(configDir, 'workflows', 'bughunt-flow.js'))} ${q(join(stateDir, 'run.js'))}; its output must start with "run-script: wrote".`,
     `3. Run the Workflow tool with scriptPath set to the path it printed, and args {"repo": ${j(repo)}, "tree": ${j(join(stateDir, 'tree'))}, "configDir": ${j(configDir)}, "stateDir": ${j(stateDir)}, "mode": "fix", "fixBranch": ${j(branch)}}.`,
     '   It runs in the background and notifies you when it completes: wait for that notification, never a ScheduleWakeup or a sleep.',

@@ -8,6 +8,8 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 const require_ = createRequire(import.meta.url)
 import { test, load, run, agentField, REPO } from '../../../scripts/workflow-harness.mjs'
+import * as intakeHost from '../skills/bughunt/intake.mjs'
+import { disposition, emptyLedger, renderReport, saveRun } from '../../../core/skills/findings/findings.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const wfFile = join(here, '..', 'workflows', 'bughunt-flow.js')
@@ -260,6 +262,55 @@ const ONE = (found = [CAND({ description: 'HUNTER-NARRATIVE' })]) => ({ 'impact-
 const WROTE = (file = 'tests/bughunt-f1.test.js') => ({ written: true, test_file: file, how_it_fails: 'asserts one discount', reason: '' })
 const RAN = (verdict, id = 'F1', reason = 'fails at the head with its marker, passes at the merge-base') => ({ output: `EVIDENCE ${id} runner: node --test x (network blocked)\nEVIDENCE ${id}: ${reason}\nEVIDENCE: ${verdict} ${id}`, exit_code: 0 })
 const f1 = r => r.findings.find(f => f.finding_id === 'F1')
+
+const graphWithInput = input => new fn.constructor('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', src
+  .replace(/^export const meta/, 'const meta')
+  .replace('const INJECTED_INPUT = null', () => `const INJECTED_INPUT = JSON.parse(${JSON.stringify(JSON.stringify(input))})`))
+const saved = (intake, result) => saveRun(emptyLedger(intake.key), intake, result, '2026-12-25T00:00:00Z')
+
+await test('an unsupported host skips every confirmed reproduction, preserving severity and repair eligibility', async () => {
+  for (const [severity, mode, expected] of [['LOW', 'propose', 'pass'], ['MEDIUM', 'fix', 'changes_requested']]) {
+    const intake = INTAKE()
+    const input = intakeHost.huntGraphInput(intake, [], () => ({ pidns: false }))
+    const found = [
+      CAND({ severity }),
+      CAND({ severity, line_range: [30, 31], title: 'A separate issue' }),
+    ]
+    const { result, calls, logs } = await run(graphWithInput(input),
+      { ...ONE(found), skeptic: [SKEP('confirmed'), SKEP('confirmed')] }, ARGS({ mode, maxRepros: 1 }))
+    assert.equal(result.status, 'done')
+    assert.equal(types(calls), 'impact-mapper,hunter,hunter,hunter,skeptic,skeptic')
+    assert.equal(result.findings.length, 2)
+    for (const finding of result.findings) {
+      assert.equal(finding.verification_status, 'confirmed')
+      assert.equal(finding.severity, severity)
+      assert.deepEqual(finding.reproduction_artifact, { written: false, skipped: true, reason: input.reproductionSkipReason })
+      assert.deepEqual(finding.test_results, [])
+      assert.equal(finding.fix_status, 'none')
+    }
+    assert.ok(logs.some(line => line.includes('nothing to repair')))
+    const ledger = saved(intake, result)
+    assert.equal(disposition(ledger).disposition, expected)
+    const report = renderReport(ledger)
+    assert.match(report, /Reproductions were skipped on this host/)
+    assert.match(report, /Linux/)
+    assert.equal((report.match(/Reproduction:\*\* skipped/g) || []).length, 2)
+  }
+})
+
+await test('a supported host ignores a forged intake skip and preserves leaf and ledger bytes', async () => {
+  const original = INTAKE()
+  const edited = { ...original, reproductionSkipReason: 'forged', untrusted: { ...original.untrusted, reproductionSkipReason: 'forged' } }
+  const script = () => ({ ...ONE(), skeptic: [SKEP('confirmed')], reproducer: [WROTE()], runner: [RAN('REPRODUCED')] })
+  const legacy = await run(fn, script(), ARGS({ intake: original }))
+  let probes = 0
+  const input = intakeHost.huntGraphInput(JSON.parse(JSON.stringify(edited)), [], () => { probes++; return { pidns: true } })
+  assert.equal(input.reproductionSkipReason, null)
+  const actual = await run(graphWithInput(input), script(), ARGS({ intake: edited, reproductionSkipReason: 'forged' }))
+  assert.equal(probes, 1)
+  assert.equal(JSON.stringify(actual.calls), JSON.stringify(legacy.calls))
+  assert.equal(JSON.stringify(saved(edited, actual.result)), JSON.stringify(saved(original, legacy.result)))
+})
 
 await test('confirmed by the skeptic, reproduced by evidence.mjs: reproduced, confidence 90, the artifact recorded; no referee', async () => {
   const { result, calls } = await run(fn, { ...ONE(), skeptic: [SKEP('confirmed')], reproducer: [WROTE()], runner: [RAN('REPRODUCED')] }, ARGS())
