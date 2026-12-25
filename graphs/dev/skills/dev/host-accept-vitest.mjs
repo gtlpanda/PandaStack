@@ -24,8 +24,10 @@ function occupied(abs) {
 }
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isStr = v => typeof v === 'string'
-// Semver of major 5: optional prerelease, optional build metadata, in that order.
-const MAJOR_5 = /^5\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+// Semver of major 5: optional prerelease (a numeric identifier has no leading zero), optional build metadata, in order.
+// NUM: a version number; PRE: a prerelease identifier, numeric without a leading zero or alphanumeric; BUILD: any.
+const NUM = '(?:0|[1-9]\\d*)', PRE = '(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)', BUILD = '[0-9A-Za-z-]+'
+const MAJOR_5 = new RegExp('^5\\.' + NUM + '\\.' + NUM + '(?:-' + PRE + '(?:\\.' + PRE + ')*)?(?:\\+' + BUILD + '(?:\\.' + BUILD + ')*)?$')
 
 // The package that owns a repo-relative test file: the nearest directory, up to and including the repo root, holding
 // a package.json. The nearest package.json present decides: if it cannot be read as a JSON object (linked, over 1 MiB,

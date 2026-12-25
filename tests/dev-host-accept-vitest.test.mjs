@@ -2,7 +2,7 @@
 // the reporter events confirm() already judges. Every refusal is fail-closed: no runner, no collected file or no
 // parsed per-test result is never read as a pass.
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, summary } from '../scripts/workflow-harness.mjs'
@@ -102,23 +102,24 @@ await test('vitestPackage: a nearest package.json it cannot validate refuses; th
     assert.throws(() => vitestPackage({ repo, path }), { code: 'HOST_ACCEPT_NO_RUNNER',
       message: /^Host acceptance refused: server\/src\/__tests__\/a\.test\.js: .*server\/package\.json/ }, label)
   }
-  // A directory that cannot be searched (lstat fails EACCES, not ENOENT) is not "no package.json": the search refuses at
-  // the first manifest it cannot look at, under server/, and never reaches the root's runner.
-  const locked = repoWith({ pkg: '' })
-  put(locked, 'server/package.json', PKG())
-  chmodSync(join(locked, 'server'), 0o600)
-  try {
-    assert.throws(() => vitestPackage({ repo: locked, path }), { code: 'HOST_ACCEPT_NO_RUNNER',
-      message: /: \/\S+\/server\/(?:src\/__tests__\/)?package\.json cannot be read as a JSON object/ })
-  } finally { chmodSync(join(locked, 'server'), 0o700) }
+  // A manifest lstat cannot look at (an error other than ENOENT/ENOTDIR) is not "no package.json": the search refuses
+  // there and never reaches the root's runner. A path segment over 255 bytes fails ENAMETOOLONG for every user, root
+  // included (a chmod'd directory does not stop root).
+  // server/ exists, so the over-long segment, not a missing parent, is what lstat fails on.
+  const long = 'server/' + 'x'.repeat(256) + '/a.test.js', named = repoWith({ pkg: '' })
+  mkdirSync(join(named, 'server'))
+  assert.throws(() => vitestPackage({ repo: named, path: long }), { code: 'HOST_ACCEPT_NO_RUNNER',
+    message: /: \/\S+\/server\/x{256}\/package\.json cannot be read as a JSON object/ })
 })
 
 await test('vitestPackage accepts every semver form of major 5 and nothing else', () => {
   const path = 'server/src/__tests__/a.test.js'
-  for (const version of ['5.0.0', '5.12.30', '5.0.0-beta.2', '5.1.1+build.7', '5.0.0-beta.2+local.1', '5.1.1-rc-1.x']) {
+  for (const version of ['5.0.0', '5.12.30', '5.0.0-beta.2', '5.1.1+build.7', '5.0.0-beta.2+local.1', '5.1.1-rc-1.x',
+    '5.0.0-0', '5.0.0-rc.10', '5.0.0-0a', '5.0.0-01a', '5.1.1+001']) { // build metadata may keep leading zeros
     assert.equal(vitestPackage({ repo: repoWith({ version }), path }).version, version, version)
   }
-  for (const version of ['5.1.1+', '5.1.1-', '5.1.1-beta+', '5.1.1+a+b', '5.1.1 ', ' 5.1.1', '5.1', '5.1.1.1', '05.1.1x']) {
+  for (const version of ['5.1.1+', '5.1.1-', '5.1.1-beta+', '5.1.1+a+b', '5.1.1 ', ' 5.1.1', '5.1', '5.1.1.1', '05.1.1x',
+    '5.0.0-01', '5.0.0-beta.01', '5.0.0-00', '5.01.0']) { // a numeric prerelease identifier has no leading zero
     assert.throws(() => vitestPackage({ repo: repoWith({ version }), path }), noRunner, version)
   }
 })
