@@ -15,7 +15,8 @@ const test = process.argv[1] && pathToFileURL(process.argv[1]).href === import.m
 const J = JSON.stringify
 const P = o => J({ version: 1, ...o })
 const BASE = { policyText: null, baseAutobuildText: null, headAutobuildText: null, manifestTexts: {}, defaultBranch: 'main' }
-const GUARDED = ['.github/', 'CODEOWNERS', 'docs/CODEOWNERS', '.pandastack/', '.claude/', '.codex/', '.githooks/', '.husky/']
+const GUARD_PATHS = ['graphs/hunt/', 'graphs/release/', 'core/skills/findings/', 'install.sh', 'settings.json']
+const GUARDED = ['.github/', 'CODEOWNERS', 'docs/CODEOWNERS', '.pandastack/', '.claude/', '.codex/', '.githooks/', '.husky/', ...GUARD_PATHS]
 const PROTECTED = ['CLAUDE.md', 'AGENTS.md', 'autobuild.json']
 const DEFAULTS = { autoMerge: true, productionBranches: ['main'], requiredChecks: [], mergeMethod: null, carryOver: true, guarded: GUARDED, protected: PROTECTED }
 const build = o => buildPolicy({ ...BASE, ...o })
@@ -350,3 +351,10 @@ await test('the policy is read from the pinned tree at the work-tree root; a sub
     assert.match(r.error, /root of a git work tree/, dir)
   }
 }))
+await test('the merge guard itself, code and instructions, is guarded by default and cannot be planned (P5c)', () => {
+  const policy = policyOf({ policyText: P({ protected: ['graphs/release/agents/merger.md'] }) })
+  for (const path of ['graphs/release/agents/merger.md', 'graphs/release/skills/release-pr/SKILL.md', 'graphs/hunt/agents/skeptic.md',
+    'graphs/hunt/skills/bughunt/SKILL.md', 'graphs/hunt/skills/bughunt/gate.mjs', 'graphs/hunt/workflows/bughunt-flow.js',
+    'core/skills/findings/SKILL.md', 'install.sh', 'settings.json', 'GRAPHS/Release/agents/merger.md']) assert.equal(classifyPath(policy, path), 'guarded', path)
+  for (const path of ['graphs/dev/agents/planner.md', 'graphs/huntress/a.md', 'core/skills/verify/SKILL.md', 'docs/install.sh.md']) assert.equal(classifyPath(policy, path), null, path)
+})
