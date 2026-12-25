@@ -1,6 +1,6 @@
 // The owner enters resolution directly. The agent hooks enforce the cooperative boundary.
 import { resolve } from 'node:path'
-import { refusalCommon, refusalInventory, resolveIncident, selectIncident } from './refusal-resolution.mjs'
+import { refusalCommon, refusalInventory, resolveEntry, selectIncident } from './refusal-resolution.mjs'
 
 function parse(argv) {
   const [action, ...args] = argv
@@ -26,9 +26,12 @@ function describe({ digest, refusal, decision }) {
 export function refusalMain(argv) {
   try {
     const { action, id, repo, reason } = parse(argv)
-    const decision = action === 'resolve' ? resolveIncident(repo, id, reason) : null
-    const rows = refusalInventory(refusalCommon(repo))
-    console.log(JSON.stringify(action === 'list' ? rows.map(describe) : describe(selectIncident(rows, decision?.digest ?? id))))
+    if (action === 'resolve') {
+      console.log(JSON.stringify(describe(resolveEntry(repo, id, reason))))
+    } else {
+      const rows = refusalInventory(refusalCommon(repo))
+      console.log(JSON.stringify(action === 'list' ? rows.map(describe) : describe(selectIncident(rows, id))))
+    }
     return 0
   } catch (error) {
     console.error('pandastack refusal: ' + error.message)

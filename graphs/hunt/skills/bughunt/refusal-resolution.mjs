@@ -7,7 +7,7 @@ import { nativeArtifactHash, nativeArtifactPath, publishExclusiveArtifact, readN
   readRefusalInventoryAtCommon, retainedReceiptBytes } from './native-status.mjs'
 
 const store = 'native-resolutions'
-const validText = s => typeof s === 'string' && s.trim() && Buffer.byteLength(s) <= 4096 && !/[\x00-\x1f\x7f]/.test(s)
+const validText = s => typeof s === 'string' && s.trim() && Buffer.byteLength(s) <= 4096 && !/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(s)
 const invalid = () => Object.assign(new Error('Invalid refusal resolution state. Preserve evidence for inspection.'), { code: 'REFUSAL_STATE_INVALID' })
 
 export function refusalCommon(repo) {
@@ -46,6 +46,8 @@ export function refusalInventory(common) {
     try { names = new Set(readdirSync(nativeArtifactPath(common, store))) }
     catch (e) { if (e.code !== 'ENOENT') throw e; names = new Set() }
     for (const name of names) {
+      // Never inspect or unlink a staging name. Only the final hard link commits a record.
+      if (/^\.native-status-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/.test(name)) continue
       const match = /^([0-9a-f]{64})\.(?:json|receipt)$/.exec(name)
       if (!match || !ids.has(match[1])) throw invalid()
     }
@@ -62,13 +64,19 @@ export function selectIncident(entries, id) {
 }
 
 export function resolveIncident(repo, id, reason) {
+  return resolveEntry(repo, id, reason).decision
+}
+
+export function resolveEntry(repo, id, reason) {
   if (!validText(reason)) throw new Error('A nonempty single-line reason is required')
   const common = refusalCommon(repo)
   const lock = join(common, 'native-hunt.lock')
   try { mkdirSync(lock, { mode: 0o700 }) }
   catch { throw new Error('Cannot acquire native-hunt.lock. Inspect retained work.') }
+  let committed
   try {
-    const { digest, index, decision } = selectIncident(refusalInventory(common), id)
+    const entry = selectIncident(refusalInventory(common), id)
+    const { digest, index, decision } = entry
     if (decision) throw new Error('Receipt already resolved')
     const bytes = retainedReceiptBytes(common, digest, index === 0)
     const actor = userInfo().username
@@ -81,6 +89,13 @@ export function resolveIncident(repo, id, reason) {
     retainedReceiptBytes(common, digest, index === 0)
     const record = encode({ digest, actor, reason: reason.trim(), at: new Date().toISOString() })
     publishExclusiveArtifact(common, path + '.json', record)
-    return selectIncident(refusalInventory(common), digest).decision
-  } finally { rmdirSync(lock) }
+    committed = digest
+    return { ...entry, decision: JSON.parse(record) }
+  } finally {
+    try { rmdirSync(lock) }
+    catch (error) {
+      if (committed) throw new Error('Resolution committed for ' + committed + '. Inspect native-hunt.lock before continuing.')
+      throw error
+    }
+  }
 }
