@@ -1,0 +1,210 @@
+// merge-facts.mjs - the facts the merge policy judges, and `check` (merge-policy P5, inert: nothing calls it yet).
+// It only reads. Every git call goes through safeGit (no hooks, no repo-local git env, C locale), and a git
+// failure throws instead of guessing a fact; where a check cannot be proven it answers the stricter way.
+// merge-policy.mjs evaluate() judges these facts. `node merge-facts.mjs check --repo DIR --pr N` prints the verdict.
+import { spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
+import { buildPolicy, classifyPath, readRepoPolicy } from '../../../hunt/skills/bughunt/repo-policy.mjs'
+import { readApprovedPlan } from '../../../hunt/skills/bughunt/plan-approval.mjs'
+import { reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
+import { isPlainDoc } from '../../../hunt/skills/bughunt/instruction-paths.mjs'
+import { evaluate } from './merge-policy.mjs'
+
+const OID = /^[0-9a-f]{40}$/
+const SHA256 = /^[0-9a-f]{64}$/
+// Agent instructions are code for the merge policy: docs here are isPlainDoc (instruction-paths.mjs, the one
+// definition), for commits and for reviewStatus alike. The review gate keeps isDocPath.
+const TRAILER = 'PandaStack-Plan'
+
+function run(repo, args, what) {
+  const r = safeGit(repo, args)
+  if (!r.ok) throw new Error(`${what}: ${r.error}`)
+  return r.stdout
+}
+const nulList = out => out.split('\0').filter(Boolean)
+
+// The local origin/<baseRefName> commit, or null when that ref is not fetched. Any other git failure throws.
+export function localBaseOid(repo, baseRefName) {
+  if (typeof baseRefName !== 'string' || baseRefName === '') throw new Error('the base branch name must be a non-empty string')
+  const r = safeGit(repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${baseRefName}^{commit}`])
+  if (r.status === 1) return null // --verify --quiet: exit 1, silently, only when the ref names nothing
+  if (!r.ok) throw new Error(`cannot read origin/${baseRefName}: ${r.error}`)
+  return r.stdout.trim()
+}
+
+// The values of a commit's PandaStack-Plan trailers, as git parses them.
+function plansOf(repo, sha) {
+  const out = run(repo, ['show', '-s', `--format=%(trailers:key=${TRAILER},valueonly,separator=%x00)`, sha], `reading the trailers of ${sha}`)
+  return out.replace(/\n$/, '').split('\0').filter(v => v !== '')
+}
+
+// A merge commit counts as a merge (and so needs no plan) only when it is a clean merge of the base into the
+// PR: two parents, the second already on the base, and a tree equal to what git's own merge of the two
+// parents writes. Anything else (a conflict resolved by hand, a change made inside the merge, a merge of
+// another branch, an octopus) is treated as ordinary work that must trace to an approved plan.
+function isCleanBaseMerge(repo, baseOid, sha, parents) {
+  if (parents.length !== 2) return false
+  const [ours, theirs] = parents
+  if (!safeGit(repo, ['merge-base', '--is-ancestor', theirs, baseOid]).ok) return false
+  const remerge = safeGit(repo, ['merge-tree', '--write-tree', ours, theirs])
+  if (!remerge.ok) return false // exit 1 is a conflict: a person resolved it, so it is not a clean merge
+  return remerge.stdout.split('\n')[0] === run(repo, ['rev-parse', `${sha}^{tree}`], `reading the tree of ${sha}`).trim()
+}
+
+// One PR commit: { sha, merge, docsOnly, plans }. docsOnly means a non-empty change of documentation only: the
+// review gate's isDocPath, minus instructions. An empty commit is not docs-only, so it needs a plan like any other.
+function commitFact(repo, baseOid, [sha, ...parents]) {
+  const plans = plansOf(repo, sha)
+  if (parents.length > 1) return { sha, merge: isCleanBaseMerge(repo, baseOid, sha, parents), docsOnly: false, plans }
+  const paths = nulList(run(repo, parents.length
+    ? ['diff-tree', '--no-renames', '--no-commit-id', '--name-only', '-r', '-z', parents[0], sha]
+    : ['ls-tree', '--full-tree', '-r', '-z', '--name-only', sha], `listing the paths of ${sha}`))
+  return { sha, merge: false, docsOnly: paths.length > 0 && paths.every(isPlainDoc), plans }
+}
+
+// { files, commits } for the PR at headOid against the base at baseOid: files are every path changed from
+// their merge-base to the head, in git's order, each classified by the merge policy; commits are every commit
+// on the head that the base lacks, oldest first.
+export function gitFacts(repo, { baseOid, headOid, policy }) {
+  for (const [name, oid] of [['baseOid', baseOid], ['headOid', headOid]]) if (typeof oid !== 'string' || !OID.test(oid)) throw new Error(`${name} must be 40 lowercase hex`)
+  const mergeBase = run(repo, ['merge-base', baseOid, headOid], 'finding the merge-base of the base and the head').trim()
+  const files = nulList(run(repo, ['diff', '--no-renames', '--name-only', '-z', mergeBase, headOid], 'listing the changed files'))
+    .map(path => ({ path, class: classifyPath(policy, path) }))
+  const commits = run(repo, ['rev-list', '--reverse', '--parents', `${baseOid}..${headOid}`], 'listing the PR commits')
+    .split('\n').filter(Boolean).map(line => commitFact(repo, baseOid, line.split(' ')))
+  return { files, commits }
+}
+
+// The approval record of every plan that a commit needing a trace names (not merges, not docs-only), keyed by
+// plan sha256: { ok: true, protectedChanges } or { ok: false, reason }. A value that is not a lowercase sha256
+// is not looked up: the 'trace' rule refuses it by itself.
+export function planApprovals(repo, commits) {
+  const approvals = {}
+  for (const c of commits) {
+    if (c.merge || c.docsOnly) continue
+    for (const plan of c.plans) {
+      if (!SHA256.test(plan) || Object.hasOwn(approvals, plan)) continue
+      const a = readApprovedPlan(repo, plan)
+      approvals[plan] = a.ok ? { ok: true, protectedChanges: a.protectedChanges } : { ok: false, reason: a.reason }
+    }
+  }
+  return approvals
+}
+
+// The merge_method value of the "## Deploy Configuration" section of CLAUDE.md at commit oid, or null when
+// the file, the section or the line is absent. A symlinked CLAUDE.md is never followed: its blob is the link
+// target's name, which holds no section. Any value is returned: the 'method' rule judges it.
+export function deployMergeMethod(repo, oid) {
+  if (typeof oid !== 'string' || !OID.test(oid)) throw new Error('the commit must be 40 lowercase hex')
+  const entry = run(repo, ['ls-tree', '--full-tree', '-z', oid, '--', 'CLAUDE.md'], `looking for CLAUDE.md at ${oid}`)
+  const m = /^\d{6} blob ([0-9a-f]{40,64})\tCLAUDE\.md\0$/.exec(entry)
+  if (!m) return null
+  let inSection = false
+  for (const line of run(repo, ['cat-file', 'blob', m[1]], 'reading CLAUDE.md').split(/\r?\n/)) {
+    if (/^#{1,2}\s/.test(line)) { inSection = /^##\s+Deploy Configuration\s*$/.test(line); continue }
+    const value = inSection && /^merge_method:\s*(\S+)\s*$/.exec(line)
+    if (value) return value[1]
+  }
+  return null
+}
+
+// ---------- P5b: the GitHub facts, the hunt, and the check CLI ----------
+
+// gh in the repo's directory, so gh resolves the repository from its remote. Never throws.
+function defaultGh(repo) {
+  return args => {
+    try {
+      const r = spawnSync('gh', args, { cwd: repo, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
+      return { ok: r.status === 0, status: r.status, stdout: r.stdout || '', error: (r.stderr || '').trim() || r.error?.message || `gh exited ${r.status}` }
+    } catch (e) { return { ok: false, status: null, stdout: '', error: String(e?.message || e) } }
+  }
+}
+function ghJson(gh, args) {
+  const r = gh(args)
+  if (!r.ok) throw new Error(`gh ${args.join(' ')} failed: ${r.error}`)
+  try { return JSON.parse(r.stdout) } catch { throw new Error(`gh ${args.join(' ')} printed no JSON`) }
+}
+const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,baseRefOid'
+
+// Branch protection's required checks plus the policy's own list: the policy can only add checks. When
+// GitHub says the branch is not protected (404) or cannot be read on this plan or token (403), the policy list
+// alone. Any other failure (a timeout, a 5xx, output that is not JSON) means the fact is unread: throw.
+// GitHub still enforces its own protection when the merge happens.
+function requiredChecksOf(gh, base, policy) {
+  const own = policy ? policy.requiredChecks : []
+  const r = gh(['api', `repos/{owner}/{repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`])
+  let body = null
+  try { body = JSON.parse(r.stdout) } catch { body = null }
+  const isObject = body !== null && typeof body === 'object' && !Array.isArray(body)
+  if (r.ok && isObject) {
+    const names = [...(Array.isArray(body.contexts) ? body.contexts : []), ...(Array.isArray(body.checks) ? body.checks.map(c => c?.context) : [])]
+    if (names.some(n => typeof n !== 'string' || n === '')) throw new Error(`cannot read the required checks of ${base}: a required check has no name`)
+    return { source: 'branch-protection', names: [...new Set([...names, ...own])] }
+  }
+  if (!r.ok && isObject && ['404', '403'].includes(String(body.status))) return { source: 'policy', names: [...new Set(own)] }
+  throw new Error(`cannot read the required checks of ${base}: ${r.error}`)
+}
+
+// gh pr checks exits non-zero while checks are pending or failing, but still prints them; output that is not
+// a JSON list counts as no checks, so every required check is then missing (fails closed).
+function checksOf(gh, pr) {
+  const r = gh(['pr', 'checks', String(pr), '--json', 'name,bucket'])
+  try { const list = JSON.parse(r.stdout); return Array.isArray(list) ? list.map(c => ({ name: String(c?.name), bucket: String(c?.bucket) })) : [] } catch { return [] }
+}
+
+// reviewStatus's answer as the facts' hunt: head is the commit the status was computed for (target), so a
+// hunt carried to the head by an exemption the gate accepts counts, and an unhunted head is null.
+export function huntFact(status) {
+  const hunted = status?.hunted === true
+  return { hunted, docsOnly: status?.docsOnly === true, head: hunted && typeof status.target === 'string' ? status.target : null,
+    disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null }
+}
+
+// { facts, policyResult } for PR number pr of the work tree at repo (absolute, its root). Throws when a fact
+// cannot be read: the base or head not fetched, gh or git failing. Read-only.
+export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
+  const view = ghJson(gh, ['pr', 'view', String(pr), '--json', PR_FIELDS])
+  if (typeof view?.headRefOid !== 'string' || !OID.test(view.headRefOid)) throw new Error('gh pr view gave no 40-hex head commit')
+  const defaultBranch = ghJson(gh, ['repo', 'view', '--json', 'defaultBranchRef'])?.defaultBranchRef?.name
+  if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('gh repo view gave no default branch')
+  const localBase = localBaseOid(repo, view.baseRefName)
+  if (localBase === null) throw new Error(`origin/${view.baseRefName} is not fetched: run git fetch origin ${view.baseRefName}`)
+  if (!safeGit(repo, ['cat-file', '-e', `${view.headRefOid}^{commit}`]).ok) throw new Error(`the PR head ${view.headRefOid} is not in this clone: run git fetch origin pull/${view.number}/head`)
+  const policyResult = readRepoPolicy(repo, { baseRef: localBase, headRef: view.headRefOid, defaultBranch })
+  const policy = policyResult.ok ? policyResult.policy : null
+  // Without a usable policy the verdict already fails 'policy'; classify with the defaults so every other rule still runs.
+  const classifyWith = policy ?? buildPolicy({ policyText: null, baseAutobuildText: null, headAutobuildText: null, manifestTexts: {}, defaultBranch }).policy
+  const { files, commits } = gitFacts(repo, { baseOid: localBase, headOid: view.headRefOid, policy: classifyWith })
+  const facts = {
+    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: view.baseRefOid },
+    localBaseOid: localBase,
+    hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc })),
+    requiredChecks: requiredChecksOf(gh, view.baseRefName, policy),
+    checks: checksOf(gh, view.number),
+    files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),
+  }
+  facts.pr.headRefOidAfter = ghJson(gh, ['pr', 'view', String(pr), '--json', 'headRefOid']).headRefOid // last: did the head move meanwhile?
+  return { facts, policyResult }
+}
+
+// `check --repo DIR --pr N`: prints { eligible, reasons, facts } as JSON. Exit 0 eligible, 3 not eligible,
+// 1 when a fact cannot be read, 2 on bad usage.
+export function checkMain(argv, { gh, out = s => process.stdout.write(s), err = s => process.stderr.write(s) } = {}) {
+  const [command, ...rest] = argv
+  const flags = {}
+  for (let i = 0; i < rest.length; i += 2) if (['--repo', '--pr'].includes(rest[i]) && rest[i + 1] !== undefined && !(rest[i].slice(2) in flags)) flags[rest[i].slice(2)] = rest[i + 1]; else flags.bad = true
+  if (command !== 'check' || flags.bad || !flags.repo || !/^[1-9][0-9]*$/.test(flags.pr ?? '')) { err('usage: merge-facts.mjs check --repo DIR --pr N\n'); return 2 }
+  try {
+    const repo = realpathSync.native(flags.repo)
+    const { facts, policyResult } = collectFacts({ repo, pr: Number(flags.pr), ...(gh ? { gh } : {}) })
+    const verdict = evaluate(facts, policyResult)
+    out(`${JSON.stringify({ ...verdict, facts }, null, 2)}\n`)
+    return verdict.eligible ? 0 : 3
+  } catch (e) { err(`merge-facts: ${String(e?.message || e).replace(/\s*\n\s*/g, ' ')}\n`); return 1 }
+}
+
+// Run only as a program. Node before 24.2 has no import.meta.main: compare real paths, as pandastack.mjs does.
+const legacyMain = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false } }
+if (import.meta.main ?? (process.argv[1] && legacyMain())) process.exitCode = checkMain(process.argv.slice(2))
