@@ -93,3 +93,22 @@ await test('an agent never approves a plan; requesting one and other commands ar
   for (const command of ['node scripts/pandastack.mjs request --plan plan.md', 'node scripts/pandastack.mjs doctor --repo .', 'echo approve', 'node approve.mjs pandastack.mjs', 'git commit -m "pandastack approve"'])
     assert.equal(decide(command), null, command)
 }))
+
+// gh 2.89.0 (pflag v1.0.10) reads a bool flag with strconv.ParseBool, and the last occurrence wins: only these turn
+// auto-merge off, and then gh merges nothing. Anything else is a merge request the full checks must judge (F5).
+const DISABLE_TRUE = ['--disable-auto', '--disable-auto=true', '--disable-auto=1', '--disable-auto=t', '--disable-auto=T', '--disable-auto=TRUE',
+  '--disable-auto=True', '--disable-auto=false --disable-auto']
+const DISABLE_NOT_TRUE = ['--disable-auto=false', '--disable-auto=0', '--disable-auto=f', '--disable-auto=F', '--disable-auto=FALSE', '--disable-auto=no',
+  '--disable-auto=', '--disable-auto=$X', '--disable-auto --disable-auto=false']
+
+await test('the force denial runs before any early allow: --admin/--auto with any --disable-auto is denied (P6 hunt F5)', () => prFixture(({ decide }) => {
+  for (const d of [...DISABLE_TRUE, ...DISABLE_NOT_TRUE]) for (const force of ['--admin', '--auto'])
+    assert.match(decide(`gh pr merge 7 --squash ${force} ${d}`) ?? 'allowed', /--admin|--auto/, `${force} ${d}`)
+}))
+
+await test('--disable-auto skips the hunt rule only when it really turns auto-merge off (P6 hunt F5)', () => prFixture(({ decide }) => {
+  const plain = decide('gh pr merge 7 --squash')
+  assert.match(plain ?? 'allowed', /no finished \/bughunt covers PR #7/, 'an unhunted code PR is denied by the hunt rule')
+  for (const d of DISABLE_TRUE) assert.equal(decide(`gh pr merge 7 ${d}`), null, `turns auto-merge off: ${d}`)
+  for (const d of DISABLE_NOT_TRUE) assert.equal(decide(`gh pr merge 7 --squash ${d}`), plain, `asks for a merge: ${d}`)
+}, { change: { 'src/a.js': 'a\n' } }))

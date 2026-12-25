@@ -2,7 +2,8 @@
 // turns a [why, what] answer into its denial; null means the check has nothing against the command.
 //
 //   mergeForceProblem    a gh pr merge with --admin (past branch protection) or --auto (merges later, after the
-//                        gate's checks): denied on every merge.
+//                        gate's checks): denied on every merge, before any shortcut that allows one.
+//   disablesAutoMerge    whether --disable-auto really turns auto-merge off, so gh merges nothing.
 //   planApprovalProblem  any command that runs `approve` of scripts/pandastack.mjs, plan-approval.mjs or a
 //                        pandastack program: the owner approves a plan, never an agent.
 //
@@ -15,6 +16,16 @@ export function mergeForceProblem(flags) {
   if (flags['--admin'] !== undefined) return ['`--admin` merges past branch protection and its required checks.', 'Merge without it; if protection blocks the PR, fix that or ask a person.']
   if (flags['--auto'] !== undefined) return ['`--auto` merges later, after the checks this gate made now.', 'Merge when the PR is ready, without --auto.']
   return null
+}
+
+// gh reads bool flags with pflag, which uses Go's strconv.ParseBool; a bare flag means true, and the last occurrence
+// wins (gate.mjs parseFlags keeps the last too). Once --disable-auto is true, gh disables auto-merge and returns
+// without merging, whatever else the command says; --admin and --auto, which gh refuses beside it, are denied first.
+// Any other value (false, 0, no, empty, unexpanded) is no shortcut: the merge gets the full checks (P6 hunt F5).
+const PARSE_BOOL_TRUE = new Set(['1', 't', 'T', 'TRUE', 'true', 'True'])
+export function disablesAutoMerge(flags) {
+  const v = flags['--disable-auto']
+  return v === true || PARSE_BOOL_TRUE.has(v)
 }
 
 const APPROVER = /^(pandastack|pandastack\.mjs|plan-approval\.mjs)$/

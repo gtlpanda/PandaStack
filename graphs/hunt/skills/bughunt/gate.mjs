@@ -27,7 +27,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/driver/hooks/guard-rules.mjs'
 import { reviewStatus, commitOf } from './review-status.mjs'
-import { mergeForceProblem, planApprovalProblem } from './merge-guards.mjs'
+import { mergeForceProblem, disablesAutoMerge, planApprovalProblem } from './merge-guards.mjs'
 
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const OVERRIDE = 'A person can run it themselves in their own terminal (in Claude Code, `! <command>`), or start the agent (Claude Code or Codex) with PANDASTACK_REVIEW_GATE=0.'
@@ -208,12 +208,12 @@ function prCreate(dir, args, ghRepo, ghHost) {
 
 function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   const { flags, positional, repoFlags } = parseFlags(args, [...GH_GLOBAL_VALUE, ...PR_MERGE_VALUE])
-  if (flags['--disable-auto'] !== undefined) return null
+  const forced = mergeForceProblem(flags)
+  if (forced) return deny(...forced)
+  if (disablesAutoMerge(flags)) return null
   if (repoFlags > 1) return deny('conflicting repository flags cannot be checked.')
   const other = wrongRepo(dir, flags, ghRepo, ghHost, positional[0])
   if (other) return other
-  const forced = mergeForceProblem(flags)
-  if (forced) return deny(...forced)
   const target = positional[0]
   if (target !== undefined && unexpanded(target)) return deny(`cannot tell which PR \`${target}\` is.`, LITERAL)
   const repo = flag(flags, '-R', '--repo')
