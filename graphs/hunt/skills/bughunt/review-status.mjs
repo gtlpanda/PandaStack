@@ -23,7 +23,8 @@ import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { nativeCommonDirectory, readRefusalAtCommon, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
+import { nativeCommonDirectory, readRefusalInventoryAtCommon, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
+import { refusalScopeDecision } from './refusal-scope.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads.
@@ -127,34 +128,74 @@ function huntedHead(ledger) {
   return last.head
 }
 
-// A refusal applies across heads. Only project validated metadata into the
+// Only project validated metadata for the selected receipt into the
 // handoff. Never open model transcripts or treat a partial report as a pass.
-function reviewBlock(common) {
-  let receipt
-  try { receipt = readRefusalAtCommon(common) }
-  catch {
+function reviewBlock(repo, common, resolveTarget) {
+  let inventory, receipt
+  try {
+    inventory = readRefusalInventoryAtCommon(common)
+    receipt = scopedRefusalPreflight(repo, inventory, resolveTarget)
+  } catch (e) {
+    const reason = inventory ? e.message : 'Unreadable or invalid native hunt receipt.'
     return { blocked: true, retryable: false, kind: 'invalid_refusal_state',
-      reason: 'Unreadable or invalid native hunt receipt. Preserve the evidence for separate review. Do not retry.' }
+      reason: `${reason} Preserve the evidence for separate review. Do not retry.` }
   }
   if (!receipt) return null
-  let partial
-  try { partial = readPartialStatusAtCommon(common) }
-  catch { /* A damaged status cannot erase the refusal. */ }
-  const reportState = partial?.report.state ?? 'unavailable'
-  const { leaf, target, observedAt } = receipt
+  const { outcome, partial } = refusalPresentation(receipt)
+  const reportState = receipt.index ? null : partial?.report.state ?? 'unavailable'
+  const detail = receipt.index ? ` Receipt ${receipt.digest}.` : ` Partial report: ${reportState}.`
+  const { leaf, target, observedAt } = receipt.refusal
   return {
-    ...nativeRefusalOutcome(receipt), blocked: true, refusedHead: target.head,
+    ...outcome, blocked: true, refusedHead: target.head,
     observedAt, leafId: leaf.id, reportState,
     provisional: partial?.status ? {
       coverage: partial.status.coverage, findings: partial.status.provisionalFindings,
       counts: partial.status.counts,
     } : null,
-    reason: `Provider refusal at ${target.head.slice(0, 12)} (${leaf.id}). Do not retry. Preserve the receipt for separate review. Partial report: ${reportState}.`,
+    reason: `Provider refusal at ${target.head.slice(0, 12)} (${leaf.id}). Do not retry. Preserve the receipt for separate review.${detail}`,
   }
 }
 
+const capacityMessage = 'Git object walk exceeded 64 MiB. Scope remains unknown and review is blocked.'
+export function scopedRefusalPreflight(repo, inventory, resolveTarget) {
+  if (!inventory.length) return null
+  let checkingHistory = false
+  try {
+    const root = realpathSync(mustGit(repo, ['rev-parse', '--show-toplevel'], 'finding checkout root'))
+    const target = resolveTarget(); let match = null
+    for (const [index, entry] of inventory.entries()) {
+      checkingHistory = true
+      if (refusalScopeDecision(root, entry.refusal, target)) match ??= { ...entry, index }
+      checkingHistory = false
+    }
+    return match
+  } catch (e) {
+    const message = checkingHistory && e instanceof Error && e.message === capacityMessage
+      ? capacityMessage : 'Cannot determine refusal scope. Native refusal state is invalid.'
+    throw Object.assign(new Error(message), { code: 'REFUSAL_STATE_INVALID' })
+  }
+}
+export function refusalPresentation({ refusal, digest, index }) {
+  const outcome = nativeRefusalOutcome(refusal), common = refusal.repository
+  if (index) {
+    outcome.refusalFile = outcome.refusalFile.replace(/\.json$/, `-${digest}.json`)
+    outcome.statusFile = outcome.reportFile = null
+    outcome.refusalSha256 = digest
+    return { outcome }
+  }
+  let partial
+  try { partial = readPartialStatusAtCommon(common) }
+  catch { /* A damaged status cannot erase the refusal. */ }
+  return { outcome, partial }
+}
+
 // {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}
-export function reviewStatus(repo, head, { base = null, pr = null } = {}) {
+export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null } = {}) {
+  if (pr !== null) {
+    if (typeof pr === 'string' && /^[1-9][0-9]*$/.test(pr)) pr = parseInt(pr, 10)
+    if (!Number.isSafeInteger(pr) || pr <= 0) return { hunted: false, docsOnly: false, blocked: true,
+      retryable: false, kind: 'invalid_refusal_state', reason: 'Invalid pull request number.' }
+  }
   const sha = commitOf(repo, head)
   if (!sha) return { hunted: false, docsOnly: false, reason: `${head} is not a commit in this repo (fetch it first)` }
   let mergeBase = null, rangeError = null
@@ -174,7 +215,8 @@ export function reviewStatus(repo, head, { base = null, pr = null } = {}) {
     }
   }
   const common = nativeCommonDirectory(repo)
-  const block = reviewBlock(common)
+  const block = reviewBlock(repo, common, () => pr == null ? { kind: 'branch', label: 'review head', head: sha }
+    : { kind: 'pr', label: `PR #${pr}`, pr, url: prUrl, head: sha })
   if (block) return { hunted: false, docsOnly: false, head: sha, ...block }
   if (rangeError) return { hunted: false, docsOnly: false, head: sha, blocked: true, reason: rangeError }
   // A missing or ambiguous range must not turn a based review into a head-only lookup.
@@ -225,7 +267,7 @@ function main(argv) {
     return 2
   }
   try {
-    console.log(JSON.stringify(reviewStatus(flags.repo, flags.head, { base: flags.base || null, pr: flags.pr || null })))
+    console.log(JSON.stringify(reviewStatus(flags.repo, flags.head, { base: flags.base || null, pr: flags.pr ?? null })))
     return 0
   } catch (e) {
     console.error(`review-status: ${e.message}`)
