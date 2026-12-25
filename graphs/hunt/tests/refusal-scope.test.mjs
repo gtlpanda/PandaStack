@@ -251,11 +251,16 @@ await test('additional status binds to saved bytes and publication rejects hooks
   assert.deepEqual(get(f.common, digest), { refusal: entry.refusal, status: null, report: { state: 'pending', text: null } });
   const current = status(options), view = get(f.common, digest);
   assert.deepEqual([current.refusalSha256, current.run.id, view.status], [digest, 'second', current]);
-  assert.deepEqual(view.report, { state: 'current', text: read(join(second.args.runDir, 'partial-report.md'), 'utf8') });
+  assert.equal(view.report.state, 'last_recorded');
+  assert.match(view.report.text, /Last recorded/);
+  assert.deepEqual(fs.readdirSync(second.args.runDir).sort(), ['001-hunter.jsonl', 'status.json']);
+  const input = JSON.parse(read(second.path));
+  assert.equal('report' in input, false);
   primarySelected(f, before);
-  for (const wrong of [entry.digest, before.saved.refusalSha256]) {
-    write(second.path, json({ ...current, refusalSha256: wrong }));
-    assert.throws(() => get(f.common, digest), invalid); assert.throws(() => status(options), invalid);
+  for (const bad of [null, '{', json({ ...input, refusalSha256: before.saved.refusalSha256 })]) {
+    if (bad === null) unlink(second.path); else write(second.path, bad);
+    assert.deepEqual(get(f.common, digest), { refusal: entry.refusal, status: null, report: { state: 'pending', text: null } });
+    status(options); assert.deepEqual(get(f.common, digest), view);
   }
   f.rejects(() => status({ ...options, digest: entry.digest }));
 }));
@@ -282,9 +287,16 @@ await test('new primary and additional PR receipts retain validated repository i
   const url = 'https://github.com/example/project/pull/7';
   const first = f.run('first', { ...pr(a), url }), second = f.run('second', { ...pr(b), url });
   f.rejects(() => primary({ ...first.args, intake: { target: { ...pr(a), pr: 8, url } } }));
-  primary(first.args);
+  const saved = primary(first.args);
+  assert.deepEqual(Object.keys(JSON.parse(read(f.file)).target), ['kind', 'label', 'base', 'head']);
+  assert.deepEqual(native.readRefusalAtCommon(f.common), saved);
+  primaryStatus(saved, first.leaves);
+  assert.equal(native.readPartialStatusAtCommon(f.common).report.state, 'current');
   add(second.args);
   assert.deepEqual(inventory(f.common).map(e => e.refusal.target.url), [url, url]);
+  const companion = join(f.common, 'native-pr-v1-' + hash(read(f.file)) + '.json');
+  write(companion, '{'); assert.equal(inventory(f.common)[0].refusal.target.url, undefined);
+  unlink(companion); assert.equal(inventory(f.common)[0].refusal.target.url, undefined);
 }));
 await test('unrecognized PR URLs omit only the URL on both publication paths', () => {
   for (const url of ['https://github.com/mona_octo/repo/pull/7', 'http://enterprise/acme/app/pull/7',
@@ -305,21 +317,28 @@ await test('malformed receipt sections always raise the coded refusal error', ()
     }
   }
 }));
-await test('large intake and failed refresh preserve the receipt but retire old prose', () => fixture(f => {
+await test('large intake and failed refresh preserve the receipt and last recorded snapshot', () => fixture(f => {
   baseline(f); const second = f.run('large');
   second.args.intake.files = Array(50001).fill('ordinary.js');
   const { digest } = add(second.args), options = { common: f.common, digest, leaves: second.leaves };
-  status(options); assert.equal(get(f.common, digest).report.state, 'current');
+  status(options); assert.equal(get(f.common, digest).report.state, 'last_recorded');
   assert.throws(() => status({ ...options, leaves: Array(1001).fill(second.leaves[0]) }), invalid);
-  assert.notEqual(get(f.common, digest).report.state, 'current');
+  assert.equal(get(f.common, digest).report.state, 'last_recorded');
 }));
-await test('a reserved run cannot publish twice or block a different run', () => fixture(f => {
-  baseline(f); const second = f.run('reserved'), lock = join(second.args.runDir, 'receipt.lock');
+await test('only proven dead owners are reclaimed and cleanup faults preserve commits', () => fixture(f => {
+  baseline(f); const second = f.run('reserved'), lock = join(f.common, 'native-receipt.lock');
   mkdir(lock);
+  const token = join(lock, 'baed7061-4fba-4c64-9a2e-b7193cbc0fe6');
+  const start = cp.execFileSync('ps', ['-p', String(process.pid), '-o', 'lstart='], { encoding: 'utf8', env: { PATH: '/bin:/usr/bin', LC_ALL: 'C', TZ: 'UTC' } }).trim();
+  write(token, json({ pid: process.pid, start }), { mode: 0o600 });
   f.rejects(() => add(second.args));
-  add(f.run('other').args);
-  fs.rmdirSync(lock); add(second.args); f.rejects(() => add(second.args));
-  assert.equal(inventory(f.common).length, 3);
+  stub(process, 'kill', () => { throw error('EPERM'); }, () => f.rejects(() => add(second.args)));
+  stub(process, 'kill', () => { throw error('ESRCH'); }, () => add(second.args));
+  f.rejects(() => add(second.args));
+  const third = f.run('other');
+  const result = stub(fs, 'rmdirSync', () => { throw error('EIO'); }, () => add(third.args));
+  assert.ok(inventory(f.common).some(row => row.digest === result.digest));
+  add(f.run('fourth').args);
 }));
 await test('legacy primary labels round trip and malformed neighbors do not hide healthy evidence', () => fixture(f => {
   const { receipt } = baseline(f);
@@ -334,29 +353,23 @@ await test('legacy primary labels round trip and malformed neighbors do not hide
   assert.equal(rows.find(row => row.digest === digest).refusal.run.id, 'other');
   assert.throws(() => inventory(f.common), invalid);
   status({ common: f.common, digest, leaves: second.leaves });
-  assert.equal(get(f.common, digest).report.state, 'current');
+  assert.equal(get(f.common, digest).report.state, 'last_recorded');
   const oversized = f.seed('x'.repeat(65537));
   assert.equal(native.inspectRefusalInventoryAtCommon(f.common).find(row => row.digest === oversized).code, invalid.code);
-  assert.equal(get(f.common, digest).report.state, 'current');
-  write(f.file, '{'); assert.equal(get(f.common, digest).report.state, 'current');
+  assert.equal(get(f.common, digest).report.state, 'last_recorded');
+  write(f.file, '{'); assert.equal(get(f.common, digest).report.state, 'last_recorded');
   assert.throws(() => get(f.common, corrupt), invalid);
 }));
-await test('failed refresh retires old evidence at every publication boundary', () => {
-  for (const step of [0, 1, 2, 3, 4, 5, 6]) fixture(f => {
-    baseline(f); const other = f.run('refresh'), { digest } = add(other.args);
-    const args = { common: f.common, digest, leaves: other.leaves };
-    status(args); let calls = 0;
-    if (!step) assert.throws(() => status({ ...args, result: { coverage: [{ lens: 'logic', status: 'partial', areas: 1.5 }] } }), invalid);
-    else stub(fs, step === 6 ? 'unlinkSync' : 'renameSync', (original, ...params) => {
-      if (++calls === (step === 6 ? 1 : step)) throw error('EIO');
-      return original(...params);
-    }, () => {
-      try { status(args); } catch (e) { assert.equal(e.code, 'EIO'); }
-      assert.ok(calls >= (step === 6 ? 1 : step));
-    });
-    assert.notEqual(get(f.common, digest).report.state, 'current', String(step));
-  });
-});
+await test('a rejected replacement leaves only the last recorded input', () => fixture(f => {
+  baseline(f); const other = f.run('refresh'), { digest } = add(other.args);
+  const args = { common: f.common, digest, leaves: other.leaves };
+  status(args); const view = get(f.common, digest);
+  assert.throws(() => status({ ...args, result: { coverage: [{ lens: 'logic', status: 'partial', areas: 1.5 }] } }), invalid);
+  const update = { ...args, result: { coverage: [{ lens: 'logic', status: 'partial', areas: 2 }] } };
+  stub(fs, 'renameSync', () => { throw error('EIO'); }, () => assert.throws(() => status(update), { code: 'EIO' }));
+  assert.deepEqual(get(f.common, digest), view);
+  status(update); assert.match(get(f.common, digest).report.text, /areas: 2/);
+}));
 await test('inventory inspection partitions good and bad rows even at capacity', () => fixture(f => {
   const { receipt } = baseline(f);
   for (const count of [0, 1, 3, 255]) {
@@ -374,7 +387,7 @@ await test('inventory inspection partitions good and bad rows even at capacity',
     }
   }
   const other = f.run('last'), lock = join(f.common, 'native-receipt.lock');
-  mkdir(lock); f.rejects(() => add(other.args)); fs.rmdirSync(lock);
+  mkdir(lock); write(join(lock, 'unknown'), '{'); f.rejects(() => add(other.args)); rm(lock, { recursive: true });
   const { digest } = add(other.args);
   const overflow = f.run('overflow'); f.rejects(() => add(overflow.args));
   write(join(f.common, 'native-hunt-refusal-backup.json'), '{}');
@@ -387,7 +400,8 @@ await test('renamed repositories need matching stable identity', async () => {
       { encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
     git('init', '-q'); const tree = git('write-tree'), head = name => git('commit-tree', tree, '-m', name);
     const named = (name, repositoryId) => ({ ...pr(head(name)), repositoryId, url: 'https://github.com/acme/' + name + '/pull/7' });
-    const saved = primary(f.run('stable', named('before', 'R_7')).args);
+    primary(f.run('stable', named('before', 'R_7')).args);
+    const saved = inventory(f.common)[0].refusal;
     const record = { ...saved, repository: join(f.repo, '.git') };
     assert.equal(inventory(f.common)[0].refusal.target.repositoryId, 'R_7');
     assert.equal(refusalScopeDecision(f.repo, record, named('after', 'R_7')), true);
@@ -406,11 +420,20 @@ await test('descriptor size includes the final hashes and newline on both paths'
       return { id, role: 'hunter', label: 'a', state: 'completed', protocol: ref(id + '.jsonl'), output: ref(prefix + '.result.json') };
     });
     const leaves = [...run.leaves, ...rows], start = publish(leaves);
-    const pending = { ...start, report: { ...start.report, state: 'pending', bytes: null, sha256: null, semanticSha256: null } };
+    const pending = { ...start, report: { path: run.directory + '/partial-report.md', state: 'pending', bytes: null, sha256: null, semanticSha256: null } };
     let gap = 1048500 - Buffer.byteLength(json(pending));
     for (const row of rows) { const n = Math.min(255, gap); row.label += 'a'.repeat(n); gap -= n; }
     assert.equal(gap, 0);
+    if (additional) {
+      publish(leaves); assert.equal(get(f.common, entry.digest).report.state, 'last_recorded');
+      return;
+    }
     assert.equal(publish(leaves).report.state, 'pending');
-    assert.equal((additional ? get(f.common, entry.digest) : native.readPartialStatusAtCommon(f.common)).report.state, 'pending');
+    const final = rows.at(-1); final.label += 'a'.repeat(77);
+    const compact = JSON.stringify(pending);
+    assert.equal(Buffer.byteLength(compact), 1048576);
+    write(run.path, compact);
+    assert.deepEqual(native.readPartialStatusAtCommon(f.common).status, pending);
+    assert.throws(() => publish(leaves), invalid);
   });
 });
