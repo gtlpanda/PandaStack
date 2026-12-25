@@ -37,7 +37,7 @@ async function fixture(work) {
     const track = (stat = probe, keys = ['lstatSync']) => keys.forEach(key => {
       const original = key === 'lstatSync' ? stat : fs[key];
       patch(fs, key, (p, ...args) => { if (key !== 'openSync' || !(p instanceof URL && p.pathname.endsWith('.mjs'))) probes.push(p); return original(p, ...args); }); });
-    return await work({ root, home, repo, common, clones, clone, patch, gitEnv, mock, calls, probes, track, probe, read, list: fs.readdirSync });
+    return await work({ root, home, repo, common, clones, clone, patch, gitEnv, mock, calls, probes, track, probe, read, execute: cp.execFileSync });
   } finally {
     for (const restore of undo) restore();
     for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
@@ -75,6 +75,7 @@ await test('invalid checkout and common paths stop Git and preserve clones', () 
 await test('listing recovers literal rows and admin discoveries with scoped faults', () => fixture(f => {
   const [hunt, orphan, kit, run, retainedKit, commonRun] = ['bughunt/h/tree', 'bughunt/orphan/tree', 'harness-dev/kit-one',
     'worktrees/retained/harness-dev/native-runs/run', 'worktrees/retained/harness-dev/kit-two', 'harness-dev/native-runs/other'].map(p => dir(join(f.common, p)));
+  registered(f, hunt);
   const missing = join(f.root, 'gone'), normalized = join(f.root, 'unsafe'), unsafe = normalized + '/.', tail = join(f.root, 'tail');
   for (const path of ['harness-dev/nested/kit-lookalike', 'bughunt/nested/sub/tree', 'harness-dev/native-runs/other/nested',
     'worktrees/retained/harness-dev/native-runs/run/nested', 'worktrees/retained/nested/harness-dev/kit-lookalike']) dir(join(f.common, path));
@@ -85,10 +86,17 @@ await test('listing recovers literal rows and admin discoveries with scoped faul
     [primary, record(tail, 'bare'), [malformed]], [sentinel + '\0\0', primary, [malformed]], [Buffer.from([255, 0, 0]), primary, [malformed]], [primary, '', ['listing-unavailable'], true]]) {
     const bytes = Buffer.concat((extra === null ? [first] : [first, rest, extra]).map(v => Buffer.from(v)));
     f.mock(bytes, failed ? [,, reply(bytes, { status: 1, stderr: Buffer.from(sentinel) })] : []);
-    const result = inventory(f.repo), { kind, key, locked, prunable } = row(result, hunt);
+    const result = inventory(f.repo);
+    if (codes.includes(selected)) {
+      assert.deepEqual(paths(result), [f.clone, f.repo].sort());
+      assert.ok(result.incomplete && row(result, f.repo).uncertain);
+      assert.deepEqual(result.diagnostics.filter(d => d.scope === 'worktrees').map(d => d.code), codes);
+      continue;
+    }
+    const { kind, key, locked, prunable } = row(result, hunt);
     assert.deepEqual(result.diagnostics.filter(d => d.scope === 'worktrees').map(d => d.code), codes);
     assert.deepEqual([kind, key, locked, prunable], ['hunt', 'h', extra !== null, extra !== null]);
-    if (extra !== null) { const item = row(result, missing); assert.deepEqual([item.kind, item.locked, item.prunable, ...size(item)], ['worktree', true, true, null, 'missing']); }
+    if (extra !== null) { const item = row(result, missing); assert.deepEqual([item.kind, item.locked, item.prunable, ...size(item)], ['worktree', true, true, null, codes.length ? 'listing-incomplete' : 'missing']); }
     assert.deepEqual([kit, run, orphan, retainedKit, commonRun].map(p => row(result, p).kind), ['installation', 'run', 'hunt', 'installation', 'run']);
     const expected = [hunt, orphan, kit, run, retainedKit, commonRun, f.clone]; if (extra !== null) expected.push(missing);
     if (extra === primary && first !== primary) expected.push(f.repo);
@@ -98,15 +106,16 @@ await test('listing recovers literal rows and admin discoveries with scoped faul
 await test('clone markers and listing branches share strict ref validation', () => fixture(f => {
   const target = join(f.root, 'unprobed'), bare = join(f.clones, 'bare'), head = join(bare, 'HEAD'), gitfile = dirname(put(join(f.clones, 'gitfile/.git'), `gitdir: ${target}\r\n`));
   const objects = dir(join(bare, 'objects')), linked = dir(join(f.root, 'linked')), listing = record(f.repo) + record(linked);
+  registered(f, linked);
   const nested = dirname(dir(join(f.clones, 'ordinary/nested/.git'))); f.track(undefined, pathProbes);
   const uncertain = r => { gap(r, 'clones', 'marker-uncertain', bare);
-    const { reason, bytes, sizeReason } = row(r, bare); assert.deepEqual([reason, bytes, sizeReason], ['clone-uncertain', null, 'unavailable']); };
+    const { reason, bytes, sizeReason } = row(r, bare); assert.deepEqual([reason, bytes, sizeReason], ['uncertain', null, 'marker-uncertain']); };
   for (const suffix of ['team/topic', '', 'x//y', 'x/', 'x/.y', 'x/y.lock/z', 'x..y', 'x@{y', 'x.', ...[...' ~^:?*[\\', '\x01', '\x7f'].map(c => 'x' + c + 'y')]) {
     put(head, `ref: refs/${suffix}\n`); f.mock(record(f.repo) + record(linked, 'branch refs/heads/' + suffix)); const r = inventory(f.repo);
     assert.ok(row(r, f.clone) && row(r, gitfile) && !row(r, nested));
     assert.ok(!f.probes.some(p => p === target || p.startsWith(target + '/') || p.startsWith(join(bare, 'refs'))));
     if (suffix === 'team/topic') assert.deepEqual([r.incomplete, row(r, linked)?.kind, row(r, bare)?.reason], [false, 'worktree', 'report-only-clone']);
-    else { gap(r, 'worktrees', 'listing-malformed'); assert.equal(row(r, linked), undefined); uncertain(r); } }
+    else { gap(r, 'worktrees', 'listing-malformed'); assert.deepEqual(size(row(r, linked)), [null, 'listing-incomplete']); uncertain(r); } }
   const access = fs.accessSync, fstat = fs.fstatSync;
   for (const [text, marker] of [['a'.repeat(40)], ['b'.repeat(64) + '\n'], [null], [''], [Buffer.from([255])], ['z'.repeat(4097)],
     ...['missing', 'file', 'symlink', 'denied', 'short'].map(marker => ['ref: refs/ok', marker])]) {
@@ -116,6 +125,7 @@ await test('clone markers and listing branches share strict ref validation', () 
     f.patch(fs, 'fstatSync', (...args) => { const stat = fstat(...args); if (marker === 'short') stat.size++; return stat; });
     f.mock(); const r = inventory(f.repo);
     if (/^(a{40}|b{64}\n)$/.test(String(text))) assert.equal(row(r, bare).reason, 'report-only-clone'); else uncertain(r); }
+  f.patch(fs, 'fstatSync', fstat);
   const alias = join(f.root, 'alias'); fs.symlinkSync(f.clones, alias);
   for (const [p, code] of [['relative'], [f.clones + '\0'], [f.clones + '/.'], [alias, 'root-unavailable'], [target, 'root-unavailable']]) {
     f.mock(listing); const r = inventory(f.repo, p); gap(r, 'clones', code ?? 'root-invalid'); assert.ok(row(r, linked));
@@ -128,10 +138,15 @@ await test('throwing fixtures restore hooks, built-ins, environment and temporar
     root = f.root; f.track(); f.mock(); process.env.PANDASTACK_GC_FIXTURE_THROW = sentinel; throw Error(sentinel);
   }), { message: sentinel }); assert.deepEqual([state(), fs.existsSync(root)], [before, false]); });
 function streams(f, entries) { const opened = new Set(), busy = new Set();
-  f.patch(fs, 'readdirSync', (p, opts) => {
-    const names = opts?.encoding === 'buffer' && entries(p);
-    if (!names) return f.list(p, opts);
-    return (function* () { for (const name of names) yield Buffer.from(name); })();
+  f.patch(cp, 'execFileSync', (file, args, opts) => {
+    const names = file === 'python3' && entries(args.at(-2));
+    if (!names) return f.execute(file, args, opts);
+    const chunks = [];
+    for (const name of names) {
+      chunks.push(Buffer.from(name), Buffer.from([0]));
+      if (chunks.length >= Number(args.at(-1)) * 2) break;
+    }
+    return Buffer.concat(chunks);
   });
   f.patch(fs, 'opendirSync', (p, opts) => {
     const names = entries(p), d = names ? null : f.read(p, opts); opened.add(p);
@@ -142,19 +157,22 @@ function* names(count) { for (let i = 0; i < count; i++) yield String(i); }
 await test('all item kinds measure large flat and nested streams and physical allocation', () => fixture(f => {
   const linked = dir(join(f.root, 'linked')), leaf = put(join(f.root, 'external'), 'target'), template = f.probe(leaf, { bigint: true });
   const roots = [linked, ...['bughunt/k/tree', 'harness-dev/kit-large', 'harness-dev/native-runs/run'].map(p => dir(join(f.common, p))), f.clone];
+  registered(f, linked); registered(f, roots[1], 'hunt');
   for (const nested of [false, true]) {
     const measured = roots.map(p => nested ? dir(join(p, 'node_modules/pkg/node_modules')) : p), base = roots.map(p => [p, ...fs.readdirSync(p, { recursive: true }).map(n => join(p, n))].reduce((sum, p) => sum + blocks(f, p), 0n));
     f.track((p, ...args) => measured.includes(dirname(p)) && /^\d+$/.test(basename(p)) ?
       Object.assign(Object.create(template), { ino: 1_000_000_000n + BigInt(basename(p)), blocks: basename(p) === '9000' ? 7n : 2n }) : f.probe(p, ...args));
     const { busy } = streams(f, p => measured.includes(p) ? (function* () { yield* names(9001); yield* fs.readdirSync(p); })() : null);
-    f.mock(record(f.repo) + record(linked)); const r = inventory(f.repo); assert.equal(r.incomplete, false); assert.equal(busy.size, 0);
+    f.mock(record(f.repo) + record(linked) + record(roots[1])); const r = inventory(f.repo); assert.equal(r.incomplete, false); assert.equal(busy.size, 0);
     assert.deepEqual(roots.map(p => row(r, p).bytes), base.map(n => (n + 18007n) * 512n)); }
   const physical = dir(join(f.root, 'physical')), file = put(join(physical, 'file'), 'physical'), link = join(physical, 'link');
+  registered(f, physical, 'physical');
   fs.linkSync(file, join(physical, 'hard')); fs.symlinkSync(leaf, link); f.mock(record(f.repo) + record(physical));
   f.track((p, ...args) => Object.assign(f.probe(p, ...args), p === link ? { blocks: 3n } : p === leaf ? { blocks: 11n } : {}), pathProbes);
-  assert.equal(row(inventory(f.repo), physical).bytes, (blocks(f, physical) + blocks(f, file) + 3n) * 512n); assert.ok(f.probes.includes(link) && !f.probes.includes(leaf)); }));
+  assert.equal(row(inventory(f.repo), physical).bytes, (blocks(f, physical) + blocks(f, join(physical, '.git')) + blocks(f, file) + 3n) * 512n); assert.ok(f.probes.includes(link) && !f.probes.includes(leaf)); }));
 await test('reader failures and discovery budgets preserve independent rows', () => fixture(f => {
   const linked = dir(join(f.root, 'linked')), hunts = dir(join(f.common, 'bughunt')), bom = '\uFEFFname', replacement = '\uFFFD';
+  registered(f, linked);
   const huntPaths = [bom, 'name', replacement].map(n => dir(join(hunts, n, 'tree'))), kit = dir(join(f.common, 'harness-dev/kit-saved'));
   const retained = Array.from({ length: 9 }, (_, i) => dir(join(f.common, 'worktrees', String(i), 'harness-dev')));
   const files = ['name', bom, replacement].map(n => put(join(linked, n), n)), bad = Buffer.from([255, 120]), template = f.probe(files[0], { bigint: true });
@@ -177,7 +195,7 @@ await test('reader failures and discovery budgets preserve independent rows', ()
     if (scenario === 'names') {
       gap(r, 'hunts', 'scan-name-invalid', hunts); gap(r, 'size', 'size-name-invalid', linked);
       assert.deepEqual(size(item), [null, 'unavailable']); assert.ok(huntPaths.every(p => row(r, p)) && !f.probes.some(p => basename(p) === replacement + 'x'));
-    } else if (scenario === 'bom') assert.deepEqual([r.incomplete, item.bytes], [false, [linked, ...files].reduce((sum, p) => sum + blocks(f, p) * 512n, 0n)]);
+    } else if (scenario === 'bom') assert.deepEqual([r.incomplete, item.bytes], [false, [linked, join(linked, '.git'), ...files].reduce((sum, p) => sum + blocks(f, p) * 512n, 0n)]);
     else if (scenario.startsWith('scan-')) gap(r, 'hunts', scenario === 'scan-limit' ? scenario : 'scan-unavailable', hunts);
     else if (scenario === 'retained') { gap(r, 'retained-admin', 'scan-limit'); assert.ok(row(r, huntPaths[0])); }
     else { const reason = ['depth', 'entries'].includes(scenario) ? 'limit' : ['symlink', 'device'].includes(scenario) ? 'unsafe' : 'unavailable';
@@ -248,6 +266,7 @@ await test('partial scans retain earlier entries and report undecodable or inacc
 }));
 await test('changed directory metadata invalidates the total after later siblings are scanned', () => fixture(f => {
   const linked = dir(join(f.root, 'linked')), first = dir(join(linked, 'a')), second = dir(join(linked, 'b'));
+  registered(f, linked);
   let later = false;
   f.mock(record(f.repo) + record(linked));
   streams(f, p => p === linked ? ['a', 'b'].values() : null);
@@ -263,6 +282,7 @@ await test('changed directory metadata invalidates the total after later sibling
 }));
 await test('porcelain bytes preserve lock and prune flags, with display-only invalid paths', () => fixture(f => {
   const hunt = dir(join(f.common, 'bughunt/k/tree')), linked = dir(join(f.root, 'café'));
+  registered(f, hunt); registered(f, linked, 'other');
   const locked = record(hunt, 'detached', '\0locked x'), prunable = record(linked, 'detached', '\0prunable x');
   const binary = s => Buffer.from(s.replace(' x\0', ' é\0'), 'latin1');
   const rows = Buffer.concat([Buffer.from(record(f.repo)), binary(locked), Buffer.from(prunable.split(' x')[0]), Buffer.from([32, 255, 0, 0])]);
@@ -304,4 +324,63 @@ await test('failed source reads remain visible beside intact sources and filtere
   assert.equal(row(result, kit).kind, 'installation');
   assert.equal(result.items.filter(item => item.sizeReason === 'scan-name-invalid').length, 1);
   assert.ok(row(result, f.clone));
+}));
+
+function registered(f, path, id = 'linked') {
+  const admin = join(f.common, 'worktrees', id);
+  put(join(path, '.git'), 'gitdir: ' + admin + '\n');
+  put(join(admin, 'commondir'), '../..\n');
+  put(join(admin, 'gitdir'), join(path, '.git') + '\n');
+  return path;
+}
+await test('uncertain inventory never walks unverified paths', async () => {
+  for (const [shape, reason] of [
+    ['reftable', 'reftable'], ['bare', 'marker-uncertain'], ['stale', 'checkout-mismatch'],
+    ['wrong-backlink', 'checkout-mismatch'], ['foreign-head', 'nonlocal-head'], ['changed', 'changed'],
+    ['foreign', 'checkout-mismatch'], ['partial', 'listing-incomplete'], ['unregistered', 'registration-missing'],
+  ]) await fixture(f => {
+    let target = dir(join(f.root, 'stale')), listing = record(f.repo), overrides = [];
+    const hunt = dir(join(f.common, 'bughunt/k/tree'));
+    if (['reftable', 'bare'].includes(shape)) {
+      target = dir(join(f.clones, 'bare'));
+      dir(join(target, 'objects'));
+      if (shape === 'reftable') put(join(target, 'HEAD'), 'ref: refs/heads/.invalid\n');
+    } else if (shape === 'foreign') {
+      target = f.repo;
+      listing = record(f.root);
+    } else if (shape === 'changed') {
+      target = f.clone;
+      let classified = false;
+      f.track((p, ...args) => {
+        const s = f.probe(p, ...args);
+        if (p === join(target, '.git')) classified = true;
+        if (p === target && classified) s.ino = typeof s.ino === 'bigint' ? 99n : 99;
+        return s;
+      });
+    } else if (['partial', 'unregistered'].includes(shape)) {
+      target = hunt;
+      if (shape === 'partial') overrides[2] = reply(listing, { status: 1 });
+    } else {
+      if (shape !== 'stale') registered(f, target);
+      if (shape === 'wrong-backlink') put(join(f.common, 'worktrees/linked/gitdir'), '/different/.git\n');
+      listing += record(target, shape === 'foreign-head' ? 'branch refs/remotes/origin/main' : 'detached', '\0locked');
+    }
+    f.mock(listing, overrides);
+    const { opened } = streams(f, () => null), r = inventory(f.repo), item = row(r, target);
+    assert.deepEqual([item?.uncertain, item?.bytes, item?.sizeReason, opened.has(target)], [true, null, reason, false], shape);
+    if (shape === 'foreign') assert.ok(!row(r, hunt) && row(r, f.clone));
+    if (shape === 'foreign-head') assert.equal(item.locked, true);
+    if (shape === 'partial') assert.deepEqual([item.registered, item.locked, item.prunable], [null, null, null]);
+    if (shape === 'unregistered') assert.equal(item.registered, false);
+  });
+});
+await test('discovery stops the directory reader at the first excess entry', () => fixture(f => {
+  let count = 0;
+  f.mock();
+  const { busy } = streams(f, p => p === f.clones ? (function* () {
+    while (++count <= 9000) yield 'skip';
+  })() : null);
+  f.patch(fs, 'readdirSync', denied);
+  gap(inventory(f.repo), 'clones', 'scan-limit');
+  assert.equal(count, 8193); assert.equal(busy.size, 0);
 }));
