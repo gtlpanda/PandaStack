@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { sliceChecks, bughuntChecks } from '../graphs/build/skills/build-app/driver/checks.mjs'
 import { copyFileSync, chmodSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { REPO as root, test, summary } from '../scripts/workflow-harness.mjs'
+import { portFor } from '../core/skills/verify/packages.mjs'
 import { launch, runVerification } from '../graphs/dev/skills/dev/host-verify.mjs'
 
 const repo = realpathSync(mkdtempSync(join(tmpdir(), 'verify lock-')))
@@ -14,8 +15,8 @@ const lock = join(repo, 'shared.lockdir')
 const script = join(repo, 'scripts/test.sh')
 mkdirSync(join(repo, 'scripts'))
 const step = body => writeFileSync(script, '#!/bin/bash\n' + body + '\n', { mode: 0o755 })
-function verify(path, role = '', entry = join(root, 'core/skills/verify/verify.sh')) {
-  const env = { ...process.env, PANDASTACK_VERIFY_LOCK: path, ROLE: role,
+function verify(path, role = '', entry = join(root, 'core/skills/verify/verify.sh'), extra = {}) {
+  const env = { ...process.env, ...extra, PANDASTACK_VERIFY_LOCK: path, ROLE: role,
     VERIFY_EVIDENCE_DIR: mkdtempSync(join(runDir, 'evidence-')), VERIFY_CAPTURE_SESSION: undefined }
   let output = ''
   const done = new Promise(resolve => {
@@ -62,17 +63,76 @@ try {
     assert.equal(again.stdout, 'resumed\n')
   })
 
+  await test('standalone termination stops the scheduler and frees the lease', async () => {
+    // Inert scheduler only. No project command or capture process.
+    const fixture = mkdtempSync(join(runDir, 'standalone-'))
+    const helper = join(fixture, 'packages.mjs')
+    copyFileSync(join(root, 'core/skills/verify/packages.mjs'), helper)
+    const scheduler = join(fixture, 'verify.sh')
+    const marker = join(fixture, 'scheduler')
+    writeFileSync(scheduler, 'echo $$ > scheduler; while (( SECONDS < 3 )); do :; done')
+    const child = execFile(process.execPath, [helper, '--verify-locked'], {
+      cwd: fixture, env: { ...process.env, PANDASTACK_VERIFY_LOCK: lock },
+    })
+    const closed = new Promise(resolve => child.once('close', resolve))
+    try {
+      await until(() => existsSync(marker) && readFileSync(marker, 'utf8').trim())
+      const pid = Number(readFileSync(marker))
+      assert.equal(Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)])), pid)
+      child.kill('SIGTERM')
+      assert.notEqual(await closed, 0)
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+      step('exit 0')
+      const again = await verify(lock).done
+      assert.equal(again.code, 0)
+      assert.doesNotMatch(again.stdout, /Waiting for verification lock/)
+    } finally { await closed }
+  })
+
+  await test('a silent zero-exit scheduler cannot make locked verification pass', async () => {
+    const fixture = mkdtempSync(join(runDir, 'silent-'))
+    const helper = join(fixture, 'packages.mjs')
+    copyFileSync(join(root, 'core/skills/verify/packages.mjs'), helper)
+    writeFileSync(join(fixture, 'verify.sh'), 'exit 0')
+    const result = spawnSync(process.execPath, [helper, '--verify-locked'], {
+      env: { ...process.env, PANDASTACK_VERIFY_LOCK: lock }, encoding: 'utf8',
+    })
+    assert.equal(result.status, 1)
+    assert.match(result.stdout, /VERIFY: FAIL\n$/)
+  })
+
+  await test('direct checks inherit the listening lease from both entry points', {
+    skip: process.platform === 'linux' ? 'Linux uses owned capture' : false,
+  }, async () => {
+    const probe = join(repo, 'probe.cjs')
+    writeFileSync(probe, `const net = require('node:net')
+const server = net.createServer()
+server.listen({fd: 3}, () => {
+  if (server.address().address !== '127.0.0.1' || server.address().port !== ${portFor(lock)}) process.exitCode = 1
+  server.close()
+})`)
+    step('exec node probe.cjs')
+    const result = await verify(lock).done
+    assert.equal(result.code, 0, result.stdout)
+    const native = await launch(['/bin/bash', join(root, 'core/skills/verify/verify.sh'), repo], {
+      cwd: repo, env: { ...process.env, PANDASTACK_VERIFY_LOCK: lock, VERIFY_CAPTURE_SESSION: undefined,
+        VERIFY_EVIDENCE_DIR: mkdtempSync(join(runDir, 'evidence-')) }, deadline: Date.now() + 30000,
+    })
+    assert.equal(native.code, 0, native.stdout)
+  })
+
   await test('locked installed verifier uses only the P2-09 file set and preserves evidence', async () => {
     const source = join(runDir, 'source')
     mkdirSync(source)
     for (const name of ['verify.sh', 'retention.mjs', 'retention.sh', 'packages.mjs', 'scope-record.mjs', 'capture-owner.sh']) {
       copyFileSync(join(root, 'core/skills/verify', name), join(source, name))
     }
-    const link = join(runDir, 'installed')
+    mkdirSync(join(runDir, '.claude/skills'), { recursive: true })
+    const link = join(runDir, '.claude/skills/verify')
     symlinkSync(source, link, 'dir')
     for (const exit of [0, 7]) {
       step('echo ACTUAL_TASK_RAN; exit ' + exit)
-      const result = await verify(lock, '', join(link, 'verify.sh')).done
+      const result = await verify(lock, '', join(link, 'verify.sh'), { NODE_OPTIONS: '--preserve-symlinks-main' }).done
       assert.match(result.stdout, /ACTUAL_TASK_RAN/, result.stderr)
       assert.equal(result.code, exit === 0 ? 0 : 1)
       const manifest = result.stdout.match(/^VERIFY_EVIDENCE: (.+)$/m)[1]
@@ -80,6 +140,10 @@ try {
       assert.equal(record.exitCode, exit)
       assert.equal(record.log.complete, true)
     }
+  })
+
+  await test('case variants of absent leaves serialize even on case-folding Linux', async () => {
+    assert.equal(portFor(lock), portFor(join(repo, 'SHARED.LOCKDIR')))
   })
 
   await test('case aliases of the private parent share the same lease', {
@@ -122,6 +186,8 @@ try {
 fi
 touch "$ROLE"
 test -z "\${PANDASTACK_VERIFY_LOCK+x}"`)
+    let other = lock + '-other'
+    while (portFor(other) === portFor(lock)) other += 'x'
     const first = verify(lock, 'first')
     let second, next
     try {
@@ -130,7 +196,7 @@ test -z "\${PANDASTACK_VERIFY_LOCK+x}"`)
       next = verify(lock, 'next')
       await until(() => next.output().includes('Waiting for verification lock'))
       await until(() => second.output().includes('Waiting for verification lock') || existsSync(join(repo, 'second')))
-      assert.equal((await verify(lock + '-other', 'third').done).code, 0)
+      assert.equal((await verify(other, 'third').done).code, 0)
       assert.ok(!existsSync(join(repo, 'second')))
     } finally {
       writeFileSync(join(repo, 'release'), '')

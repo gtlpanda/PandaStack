@@ -15,7 +15,7 @@ import { dirname, resolve, join, basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
-function portFor(path) {
+export function portFor(path) {
   const uid = process.getuid()
   if (resolve(path) !== path || dirname(path) === '/') throw Error('invalid lock name')
   for (let dir = dirname(path); dir !== '/'; dir = dirname(dir)) {
@@ -29,9 +29,9 @@ function portFor(path) {
   // Below the usual ephemeral range. A collision can only serialize unrelated
   // callers or time out. Never try another port for a busy lock.
   const physical = existing ? realpathSync.native(path) : join(realpathSync.native(dirname(path)), basename(path))
-  // The reserved leaf need not exist. Fold case on macOS conservatively,
+  // The reserved leaf need not exist. Fold case conservatively,
   // including on case-sensitive volumes where this only adds contention.
-  const key = process.platform === 'darwin' ? physical.normalize('NFD').toLowerCase() : physical
+  const key = physical.normalize('NFD').toLowerCase()
   return 10000 + createHash('sha256').update(key).digest().readUInt32BE() % 22000
 }
 
@@ -56,22 +56,58 @@ async function acquireVerificationLease(path, signal, onWait) {
 
 export async function withVerificationLease(path, signal, action, onWait) {
   const lease = await acquireVerificationLease(path, signal, onWait)
-  try {
+  let child, closed, stopping = false
+  function start(command, args, options) {
     signal?.throwIfAborted()
     const fd = lease._handle?.fd
-    if (!Number.isInteger(fd) || fd < 3) throw Error('no lease descriptor')
-    return await action(fd)
-  } finally { lease.close() }
+    if (child || !Number.isInteger(fd) || fd < 3) throw Error('invalid lease descriptor')
+    child = spawn(command, args, { ...options, detached: true,
+      env: { ...options.env, PANDASTACK_VERIFY_LEASE: '3' },
+      stdio: [...options.stdio, fd] })
+    closed = new Promise(resolve => child.once('close', resolve))
+    return child
+  }
+  // Both callers own the scheduler group. Notify capture first, prevent
+  // another check from being scheduled, and reap before closing the lease.
+  function stop() {
+    if (stopping) return
+    stopping = true
+    if (child?.pid > 1 && child.exitCode === null && child.signalCode === null) {
+      try { process.kill(-child.pid, 'SIGTERM') } catch { /* group already gone */ }
+      child.kill('SIGKILL')
+    }
+  }
+  try {
+    signal?.throwIfAborted()
+    signal?.addEventListener('abort', stop, { once: true })
+    return await action({ start, stop })
+  } finally {
+    signal?.removeEventListener('abort', stop)
+    if (child) {
+      stop()
+      await closed
+    }
+    lease.close()
+  }
 }
 
-async function runLocked(fd) {
+async function runLocked({ start }) {
   delete process.env.PANDASTACK_VERIFY_LOCK
-  const script = fileURLToPath(new URL('./verify.sh', import.meta.url))
-  const child = spawn('/bin/bash', [script, ...process.argv.slice(3)], {
-    stdio: ['inherit', 'inherit', 'inherit', fd],
+  const script = realpathSync(fileURLToPath(new URL('./verify.sh', import.meta.url)))
+  const child = start('/bin/bash', [script, ...process.argv.slice(3)], {
+    env: process.env, stdio: ['inherit', 'pipe', 'inherit'],
   })
-  const [code] = await once(child, 'exit')
-  return code ?? 1
+  let tail = '', evidence = false
+  child.stdout.on('data', data => {
+    const output = tail + data
+    evidence ||= /^VERIFY_EVIDENCE: .+\/manifest\.json$/m.test(output)
+    tail = output.slice(-8192)
+  })
+  child.stdout.pipe(process.stdout, { end: false })
+  const [code] = await once(child, 'close')
+  if (code === 0 && evidence && /(?:^|\n)VERIFY: PASS\n$/.test(tail)) return 0
+  if (!/(?:^|\n)VERIFY: FAIL\n$/.test(tail)) console.log('VERIFY: FAIL')
+  return 1
 }
 
 // Keep both entry points in the installed verifier file set (P2-09).
@@ -91,14 +127,19 @@ export function packageDirs(root, { runnableOnly = false } = {}) {
   return dirs
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   if (process.argv[2] === '--verify-locked') {
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(name, abort)
     try {
-      process.exitCode = await withVerificationLease(process.env.PANDASTACK_VERIFY_LOCK, undefined,
+      process.exitCode = await withVerificationLease(process.env.PANDASTACK_VERIFY_LOCK, controller.signal,
         runLocked, () => console.log('Waiting for verification lock'))
     } catch {
       console.log('Cannot acquire verification lock\nVERIFY: FAIL')
       process.exitCode = 1
+    } finally {
+      for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.off(name, abort)
     }
   } else {
     try { for (const dir of packageDirs(process.argv[2], { runnableOnly: true })) process.stdout.write(`${dir}\0`) }

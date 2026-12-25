@@ -9,9 +9,9 @@ import { pathToFileURL } from 'node:url'
 const pins = {
   'capture-owner.sh': '9ee962022bd7a90b366c4a73331413d77fb33a9a9cf1f033fb95ab554a8465a9',
   'retention.sh': '31908db3286f76719c525b244fe592d5fce14e0b912eaed4b2b293202d32c054',
-  'verify.sh': '73a6ef3642987ee5d387608f63608c72c651b7dd817b43ad3c71a8206e94ce92',
-  'packages.mjs': 'ade8b221c07030628180d558e9e190c863c9a854069b1528f94b06dcc915855e',
-  'retention.mjs': '6540ac516a8ccbaf0b1d6e50f3bd7bbca27c7105723c56a998402dbef6fc6bdb',
+  'verify.sh': '7adb96bd4b7eea4ae557f8ff2250506c91c1e5d3398027a5ef86d6ab2ead1cd1',
+  'packages.mjs': 'ff4b973ae9e69e80865f0f391e420cc9e94e946ddbb5af7004f5ff292aa505af',
+  'retention.mjs': '29401f2220ecc643b63baf689256b834f6c453420932c24a662f560575582203',
   'scope-record.mjs': '6f0d22df495569bc769e79b6b70b8caacbfecf15dfca3c73de1920959c350d6a',
 }
 function requireValid(ok) {
@@ -40,19 +40,18 @@ export async function launch(argv, options) {
   const timeout = AbortSignal.timeout(Math.max(0, deadline - Date.now()))
   requireValid(!options.fd3)
   const abort = signal ? AbortSignal.any([signal, timeout]) : timeout
-  return withVerificationLease(path, abort, leaseFd =>
-    launchChild(argv, { ...options, env: childEnv, leaseFd }))
+  return withVerificationLease(path, abort, scheduler =>
+    launchChild(argv, { ...options, env: childEnv, scheduler }))
 }
 
-function launchChild(argv, { cwd, env, deadline, signal, fd3 = false, leaseFd }) {
+function launchChild(argv, { cwd, env, deadline, signal, fd3 = false, scheduler }) {
   return new Promise((accept, reject) => {
     signal?.throwIfAborted()
     const ms = deadline - Date.now()
     requireValid(ms > 0)
     const stdio = fd3 ? ['ignore','pipe','pipe','pipe'] : ['ignore','pipe','pipe']
-    const grouped = leaseFd !== undefined
-    if (grouped) stdio.push(leaseFd)
-    const child = spawn(argv[0], argv.slice(1), { cwd, env, shell: false, stdio, ...(grouped ? { detached: true } : {}) })
+    const start = scheduler?.start ?? spawn
+    const child = start(argv[0], argv.slice(1), { cwd, env, shell: false, stdio })
     // EMFILE/ENFILE return before Node builds the pipes, then emit error on the next tick.
     if (!child.stdout || !child.stderr || (fd3 && !child.stdio?.[3])) {
       child.once('error', reject)
@@ -67,21 +66,13 @@ function launchChild(argv, { cwd, env, deadline, signal, fd3 = false, leaseFd })
       if (stopped) return
       stopped = true
       clearTimeout(timer)
-      if (grouped) {
-        // Signal only the group created here, while its leader is still ours.
-        // TERM lets the existing capture owner stop its own detached work.
-        if (child.exitCode === null && child.signalCode === null && child.pid > 1) {
-          try { process.kill(-child.pid, 'SIGTERM') }
-          catch { /* The group may already have exited. */ }
-          // Do not let a shell deferring TERM schedule another check.
-          child.kill('SIGKILL')
-        }
-      } else child.kill('SIGKILL')
+      if (scheduler) scheduler.stop()
+      else child.kill('SIGKILL')
       cleanup = setTimeout(() => {
         for (const stream of streams) stream.destroy()
         child.unref()
         reject(Object.assign(Error('Verifier cleanup uncertain'), { uncertain: true }))
-      }, grouped ? 5000 : 500)
+      }, scheduler ? 5000 : 500)
     }
     const timer = setTimeout(stop, ms)
     signal?.addEventListener('abort', stop, { once: true })

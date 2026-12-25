@@ -128,7 +128,18 @@ export async function captureDirect(argv,limit,write){
    if(!Number.isInteger(code))complete=false;
    resolveResult({exitCode:complete?code:125,bytes,complete,capture:'direct'});
   };
-  try{child=spawn('bash',['-c','exec "$@" 2>&1','verify-step',...argv],{detached:true,stdio:['ignore','pipe','ignore']});}
+  // A detached direct check must keep its own lease reference even if
+  // the scheduler and capture runner disappear together. Never take an
+  // arbitrary descriptor number from the environment.
+  const {PANDASTACK_VERIFY_LEASE:lease,...env}=process.env;
+  const stdio=['ignore','pipe','ignore'];
+  try{
+   if(lease==='3'){
+    if(!fs.fstatSync(3).isSocket())throw Error('Missing verification lease');
+    stdio.push(3);
+   }
+   child=spawn('bash',['-c','exec "$@" 2>&1','verify-step',...argv],{detached:true,stdio,env});
+  }
   catch{complete=false;return finish(125);}
   child.stdout.on('data',data=>{
    if(!complete)return;
