@@ -40,12 +40,17 @@ function checkSerialLifetime() {
       await new Promise(resolve => setImmediate(resolve))
       pending--
     }
-    await import(process.argv[1])
+    const { pathToFileURL } = await import('node:url')
+    await import(pathToFileURL(process.argv[1]))
     assert.ok(calls > 0)
     assert.equal(pending, 0, 'test teardown pending after serial import')`
   for (const suite of ['audit', 'discovery']) {
     const url = new URL('./fixture-' + suite + '.test.mjs', import.meta.url)
-    runChild(process.execPath, ['--input-type=module', '--eval', program, '--', fileURLToPath(url)], { env: {} })
+    withWorkspace(root => {
+      const alias = join(root, 'checkout #1 ? %25.test.mjs')
+      fs.symlinkSync(fileURLToPath(url), alias)
+      runChild(process.execPath, ['--input-type=module', '--eval', program, '--', alias], { env: {} })
+    })
   }
 }
 const support = new URL('./fixture-live-support.mjs', import.meta.url).href
@@ -88,9 +93,18 @@ const construction = [
       const order = [], { platform = 'linux', uid = 1000, prepare = () => ({ executablePath: process.execPath }), native = available } = patch
       const check = () => preflight(platform, uid, () => { order.push('resolve'); return prepare() },
         () => { order.push('isolation'); return new Proxy(native, { get(target, flag) { order.push(flag); return target[flag] } }) })
-      if (message) await assert.rejects(check, message); else assert.equal((await check()).executablePath, process.execPath)
+      if (message) await assert.rejects(check, message); else assert.equal((await check()).executablePath, fs.realpathSync(process.execPath))
       assert.deepEqual(order, expected)
     }
+    const link = fs.mkdtempSync(join(tmpdir(), 'fixture-browser-link-'))
+    try {
+      const executablePath = join(link, 'chromium')
+      const check = () => preflight('linux', 1000, () => ({ executablePath }), () => available)
+      fs.symlinkSync(process.execPath, executablePath)
+      assert.equal((await check()).executablePath, fs.realpathSync(process.execPath))
+      fs.unlinkSync(executablePath)
+      await assert.rejects(check, { message: 'Missing or invalid Chromium executable' })
+    } finally { fs.rmSync(link, { recursive: true, force: true }) }
     checkResolver(); checkGitParent()
     withWorkspace(checkInstalledEntry)
   }],
@@ -113,6 +127,8 @@ const construction = [
         assert.deepEqual(JSON.parse(output.split('\n').find(line => line.startsWith('{'))), { pass: 1, fail: 2, skipped: 0 })
       }
     })
+    const filtered = runChild(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^unrelated$', fileURLToPath(import.meta.url)], { env: {} })
+    assert.doesNotMatch(filtered, /Incomplete fixture case results|fixture live child failure/)
     checkObserver()
     for (const [names, omitted, error] of [[['a', 'b']], [[], null, /Invalid selected/],
       [['a', 'a'], null, /Invalid selected/], [['a', 'b'], 'b', /Incomplete fixture case results/]]) {
@@ -141,4 +157,4 @@ assert.ok(live === undefined || live === '1', 'SITE_QA_FIXTURE_LIVE must be unse
 const selected = live === undefined ? construction : ['healthy', 'regression', 'base setup failure', 'C0 diagnostics']
   .map(name => ['fixture ' + name, t => liveCase(name, message => t.diagnostic(message))])
 if (live === '1') assert.equal(selected.length, 4)
-await runCases(selected)
+await runCases(selected, undefined, { offline: live === undefined })

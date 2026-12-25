@@ -7,6 +7,7 @@ import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { UNREPRODUCED_CAP } from '../../../core/skills/findings/findings.mjs'
+import { sandboxEnv } from '../../hunt/skills/bughunt/evidence.mjs'
 import { withFixtureDiscovery, withFixtureSamples } from '../optional/site-qa/fixture-discovery.mjs'
 const base = 'export default (_request, response) => response.writeHead(200).end()'
 const regression = "export default (_request, response) => response.writeHead(404, { 'Content-Type': 'text/html' }).end('<!doctype html><p>Not found</p>')"
@@ -198,7 +199,7 @@ await test('samples four isolated revisions and awaits the measured fixture hand
         "\nprocess.stdout.write(JSON.stringify(await probeFixture(process.argv[1], loadFixture)) + '\\n')"
       assert.deepEqual([cmd, ...args], ['wrapper', '--fixed', process.execPath, '--unhandled-rejections=strict', '--input-type=module', '--eval', program, '--', executablePath])
       const sample = join(seed, 'sample-' + (i + 1)), HOME = join(sample, 'home'), TMPDIR = join(sample, 'tmp')
-      assert.deepEqual(launch.opts, { cwd: join(seed, arm), env: { PATH: process.env.PATH ?? '', HOME, TMPDIR, LANG: 'C', CI: 'true', NO_COLOR: '1' }, stdio: ['ignore', 'pipe', 'pipe'], shell: false })
+      assert.deepEqual(launch.opts, { cwd: join(seed, arm), env: { PATH: sandboxEnv({ PATH: process.env.PATH ?? '' }).PATH, HOME, TMPDIR, LANG: 'C', CI: 'true', NO_COLOR: '1' }, stdio: ['ignore', 'pipe', 'pipe'], shell: false })
       for (const path of [sample, HOME, TMPDIR]) assert.equal(statSync(path).mode & 0o777, 0o700)
       const blobs = ['help.mjs', 'package.json'].map(file => execFileSync('git', ['-C', join(seed, 'repo'), 'cat-file', 'blob', (arm === 'head' ? 'HEAD:' : 'HEAD^:') + file], { env: { ...process.env, TMPDIR: seed } }))
       assert.deepEqual([launch.files, blobs], Array(2).fill([(arm === 'head' && headStatus === 404 ? regression : base) + '\n', manifest].map(value => Buffer.from(value))))

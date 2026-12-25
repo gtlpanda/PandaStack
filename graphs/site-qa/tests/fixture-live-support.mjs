@@ -23,7 +23,7 @@ const fixtureId = 'site-qa-fixture', marker = markerFor('F1'), sentinel = 'C5 fi
 const checkout = fs.realpathSync(fileURLToPath(new URL('../../..', import.meta.url))), read = path => fs.readFileSync(path, 'utf8')
 export const flags = ['pidns', 'network', 'loopback', 'timeout']
 const workflowCase = (name, run) => workflowTest(name, () => run({ diagnostic: message => console.log('# ' + message) }))
-export async function runCases(cases, register) {
+export async function runCases(cases, register, { offline = false } = {}) {
   const entry = process.argv[1] && fs.realpathSync(process.argv[1])
   register ??= ['test-workflow.mjs', 'workflow-file-runner.mjs'].some(name => entry === join(checkout, 'scripts', name)) ? workflowCase : nodeTest
   const names = cases.map(([name]) => name), invoked = []
@@ -33,15 +33,20 @@ export async function runCases(cases, register) {
     t.skip = t.todo = () => assert.fail('Fixture case cannot be skipped')
     await run(t)
   })
-  assert.deepEqual(invoked, names, 'Incomplete fixture case results')
+  // Native Node filters omit callbacks. Live runs and workflow gates still require every case.
+  if (!offline || register !== nodeTest) assert.deepEqual(invoked, names, 'Incomplete fixture case results')
 }
 export async function preflight(platform, uid, prepare, probe) {
   assert.ok(platform === 'linux' && uid > 0, 'Live fixture tests require non-root Linux')
   const native = probe(); for (const flag of flags) assert.equal(native[flag], true, 'Missing native fixture isolation: ' + flag)
   const kit = await prepare(), { executablePath } = kit
-  try { assert.ok(isAbsolute(executablePath) && fs.statSync(executablePath).isFile()); fs.accessSync(executablePath, fs.constants.X_OK) }
-  catch { throw Error('Missing or invalid Chromium executable') }
-  return kit
+  try {
+    assert.ok(absolutePath(executablePath))
+    const path = fs.realpathSync(executablePath)
+    assert.ok(fs.statSync(path).isFile())
+    fs.accessSync(path, fs.constants.X_OK)
+    return { ...kit, executablePath: path }
+  } catch { throw Error('Missing or invalid Chromium executable') }
 }
 export function runChild(command, args, options, failure = false, launch = spawnSync) {
   const { status, signal, error, stdout, stderr } = launch(command, args, { timeout: 15_000, ...options, encoding: 'utf8', killSignal: 'SIGKILL' })
@@ -66,7 +71,9 @@ function resolveChromium(entry, cwd, environment = process.env, { wrap = wrapIso
   const argv = [process.execPath, '--unhandled-rejections=strict', '--input-type=module', '--eval', resolverProgram, '--', entry]
   if (browserStore !== undefined) argv.push(browserStore)
   const [command, ...args] = wrap(argv, timeout)
-  const stdout = runChild(command, args, { cwd, env: sandboxEnv({ PATH, HOME, TMPDIR }), timeout, maxBuffer: 16 * 1024 }, false, launch)
+  const env = sandboxEnv({ PATH, HOME, TMPDIR })
+  if (browserStore === undefined && absolutePath(environment.XDG_CACHE_HOME)) env.XDG_CACHE_HOME = environment.XDG_CACHE_HOME
+  const stdout = runChild(command, args, { cwd, env, timeout, maxBuffer: 16 * 1024 }, false, launch)
   let path
   try { path = JSON.parse(stdout) } catch { /* Reject malformed output below. */ }
   if (absolutePath(path) && stdout === JSON.stringify(path) + '\n') return path
@@ -78,6 +85,8 @@ function fixtureParent(parent, repo = checkout, query = gitRead) {
     assert.ok(reply.endsWith('\n') && absolutePath(path), 'Invalid fixture Git path')
     return path
   })
+  const hunt = join(metadata[1], 'bughunt')
+  if (fs.lstatSync(hunt, { throwIfNoEntry: false })) metadata.push(hunt)
   assert.ok(!tmp.split(sep).includes('.git') && [repo, ...metadata].map(path => fs.realpathSync(path))
     .every(path => tmp !== path && !tmp.startsWith(join(path, sep))), 'Fixture parent overlaps the checkout or Git metadata')
   return tmp
@@ -94,7 +103,7 @@ export async function liveCase(name, diagnostic) {
       process.env.TMPDIR = root = fs.mkdtempSync(join(tmp, 'site-qa-live-'))
       return withFixtureDiscovery({ mode: 'healthy' }, async ({ headCwd }) => {
         const entry = installedEntry(headCwd)
-        return { entry, nodeModules: fs.realpathSync(join(headCwd, 'node_modules')), executablePath: fs.realpathSync(resolveChromium(entry, headCwd)) }
+        return { entry, nodeModules: fs.realpathSync(join(headCwd, 'node_modules')), executablePath: resolveChromium(entry, headCwd) }
       })
     }, isolation)
     await audit(name, kit, diagnostic)
@@ -334,6 +343,13 @@ export function checkResolver() {
     JSON.stringify(browserStore + '/chromium') + '\n')
   assert.equal(invoke({}, {}, { ...env, PLAYWRIGHT_BROWSERS_PATH: undefined }), executable)
   assert.deepEqual(calls.at(-2)[0].slice(-2), ['--', entry])
+  const cache = '/custom cache/#1'
+  for (const [store, xdg, expected] of [[undefined, cache, cache], [browserStore, cache, undefined], [undefined, 'relative', undefined]]) {
+    invoke({}, {}, { ...env, PLAYWRIGHT_BROWSERS_PATH: store, XDG_CACHE_HOME: xdg })
+    const childEnv = calls.at(-1)[2].env
+    assert.equal(childEnv.XDG_CACHE_HOME, expected)
+    assert.equal(childEnv.NODE_PATH, undefined)
+  }
   calls.length = 0
   assert.throws(() => invoke({}, { wrap() { throw Error('isolation denied') } }), /isolation denied/)
   for (const invalid of ['', 'relative', '/bad\0path']) assert.throws(
@@ -344,6 +360,16 @@ export function checkResolver() {
     assert.throws(() => invoke(patch), /child exit|Chromium resolver output/)
 }
 export function checkGitParent() {
+  const owned = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'fixture-parent-'))
+  try {
+    const [checkout, git, common, hunt, sibling] = ['repo', 'git', 'common', 'external', 'external-other'].map(name =>
+      fs.mkdirSync(join(owned, name), { recursive: true }))
+    fs.symlinkSync(hunt, join(common, 'bughunt'), 'dir')
+    const query = (...args) => (args.at(-1) === '--git-dir' ? git : common) + '\n'
+    for (const path of [hunt, fs.mkdirSync(join(hunt, 'child'), { recursive: true })])
+      assert.throws(() => fixtureParent(path, checkout, query), /overlaps/)
+    assert.equal(fixtureParent(sibling, checkout, query), sibling)
+  } finally { fs.rmSync(owned, { recursive: true, force: true }) }
   const [repo, gitDir, commonDir] = ['/checkout', '/git data\n', '/common\ndata\n'], sibling = commonDir + '-sibling'
   const metadata = { '--git-dir': gitDir, '--git-common-dir': commonDir }
   const realpath = mock.method(fs, 'realpathSync', path => path), query = mock.fn((_, ...args) => metadata[args.at(-1)] + '\n')
