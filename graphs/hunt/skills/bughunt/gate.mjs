@@ -323,13 +323,34 @@ function positionalIndex(args, valueFlags, n) {
 const GATED_TEXT = /\b(gh|hub)\b[\s\S]*\b(pr|api|pull-request|merge|alias)\b|\bpush\b/
 
 // The deny reason for a Bash command line run in cwd, or null to allow.
+// Both agent hooks use this check. Owner decisions are independent of the PR gate.
+// A shell command filter is cooperative, not authentication of the local user.
+function ownerResolution(text, commands) {
+  for (const { word, args, tooDeep, stdinScript } of commands) {
+    if ((tooDeep || stdinScript) && /\brefusal\b|resolveIncident/.test(text)) return true
+    const tokens = [word, ...args]
+    if (tokens.some(t => /\bresolveIncident\b/.test(t)) && /refusal-resolution\.mjs/.test(text)) return true
+    for (const [i, token] of tokens.entries()) {
+      const bin = token.split('/').at(-1)
+      const helper = bin === 'refusal-cli.mjs'
+      if (!helper && !['pandastack', 'pandastack.mjs'].includes(bin)) continue
+      if (!helper && tokens[i + 1] !== 'refusal' && !unexpanded(tokens[i + 1])) continue
+      const verb = tokens[i + (helper ? 1 : 2)]
+      if (!['list', 'show'].includes(verb)) return true
+    }
+  }
+  return false
+}
+
 export function gateDecision(command, cwd, { env = process.env } = {}) {
-  if (env.PANDASTACK_REVIEW_GATE === '0') return null
   const text = String(command || '')
+  const commands = simpleCommands(text)
+  if (ownerResolution(text, commands)) return 'Only the owner can resolve a refusal. Agents can use refusal list or show.'
+  if (env.PANDASTACK_REVIEW_GATE === '0') return null
   const ghBin = env.PANDASTACK_GATE_GH || 'gh'
   let dir = cwd && existsSync(cwd) ? cwd : null
   const exported = {}   // export VAR=value earlier in this command line
-  for (const c of simpleCommands(text)) {
+  for (const c of commands) {
     const { word, args } = c
     if (c.tooDeep || c.stdinScript) {
       if (GATED_TEXT.test(text)) return deny(c.tooDeep ? 'a command nested too deeply to check.' : 'a script fed to a shell on its input cannot be checked.', 'Run the commands directly.')
