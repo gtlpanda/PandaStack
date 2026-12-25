@@ -60,7 +60,9 @@ function checkCommands(yaml) {
       '  echo "::error::Missing required tools: ${missing[*]}" >&2',
       '  exit 1',
       'fi',
-      'echo "$GITHUB_REF head=$PR_HEAD tested=$(git rev-parse HEAD)"',
+      'tested=$(git rev-parse --verify HEAD^{commit}) || exit 1',
+      'test -n "$tested" || exit 1',
+      'echo "$GITHUB_REF head=$PR_HEAD tested=$tested"',
       'echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"',
       'echo "Image $ImageOS $ImageVersion"',
       'node --version',
@@ -99,14 +101,21 @@ await test('live step rejects incomplete, skipped, duplicate, failed and wrong-b
   const names = ['healthy', 'regression', 'base setup failure', 'C0 diagnostics']
   const modes = ['healthy', 'missing', 'prefetch', 'redirect', 'expiry']
   const rows = modes.map(mode => ({ mode, version: '151.0.1', sandbox: true, args: ['#1 "quoted"'] }))
-  const program = `import test from 'node:test'
-    for (const name of ${JSON.stringify(names)}) await test('fixture ' + name, t => {
-      if (name === 'C0 diagnostics') t.diagnostic(JSON.stringify(${JSON.stringify(rows)}))
-    })`
-  const producer = spawnSync(process.execPath, ['--input-type=module', '--test-reporter=tap', '--eval', program],
-    { env: {}, encoding: 'utf8', timeout: 5000 })
-  assert.equal(producer.status, 0, producer.stderr)
-  const tap = producer.stdout
+  const produce = report => {
+    const program = `import test from 'node:test'
+      for (const name of ${JSON.stringify(names)}) await test('fixture ' + name, t => {
+        if (name === 'C0 diagnostics') t.diagnostic(JSON.stringify(${JSON.stringify(report)}))
+      })`
+    const producer = spawnSync(process.execPath, ['--input-type=module', '--test-reporter=tap', '--eval', program],
+      { env: {}, encoding: 'utf8', timeout: 5000 })
+    assert.equal(producer.status, 0, producer.stderr)
+    // A duration before the C0 report can contain the expected browser major.
+    const tap = producer.stdout.replace(/^  duration_ms: .*$/m, '  duration_ms: 151.25')
+    assert.match(tap, /^  duration_ms: 151\.25[\s\S]*^# \[\{"mode":/m)
+    return tap
+  }
+  const tap = produce(rows)
+  const withFirstRow = changes => produce([{ ...rows[0], ...changes }, ...rows.slice(1)])
   const run = input => {
     const result = spawnSync(process.execPath, [join(root, 'graphs/site-qa/tests/fixture-tap.mjs')],
       { input, env: {}, encoding: 'utf8', timeout: 5000 })
@@ -117,7 +126,7 @@ await test('live step rejects incomplete, skipped, duplicate, failed and wrong-b
   assert.equal(run(tap), 0)
   for (const bad of ['', tap.replace(/^ok 1 .*$/m, ''), tap.replace('ok 2 - fixture regression', 'ok 2 - fixture healthy'),
     tap + '\nok 5 - fixture healthy', tap.replace('ok 1 - fixture healthy', 'ok 1 - fixture healthy # SKIP'),
-    tap.replace('151.', '150.'), tap.replace(/^# \[.*$/m, ''), tap.replace('"sandbox":true', '"sandbox":false'),
+    withFirstRow({ version: '150.0.1' }), tap.replace(/^# \[.*$/m, ''), withFirstRow({ sandbox: false }),
     ...['fail', 'skipped', 'cancelled', 'todo'].map(key => tap.replace(key + ' 0', key + ' 1'))])
     assert.notEqual(run(bad), 0)
 })

@@ -31,7 +31,9 @@ jobs:
             echo "::error::Missing required tools: ${missing[*]}" >&2
             exit 1
           fi
-          echo "$GITHUB_REF head=$PR_HEAD tested=$(git rev-parse HEAD)"
+          tested=$(git rev-parse --verify HEAD^{commit}) || exit 1
+          test -n "$tested" || exit 1
+          echo "$GITHUB_REF head=$PR_HEAD tested=$tested"
           echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "Image $ImageOS $ImageVersion"
           node --version
