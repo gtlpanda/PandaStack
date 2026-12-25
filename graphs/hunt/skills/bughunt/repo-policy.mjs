@@ -124,8 +124,9 @@ const MAX_BLOB = 16 * 1024 * 1024
 const ENTRY = /^(\d{6}) (\w+) ([0-9a-f]{40,64}) +(\d+|-)\t(.*)$/s
 
 // The entries of one tree object. Throws when git cannot list it (a missing object is corruption).
+// --full-tree: ls-tree otherwise lists only what lies under the directory git runs in, even for a tree id.
 function children(repo, id) {
-  const listed = git(repo, ['ls-tree', '--long', '-z', id])
+  const listed = git(repo, ['ls-tree', '--full-tree', '--long', '-z', id])
   if (!listed.ok) fail(`cannot list tree ${id}: ${listed.error}`)
   return listed.stdout.split('\0').filter(Boolean).map(line => {
     const [, mode, type, oid, size, name] = ENTRY.exec(line) || fail(`cannot read a tree entry of ${id}`)
@@ -177,12 +178,20 @@ function resolveTree(repo, ref, what) {
 }
 
 // Reads the policy, its manifests and autobuild.json from git refs only, never the working tree.
+// The policy belongs to the whole repository, so only the root of a work tree is read: from a subdirectory
+// git scopes its listings to that directory, and inside the git dir there is no work tree to speak for.
+function requireRoot(repo) {
+  const r = git(repo, ['rev-parse', '--is-inside-work-tree', '--show-prefix'])
+  if (!r.ok || r.stdout !== 'true\n\n') fail(`${repo} is not the root of a git work tree${r.ok ? '' : `: ${r.error}`}`)
+}
+
 export function readRepoPolicy(repo, options) {
   try {
     if (!isText(repo) || !isAbsolute(repo)) fail('repo must be an absolute path') // `git -C ''` reads the current directory
     const { baseRef, headRef, defaultBranch } = options
     const base = resolveTree(repo, baseRef, 'baseRef')
     const head = headRef === undefined ? null : resolveTree(repo, headRef, 'headRef')
+    requireRoot(repo)
     const policyText = readAt(repo, base, POLICY_FILE)
     const checked = validatePolicy(policyText, defaultBranch)
     if (!checked.ok) return checked
