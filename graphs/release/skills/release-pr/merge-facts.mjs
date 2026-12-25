@@ -1,11 +1,15 @@
-// merge-facts.mjs - the git facts the merge policy judges (merge-policy P5a, inert: nothing calls it yet).
+// merge-facts.mjs - the facts the merge policy judges, and `check` (merge-policy P5, inert: nothing calls it yet).
 // It only reads. Every git call goes through safeGit (no hooks, no repo-local git env, C locale), and a git
 // failure throws instead of guessing a fact; where a check cannot be proven it answers the stricter way.
-// merge-policy.mjs evaluate() judges these facts; P5b adds the GitHub facts and the CLI.
+// merge-policy.mjs evaluate() judges these facts. `node merge-facts.mjs check --repo DIR --pr N` prints the verdict.
+import { spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
-import { classifyPath } from '../../../hunt/skills/bughunt/repo-policy.mjs'
+import { buildPolicy, classifyPath, readRepoPolicy } from '../../../hunt/skills/bughunt/repo-policy.mjs'
 import { readApprovedPlan } from '../../../hunt/skills/bughunt/plan-approval.mjs'
-import { isDocPath } from '../../../hunt/skills/bughunt/review-status.mjs'
+import { isDocPath, reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
+import { evaluate } from './merge-policy.mjs'
 
 const OID = /^[0-9a-f]{40}$/
 const SHA256 = /^[0-9a-f]{64}$/
@@ -102,3 +106,102 @@ export function deployMergeMethod(repo, oid) {
   }
   return null
 }
+
+// ---------- P5b: the GitHub facts, the hunt, and the check CLI ----------
+
+// gh in the repo's directory, so gh resolves the repository from its remote. Never throws.
+function defaultGh(repo) {
+  return args => {
+    try {
+      const r = spawnSync('gh', args, { cwd: repo, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
+      return { ok: r.status === 0, status: r.status, stdout: r.stdout || '', error: (r.stderr || '').trim() || r.error?.message || `gh exited ${r.status}` }
+    } catch (e) { return { ok: false, status: null, stdout: '', error: String(e?.message || e) } }
+  }
+}
+function ghJson(gh, args) {
+  const r = gh(args)
+  if (!r.ok) throw new Error(`gh ${args.join(' ')} failed: ${r.error}`)
+  try { return JSON.parse(r.stdout) } catch { throw new Error(`gh ${args.join(' ')} printed no JSON`) }
+}
+const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,baseRefOid'
+
+// Branch protection's required checks plus the policy's own list: the policy can only add checks. When
+// GitHub says the branch is not protected (404) or cannot be read on this plan or token (403), the policy list
+// alone. Any other failure (a timeout, a 5xx, output that is not JSON) means the fact is unread: throw.
+// GitHub still enforces its own protection when the merge happens.
+function requiredChecksOf(gh, base, policy) {
+  const own = policy ? policy.requiredChecks : []
+  const r = gh(['api', `repos/{owner}/{repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`])
+  let body = null
+  try { body = JSON.parse(r.stdout) } catch { body = null }
+  const isObject = body !== null && typeof body === 'object' && !Array.isArray(body)
+  if (r.ok && isObject) {
+    const names = [...(Array.isArray(body.contexts) ? body.contexts : []), ...(Array.isArray(body.checks) ? body.checks.map(c => c?.context) : [])]
+    if (names.some(n => typeof n !== 'string' || n === '')) throw new Error(`cannot read the required checks of ${base}: a required check has no name`)
+    return { source: 'branch-protection', names: [...new Set([...names, ...own])] }
+  }
+  if (!r.ok && isObject && ['404', '403'].includes(String(body.status))) return { source: 'policy', names: [...new Set(own)] }
+  throw new Error(`cannot read the required checks of ${base}: ${r.error}`)
+}
+
+// gh pr checks exits non-zero while checks are pending or failing, but still prints them; output that is not
+// a JSON list counts as no checks, so every required check is then missing (fails closed).
+function checksOf(gh, pr) {
+  const r = gh(['pr', 'checks', String(pr), '--json', 'name,bucket'])
+  try { const list = JSON.parse(r.stdout); return Array.isArray(list) ? list.map(c => ({ name: String(c?.name), bucket: String(c?.bucket) })) : [] } catch { return [] }
+}
+
+// reviewStatus's answer as the facts' hunt: head is the commit the status was computed for (target), so a
+// hunt carried to the head by an exemption the gate accepts counts, and an unhunted head is null.
+export function huntFact(status) {
+  const hunted = status?.hunted === true
+  return { hunted, docsOnly: status?.docsOnly === true, head: hunted && typeof status.target === 'string' ? status.target : null,
+    disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null }
+}
+
+// { facts, policyResult } for PR number pr of the work tree at repo (absolute, its root). Throws when a fact
+// cannot be read: the base or head not fetched, gh or git failing. Read-only.
+export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
+  const view = ghJson(gh, ['pr', 'view', String(pr), '--json', PR_FIELDS])
+  if (typeof view?.headRefOid !== 'string' || !OID.test(view.headRefOid)) throw new Error('gh pr view gave no 40-hex head commit')
+  const defaultBranch = ghJson(gh, ['repo', 'view', '--json', 'defaultBranchRef'])?.defaultBranchRef?.name
+  if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('gh repo view gave no default branch')
+  const localBase = localBaseOid(repo, view.baseRefName)
+  if (localBase === null) throw new Error(`origin/${view.baseRefName} is not fetched: run git fetch origin ${view.baseRefName}`)
+  if (!safeGit(repo, ['cat-file', '-e', `${view.headRefOid}^{commit}`]).ok) throw new Error(`the PR head ${view.headRefOid} is not in this clone: run git fetch origin pull/${view.number}/head`)
+  const policyResult = readRepoPolicy(repo, { baseRef: localBase, headRef: view.headRefOid, defaultBranch })
+  const policy = policyResult.ok ? policyResult.policy : null
+  // Without a usable policy the verdict already fails 'policy'; classify with the defaults so every other rule still runs.
+  const classifyWith = policy ?? buildPolicy({ policyText: null, baseAutobuildText: null, headAutobuildText: null, manifestTexts: {}, defaultBranch }).policy
+  const { files, commits } = gitFacts(repo, { baseOid: localBase, headOid: view.headRefOid, policy: classifyWith })
+  const facts = {
+    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: view.baseRefOid },
+    localBaseOid: localBase,
+    hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number })),
+    requiredChecks: requiredChecksOf(gh, view.baseRefName, policy),
+    checks: checksOf(gh, view.number),
+    files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),
+  }
+  facts.pr.headRefOidAfter = ghJson(gh, ['pr', 'view', String(pr), '--json', 'headRefOid']).headRefOid // last: did the head move meanwhile?
+  return { facts, policyResult }
+}
+
+// `check --repo DIR --pr N`: prints { eligible, reasons, facts } as JSON. Exit 0 eligible, 3 not eligible,
+// 1 when a fact cannot be read, 2 on bad usage.
+export function checkMain(argv, { gh, out = s => process.stdout.write(s), err = s => process.stderr.write(s) } = {}) {
+  const [command, ...rest] = argv
+  const flags = {}
+  for (let i = 0; i < rest.length; i += 2) if (['--repo', '--pr'].includes(rest[i]) && rest[i + 1] !== undefined && !(rest[i].slice(2) in flags)) flags[rest[i].slice(2)] = rest[i + 1]; else flags.bad = true
+  if (command !== 'check' || flags.bad || !flags.repo || !/^[1-9][0-9]*$/.test(flags.pr ?? '')) { err('usage: merge-facts.mjs check --repo DIR --pr N\n'); return 2 }
+  try {
+    const repo = realpathSync.native(flags.repo)
+    const { facts, policyResult } = collectFacts({ repo, pr: Number(flags.pr), ...(gh ? { gh } : {}) })
+    const verdict = evaluate(facts, policyResult)
+    out(`${JSON.stringify({ ...verdict, facts }, null, 2)}\n`)
+    return verdict.eligible ? 0 : 3
+  } catch (e) { err(`merge-facts: ${String(e?.message || e).replace(/\s*\n\s*/g, ' ')}\n`); return 1 }
+}
+
+// Run only as a program. Node before 24.2 has no import.meta.main: compare real paths, as pandastack.mjs does.
+const legacyMain = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false } }
+if (import.meta.main ?? (process.argv[1] && legacyMain())) process.exitCode = checkMain(process.argv.slice(2))

@@ -1,15 +1,19 @@
-// merge-facts.test.mjs - the git facts the merge policy judges (skills/release-pr/merge-facts.mjs, P5a).
+// merge-facts.test.mjs - the facts the merge policy judges (skills/release-pr/merge-facts.mjs): git (P5a),
+// GitHub, the hunt and the check CLI (P5b).
 // Run by scripts/test-workflow.mjs. Every fixture is a real temp repo.
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
 import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy } from '../../hunt/skills/bughunt/repo-policy.mjs'
 import { requestApproval, approvePlan } from '../../hunt/skills/bughunt/plan-approval.mjs'
-import { localBaseOid, gitFacts, planApprovals, deployMergeMethod } from '../skills/release-pr/merge-facts.mjs'
+import { localBaseOid, gitFacts, planApprovals, deployMergeMethod, huntFact, checkMain } from '../skills/release-pr/merge-facts.mjs'
+
+const MODULE = fileURLToPath(new URL('../skills/release-pr/merge-facts.mjs', import.meta.url))
 
 const ENV = { ...gitEnv(), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 // A temp repo on main with a PR branch. commit(files, message) writes, commits and returns the sha.
@@ -101,3 +105,105 @@ await test('the deploy merge method is the merge_method line of CLAUDE.md Deploy
   rmSync(join(repo, 'CLAUDE.md')); writeFileSync(join(repo, 'real.md'), section('squash')); symlinkSync('real.md', join(repo, 'CLAUDE.md'))
   assert.equal(deployMergeMethod(repo, commit({})), null, 'a symlinked CLAUDE.md is not read through')
 }))
+
+// ---------- P5b: the GitHub facts, the hunt, and the check CLI ----------
+// A PR from 'pr' into 'dev' (the default branch 'main' is production), with a fake gh. answers overrides one
+// gh reply by its first words: a string is printed with exit 0, { fail } exits 1, { out, status } is raw.
+function prFixture(work, { docs = true, requiredChecks = null } = {}) {
+  fixture(({ repo, git, commit }) => {
+    const policy = requiredChecks ? { '.pandastack/merge-policy.json': J({ version: 1, requiredChecks }) } : {}
+    const base = commit({ 'CLAUDE.md': '# P\n\n## Deploy Configuration\nmerge_method: squash\n', ...policy })
+    git('update-ref', 'refs/remotes/origin/dev', base)
+    git('switch', '-qc', 'pr')
+    const head = commit(docs ? { 'docs/guide.md': 'g\n' } : { 'src/a.js': 'a\n' })
+    const replies = {
+      'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base }),
+      'repo view': J({ defaultBranchRef: { name: 'main' } }),
+      api: J({ contexts: ['test'], checks: [{ context: 'test' }] }),
+      'pr checks': J([{ name: 'test', bucket: 'pass' }]),
+      'pr view 7 --json headRefOid': J({ headRefOid: head }),
+    }
+    const ghWith = answers => {
+      const all = { ...replies, ...answers }
+      return args => {
+        const line = args.join(' '), key = Object.keys(all).find(k => line.startsWith(k))
+        const a = key === undefined ? { fail: `unexpected gh ${line}` } : all[key]
+        return typeof a === 'string' ? { ok: true, status: 0, stdout: a, error: '' } : a.fail ? { ok: false, status: 1, stdout: '', error: a.fail } : { ok: a.status === 0, ...a, stdout: a.out }
+      }
+    }
+    const check = (answers = {}) => { let printed = '', said = ''; const code = checkMain(['check', '--repo', repo, '--pr', '7'], { gh: ghWith(answers), out: s => { printed += s }, err: s => { said += s } }); return { code, said, verdict: printed ? JSON.parse(printed) : null } }
+    work({ repo, git, head, base, check })
+  })
+}
+const J = JSON.stringify
+const rules = v => v.reasons.map(r => r.rule)
+
+await test('a docs-only PR into a non-production base, green and unmoved, is eligible: exit 0 with the facts (P5b)', () => prFixture(({ head, base, check }) => {
+  const { code, verdict, said } = check()
+  assert.equal(code, 0, said); assert.equal(verdict.eligible, true, J(verdict.reasons))
+  assert.deepEqual(verdict.facts.requiredChecks, { source: 'branch-protection', names: ['test'] })
+  assert.equal(verdict.facts.pr.headRefOidAfter, head); assert.equal(verdict.facts.localBaseOid, base)
+  assert.equal(verdict.facts.deployMergeMethod, 'squash'); assert.equal(verdict.facts.hunt.docsOnly, true)
+}))
+await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)', () => prFixture(({ head, base, check }) => {
+  const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, ...more })
+  for (const [want, answers] of [
+    [['head'], { 'pr view 7 --json headRefOid': J({ headRefOid: 'e'.repeat(40) }) }],
+    [['state'], { 'pr view 7 --json number': view({ mergeStateStatus: 'BLOCKED' }) }],
+    [['base'], { 'pr view 7 --json number': view({ baseRefOid: 'e'.repeat(40) }) }],
+    [['base'], { 'repo view': J({ defaultBranchRef: { name: 'dev' } }) }],
+    [['checks'], { api: { status: 1, out: J({ message: 'Branch not protected', status: '404' }) } }],
+    [['checks'], { 'pr checks': { status: 8, out: J([{ name: 'test', bucket: 'pending' }]) } }],
+    [['checks'], { 'pr checks': { status: 1, out: 'no checks reported' } }],
+  ]) {
+    const { code, verdict, said } = check(answers)
+    assert.equal(code, 3, `${J(answers)}: ${said}`); assert.deepEqual(rules(verdict), want, J(answers))
+  }
+  const named = check({ api: J({ contexts: ['lint', 'test'], checks: [{ context: 'build' }, { context: 'lint' }] }) }).verdict
+  assert.deepEqual(named.facts.requiredChecks, { source: 'branch-protection', names: ['lint', 'test', 'build'] }, 'contexts and checks, once each')
+  assert.deepEqual(rules(named), ['checks'], 'lint and build have not run')
+  const fromPolicy = check({ api: { status: 1, out: J({ message: 'Upgrade to GitHub Pro', status: '403' }) } }).verdict.facts.requiredChecks
+  assert.deepEqual(fromPolicy, { source: 'policy', names: [] }, 'without protection the policy list is used')
+}))
+await test('the policy list adds to branch protection and stands in for it only on a 404 or 403 (P5b)', () => {
+  prFixture(({ check }) => {
+    const both = check().verdict
+    assert.deepEqual(both.facts.requiredChecks, { source: 'branch-protection', names: ['test', 'e2e'] }, 'the policy only tightens')
+    assert.deepEqual(rules(both), ['checks'], 'e2e has not run')
+    const none = check({ api: J({ contexts: [], checks: [] }), 'pr checks': J([{ name: 'test', bucket: 'pass' }, { name: 'e2e', bucket: 'pass' }]) })
+    assert.equal(none.code, 0, 'protection with no checks still requires the policy list'); assert.deepEqual(none.verdict.facts.requiredChecks.names, ['test', 'e2e'])
+  }, { requiredChecks: ['test', 'e2e'] })
+  prFixture(({ check }) => {
+    const unprotected = check({ api: { status: 1, out: J({ message: 'Branch not protected', status: '404' }) } })
+    assert.equal(unprotected.code, 0, unprotected.said); assert.deepEqual(unprotected.verdict.facts.requiredChecks, { source: 'policy', names: ['test'] })
+    for (const answers of [{ api: { fail: 'timeout' } }, { api: { status: 1, out: J({ message: 'Server Error', status: '502' }) } }, { api: { status: 0, out: 'not json' } },
+      { api: { status: 1, out: J({ contexts: [], checks: [] }) } }, { api: J({ contexts: ['test'], checks: [{ app_id: 1 }] }) },
+      { api: J({ contexts: ['test', null], checks: [] }) }, { api: J({ contexts: [''], checks: [] }) }]) {
+      const r = check(answers); assert.equal(r.code, 1, J(answers)); assert.match(r.said, /cannot read the required checks of dev/)
+    }
+  }, { requiredChecks: ['test'] })
+})
+await test('a code PR with no hunt and no plan fails hunt and trace (P5b)', () => prFixture(({ check }) => {
+  const { code, verdict } = check()
+  assert.equal(code, 3); assert.deepEqual(rules(verdict), ['hunt', 'trace'])
+}, { docs: false }))
+await test('a fact that cannot be read is exit 1 with the reason, never a verdict (P5b)', () => prFixture(({ git, check }) => {
+  for (const [answers, why] of [[{ 'pr view 7 --json number': { fail: 'HTTP 401' } }, /HTTP 401/], [{ 'repo view': J({}) }, /default branch/],
+    [{ 'pr view 7 --json number': J({ number: 7, headRefOid: 'f'.repeat(40), baseRefName: 'dev' }) }, /not in this clone/]]) {
+    const { code, verdict, said } = check(answers)
+    assert.equal(code, 1, said); assert.equal(verdict, null); assert.match(said, why)
+  }
+  git('update-ref', '-d', 'refs/remotes/origin/dev')
+  const gone = check(); assert.equal(gone.code, 1); assert.match(gone.said, /origin\/dev is not fetched/)
+}))
+await test('the hunt fact maps reviewStatus: the target counts, an unhunted head is null (P5b)', () => {
+  assert.deepEqual(huntFact({ hunted: true, docsOnly: false, head: 'a'.repeat(40), target: 'b'.repeat(40), disposition: 'pass' }), { hunted: true, docsOnly: false, head: 'b'.repeat(40), disposition: 'pass' })
+  assert.deepEqual(huntFact({ hunted: false, docsOnly: true, head: 'a'.repeat(40) }), { hunted: false, docsOnly: true, head: null, disposition: null })
+  for (const bad of [undefined, null, {}, { hunted: 'yes' }]) assert.deepEqual(huntFact(bad), { hunted: false, docsOnly: false, head: null, disposition: null })
+})
+await test('bad usage is exit 2, also when run as a program (P5b)', () => {
+  for (const argv of [[], ['check'], ['check', '--repo', '/x'], ['check', '--repo', '/x', '--pr', '0'], ['check', '--repo', '/x', '--pr', '7', '--pr', '8'], ['merge', '--repo', '/x', '--pr', '7']])
+    assert.equal(checkMain(argv, { out() {}, err() {} }), 2, J(argv))
+  const r = spawnSync(process.execPath, [MODULE, 'check'], { encoding: 'utf8' })
+  assert.equal(r.status, 2, r.stderr); assert.match(r.stderr, /usage/)
+})
