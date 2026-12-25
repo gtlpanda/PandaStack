@@ -15,9 +15,16 @@ const lock = join(repo, 'shared.lockdir')
 const script = join(repo, 'scripts/test.sh')
 mkdirSync(join(repo, 'scripts'))
 const step = body => writeFileSync(script, '#!/bin/bash\n' + body + '\n', { mode: 0o755 })
+// These fixtures start independent verifiers. A detached scheduler cannot
+// join the Linux process group that owns the outer repository verification.
+function fixtureEnv(path, extra = {}) {
+  return { ...process.env, ...extra, PANDASTACK_VERIFY_LOCK: path,
+    VERIFY_EVIDENCE_DIR: mkdtempSync(join(runDir, 'evidence-')),
+    VERIFY_CAPTURE_SESSION: undefined, VERIFY_CAPTURE_SCOPE_DIR: undefined }
+}
+
 function verify(path, role = '', entry = join(root, 'core/skills/verify/verify.sh'), extra = {}) {
-  const env = { ...process.env, ...extra, PANDASTACK_VERIFY_LOCK: path, ROLE: role,
-    VERIFY_EVIDENCE_DIR: mkdtempSync(join(runDir, 'evidence-')), VERIFY_CAPTURE_SESSION: undefined }
+  const env = fixtureEnv(path, { ...extra, ROLE: role })
   let output = ''
   const done = new Promise(resolve => {
     const child = execFile('/bin/bash', [entry, repo],
@@ -113,8 +120,7 @@ wait "$!" || exit 1
     const result = await verify(lock).done
     assert.equal(result.code, 0, result.stdout)
     const native = await launch(['/bin/bash', join(root, 'core/skills/verify/verify.sh'), repo], {
-      cwd: repo, env: { ...process.env, PANDASTACK_VERIFY_LOCK: lock, VERIFY_CAPTURE_SESSION: undefined,
-        VERIFY_EVIDENCE_DIR: mkdtempSync(join(runDir, 'evidence-')) }, deadline: Date.now() + 30000,
+      cwd: repo, env: fixtureEnv(lock), deadline: Date.now() + 30000,
     })
     assert.equal(native.code, 0, native.stdout)
     const again = await verify(lock).done
