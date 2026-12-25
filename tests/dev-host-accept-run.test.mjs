@@ -174,7 +174,7 @@ const failed = { message: 'Verifier failed' }
 // A child that stays open until killed; onKill decides whether and when it closes.
 function fakeChild(onKill) {
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), unref() {} })
-  child.kill = () => onKill(child)
+  child.kill = () => { onKill(child); return true } // delivered, as ChildProcess.kill reports it
   return child
 }
 
