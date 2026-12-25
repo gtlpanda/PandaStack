@@ -9,7 +9,11 @@ import { CONFIG_FILE, DEFAULTS as AUTOBUILD } from '../../../autobuild/tool/lib/
 const POLICY_FILE = '.pandastack/merge-policy.json'
 // Every place GitHub reads repository control from (.github/ holds workflows, actions, dependabot and one of
 // the three CODEOWNERS locations), then this policy's own directory and the agents' and git hooks' config.
-const GUARDED = ['.github/', 'CODEOWNERS', 'docs/CODEOWNERS', '.pandastack/', '.claude/', '.codex/', '.githooks/', '.husky/']
+// The merge guard's own paths: the hunt graph (its agents, the bughunt skill and the review gate), the release
+// graph (its merger and this policy's evaluator), the findings skill, and what installs them. A change to the
+// guard always goes to a person, so its code and its agents' instructions are guarded by this one list.
+const GUARD_PATHS = ['graphs/hunt/', 'graphs/release/', 'core/skills/findings/', 'install.sh', 'settings.json']
+const GUARDED = ['.github/', 'CODEOWNERS', 'docs/CODEOWNERS', '.pandastack/', '.claude/', '.codex/', '.githooks/', '.husky/', ...GUARD_PATHS]
 const PROTECTED = ['CLAUDE.md', 'AGENTS.md', CONFIG_FILE]
 const KEYS = ['version', 'autoMerge', 'productionBranches', 'requiredChecks', 'protected', 'guarded', 'hashPins', 'mergeMethod', 'carryOver']
 const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x)
