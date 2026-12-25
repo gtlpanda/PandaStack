@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { chmodSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -51,18 +52,21 @@ fi
 touch "$ROLE"
 test -z "\${PANDASTACK_VERIFY_LOCK+x}"`)
     const first = verify(lock, 'first')
-    let second
+    let second, next
     try {
       await until(() => existsSync(join(repo, 'ready')))
       second = verify(lock, 'second')
+      next = verify(lock, 'next')
+      await until(() => next.output().includes('Waiting for verification lock'))
       await until(() => second.output().includes('Waiting for verification lock') || existsSync(join(repo, 'second')))
       assert.equal((await verify(lock + '-other', 'third').done).code, 0)
       assert.ok(!existsSync(join(repo, 'second')))
     } finally {
       writeFileSync(join(repo, 'release'), '')
-      await Promise.all([first.done, second?.done])
+      await Promise.all([first.done, second?.done, next?.done])
     }
     assert.equal((await first.done).code, 1)
+    assert.equal((await next.done).code, 0)
     const result = await second.done
     assert.equal(result.code, 0)
     assert.equal(result.stdout.match(/Waiting for verification lock/g)?.length, 1)
@@ -85,6 +89,54 @@ test -z "\${PANDASTACK_VERIFY_LOCK+x}"`)
   await test('takes over a stale owner and cleans up the replacement', async () => {
     mkdirSync(join(lock, 'owner.99999999.123.456'), { recursive: true })
     step('test -d shared.lockdir')
+    assert.equal((await verify(lock).done).code, 0)
+    assert.ok(!existsSync(lock))
+  })
+
+  await test('only real Terraform files select the Terraform stack', async () => {
+    step('touch shell-ran')
+    const result = await verify(join(repo, 'verify.tf')).done
+    assert.equal(result.code, 0, result.stdout)
+    assert.ok(existsSync(join(repo, 'shell-ran')))
+  })
+
+  await test('rejects indirect and writable ancestors before running checks', async () => {
+    const parent = join(repo, 'parent')
+    mkdirSync(join(parent, 'private'), { recursive: true })
+    chmodSync(join(parent, 'private'), 0o700)
+    symlinkSync(parent, join(repo, 'alias'))
+    step('touch unexpected')
+    const alias = await verify(join(repo, 'alias/private/lock')).done
+    chmodSync(parent, 0o777)
+    const writable = await verify(join(parent, 'private/lock')).done
+    assert.deepEqual([alias.code, writable.code], [1, 1])
+    assert.ok(!existsSync(join(repo, 'unexpected')))
+  })
+
+  await test('a dead marker cannot displace a held directory lease', async () => {
+    const path = lock + '-busy'
+    mkdirSync(join(path, 'owner.99999999.123.456'), { recursive: true })
+    const holder = execFile('/usr/bin/perl', ['-e', `
+      open my $dir, "<", $ARGV[0] or die;
+      flock $dir, 2 or die;
+      $|=1; print "ready"; scalar <STDIN>;
+    `, path])
+    await once(holder.stdout, 'data')
+    step('touch entered')
+    const waiter = verify(path)
+    try {
+      await until(() => waiter.output().includes('Waiting for verification lock') || existsSync(join(repo, 'entered')))
+      assert.ok(!existsSync(join(repo, 'entered')))
+    } finally {
+      holder.stdin.end()
+      await waiter.done
+    }
+    assert.equal((await waiter.done).code, 0)
+    assert.ok(!existsSync(path))
+  })
+
+  await test('the lock is held through the capture step and released as a unit', async () => {
+    step(`/usr/bin/perl -e 'open my $d, "<", "shared.lockdir" or die; exit(flock($d, 6) ? 1 : 0)'`)
     assert.equal((await verify(lock).done).code, 0)
     assert.ok(!existsSync(lock))
   })

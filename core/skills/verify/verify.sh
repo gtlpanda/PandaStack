@@ -10,45 +10,84 @@
 # the verdict is the LAST line of output. Exit code mirrors the verdict.
 set -uo pipefail
 
-# Cooperative, machine-local lock. Use a fresh directory name in a private
-# parent, never a flock file. An interrupted mkdir without an owner is unknown.
-release_verify_lock() {
-  rmdir "$verify_owner" && rmdir "$verify_lock"
+# Local cooperative lock. The capture runner inherits descriptor 9, so a
+# native host deadline killing just Bash cannot free a still-running step.
+verify_lock_op() {
+  /usr/bin/perl -MFcntl=:flock -MErrno=ESRCH,EWOULDBLOCK,EEXIST -e '
+    use strict;
+    my ($op, $path, $owner) = @ARGV;
+    if ($op eq "validate") {
+      my @parts = split m{/}, $path, -1;
+      exit 1 if shift(@parts) ne "" || @parts < 2 || grep { /^(?:\.{0,2})\z/ } @parts;
+      pop @parts;
+      my $dir = "";
+      for my $part (@parts) {
+        $dir .= "/$part";
+        my @s = lstat $dir;
+        exit 1 unless @s && -d _ && ($s[4] == 0 || $s[4] == $>);
+        # A sticky temp root protects the next trusted, owned component.
+        exit 1 if ($s[2] & 0022) && !($s[2] & 01000);
+      }
+      my @s = stat $dir;
+      exit (($s[4] == $> && !($s[2] & 0077) && -w _ && -x _) ? 0 : 1);
+    }
+    if ($op eq "prepare") {
+      if (mkdir $path, 0700) {
+        mkdir "$path/$owner", 0700 or die;
+      } elsif ($! != EEXIST) {
+        exit 1;
+      }
+      my @s = lstat $path;
+      exit 2 unless @s;
+      exit ((-d _ && $s[4] == $> && -r _ && -x _ && -w _) ? 0 : 1);
+    }
+    open my $fd, "<&=9" or die;
+    if ($op eq "claim") {
+      flock($fd, LOCK_EX | LOCK_NB) or exit ($! == EWOULDBLOCK ? 2 : 1);
+    }
+    # A prior holder may have retired this inode before flock succeeded.
+    my @held = stat $fd;
+    my @current = lstat $path;
+    exit 2 unless @current && $held[0] == $current[0] && $held[1] == $current[1];
+    if ($op eq "release") {
+      # Detach before cleanup. Failed rename preserves the recoverable marker.
+      (my $retired = $path) =~ s{[^/]+\z}{.verify-$owner};
+      die unless -d "$path/$owner" && !-e $retired && rename($path, $retired);
+      rmdir "$retired/$owner" and rmdir $retired or die;
+    } else {
+      opendir my $dir, $path or die;
+      my @entries = grep { $_ ne "." && $_ ne ".." } readdir $dir;
+      exit 2 unless @entries == 1 && $entries[0] =~ /^owner\.([1-9][0-9]{0,8})\.\d+\.\d+\z/;
+      my $pid = $1;
+      exit 0 if $entries[0] eq $owner;
+      my $old = "$path/$entries[0]";
+      exit 2 unless -d $old && !-l $old && !kill(0, $pid) && $! == ESRCH;
+      rename $old, "$path/$owner" or die;
+    }
+  ' "$1" "$verify_lock" "$verify_owner"
 }
 
 take_verify_lock() {
-  local parent mode pid diagnosis delay=1 start=$SECONDS
-  local -a owners
-  parent=${verify_lock%/*}
-  [[ $verify_lock == /* && $verify_lock != */ && ! -L $parent && -d $parent && -O $parent && -w $parent && -x $parent ]] || return 1
-  mode=$(stat -c %a "$parent" 2>/dev/null || stat -f %Lp "$parent") || return 1
-  [[ $mode == *00 ]] || return 1
-  verify_owner="$verify_lock/owner.$$.$RANDOM.$RANDOM"
-  while ! diagnosis=$(LC_ALL=C mkdir -m 700 "$verify_lock" 2>&1); do
-    [[ $diagnosis == *"File exists" ]] || return 1
-    (( SECONDS - start < 600 )) || return 1
-    if ! [[ -d $verify_lock && ! -L $verify_lock && -O $verify_lock && -w $verify_lock && -x $verify_lock ]]; then
-      [[ -e $verify_lock || -L $verify_lock ]] && return 1
-      continue # Released between mkdir and inspection.
+  local rc delay=1 start=$SECONDS
+  verify_owner="owner.$$.$RANDOM.$RANDOM"
+  verify_lock_op validate || return 1
+  while (( SECONDS - start < 600 )); do
+    verify_lock_op prepare; rc=$?
+    if (( rc == 0 )); then
+      if ! exec 9<"$verify_lock"; then continue; fi
+      verify_lock_op claim; rc=$?
     fi
-    owners=("$verify_lock"/owner.*)
-    if [[ ${#owners[@]} == 1 && -d ${owners[0]} && ! -L ${owners[0]} &&
-          ${owners[0]##*/} =~ ^owner\.([1-9][0-9]{0,8})\.[0-9]+\.[0-9]+$ ]]; then
-      pid=${BASH_REMATCH[1]}
-      # Only the waiter removing this exact dead owner's unique marker
-      # may remove the outer directory. Permission errors are not death.
-      diagnosis=$(LC_ALL=C kill -0 "$pid" 2>&1)
-      if [[ $diagnosis == *"No such process" ]] && rmdir "${owners[0]}" 2>/dev/null; then
-        rmdir "$verify_lock" || return 1
-        continue
-      fi
+    if (( rc == 0 )); then
+      trap 'verify_lock_op release || echo "Verification lock cleanup failed" >&2' EXIT
+      return 0
     fi
+    exec 9<&-
+    (( rc == 2 )) || return 1
     if (( delay == 1 )); then echo "Waiting for verification lock"; fi
     sleep "$delay" || return 1
     if (( delay < 4 )); then delay=$((delay * 2)); fi
   done
-  mkdir -m 700 "$verify_owner" || { rmdir "$verify_lock"; return 1; }
-  trap release_verify_lock EXIT
+  return 1
 }
 
 if [[ -n ${PANDASTACK_VERIFY_LOCK:-} ]]; then
@@ -170,7 +209,12 @@ if [ -f go.mod ]; then
 fi
 
 # ---------- Terraform ----------
-if ls ./*.tf >/dev/null 2>&1; then
+has_terraform_files() {
+  local file
+  for file in ./*.tf; do [[ -f $file ]] && return 0; done
+  return 1
+}
+if has_terraform_files; then
   if have terraform; then
     run_step "tf:fmt" terraform fmt -check -recursive
     if [ -d .terraform ]; then run_step "tf:validate" terraform validate
