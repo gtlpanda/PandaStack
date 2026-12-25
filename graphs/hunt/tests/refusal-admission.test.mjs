@@ -267,3 +267,50 @@ await test('bare merges use checkout defaults while explicit destinations must b
     ' -R acme/widget --repo https://' + userInfo + '@other.example/acme/widget'])
     assert.ok(!decide(suffix).includes(marker));
 }));
+
+await test('historical intake keeps the matching refusal and rejects a contradictory number', () => fixture(async f => {
+  const pr = { ...target(f.a), kind: 'pr', label: 'PR #7: Update docs', pr: 7 };
+  const first = f.seed('historical', pr);
+  native.publishNativeRefusal(first);
+  for (const number of [7, 8]) {
+    write(join(f.repo, 'intake.json'), JSON.stringify({ target: { ...pr, pr: number } }));
+    const result = await runNativeHunt({ repo: f.repo, stateDir: f.repo, processRunner: assert.fail });
+    assert.equal(result.code, 12);
+    if (number === 7) assert.deepEqual(paths(result.outcome), artifactPaths(f.file, first));
+    else assert.equal(result.outcome?.kind === 'provider_refusal', false);
+  }
+}));
+await test('retained admission reads bounded regular intake only', () => fixture(async f => {
+  native.publishNativeRefusal(f.seed());
+  const file = join(f.repo, 'intake.json'), logs = [];
+  write(file, JSON.stringify({ target: target(f.a) }));
+  let blocking = false, probed = false;
+  f.stub(fs, 'readFileSync', (read, path, ...args) => {
+    if (path === file) { blocking = true; throw new Error('unexpected blocking read'); }
+    return read(path, ...args);
+  });
+  f.stub(fs, 'openSync', (open, path, flags, ...args) => {
+    if (path === file) {
+      probed = Boolean(flags & fs.constants.O_NONBLOCK);
+      throw Object.assign(new Error('unreadable'), { code: 'EIO' });
+    }
+    return open(path, flags, ...args);
+  });
+  const result = await runNativeHunt({ repo: f.repo, stateDir: f.repo, log: m => logs.push(m), processRunner: assert.fail });
+  assert.deepEqual([result.code, blocking, probed], [12, false, true]);
+  assert.match(logs.join('\n'), /retained refusal/i);
+}));
+await test('default preflight cannot fetch HEAD while checking retained receipts', () => fixture(async f => {
+  native.publishNativeRefusal(f.seed());
+  delete process.env.GIT_NO_LAZY_FETCH;
+  let seen;
+  f.stub(cp, 'spawnSync', (spawn, bin, argv, options) => {
+    if (bin === 'git' && argv.includes('HEAD^{commit}')) {
+      seen = options.env?.GIT_NO_LAZY_FETCH;
+      return { status: 1, stdout: '', stderr: '' };
+    }
+    return spawn(bin, argv, options);
+  });
+  await assert.rejects(withNativeRepoLock(f.repo, assert.fail), invalid);
+  assert.equal(seen, '1');
+}));

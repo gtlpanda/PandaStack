@@ -11,7 +11,8 @@ import { codexExecArgs, readCodexResult } from '../../../autobuild/tool/lib/code
 // Through autobuild's re-export, not core directly: an import under core/skills/ is a declared install
 // dependency (catalog drift check), and bughunt does not declare native-runtime.
 import { classifyOutcome } from '../../../autobuild/tool/lib/limits.mjs';
-import { readRefusalInventoryAtCommon, nativeCommonDirectory, publishNativeRefusal, publishNativePartialStatus,
+import { nativeTargetPrIdentity } from './refusal-scope.mjs';
+import { readNativeArtifact, readRefusalInventoryAtCommon, nativeCommonDirectory, publishNativeRefusal, publishNativePartialStatus,
   nativeRefusalOutcome, nativeArtifactReference, readRefusalAtCommon, prepareRefusalAdoption, assertNativeInventoryCapacity, nativeRelativePath, refusalMessage } from './native-status.mjs';
 import { commitOf, refusalPresentation, scopedRefusalPreflight } from './review-status.mjs';
 import { readHunt } from './land.mjs';
@@ -191,7 +192,12 @@ export function adoptNativeHuntRefusal(options) {
 }
 function assertScopedAdmission(repo, common, resolveTarget) {
   const inventory = readRefusalInventoryAtCommon(common);
-  const match = scopedRefusalPreflight(repo, inventory, resolveTarget);
+  let match;
+  try { match = scopedRefusalPreflight(repo, inventory, resolveTarget); }
+  catch (error) {
+    if (error.code === 'REFUSAL_STATE_INVALID') error.message += ' Retained refusal evidence requires inspection. Do not retry.';
+    throw error;
+  }
   if (!inventory.length) return;
   const { outcome, partial } = refusalPresentation(match ?? inventory[0]);
   const hold = match ? '' : ' A prior retained receipt prevents native hunt dispatch.';
@@ -262,7 +268,12 @@ function readIntake(stateDir) {
 // An active run owns its state directory until all leaf and host checks finish.
 export async function runNativeHunt(options) {
   const owner = ownerFor(options.repo, options.lockToken);
-  const resolveTarget = () => readIntake(options.stateDir).intake.target;
+  const resolveTarget = () => {
+    const bytes = readNativeArtifact(options.stateDir, 'intake.json', 8 * 1024 * 1024);
+    const { target } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    const pr = nativeTargetPrIdentity(target, true);
+    return pr ? { ...target, label: 'PR #' + pr } : target;
+  };
   try {
     if (!owner) return await withNativeRepoLock(options.repo, lockToken => runNativeHunt({ ...options, lockToken }), resolveTarget);
     assertScopedAdmission(options.repo, dirname(owner.lock), resolveTarget);
