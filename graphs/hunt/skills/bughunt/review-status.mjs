@@ -157,21 +157,26 @@ function reviewBlock(common) {
 export function reviewStatus(repo, head, { base = null, pr = null } = {}) {
   const sha = commitOf(repo, head)
   if (!sha) return { hunted: false, docsOnly: false, reason: `${head} is not a commit in this repo (fetch it first)` }
-  let mergeBase = null
+  let mergeBase = null, rangeError = null
   if (base) {
     const baseSha = commitOf(repo, base)
     // Without the base, the hunted range cannot be checked: unknown, not covered.
     if (!baseSha) return { hunted: false, docsOnly: false, head: sha, baseMissing: true, reason: `the base ${base} is not in this clone (fetch it first)` }
     const mb = git(repo, ['merge-base', '--all', baseSha, sha])
-    if (mb.ok && !mb.err && mb.out.length === sha.length && /^[0-9a-f]+$/.test(mb.out)) {
+    if (mb.ok && mb.out.includes('\n')) {
+      rangeError = 'multiple merge bases prevent proving coverage. Reconcile the branch histories and review the resulting range.'
+    } else if (mb.ok && mb.out.length === sha.length && /^[0-9a-f]+$/.test(mb.out)) {
       mergeBase = mb.out
-      const paths = mustGit(repo, ['diff', '--no-renames', '--name-only', '-z', mergeBase, sha], 'diffing against the base').split('\0').filter(Boolean)
+      const diff = git(repo, ['diff', '--no-renames', '--name-only', '-z', mergeBase, sha])
+      if (!diff.ok) rangeError = 'cannot compare the local Git trees. Restore the required objects and check the range again.'
+      const paths = diff.ok ? diff.out.split('\0').filter(Boolean) : []
       if (paths.length && paths.every(isDocPath)) return { hunted: false, docsOnly: true, head: sha, reason: 'the change touches documentation only' }
     }
   }
   const common = nativeCommonDirectory(repo)
   const block = reviewBlock(common)
   if (block) return { hunted: false, docsOnly: false, head: sha, ...block }
+  if (rangeError) return { hunted: false, docsOnly: false, head: sha, blocked: true, reason: rangeError }
   // A missing or ambiguous range must not turn a based review into a head-only lookup.
   if (base && !mergeBase) return { hunted: false, docsOnly: false, head: sha, baseMissing: true,
     reason: 'cannot establish a unique merge base from local history' }
