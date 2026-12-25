@@ -15,13 +15,13 @@ const FILE = /^pr-[1-9][0-9]*-[0-9a-f]{40,64}-F[1-9][0-9]*-[0-9a-f]{64}\.json$/
 const MAX_RECORD = 8192
 export const DEFAULT_FOLLOWUP_CAP = 8
 const GUARD_CODE = ['graphs/hunt/', 'graphs/release/', 'core/skills/findings/', 'install.sh', 'settings.json', 'scripts/pandastack.mjs']
-const text = value => typeof value === 'string' && value === value.trim() && value.length > 0 &&
+export const isFollowupNote = value => typeof value === 'string' && value === value.trim() && value.length > 0 &&
   value.length <= 1000 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)
 const prNumber = value => NUMBER.test(String(value)) && Number.isSafeInteger(Number(value))
-const filename = r => `pr-${r.pr}-${r.head}-${r.id}-${r.fingerprint}.json`
+export const followupFilename = r => `pr-${r.pr}-${r.head}-${r.id}-${r.fingerprint}.json`
 
 function isTrackingLink(value) {
-  if (!text(value) || !/^https?:\/\/[^\s<>]+$/i.test(value)) return false
+  if (!isFollowupNote(value) || !/^https?:\/\/[^\s<>]+$/i.test(value)) return false
   const url = URL.parse(value)
   return url !== null && !url.username && !url.password
 }
@@ -30,7 +30,7 @@ function parseRecord(common, file) {
   const r = JSON.parse(readNativeArtifact(common, `pandastack/followups/${file}`, MAX_RECORD))
   if (!Number.isSafeInteger(r.pr) || !prNumber(r.pr) || !HEAD.test(r.head) || !ID.test(r.id) ||
       !['MEDIUM', 'LOW'].includes(r.severity) || !/^[0-9a-f]{64}$/.test(r.fingerprint) ||
-      filename(r) !== file || !text(r.why) || !isTrackingLink(r.tracked) ||
+      followupFilename(r) !== file || !isFollowupNote(r.why) || !isTrackingLink(r.tracked) ||
       typeof r.acceptedAt !== 'string' || new Date(r.acceptedAt).toISOString() !== r.acceptedAt) {
     throw Error('Invalid follow-up record')
   }
@@ -45,12 +45,13 @@ export function readFollowups(common, pr = null, head = null) {
   return files.filter(f => f.startsWith(prefix) && FILE.test(f)).map(f => parseRecord(common, f))
 }
 
-function readPr(repo, number) {
+export function readPr(repo, number, { body = false } = {}) {
   const origin = safeGit(repo, ['remote', 'get-url', 'origin'])
   const slug = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(origin.stdout.trim())
   if (!origin.ok || !slug) throw Error('The origin is not a GitHub repository')
+  const fields = 'number,state,headRefOid,baseRefName,baseRefOid' + (body ? ',body' : '')
   const r = spawnSync('gh', ['pr', 'view', number, '--repo', `github.com/${slug[1]}`,
-    '--json', 'number,state,headRefOid,baseRefName,baseRefOid'], { cwd: repo, encoding: 'utf8', timeout: 10_000 })
+    '--json', fields], { cwd: repo, encoding: 'utf8', timeout: 10_000 })
   if (r.status !== 0) throw Error('Could not read the pull request from origin')
   return JSON.parse(r.stdout)
 }
@@ -114,8 +115,15 @@ export function acceptedForReview(repo, common, ledger, { pr, head, base }) {
   } catch { return [] }
 }
 
+export function readFollowupLedger(common, number) {
+  if (!prNumber(number)) throw Error('Invalid pull request number')
+  const ledger = JSON.parse(readNativeArtifact(common, `bughunt/pr-${number}/ledger.json`, 8 * 1024 * 1024))
+  if (ledgerProblems(ledger).length) throw Error('The pull request hunt ledger is invalid')
+  return ledger
+}
+
 export function acceptFollowup({ repo, number, id, why, tracked, readPr: loadPr = readPr }) {
-  if (!prNumber(number) || typeof id !== 'string' || !ID.test(id) || !text(why) || !isTrackingLink(tracked)) {
+  if (!prNumber(number) || typeof id !== 'string' || !ID.test(id) || !isFollowupNote(why) || !isTrackingLink(tracked)) {
     throw Error('A finding ID, PR number, one-line reason and HTTP(S) tracking link are required')
   }
   const common = followupCommon(repo)
@@ -126,8 +134,7 @@ export function acceptFollowup({ repo, number, id, why, tracked, readPr: loadPr 
     throw Error('The pull request must be open with a known head')
   }
 
-  const ledger = JSON.parse(readNativeArtifact(common, `bughunt/pr-${number}/ledger.json`, 8 * 1024 * 1024))
-  if (ledgerProblems(ledger).length) throw Error('The pull request hunt ledger is invalid')
+  const ledger = readFollowupLedger(common, number)
   const finding = ledger.findings.find(f => f.finding_id === id)
   const scope = eligibility(repo, ledger, pr.number, head, pr.baseRefOid)
   if (!scope?.permits(finding)) throw Error('The finding is not eligible for a follow-up')
@@ -136,13 +143,13 @@ export function acceptFollowup({ repo, number, id, why, tracked, readPr: loadPr 
     why, tracked, acceptedAt: new Date().toISOString() }
   const dir = nativeArtifactPath(common, 'pandastack/followups')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const file = filename(record)
+  const file = followupFilename(record)
   const lock = nativeArtifactPath(common, `pandastack/followups/pr-${number}-${head}.lock`)
   mkdirSync(lock, { mode: 0o700 })
   try {
     const records = matchingRecords(readFollowups(common, pr.number, head), ledger, scope)
     if (!scope.cap || records.length > scope.cap) throw Error('The repository follow-up cap has been reached')
-    const existing = records.find(r => filename(r) === file)
+    const existing = records.find(r => followupFilename(r) === file)
     if (existing) return existing
     if (records.length === scope.cap) throw Error('The repository follow-up cap has been reached')
     const { result: created } = publishOwnerRecord(dir, file, record)

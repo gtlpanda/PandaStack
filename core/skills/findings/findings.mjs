@@ -460,7 +460,7 @@ export function metrics(ledger, truth) {
 // evidence.mjs wrote ({finding_id: {head, test_file, runs}}), never from the
 // run's own claims, and only from files written at this head for the test this
 // finding's reproduction declared.
-export function renderReport(ledger, evidence = {}) {
+export function renderReport(ledger, evidence = {}, acceptedFollowups = []) {
   const t = ledger.target || {}
   const short = s => (typeof s === 'string' ? s.slice(0, 7) : '?')
   const d = disposition(ledger)
@@ -489,6 +489,10 @@ export function renderReport(ledger, evidence = {}) {
     L.push('', `### ${f.finding_id} [${f.severity}] ${f.title}`, '')
     L.push(`- **Where:** \`${f.file_path}:${f.line_range[0]}${f.line_range[1] !== f.line_range[0] ? `-${f.line_range[1]}` : ''}\` (${f.bug_category}; found by ${f.sources.join(', ')}; confidence ${f.confidence})`)
     L.push(`- **Status:** ${f.verification_status}; fix ${f.fix_status}`)
+    if (!f.stale && f.head === t.head && acceptedFollowups.some(r => r.id === f.finding_id &&
+        r.pr === t.pr && r.head === t.head && r.fingerprint === findingFingerprint(f))) {
+      L.push('- **Accepted follow-up.**')
+    }
     const staticOnly = ['confirmed', 'contested', 'candidate'].includes(f.verification_status) ? ' Static evidence only.' : ''
     if (ra && ra.verdict) L.push(`- **Reproduction:** ${ra.verdict}: ${ra.reason}${ra.test_file ? ` (\`${ra.test_file}\`)` : ''}.${staticOnly}`)
     else if (ra && ra.written === false) L.push(`- **Reproduction:** no test written: ${ra.reason}.${staticOnly}`)

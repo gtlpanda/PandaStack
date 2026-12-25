@@ -6,6 +6,10 @@ import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
 import { HostProviderUsageError, detectHostProvider } from '../core/skills/native-runtime/host-provider.mjs'
 
 export async function main(args) {
+  if (args?.[0] === 'followups') {
+    const { followupsMain } = await import('../graphs/hunt/skills/bughunt/followup-view.mjs')
+    return followupsMain(args.slice(1))
+  }
   if (args?.[0] === 'accept') {
     const { acceptMain } = await import('../graphs/hunt/skills/bughunt/followups.mjs')
     return acceptMain(args.slice(1))
