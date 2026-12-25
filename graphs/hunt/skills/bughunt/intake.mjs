@@ -19,6 +19,7 @@ import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs'
 import { featuresWithoutPasses } from '../../../autobuild/tool/lib/features.mjs'
 import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evidence-paths.mjs'
+import { isInstructionPath } from './instruction-paths.mjs'
 
 export { globRegex }
 
@@ -274,8 +275,9 @@ export function changedFiles(repo, mergeBase, head, { skip = [] } = {}) {
 }
 
 // Which optional lenses the change calls for, with up to MAX_HITS example
-// lines each. logic and regression always run when code changed; a change with
-// no code (tests or docs only) runs regression when tests changed, else nothing.
+// lines each. logic and regression always run when code or agent instructions
+// changed (optional lenses come from code lines only); a change with neither
+// (tests or docs only) runs regression when tests changed, else nothing.
 export function routeLenses(files) {
   const signals = {}
   for (const [lens, rule] of Object.entries(SIGNALS)) {
@@ -293,10 +295,15 @@ export function routeLenses(files) {
     signals[lens] = { count, hits }
   }
   const code = files.some(f => f.isCode)
+  // Agent instructions are not code to read for signals, but a hunt must review them (instruction-paths.mjs).
+  // Asked by path, so the file records changedFiles returns keep their shape for every consumer.
+  const instructions = files.some(f => isInstructionPath(f.path))
   const tests = files.some(f => f.isTest)
-  const always = code ? ALWAYS : tests ? ['regression'] : []
+  const always = code || instructions ? ALWAYS : tests ? ['regression'] : []
   const reasons = {}
-  for (const l of always) reasons[l] = code ? 'always runs on a code change' : 'the change touches tests only'
+  for (const l of always) {
+    reasons[l] = code ? 'always runs on a code change' : instructions ? 'always runs on a change to agent instructions' : 'the change touches tests only'
+  }
   for (const [lens, s] of Object.entries(signals)) if (code && s.count && !reasons[lens]) reasons[lens] = `${s.count} matching line(s) in the change`
   return { routed: Object.keys(reasons), reasons, signals }
 }
