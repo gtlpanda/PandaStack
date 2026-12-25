@@ -8,8 +8,8 @@
 //   node findings.mjs report <ledger.json> [evidence dir]
 //   node findings.mjs input <ledger.json> <intake.json> <out.json>
 // check prints one line per problem, then FINDINGS: PASS|FAIL. Exit 0 pass, 1 fail, 2 usage.
-import { readFileSync, writeFileSync, mkdirSync, renameSync, realpathSync, existsSync, readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { openSync, closeSync, unlinkSync, readFileSync, writeFileSync, mkdirSync, renameSync, realpathSync, existsSync, readdirSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { impactRecord, impactRecordProblems } from './impact-paths.mjs'
@@ -443,29 +443,34 @@ export function metrics(ledger, truth) {
 // run's own claims, and only from files written at this head for the test this
 // finding's reproduction declared.
 export function renderReport(ledger, evidence = {}) {
-  const line = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
-  // A code span longer than every embedded backtick run keeps links literal.
-  const literal = value => {
-    const text = line(value)
-    if (!text) return ''
+  // Format only at the report boundary. Keep ordinary prose readable and
+  // choose a code delimiter longer than any embedded run for Markdown text.
+  function show(value, style = 'text') {
+    const text = String(value ?? '').replace(/[\r\n]+/g, ' ')
+      .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => '\\u' + c.codePointAt(0).toString(16).padStart(4, '0'))
+    if (style === 'heading' && /^PR #\d+$/.test(text)) return text
+    if (!text || ((style === 'text' || style === 'heading') && !/[\\`*<>\[\]~&@|]|(?:https?|ftp):|www\.|\b_\S|#\d/i.test(text))) return text
     const ticks = '`'.repeat(1 + (text.match(/`+/g) || []).reduce((n, run) => Math.max(n, run.length), 0))
-    return ticks + ' ' + text + ' ' + ticks
+    const pad = style === 'code' && !/^[` ]|[` ]$/.test(text) ? '' : ' '
+    return ticks + pad + text + pad + ticks
   }
+  const literal = value => show(value, 'literal')
+  const code = value => show(value, 'code')
   const t = ledger.target || {}
-  const short = s => (typeof s === 'string' ? s.slice(0, 7) : '?')
+  const short = s => (typeof s === 'string' ? show(s.slice(0, 7)) : '?')
   const d = disposition(ledger)
   const L = []
-  L.push(`# Bug hunt: ${t.label || ledger.key}`)
+  L.push(`# Bug hunt: ${show(t.label || ledger.key, 'heading')}`)
   L.push('')
-  L.push(`Commits: ${short(t.mergeBase)}..${short(t.head)} (base ${t.base || '?'}).`)
+  L.push(`Commits: ${short(t.mergeBase)}..${short(t.head)} (base ${show(t.base || '?')}).`)
   if (t.skipped && t.skipped.count) {
-    L.push(`Not hunted: ${t.skipped.count} non-code file(s) declared not worth hunting (${Object.entries(t.skipped.reasons || {}).sort().map(([k, n]) => `${k} ${n}`).join(', ')}); every path is in ${t.skipped.list}.`)
+    L.push(`Not hunted: ${show(t.skipped.count)} non-code file(s) declared not worth hunting (${Object.entries(t.skipped.reasons || {}).sort().map(([k, n]) => `${show(k)} ${show(n)}`).join(', ')}); every path is in ${show(t.skipped.list)}.`)
   }
-  L.push(`Disposition: **${d.disposition.replace('_', ' ')}**${d.because.length ? ` (${d.because.join(', ')})` : ''}.`)
-  if (ledger.status && ledger.status !== 'done') L.push(`The last run stopped early: ${ledger.reason || ledger.status}.`)
+  L.push(`Disposition: **${d.disposition.replace('_', ' ')}**${d.because.length ? ` (${show(d.because.join(', '))})` : ''}.`)
+  if (ledger.status && ledger.status !== 'done') L.push(`The last run stopped early: ${show(ledger.reason || ledger.status)}.`)
   if (ledger.routing) {
     const r = ledger.routing
-    L.push(`Lenses run: ${(r.lenses || []).join(', ') || 'none'}${(r.skipped || []).length ? `; skipped: ${r.skipped.map(s => `${s.lens} (${s.why})`).join(', ')}` : ''}.`)
+    L.push(`Lenses run: ${show((r.lenses || []).join(', ')) || 'none'}${(r.skipped || []).length ? `; skipped: ${r.skipped.map(s => `${show(s.lens)} (${show(s.why)})`).join(', ')}` : ''}.`)
   }
   const section = (title, list, render) => {
     L.push('', `## ${title} (${list.length})`)
@@ -476,63 +481,79 @@ export function renderReport(ledger, evidence = {}) {
     const ra = f.reproduction_artifact
     const ev = evidence[f.finding_id]
     const tests = ev && ra && ra.written === true && ev.head === t.head && ev.test_file === ra.test_file ? ev.runs : []
-    L.push('', `### ${f.finding_id} [${f.severity}] ${f.title}`, '')
-    L.push(`- **Where:** \`${f.file_path}:${f.line_range[0]}${f.line_range[1] !== f.line_range[0] ? `-${f.line_range[1]}` : ''}\` (${f.bug_category}; found by ${f.sources.join(', ')}; confidence ${f.confidence})`)
-    L.push(`- **Status:** ${f.verification_status}; fix ${f.fix_status}`)
+    L.push('', `### ${show(f.finding_id)} [${show(f.severity)}] ${show(f.title)}`, '')
+    L.push(`- **Where:** ${code(`${f.file_path}:${f.line_range[0]}${f.line_range[1] !== f.line_range[0] ? `-${f.line_range[1]}` : ''}`)} (${show(f.bug_category)}; found by ${show(f.sources.join(', '))}; confidence ${show(f.confidence)})`)
+    L.push(`- **Status:** ${show(f.verification_status)}; fix ${show(f.fix_status)}`)
     const staticOnly = ['confirmed', 'contested', 'candidate'].includes(f.verification_status) ? ' Static evidence only.' : ''
-    if (ra && ra.verdict) L.push(`- **Reproduction:** ${ra.verdict}: ${ra.reason}${ra.test_file ? ` (\`${ra.test_file}\`)` : ''}.${staticOnly}`)
-    else if (ra && ra.written === false) L.push(`- **Reproduction:** no test written: ${ra.reason}.${staticOnly}`)
-    else if (ra && ra.written === true) L.push(`- **Reproduction:** attempted (\`${ra.test_file}\`), no verdict: ${ra.reason || 'unknown'}.${staticOnly}`)
+    if (ra && ra.verdict) L.push(`- **Reproduction:** ${show(ra.verdict)}: ${show(ra.reason)}${ra.test_file ? ` (${code(ra.test_file)})` : ''}.${staticOnly}`)
+    else if (ra && ra.written === false) L.push(`- **Reproduction:** no test written: ${show(ra.reason)}.${staticOnly}`)
+    else if (ra && ra.written === true) L.push(`- **Reproduction:** attempted (${code(ra.test_file)}), no verdict: ${show(ra.reason || 'unknown')}.${staticOnly}`)
     else if (staticOnly) L.push(`- **Reproduction:** not attempted.${staticOnly}`)
-    L.push(`- **Trigger:** ${f.failure_scenario.trigger}`)
-    L.push(`- **Path:** ${f.failure_scenario.path}`)
-    L.push(`- **Observable:** ${f.failure_scenario.observable}`)
-    L.push(`- **Expected:** ${f.expected_behavior}`, `- **Actual:** ${f.actual_behavior}`)
-    for (const e of f.evidence) L.push(`- **Evidence:** \`${e.file}:${e.line}\` \`${String(e.quote).replace(/`/g, "'").slice(0, 160)}\``)
-    if (f.also_reported_as && f.also_reported_as.length) L.push(`- **Also reported as:** ${f.also_reported_as.join('; ')}`)
-    if (f.evidence_missing && f.evidence_missing.length) L.push(`- **Warning:** quoted evidence not found at ${f.evidence_missing.join(', ')}`)
-    if (f.root_cause) L.push(`- **Root cause:** ${f.root_cause}`)
+    L.push(`- **Trigger:** ${show(f.failure_scenario.trigger)}`)
+    L.push(`- **Path:** ${show(f.failure_scenario.path)}`)
+    L.push(`- **Observable:** ${show(f.failure_scenario.observable)}`)
+    L.push(`- **Expected:** ${show(f.expected_behavior)}`, `- **Actual:** ${show(f.actual_behavior)}`)
+    for (const e of f.evidence) L.push(`- **Evidence:** ${code(`${e.file}:${e.line}`)} ${code(String(e.quote).slice(0, 160))}`)
+    if (f.also_reported_as && f.also_reported_as.length) L.push(`- **Also reported as:** ${show(f.also_reported_as.join('; '))}`)
+    if (f.evidence_missing && f.evidence_missing.length) L.push(`- **Warning:** quoted evidence not found at ${show(f.evidence_missing.join(', '))}`)
+    if (f.root_cause) L.push(`- **Root cause:** ${show(f.root_cause)}`)
     const fa = f.fix_artifact
     for (const s of Array.isArray(fa?.summaries) ? fa.summaries : []) {
-      if (Number.isInteger(s?.attempt) && line(s.text)) L.push(`- **Repairer (attempt ${s.attempt}):** ${literal(s.text)}`)
+      if (Number.isInteger(s?.attempt) && typeof s.text === 'string' && s.text.trim()) L.push(`- **Repairer (attempt ${s.attempt}):** ${literal(s.text)}`)
     }
-    if (f.fix_status === 'verified') L.push(`- **Fix:** verified and committed${fa && fa.commit ? ` in \`${fa.commit.slice(0, 12)}\`` : ''} on ${fa && fa.branch ? `\`${fa.branch}\`` : 'the fix worktree'}${fa && fa.attempts ? ` (attempt ${fa.attempts})` : ''}: the reproduction passes with it and fails without it, the suite passes, and an independent verifier accepted it. It is not in the PR until someone merges it there.`)
-    else if (f.fix_status === 'proposed') L.push(`- **Fix:** proposed${fa && fa.commit ? ` in \`${fa.commit.slice(0, 12)}\`` : ''}: it passed the fix check, but no independent verifier has reviewed it.`)
-    else if (f.fix_status === 'unresolved') L.push(`- **Fix:** unresolved after ${fa && fa.attempts ? fa.attempts : 'every'} attempt(s)${fa && fa.last_feedback ? `: ${fa.last_feedback}` : ''}.`)
-    else if (f.fix_status === 'rejected') L.push(`- **Fix:** rejected${fa && fa.last_feedback ? `: ${fa.last_feedback}` : ''}.`)
-    if (tests.length) for (const r of tests) L.push(`- **Test run:** ${r.arm || r.kind || 'run'}: exit ${r.exit}${r.verdict ? `, ${r.verdict}` : ''}`)
+    if (f.fix_status === 'verified') L.push(`- **Fix:** verified and committed${fa && fa.commit ? ` in ${code(fa.commit.slice(0, 12))}` : ''} on ${fa && fa.branch ? code(fa.branch) : 'the fix worktree'}${fa && fa.attempts ? ` (attempt ${show(fa.attempts)})` : ''}: the reproduction passes with it and fails without it, the suite passes, and an independent verifier accepted it. It is not in the PR until someone merges it there.`)
+    else if (f.fix_status === 'proposed') L.push(`- **Fix:** proposed${fa && fa.commit ? ` in ${code(fa.commit.slice(0, 12))}` : ''}: it passed the fix check, but no independent verifier has reviewed it.`)
+    else if (f.fix_status === 'unresolved') L.push(`- **Fix:** unresolved after ${fa && fa.attempts ? show(fa.attempts) : 'every'} attempt(s)${fa && fa.last_feedback ? `: ${show(fa.last_feedback)}` : ''}.`)
+    else if (f.fix_status === 'rejected') L.push(`- **Fix:** rejected${fa && fa.last_feedback ? `: ${show(fa.last_feedback)}` : ''}.`)
+    if (tests.length) for (const r of tests) L.push(`- **Test run:** ${show(r.arm || r.kind || 'run')}: exit ${show(r.exit)}${r.verdict ? `, ${show(r.verdict)}` : ''}`)
     else L.push('- **Test runs:** none recorded')
   }
   const fs = ledger.findings || []
   const live = fs.filter(f => !f.stale)
   section('Confirmed bugs', live.filter(f => ['confirmed', 'reproduced'].includes(f.verification_status)), f => {
     full(f)
-    L.push(`- **Fix the family (${f.finding_id}):** State the shared invariant or root cause, list the sibling paths checked, and give regression examples with inputs and expected behavior.`)
+    L.push(`- **Fix the family (${show(f.finding_id)}):** State the shared invariant or root cause, list the sibling paths checked, and give regression examples with inputs and expected behavior.`)
   })
   section('Unverified findings: not experimentally confirmed', live.filter(f => ['candidate', 'contested', 'not_reproduced'].includes(f.verification_status)), full)
-  section('Pre-existing: not introduced by this PR', live.filter(f => f.verification_status === 'preexisting'), f => L.push(`- ${f.finding_id} [${f.severity}] ${f.title} (\`${f.file_path}:${f.line_range[0]}\`)`))
+  section('Pre-existing: not introduced by this PR', live.filter(f => f.verification_status === 'preexisting'), f => L.push(`- ${show(f.finding_id)} [${show(f.severity)}] ${show(f.title)} (${code(`${f.file_path}:${f.line_range[0]}`)})`))
   section('Refuted', live.filter(f => f.verification_status === 'refuted'), f => {
     const why = [...f.history].reverse().find(h => h.to === 'refuted')
-    L.push(`- ${f.finding_id} ${f.title}: ${why ? why.why : 'refuted'}`)
+    L.push(`- ${show(f.finding_id)} ${show(f.title)}: ${show(why ? why.why : 'refuted')}`)
   })
-  section('Stale: from an earlier head, not seen again', fs.filter(f => f.stale), f => L.push(`- ${f.finding_id} [${f.severity}] ${f.title} (at ${short(f.head)})`))
+  section('Stale: from an earlier head, not seen again', fs.filter(f => f.stale), f => L.push(`- ${show(f.finding_id)} [${show(f.severity)}] ${show(f.title)} (at ${short(f.head)})`))
   L.push('', '## Coverage', '')
   if (!(ledger.coverage || []).length) L.push('None recorded.')
   for (const c of ledger.coverage || []) {
-    L.push(`- ${c.lens}: ${c.status}${c.note ? ` (${c.note})` : ''}`)
+    L.push(`- ${show(c.lens)}: ${show(c.status)}${c.note ? ` (${show(c.note)})` : ''}`)
     for (const loc of Array.isArray(c.locations) ? c.locations : []) {
-      if (['clean', 'finding', 'not_relevant', 'not_covered', 'settled by acceptance'].includes(loc?.status)) L.push(`  - ${line(loc.status)}: ${literal(loc.area)}${line(loc.note) ? ` (${literal(loc.note)})` : ''}`)
+      if (['clean', 'finding', 'not_relevant', 'not_covered', 'settled by acceptance'].includes(loc?.status)) L.push(`  - ${loc.status}: ${literal(loc.area)}${loc.note ? ` (${literal(loc.note)})` : ''}`)
     }
     // Areas a hunter read with no bug found, with the question only a run can answer (needs_run). A stored
     // ledger is re-checked here: an entry without text is skipped, and text is kept on one line.
     for (const q of Array.isArray(c.questions) ? c.questions : []) {
-      const area = typeof q?.area === 'string' ? q.area.replace(/\s+/g, ' ').trim() : ''
-      const question = typeof q?.question === 'string' ? q.question.replace(/\s+/g, ' ').trim() : ''
-      const show = /:\d+/.test(area + ' ' + question) ? literal : line
-      if (area && question) L.push(`  - Only a run can answer (${show(area)}): ${show(question)}`)
+      const area = typeof q?.area === 'string' ? q.area.trim() : ''
+      const question = typeof q?.question === 'string' ? q.question.trim() : ''
+      const format = /:\d+/.test(area + ' ' + question) ? literal : show
+      if (area && question) L.push(`  - Only a run can answer (${format(area)}): ${format(question)}`)
     }
   }
   return L.join('\n') + '\n'
+}
+
+// Roll back only files created by this call. A completed preview stays exclusive.
+export function writeDraftFiles(dir, entries) {
+  const created = []
+  try {
+    for (const [name, text] of entries) {
+      const path = join(dir, name)
+      const fd = openSync(path, 'wx', 0o600)
+      created.push(path)
+      try { writeFileSync(fd, text) } finally { closeSync(fd) }
+    }
+  } catch (error) {
+    for (const path of created) unlinkSync(path)
+    throw error
+  }
 }
 
 // Preserve report.md locally. Cut only the draft copy, at a complete line.
@@ -546,7 +567,7 @@ export function draftBody(report) {
 
 // ---------- command line ----------
 
-const USAGE = 'usage: findings.mjs check <ledger.json> | save <ledger.json> <intake.json> <result.json> [--repo <tree>] | report <ledger.json> [evidence dir] | draft-report <ledger.json> <evidence dir> <private draft dir> | input <ledger.json> <intake.json> <out.json>'
+const USAGE = 'usage: findings.mjs check <ledger.json> | save <ledger.json> <intake.json> <result.json> [--repo <tree>] | report <ledger.json> [evidence dir] | draft-report <private draft dir> | input <ledger.json> <intake.json> <out.json>'
 
 function readJson(path) {
   try { return JSON.parse(readFileSync(path, 'utf8')) } catch (e) { throw new Error(`${path}: ${e.message}`) }
@@ -580,7 +601,7 @@ function main(argv) {
     const flags = {}
     const positional = []
     for (let i = 0; i < rest.length; i += 1) {
-      if (['--repo', '--started'].includes(rest[i]) && rest[i + 1] !== undefined) { flags[rest[i].slice(2)] = rest[i + 1]; i += 1 } else positional.push(rest[i])
+      if (['--repo', '--started', '--draft-dir'].includes(rest[i]) && rest[i + 1] !== undefined) { flags[rest[i].slice(2)] = rest[i + 1]; i += 1 } else positional.push(rest[i])
     }
     if (cmd === 'save' && positional.length === 3) {
       const [ledgerFile, intakeFile, resultFile] = positional
@@ -594,6 +615,7 @@ function main(argv) {
         }
         for (const f of next.findings) if (f.head === intake.target.head) f.evidence_missing = missingEvidence(f, readAt)
       }
+      if (flags['draft-dir']) next.runs.at(-1).draft = basename(flags['draft-dir'])
       writeLedger(ledgerFile, next)
       const d = disposition(next)
       console.log(`FINDINGS: SAVED ${next.findings.length} finding(s), disposition ${d.disposition}`)
@@ -607,18 +629,17 @@ function main(argv) {
       console.log(`FINDINGS: INPUT ${ledger.findings.length} earlier finding(s) -> ${rest[2]}`)
       return 0
     }
-    if (cmd === 'draft-report' && rest.length === 3) {
-      const [file, evidence, dir] = rest
+    if (cmd === 'draft-report' && rest.length === 1) {
+      const [dir] = rest
       const intake = readJson(join(dir, 'intake.json'))
-      const ledger = readLedger(file, intake.key)
+      const { ledger, evidence } = readJson(join(dir, 'rechecked.json'))
       const run = ledger.runs.at(-1)
-      if (run?.mode !== 'fix' || run.status !== 'done' || run.head !== intake.target.head ||
+      if (run?.draft !== basename(dir) || run.mode !== 'fix' || run.status !== 'done' || run.head !== intake.target.head ||
           ledger.key !== intake.key || !['head', 'base', 'mergeBase'].every(k => ledger.target[k] === intake.target[k])) {
         throw new Error('the latest ledger does not match the completed fix hunt')
       }
-      const report = renderReport(ledger, readEvidence(evidence))
-      writeFileSync(join(dir, 'report.md'), report, { flag: 'wx' })
-      writeFileSync(join(dir, 'draft-body.md'), draftBody(report), { flag: 'wx' })
+      const report = renderReport(ledger, evidence)
+      writeDraftFiles(dir, [['report.md', report], ['draft-body.md', draftBody(report)]])
       process.stdout.write(report)
       return 0
     }

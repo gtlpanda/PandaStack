@@ -459,7 +459,7 @@ Hunt through the ${lens} lens following your instructions and the bug-lenses ski
 
 // Model text kept on one line, so it cannot forge report lines.
 function oneLine(value) {
-  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+  return typeof value === 'string' ? value.replace(/[\r\n]+/g, ' ').trim() : ''
 }
 
 // Match literal whole paths, allowing sentence punctuation but not suffixes.
@@ -475,11 +475,19 @@ function acceptanceArea(area) {
 
 // Acceptance covers only the feature file, even when a caller names it.
 function otherLocation(value) {
-  for (const match of (value || '').matchAll(/:\d+/g)) {
-    const path = value.slice(0, match.index)
-    if (!path.endsWith(ACCEPTANCE_FILE) || /[A-Za-z0-9._/-]$/.test(path.slice(0, -ACCEPTANCE_FILE.length))) return true
+  // Consume whole literal citations before looking for any remaining line numbers.
+  let rest = value || ''
+  let at = rest.indexOf(ACCEPTANCE_FILE)
+  while (at >= 0) {
+    const before = rest.slice(0, at)
+    const after = rest.slice(at + ACCEPTANCE_FILE.length)
+    if (!/[A-Za-z0-9._/-]$/.test(before) && !/^(?:[A-Za-z0-9_/-]|\.[A-Za-z0-9_/-])/.test(after)) {
+      const tail = before.endsWith('`') && after.startsWith('`') ? after.slice(1) : after
+      rest = before + ' ' + tail.replace(/^:\d+/, '')
+      at = rest.indexOf(ACCEPTANCE_FILE, before.length + 1)
+    } else at = rest.indexOf(ACCEPTANCE_FILE, at + 1)
   }
-  return false
+  return /:\d+/.test(rest)
 }
 
 // The claim as the hunter froze it, without its reasoning (description), so
@@ -702,7 +710,7 @@ lenses.forEach((lens, i) => {
     .filter(c => c.status !== 'needs_run' || !oneLine(c.note))
     .map(c => ({
       status: notCovered.includes(c) ? (settledAreas.includes(c) ? 'settled by acceptance' : 'not_covered') : c.status,
-      area: oneLine(c.area), note: oneLine(c.note),
+      area: c.area, note: c.note,
     }))
   ledger.coverage.push({ lens, status: open || empty ? 'partial' : 'covered', note, areas: h.coverage.length,
     ...(locations.length ? { locations } : {}), ...(settled ? { settled } : {}), ...(questions.length ? { questions } : {}) })
@@ -893,7 +901,7 @@ async function repairOne(f) {
     const rep = await runNode('repair', `repair: ${id} #${attempt}`, repairPrompt(f, feedback, attempt), REPAIR_SCHEMA)
     if (!rep) { const stop = await rejectAttempt('the repairer returned nothing'); if (stop) return stop; continue }
     f.root_cause = rep.root_cause
-    if (oneLine(rep.summary)) summaries.push({ attempt, text: oneLine(rep.summary) })
+    if (oneLine(rep.summary)) summaries.push({ attempt, text: rep.summary })
     const checked = await runEvidence(f, 'fix')
     // ERROR: the check cannot run at all, so all repair stops. BLOCKED: no
     // attempt can pass as things stand, so this finding stops without a retry.

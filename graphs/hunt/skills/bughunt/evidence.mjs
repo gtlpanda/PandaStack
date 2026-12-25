@@ -44,7 +44,7 @@ import { invocation, reference, verifyManifest, noSymlinks, STEP_LIMIT } from '.
 import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
 import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
-import { readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
+import { writeDraftFiles, readEvidence, readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
 import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
 export const VERDICTS = ['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'ERROR']
@@ -561,6 +561,7 @@ export function recheck(stateDir, opts = {}) {
   const intake = readIntake(stateDir)
   const ledgerFile = join(stateDir, 'ledger.json')
   let ledger = readLedger(ledgerFile, intake.key)
+  if (opts.draftDir && ledger.runs.at(-1)?.draft !== basename(opts.draftDir)) throw new Error('wrong draft hunt')
   const lines = []
   const corrected = []
   let checked = 0
@@ -601,6 +602,11 @@ export function recheck(stateDir, opts = {}) {
     Object.assign(entry, { verdict, reason })
     writeLedger(ledgerFile, ledger)
     lines.push(`RECHECK ACCEPTANCE ${entry.id}: ${verdict} (${reason})`)
+  }
+  // Freeze the rechecked ledger and evidence before returning to the manual workflow.
+  if (opts.draftDir) {
+    const snapshot = { ledger, evidence: readEvidence(join(stateDir, 'evidence')) }
+    writeDraftFiles(opts.draftDir, [['rechecked.json', JSON.stringify(snapshot)]])
   }
   for (const c of corrected) lines.push(`RECHECK ${c.finding_id}: corrected ${c.from} -> ${c.to}`)
   lines.push(corrected.length ? `RECHECK: CORRECTED ${corrected.length}` : 'RECHECK: PASS')
@@ -974,7 +980,7 @@ function recheckFix(stateDir, intake, id, sha, branch, opts) {
   }
 }
 
-const USAGE = 'usage: evidence.mjs repro|fix|adversarial|commit|revert <state dir> F<n> [--timeout-ms <ms>] | evidence.mjs recheck <state dir> [--timeout-ms <ms>]'
+const USAGE = 'usage: evidence.mjs repro|fix|adversarial|commit|revert <state dir> F<n> [--timeout-ms <ms>] | evidence.mjs recheck <state dir> [--timeout-ms <ms>] [--draft-dir <dir>]'
 const COMMANDS = { repro, fix, adversarial, commit: (d, id) => commit(d, id), revert: (d, id) => revert(d, id) }
 
 function main(argv) {
@@ -995,7 +1001,8 @@ function main(argv) {
       for (const l of COMMANDS[cmd](stateDir, id, opts).lines) console.log(l)
       return 0
     }
-    if (cmd === 'recheck' && stateDir && id === undefined) {
+    if (cmd === 'recheck' && stateDir && (id === undefined || (id === '--draft-dir' && rest.length === 1))) {
+      if (id) opts.draftDir = resolve(rest[0])
       for (const l of recheck(stateDir, opts).lines) console.log(l)
       return 0
     }

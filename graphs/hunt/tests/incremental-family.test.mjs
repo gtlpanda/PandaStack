@@ -189,7 +189,7 @@ await test('the draft body fits even when family guidance pushes a previously fi
   assert.equal(draftBody('x'.repeat(65536)), 'x'.repeat(65536))
   assert.ok(draftBody('😀'.repeat(40000)).isWellFormed())
   const skill = readFileSync(new URL('../skills/bughunt/SKILL.md', import.meta.url), 'utf8')
-  assert.match(skill, /mktemp -d .*?draft\.[\s\S]*findings\.mjs" draft-report .*?"\$DRAFT"[\s\S]*push -u origin[\s\S]*--body-file <private draft dir>\/draft-body\.md/)
+  assert.match(skill, /mktemp -d .*?draft\.[\s\S]*findings\.mjs" draft-report "\$DRAFT"[\s\S]*push -u origin[\s\S]*--body-file <private draft dir>\/draft-body\.md/)
   assert.doesNotMatch(skill, /\$D\/report\.md/)
 })
 
@@ -202,20 +202,34 @@ await test('draft preview and body share one fix report, independent of shared d
     const ledger = familyLedger()
     mkdirSync(dir + '/draft')
     ledger.runs.push({ mode: 'fix', status: 'done', head })
-    const run = () => {
-      writeFileSync(dir + '/ledger.json', JSON.stringify(ledger))
-      return spawnSync(process.execPath, ['core/skills/findings/findings.mjs', 'draft-report', dir + '/ledger.json',
-        dir + '/evidence', dir + '/draft'], { encoding: 'utf8' })
-    }
-    writeFileSync(dir + '/draft/intake.json', JSON.stringify({ key: ledger.key, target: ledger.target }))
+    const draft = dir + '/draft'
+    const cli = (...args) => spawnSync(process.execPath, args, { encoding: 'utf8' })
+    const run = () => cli('core/skills/findings/findings.mjs', 'draft-report', draft)
+    const intake = { key: ledger.key, target: ledger.target, repo: dir, files: [] }
+    for (const d of [dir, draft]) writeFileSync(d + '/intake.json', JSON.stringify(intake))
     writeFileSync(dir + '/report.md', 'another hunt')
+    const snapshot = () => writeFileSync(draft + '/rechecked.json', JSON.stringify({ ledger, evidence: {} }))
+    assert.equal(run().status, 1)
+    ledger.runs[0].draft = 'draft'
     ledger.runs[0].mode = 'discover'
+    snapshot()
     assert.equal(run().status, 1)
     ledger.runs[0].mode = 'fix'
     ledger.target.base = 'other'
+    snapshot()
     assert.equal(run().status, 1)
-    assert.equal(existsSync(dir + '/draft/draft-body.md'), false)
+    assert.equal(existsSync(draft + '/draft-body.md'), false)
     ledger.target.base = 'main'
+    ledger.runs[0].draft = 'other'
+    snapshot()
+    assert.equal(run().status, 1)
+    ledger.runs[0].draft = 'draft'
+    snapshot()
+    writeFileSync(dir + '/ledger.json', JSON.stringify(emptyLedger(ledger.key)))
+    mkdirSync(draft + '/draft-body.md')
+    assert.equal(run().status, 1)
+    assert.equal(existsSync(draft + '/report.md'), false)
+    rmSync(draft + '/draft-body.md', { recursive: true })
     const r = run()
     assert.equal(r.status, 0, r.stderr)
     assert.equal(r.stdout, renderReport(ledger))
@@ -234,4 +248,53 @@ await test('sibling locations and repair notes stay literal even with inline cod
   ledger.findings[1].fix_artifact.summaries = [{ attempt: 1, text }]
   const report = renderReport(ledger)
   assert.equal(report.split('``` ' + text + ' ```').length - 1, 5)
+})
+
+await test('report fields preserve spaces and neutralize controls, direction marks and Markdown once', () => {
+  for (const [raw, shown] of [
+    ['src/a  b:2', 'src/a  b:2'],
+    ['a\x1b[2J\x08\x9b', 'a\\u001b[2J\\u0008\\u009b'],
+    ['a\u202e\u200f\u2066b', 'a\\u202e\\u200f\\u2066b'],
+    ['[details](https://example.invalid)', '` [details](https://example.invalid) `'],
+  ]) {
+    const ledger = familyLedger()
+    const f = ledger.findings[1]
+    f.fix_status = 'rejected'
+    f.fix_artifact = { last_feedback: raw, summaries: [{ attempt: 1, text: raw }] }
+    f.title = f.root_cause = f.file_path = f.failure_scenario.trigger = raw
+    ledger.coverage[0].locations = [{ status: 'clean', area: raw, note: raw }]
+    ledger.target.label = raw
+    const report = renderReport(ledger)
+    assert.doesNotMatch(report, /[\x00-\x09\x0b-\x1f\x7f-\x9f\p{Cf}]/u)
+    const inline = shown.includes('\\u') ? '` ' + shown + ' `' : shown
+    assert.ok(report.includes('**Fix:** rejected: ' + inline), JSON.stringify(shown))
+    assert.ok(report.includes('**Trigger:** ' + inline))
+    assert.ok(report.includes('# Bug hunt: ' + inline))
+    assert.equal(report.split(raw.startsWith('[') ? raw : shown).length - 1, 9)
+  }
+})
+
+await test('save and recheck bind a draft snapshot to its own hunt before another discovery', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { spawnSync } = await import('node:child_process')
+  const dir = mkdtempSync(tmpdir() + '/family-recheck-')
+  try {
+    const draft = dir + '/draft.unique'
+    mkdirSync(draft)
+    const cli = (...args) => spawnSync(process.execPath, args, { encoding: 'utf8' })
+    const intake = { key: 'pr-7', target: familyLedger().target, repo: dir, files: [] }
+    for (const d of [dir, draft]) writeFileSync(d + '/intake.json', JSON.stringify(intake))
+    const findings = 'core/skills/findings/findings.mjs'
+    const result = { status: 'done', mode: 'fix', findings: [], coverage: [{ lens: 'logic', status: 'covered' }] }
+    writeFileSync(dir + '/result.json', JSON.stringify(result))
+    const save = cli(findings, 'save', dir + '/ledger.json', draft + '/intake.json', dir + '/result.json', '--draft-dir', draft)
+    assert.equal(save.status, 0, save.stderr)
+    const check = cli('graphs/hunt/skills/bughunt/evidence.mjs', 'recheck', dir, '--draft-dir', draft)
+    assert.equal(check.status, 0, check.stdout)
+    writeFileSync(dir + '/ledger.json', JSON.stringify(emptyLedger('pr-7')))
+    const preview = cli(findings, 'draft-report', draft)
+    assert.equal(preview.status, 0, preview.stderr)
+    assert.match(preview.stdout, /logic: covered/)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

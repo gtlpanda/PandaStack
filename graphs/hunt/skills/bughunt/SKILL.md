@@ -172,11 +172,15 @@ PandaStack checkout and restart Claude Code, then stop.
 ## 4. Save and report
 
 1. Write the returned ledger, as JSON, to `$D/result.json`.
-2. Save it, checking each quote against the code:
+2. For `--draft-pr`, save with the reserved intake and draft identifier:
+   `node "$CONFIG/skills/findings/findings.mjs" save "$D/ledger.json" "$DRAFT/intake.json" "$D/result.json" --repo "$D/tree" --started "$STARTED" --draft-dir "$DRAFT"`.
+   Otherwise save it, checking each quote against the code:
    `node "$CONFIG/skills/findings/findings.mjs" save "$D/ledger.json" "$D/intake.json" "$D/result.json" --repo "$D/tree" --started "$STARTED"`.
    It must print `FINDINGS: SAVED`; otherwise report the error.
 3. Re-run every reproduction the ledger relies on, and correct the ledger to
-   what the runs show:
+   what the runs show. For `--draft-pr`, capture the rechecked results before returning:
+   `node "$CONFIG/skills/bughunt/evidence.mjs" recheck "$D" --draft-dir "$DRAFT"`.
+   Otherwise use:
    `node "$CONFIG/skills/bughunt/evidence.mjs" recheck "$D"`.
    - Run it with the Bash tool's timeout at 600000 ms. Each finding can take two
      test runs.
@@ -189,7 +193,7 @@ PandaStack checkout and restart Claude Code, then stop.
      reproduce.
 4. For `--draft-pr` with fix commits, print and save the full report and prepare
    its bounded draft body in the same invocation:
-   `node "$CONFIG/skills/findings/findings.mjs" draft-report "$D/ledger.json" "$D/evidence" "$DRAFT"`.
+   `node "$CONFIG/skills/findings/findings.mjs" draft-report "$DRAFT"`.
    On failure stop without pushing. For all other runs print the report with:
    `node "$CONFIG/skills/findings/findings.mjs" report "$D/ledger.json" "$D/evidence"`.
    Show it to the human as it is. Then add, in your own words:
