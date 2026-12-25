@@ -2,7 +2,9 @@
 // Fact labels F1-F5 were measured on Node 25.9.0 through accept-reporter.mjs (tests/dev-host-accept-run.test.mjs).
 import assert from 'node:assert/strict'
 import { test, summary } from '../scripts/workflow-harness.mjs'
-import { citations, testKind, isTestFile, harnessName, harnessStatus, confirm } from '../graphs/dev/skills/dev/host-accept-cite.mjs'
+import { readFileSync } from 'node:fs'
+import { citations, testKind, isTestFile, harnessName, harnessStatus, confirm, TEST_SHAPES, testShapeProse, namesUnservedTest }
+  from '../graphs/dev/skills/dev/host-accept-cite.mjs'
 
 const ev = (file, line, type, skip = false, todo = false) => ({ type, file, line, nesting: 0, skip, todo })
 const N_ABS = '/abs/repo/tests/n.test.mjs', M_ABS = '/abs/repo/tests/m.test.mjs'
@@ -72,10 +74,72 @@ await test('isTestFile accepts the js test shapes of node --test, jest, vitest, 
   for (const p of ['tests/a.test.mjs', 'test/a.mjs', 'a-test.js', 'x_test.cjs', 'test-a.cjs', 'test.js', 'tests/test/x.js',
     'tests/greet.spec.mjs', 'a.pg.test.js', 'src/__tests__/greet.mjs', 'src/__tests__/helpers/world.js', 'tests/a.mjs',
     'client/tests/ic01/T01-settings.acceptance.js', 'login.e2e.cjs', 'e2e/login.js', 'spec/a.js', 'userSpec.js', 'LoginTest.mjs',
-    'test_a.js', 'spec-helper.js', 'tests.js', 'a.tests.mjs', 'acceptance/phase1/p1-08-binary.cases.mjs', 'acceptance/platform.mjs']) assert.equal(isTestFile(p), true, p)
+    'test_a.js', 'spec-helper.js', 'tests.js', 'a.tests.mjs', 'acceptance/phase1/p1-08-binary.cases.mjs', 'acceptance/platform.mjs',
+    // An acronym or nothing before Test/Spec: the auditor prose says "ends in Test or Spec".
+    'src/APITest.mjs', 'UITest.mjs', 'src/HTTPSpec.js', 'lib/JSONTest.cjs', 'Spec.js', 'Test.mjs', 'src/UnitTests.js',
+    'packages/chart.js/test/foo.test.mjs', 'tests/config.js.test.mjs']) assert.equal(isTestFile(p), true, p)
   for (const p of ['latest.mjs', 'contest.mjs', 'a.test.ts', 'a.spec.tsx', '.test.mjs', 'test/a.json', 'tests/a.test.mjs.bak', 'src/a.js',
     'manifest.js', 'spectrum.mjs', 'testing.js', 'attest.js', 'src/protest-helper.js', 'src/latest/a.js', 'contests/a.js',
-    'test_a.py', 'a_test.go', 'src/__tests__/a.ts', 'specimen/a.js', 'Spec.js', 'src/showcases.js', 'src/acceptances/a.js']) assert.equal(isTestFile(p), false, p)
+    'test_a.py', 'a_test.go', 'src/__tests__/a.ts', 'specimen/a.js', 'src/showcases.js', 'src/acceptances/a.js',
+    'src/apitest.mjs', 'src/Testing.js', 'src/SpecHelper.js', 'src/ContestX.js', 'src/aTest.json', 'src/aTest.ts', 'src/Protest.js',
+    'packages/chart.js']) assert.equal(isTestFile(p), false, p)
+})
+
+await test('isTestFile accepts every shape the table lists, for every extension', () => {
+  const { extensions, separators, suffixWords, prefixWords, camelWords, directories } = TEST_SHAPES
+  for (const ext of extensions) {
+    const at = (dir, stem) => (dir ? dir + '/' : '') + stem + '.' + ext
+    for (const s of ['', 's']) {
+      for (const sep of separators) {
+        for (const w of suffixWords) assert.equal(isTestFile(at('src', 'login' + sep + w + s)), true, at('src', 'login' + sep + w + s))
+        for (const w of prefixWords) assert.equal(isTestFile(at('src', w + s + sep + 'login')), true, at('src', w + s + sep + 'login'))
+      }
+      for (const w of prefixWords) assert.equal(isTestFile(at('src', w + s)), true, at('src', w + s))
+      for (const w of camelWords) for (const stem of ['API' + w + s, 'login' + w + s, 'x9' + w + s, w + s]) assert.equal(isTestFile(at('src', stem)), true, at('src', stem))
+    }
+    for (const d of directories) for (const dir of [d, 'pkg/' + d, 'pkg/' + d + '/deep']) assert.equal(isTestFile(at(dir, 'helper')), true, at(dir, 'helper'))
+    // Negatives: the same words glued without a separator, lowercased camel, or inside the stem only.
+    for (const w of suffixWords) assert.equal(isTestFile(at('src', 'login' + w)), false, at('src', 'login' + w))
+    for (const w of prefixWords) assert.equal(isTestFile(at('src', w + 'ing')), false, at('src', w + 'ing'))
+    for (const w of camelWords) assert.equal(isTestFile(at('src', w + 'Helper')), false, at('src', w + 'Helper'))
+    for (const d of directories) assert.equal(isTestFile(at('src/' + d + 'x', 'helper')), false, at('src/' + d + 'x', 'helper'))
+  }
+  for (const ext of ['ts', 'tsx', 'mts', 'cts', 'json', 'jsx', 'mjsx']) assert.equal(isTestFile('tests/a.test.' + ext), false, ext)
+})
+
+await test('the auditor states exactly the test shapes the host uses', () => {
+  const norm = s => s.replace(/\s+/g, ' ')
+  const md = norm(readFileSync(new URL('../graphs/dev/agents/acceptance-auditor.md', import.meta.url), 'utf8'))
+  const prose = testShapeProse()
+  assert.ok(prose.startsWith('- The host counts'), prose)
+  assert.ok(md.includes(norm(prose)), 'acceptance-auditor.md must contain, whitespace aside:\n' + prose)
+  for (const list of Object.values(TEST_SHAPES)) for (const w of list) assert.ok(prose.includes('`' + w + '`') || prose.includes('`.' + w + '`'), w)
+})
+
+await test('namesUnservedTest: every test file a MET names must be a served repo-relative path:L of that MET', () => {
+  const met = evidence => ({ id: 'AC', status: 'MET', evidence })
+  const served = ['tests/a.test.mjs', 'packages/chart.js/test/foo.test.mjs', 'tests/config.js.test.mjs', 'src/APITest.mjs']
+  for (const evidence of ['tests/a.test.mjs:2', './tests/a.test.mjs:2 then tests/a.test.mjs:9', 'packages/chart.js/test/foo.test.mjs:2',
+    'tests/config.js.test.mjs:2', 'src/APITest.mjs:5', 'src/a.js:3 is called', 'pkg/a_test.go:3 passes', 'inert fixture assertion',
+    'tests/a.test.mjs:2 (src/a.js:3, src/b.json, chart.js)', 'tests/a.test.mjs:2.']) {
+    assert.equal(namesUnservedTest([met(evidence)], served), false, evidence)
+  }
+  for (const evidence of ['tests/a.test.mjs passes', 'tests/b.test.mjs:2', '../tests/a.test.mjs:2', 'tests/../tests/a.test.mjs:2',
+    '~/tests/a.test.mjs:2', '/abs/tests/a.test.mjs:2', 'https://h.io/tests/a.test.mjs:2', 'x=tests/a.test.mjs:2', 'AC1:tests/a.test.mjs:2',
+    'tests\\a.test.mjs:2', 'tests/a.test.mjs.bak', 'tests/a.test.mjs-src/a.js:3', 'a.test.mjs-foo/b.js:3', 'tests/a.test.mjs:0',
+    'tests/a.test.mjs:12345678', 'tests/a.test.mjs:2 and tests/other.test.mjs:4', 'src/HTTPSpec.js:5', 'UITest.mjs:1',
+    'tests/a.test.mjs:2|tests/b.test.mjs:2', 'packages/chart.js/test/bar.test.mjs:2']) {
+    assert.equal(namesUnservedTest([met(evidence)], served), true, evidence)
+  }
+  // Per MET, never pooled: a bare mention is not excused by another MET's citation of the same file.
+  assert.equal(namesUnservedTest([met('tests/a.test.mjs:2'), met('tests/a.test.mjs passes')], served), true)
+  assert.equal(namesUnservedTest([met('tests/a.test.mjs:2'), met('src/APITest.mjs:5')], served), false)
+  // Only MET criteria with string evidence are read; a Set of served paths works too.
+  assert.equal(namesUnservedTest([{ status: 'UNMET', evidence: 'tests/b.test.mjs' }, { status: 'MET', evidence: 3 }, null, 'x'], served), false)
+  assert.equal(namesUnservedTest([met('tests/a.test.mjs:2')], new Set(served)), false)
+  for (const [c, s] of [[null, served], [undefined, null], [[met('tests/a.test.mjs:2')], null]]) {
+    assert.equal(namesUnservedTest(c, s), Array.isArray(c) && c.length > 0, String(c))
+  }
 })
 
 await test('harnessName returns literal names and null for non-literals', () => {

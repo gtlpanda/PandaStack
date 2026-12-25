@@ -8,7 +8,7 @@ import { snapshot, verify } from './scope-check.mjs'
 import { locate } from './dev-native.mjs'
 import { checkKit, runVerification } from './host-verify.mjs'
 import { candidates, runAcceptance } from './host-accept.mjs'
-import { citations, isTestFile, confirm } from './host-accept-cite.mjs'
+import { citations, confirm, namesUnservedTest } from './host-accept-cite.mjs'
 
 function configure(input, instructions, cwd) {
   const { installationRoot: root, runDir, invocationId, args, provider } = input
@@ -117,11 +117,8 @@ function configure(input, instructions, cwd) {
     try {
       const paths = [...new Set(mets.flatMap(c => citations(c.evidence).map(x => x.path)))]
       const served = paths.length ? await candidates({ repo, paths }) : []
-      // Trust rule A: a MET naming any JS test file the host does not serve escalates before any test runs.
-      // The split also cuts right after a .js/.mjs/.cjs extension glued to a following path character.
-      const named = mets.flatMap(c => c.evidence.split(/[^\w.\/@+-]+|(?<=\.[cm]?js)(?=[.\/@+-])/)
-        .map(t => t.startsWith('./') ? t.slice(2) : t).filter(t => /\.[cm]?js$/.test(t) && isTestFile(t)))
-      if (named.some(t => !served.some(s => s.path === t))) {
+      // Trust rule A, per MET: every JS test file a MET names must be a served `path:L` of that MET. Escalates before any test runs.
+      if (namesUnservedTest(mets, served.map(s => s.path))) {
         return failedCompletion({ selection, invocationId: id, code: 'HOST_ACCEPT_UNMATCHED' })
       }
       if (!served.length) return completion

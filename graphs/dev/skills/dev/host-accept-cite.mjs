@@ -7,22 +7,53 @@ import { posix } from 'node:path'
 const DECL = String.raw`^\s*(?:await\s+)?test\(`
 const DECL_RE = new RegExp(DECL)
 const NAME_RE = new RegExp(DECL + /\s*(?:'((?:[^'\\\n]|\\['"\\])*)'|"((?:[^"\\\n]|\\['"\\])*)"|`([^`\\\n]*)`)\s*(?:,|$)/.source)
-const CITE_RE = /(?<![\w.\/\\:@~%+?#&=-])((?:\.\/)?[\w.@+-][\w.\/@+-]*\.(?:mjs|cjs|js)):([1-9]\d{0,6})(?!\d)/g
+// The one scanner for JS paths in evidence: a run of path characters, and in it the longest prefix that ends in a JS
+// extension not followed by a word character. So a `.js` directory or basename stays inside its path
+// (packages/chart.js/test/a.test.mjs), while glued-on text after the path is cut off (a.test.mjs.bak names a.test.mjs).
+const RUN_RE = /[\w.\/@+-]+/g
+const JS_PREFIX_RE = /\.(?:mjs|cjs|js)(?!\w)/g
+const LINE_RE = /^:([1-9]\d{0,6})(?!\d)/
+// A run right after one of these is part of a URL, query, assignment, label, Windows or home path: never repo-relative.
+const FOREIGN_BEFORE = new Set(['\\', ':', '~', '%', '?', '#', '&', '='])
 const NODE_RE = /\bfrom\s*(['"])node:test\1|\b(?:require|import)\(\s*(['"])node:test\2\s*\)/
 // One alternation on purpose: the \3 backreference counts groups across both branches. Use only with matchAll (g flag).
 const HARNESS_RE = /\bfrom\s*(['"])(\.\.?\/[^'"\n]*)\1|\b(?:require|import)\(\s*(['"])(\.\.?\/[^'"\n]*)\3\s*\)/g
 
-// Repo-relative .js/.mjs/.cjs citations in first-appearance order, one leading './' removed,
-// deduplicated on path + line. Absolute, URL-embedded, dot-segment and out-of-range tokens are dropped.
-export function citations(evidence) {
+// Every JS path mention in evidence, in order: { path (one leading './' removed), line (null unless a valid `:L`
+// follows the whole run), valid (repo-relative: no leading '/', no empty, '.' or '..' segment, not after a
+// FOREIGN_BEFORE character), test (some JS prefix of the run is a test-file shape) }.
+export function mentions(evidence) {
   if (typeof evidence !== 'string') return []
+  const out = []
+  for (const run of evidence.matchAll(RUN_RE)) {
+    const ends = [...run[0].matchAll(JS_PREFIX_RE)].map(m => m.index + m[0].length)
+    if (ends.length === 0) continue
+    const longest = run[0].slice(0, ends[ends.length - 1])
+    const test = ends.some(end => isTestFile(run[0].slice(0, end).replace(/^\.\//, '')))
+    const path = longest.startsWith('./') ? longest.slice(2) : longest
+    const valid = !FOREIGN_BEFORE.has(evidence[run.index - 1]) && !path.split('/').some(s => s === '' || s === '.' || s === '..')
+    const lineMatch = longest.length === run[0].length ? LINE_RE.exec(evidence.slice(run.index + run[0].length)) : null
+    const line = lineMatch !== null && Number(lineMatch[1]) <= 1000000 ? Number(lineMatch[1]) : null
+    out.push({ path, line, valid, test })
+  }
+  return out
+}
+
+// Valid repo-relative .js/.mjs/.cjs `path:L` citations in first-appearance order, deduplicated on path + line.
+export function citations(evidence) {
   const byKey = new Map() // insertion order is first appearance
-  for (const m of evidence.matchAll(CITE_RE)) {
-    const path = m[1].startsWith('./') ? m[1].slice(2) : m[1], line = Number(m[2]), key = path + '\n' + line
-    if (line > 1000000 || path.split('/').some(s => s === '' || s === '.' || s === '..')) continue
-    if (!byKey.has(key)) byKey.set(key, { path, line })
+  for (const { path, line, valid } of mentions(evidence)) {
+    if (valid && line !== null && !byKey.has(path + '\n' + line)) byKey.set(path + '\n' + line, { path, line })
   }
   return [...byKey.values()]
+}
+
+// Trust rule A, per MET and never pooled: true when a MET mentions a test-shaped JS path that is not a valid `path:L`
+// of a served file in that same MET's evidence. dev-host then escalates HOST_ACCEPT_UNMATCHED before any test runs.
+export function namesUnservedTest(criteria, served) {
+  const paths = new Set(served instanceof Set ? served : Array.isArray(served) ? served : [])
+  return (Array.isArray(criteria) ? criteria : []).some(c => isObj(c) && c.status === 'MET' && typeof c.evidence === 'string' &&
+    mentions(c.evidence).some(m => m.test && !(m.valid && m.line !== null && paths.has(m.path))))
 }
 
 // 'node' | 'harness' | 'mixed' | null, from the import specifiers resolved against the file's directory.
@@ -35,15 +66,43 @@ export function testKind(relPath, source) {
   return node && harness ? 'mixed' : node ? 'node' : harness ? 'harness' : null
 }
 
-// A JS test file in the default shapes of node --test, jest, vitest, mocha, jasmine and playwright, plus named
-// acceptance, e2e and .cases suites. The auditor's Host acceptance section states the same shapes. Deliberately broad: dev-host refuses a MET naming a test file it cannot run (trust rule A),
-// so a missed shape would let a MET stand that nobody ran, while an extra one only escalates.
-const TEST_BASE_RE = /^(?:.+[.\-_](?:test|spec|e2e|acceptance|cases)s?|(?:test|spec)s?(?:[.\-_].+)?|.*[a-z\d](?:Test|Spec)s?)\.[cm]?js$/
-const TEST_DIRS = new Set(['test', 'tests', '__tests__', '__test__', 'spec', 'specs', 'e2e', 'acceptance'])
+// The JS test-file shapes of node --test, jest, vitest, mocha, jasmine and playwright, plus named acceptance, e2e and
+// .cases suites. The single source for isTestFile and for the auditor's Host acceptance prose (testShapeProse, which a
+// test requires acceptance-auditor.md to contain). Deliberately broad: dev-host refuses a MET naming a test file it
+// cannot run (trust rule A), so a missed shape would let a MET stand that nobody ran, while an extra one only escalates.
+// Every word may take a trailing `s`.
+export const TEST_SHAPES = Object.freeze({
+  extensions: Object.freeze(['js', 'mjs', 'cjs']),
+  separators: Object.freeze(['.', '-', '_']),
+  suffixWords: Object.freeze(['test', 'spec', 'e2e', 'acceptance', 'cases']), // name ends in separator + word
+  prefixWords: Object.freeze(['test', 'spec']), // name starts with word + separator, or is the word
+  camelWords: Object.freeze(['Test', 'Spec']), // name ends in the word, case-sensitive
+  directories: Object.freeze(['test', 'tests', '__tests__', '__test__', 'spec', 'specs', 'e2e', 'acceptance']),
+})
+const alt = words => '(?:' + words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')'
+const { extensions: EXTS, separators: SEPS, suffixWords, prefixWords, camelWords } = TEST_SHAPES
+const SEP = '[' + SEPS.map(s => '\\' + s).join('') + ']'
+const TEST_BASE_RE = new RegExp('^(?:.+' + SEP + alt(suffixWords) + 's?|' + alt(prefixWords) + 's?(?:' + SEP + '.+)?|.*' +
+  alt(camelWords) + 's?)\\.' + alt(EXTS) + '$')
+const JS_BASE_RE = new RegExp('^.+\\.' + alt(EXTS) + '$')
+const TEST_DIRS = new Set(TEST_SHAPES.directories)
 export function isTestFile(relPath) {
   if (typeof relPath !== 'string') return false
   const segs = relPath.split('/'), base = segs[segs.length - 1]
-  return /^.+\.[cm]?js$/.test(base) && (TEST_BASE_RE.test(base) || segs.slice(0, -1).some(seg => TEST_DIRS.has(seg)))
+  return JS_BASE_RE.test(base) && (TEST_BASE_RE.test(base) || segs.slice(0, -1).some(seg => TEST_DIRS.has(seg)))
+}
+
+// The auditor's bullet stating the shapes above, generated so the prose and isTestFile cannot drift.
+export function testShapeProse() {
+  const list = (words, pre = '') => {
+    const q = words.map(w => '`' + pre + w + '`')
+    return q.length === 1 ? q[0] : q.slice(0, -1).join(', ') + ' or ' + q[q.length - 1]
+  }
+  return '- The host counts a ' + list(EXTS, '.') + ' file as a test file when its name, without the extension, ' +
+    'ends in ' + list(SEPS) + ' followed by ' + list(suffixWords) + '; starts with ' + list(prefixWords) +
+    ' followed by ' + list(SEPS) + ', or is one of those words; or ends in ' + list(camelWords) +
+    ' (case-sensitive). Each of these words may end in an extra `s`. Any such file under a ' +
+    list(TEST_SHAPES.directories) + ' directory counts too.'
 }
 
 // The single literal name a declaration passes to test(), or null. '' is valid: compare with null, not truthiness.

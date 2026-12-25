@@ -108,6 +108,28 @@ await test('AC9: a .spec name and a __tests__ directory count as test files: ser
   assert.deepEqual(evidenceDirs(refused, report), [])
 })
 
+await test('AC10: a .js directory or basename inside a cited path and an acronym before Test are one served test', async () => {
+  for (const rel of ['packages/chart.js/test/foo.test.mjs', 'tests/config.js.test.mjs', 'src/APITest.mjs']) {
+    const c = makeCase()
+    put(c, rel, PASSING)
+    audited(c, rel + ':2')
+    const report = assertReport(c, await run(c, NEW), 'done')
+    assert.ok(evidenceOf(c).endsWith(SUFFIX), evidenceOf(c))
+    assert.ok(evidenceDirs(c, report).length > 0, rel)
+  }
+})
+
+await test('AC11: rule A is per MET: a bare mention escalates even when another MET cites the same file', async () => {
+  const c = makeCase()
+  put(c, 'tests/greet.test.mjs', PASSING)
+  const audit = { criteria: [{ id: 'AC1', status: 'MET', evidence: 'tests/greet.test.mjs:2' },
+    { id: 'AC2', status: 'MET', evidence: 'tests/greet.test.mjs passes' }], behavior_changes_missing: [], owners: [] }
+  setReplies(c, { ...HAPPY, 'acceptance-auditor': wire(audit) })
+  const report = assertReport(c, await run(c, NEW), 'escalate')
+  assert.equal(row(c, report).completion.code, 'HOST_ACCEPT_UNMATCHED')
+  assert.deepEqual(evidenceDirs(c, report), [])
+})
+
 await test('AC6: a MET naming no JS test file passes through unchanged and runs no test', async () => {
   for (const evidence of ['inert fixture assertion', 'pkg/a_test.go:3 passes', 'src/a.js:3 is called']) {
     const c = makeCase()
