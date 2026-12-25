@@ -9,9 +9,9 @@ import { pathToFileURL } from 'node:url'
 const pins = {
   'capture-owner.sh': '9ee962022bd7a90b366c4a73331413d77fb33a9a9cf1f033fb95ab554a8465a9',
   'retention.sh': '31908db3286f76719c525b244fe592d5fce14e0b912eaed4b2b293202d32c054',
-  'verify.sh': '7adb96bd4b7eea4ae557f8ff2250506c91c1e5d3398027a5ef86d6ab2ead1cd1',
+  'verify.sh': '4db692a62adeef7a9a8ee795172c6b18648cd2d5e852e59d65811c25331f9bb5',
   'packages.mjs': 'ff4b973ae9e69e80865f0f391e420cc9e94e946ddbb5af7004f5ff292aa505af',
-  'retention.mjs': '29401f2220ecc643b63baf689256b834f6c453420932c24a662f560575582203',
+  'retention.mjs': 'b90a4afdc18410d83cefbaea7e767fa0e4b0fd67b9ab7298e2f9119fd4fc520f',
   'scope-record.mjs': '6f0d22df495569bc769e79b6b70b8caacbfecf15dfca3c73de1920959c350d6a',
 }
 function requireValid(ok) {

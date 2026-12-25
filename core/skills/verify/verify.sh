@@ -155,7 +155,7 @@ if [ "$TESTED" -eq 0 ] && [ "${2:-}" != "--leaf" ] && have node; then
   packages="$(mktemp)"
   if node "$(dirname "$VERIFY_SCRIPT")/packages.mjs" "$PWD" >"$packages"; then
     while IFS= read -r -d '' package; do
-      TAIL_OK=20 DISPLAY_CMD="verify subproject $package" run_step "repo:test" env -u DISPLAY_CMD ${PANDASTACK_VERIFY_LEASE+PANDASTACK_VERIFY_LEASE=3} VERIFY_TAIL_OK=12 bash "$VERIFY_SCRIPT" "$package" --leaf
+      TAIL_OK=20 DISPLAY_CMD="verify subproject $package" run_step "repo:test" env -u DISPLAY_CMD VERIFY_TAIL_OK=12 bash "$VERIFY_SCRIPT" "$package" --leaf
     done <"$packages"
   else
     fail_step "subproject discovery failed" 1

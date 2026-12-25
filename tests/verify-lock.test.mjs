@@ -101,17 +101,15 @@ try {
     assert.match(result.stdout, /VERIFY: FAIL\n$/)
   })
 
-  await test('direct checks inherit the listening lease from both entry points', {
-    skip: process.platform === 'linux' ? 'Linux uses owned capture' : false,
-  }, async () => {
-    const probe = join(repo, 'probe.cjs')
-    writeFileSync(probe, `const net = require('node:net')
-const server = net.createServer()
-server.listen({fd: 3}, () => {
-  if (server.address().address !== '127.0.0.1' || server.address().port !== ${portFor(lock)}) process.exitCode = 1
-  server.close()
-})`)
-    step('exec node probe.cjs')
+  await test('project checks and their background jobs cannot inherit the lease from either entry point', async () => {
+    // Inspect the descriptor before exec, then join the sleeper in the step.
+    // No background job is left behind by this fixture.
+    step(`(
+  if [[ -S /dev/fd/3 ]]; then touch inherited; fi
+  exec sleep 0.1
+) >/dev/null 2>&1 &
+wait "$!" || exit 1
+[[ ! -f inherited && ! -S /dev/fd/3 ]]`)
     const result = await verify(lock).done
     assert.equal(result.code, 0, result.stdout)
     const native = await launch(['/bin/bash', join(root, 'core/skills/verify/verify.sh'), repo], {
@@ -119,6 +117,9 @@ server.listen({fd: 3}, () => {
         VERIFY_EVIDENCE_DIR: mkdtempSync(join(runDir, 'evidence-')) }, deadline: Date.now() + 30000,
     })
     assert.equal(native.code, 0, native.stdout)
+    const again = await verify(lock).done
+    assert.equal(again.code, 0, again.stdout)
+    assert.doesNotMatch(again.stdout, /Waiting for verification lock/)
   })
 
   await test('locked installed verifier uses only the P2-09 file set and preserves evidence', async () => {
