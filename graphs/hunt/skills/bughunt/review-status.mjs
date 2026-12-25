@@ -23,7 +23,8 @@ import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { nativeCommonDirectory, readRefusalAtCommon, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
+import { nativeCommonDirectory, readRefusalInventoryAtCommon, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
+import { refusalScopeDecision } from './refusal-scope.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads.
@@ -46,7 +47,8 @@ export function isDocPath(p) {
 }
 
 function git(repo, args, input) {
-  const r = spawnSync('git', ['-C', repo, ...SAFE_GIT, ...args], { encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024, timeout: 15_000 })
+  const r = spawnSync('git', ['-C', repo, ...SAFE_GIT, ...args], { env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024, timeout: 15_000 })
   return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() || (r.error ? r.error.message : '') }
 }
 function mustGit(repo, args, what) {
@@ -126,51 +128,100 @@ function huntedHead(ledger) {
   return last.head
 }
 
-// A refusal applies across heads. Only project validated metadata into the
+// Only project validated metadata for the selected receipt into the
 // handoff. Never open model transcripts or treat a partial report as a pass.
-function reviewBlock(common) {
-  let receipt
-  try { receipt = readRefusalAtCommon(common) }
-  catch {
+function reviewBlock(repo, common, resolveTarget) {
+  let inventory, receipt
+  try {
+    inventory = readRefusalInventoryAtCommon(common)
+    receipt = scopedRefusalPreflight(repo, inventory, resolveTarget)
+  } catch (e) {
+    const reason = inventory ? e.message : 'Unreadable or invalid native hunt receipt.'
     return { blocked: true, retryable: false, kind: 'invalid_refusal_state',
-      reason: 'Unreadable or invalid native hunt receipt. Preserve the evidence for separate review. Do not retry.' }
+      reason: `${reason} Preserve the evidence for separate review. Do not retry.` }
   }
   if (!receipt) return null
-  let partial
-  try { partial = readPartialStatusAtCommon(common) }
-  catch { /* A damaged status cannot erase the refusal. */ }
-  const reportState = partial?.report.state ?? 'unavailable'
-  const { leaf, target, observedAt } = receipt
+  const { outcome, partial } = refusalPresentation(receipt)
+  const reportState = receipt.index ? null : partial?.report.state ?? 'unavailable'
+  const detail = receipt.index ? ` Receipt ${receipt.digest}.` : ` Partial report: ${reportState}.`
+  const { leaf, target, observedAt } = receipt.refusal
   return {
-    ...nativeRefusalOutcome(receipt), blocked: true, refusedHead: target.head,
+    ...outcome, blocked: true, refusedHead: target.head,
     observedAt, leafId: leaf.id, reportState,
     provisional: partial?.status ? {
       coverage: partial.status.coverage, findings: partial.status.provisionalFindings,
       counts: partial.status.counts,
     } : null,
-    reason: `Provider refusal at ${target.head.slice(0, 12)} (${leaf.id}). Do not retry. Preserve the receipt for separate review. Partial report: ${reportState}.`,
+    reason: `Provider refusal at ${target.head.slice(0, 12)} (${leaf.id}). Do not retry. Preserve the receipt for separate review.${detail}`,
   }
 }
 
+const capacityMessage = 'Git object walk exceeded 64 MiB. Scope remains unknown and review is blocked.'
+export function scopedRefusalPreflight(repo, inventory, resolveTarget) {
+  if (!inventory.length) return null
+  let checkingHistory = false
+  try {
+    const root = realpathSync(mustGit(repo, ['rev-parse', '--show-toplevel'], 'finding checkout root'))
+    const target = resolveTarget(); let match = null
+    for (const [index, entry] of inventory.entries()) {
+      checkingHistory = true
+      if (refusalScopeDecision(root, entry.refusal, target)) match ??= { ...entry, index }
+      checkingHistory = false
+    }
+    return match
+  } catch (e) {
+    const message = checkingHistory && e instanceof Error && e.message === capacityMessage
+      ? capacityMessage : 'Cannot determine refusal scope. Native refusal state is invalid.'
+    throw Object.assign(new Error(message), { code: 'REFUSAL_STATE_INVALID' })
+  }
+}
+export function refusalPresentation({ refusal, digest, index }) {
+  const outcome = nativeRefusalOutcome(refusal), common = refusal.repository
+  if (index) {
+    outcome.refusalFile = outcome.refusalFile.replace(/\.json$/, `-${digest}.json`)
+    outcome.statusFile = outcome.reportFile = null
+    outcome.refusalSha256 = digest
+    return { outcome }
+  }
+  let partial
+  try { partial = readPartialStatusAtCommon(common) }
+  catch { /* A damaged status cannot erase the refusal. */ }
+  return { outcome, partial }
+}
+
 // {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}
-export function reviewStatus(repo, head, { base = null, pr = null } = {}) {
+export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null } = {}) {
+  if (pr !== null) {
+    if (typeof pr === 'string' && /^[1-9][0-9]*$/.test(pr)) pr = parseInt(pr, 10)
+    if (!Number.isSafeInteger(pr) || pr <= 0) return { hunted: false, docsOnly: false, blocked: true,
+      retryable: false, kind: 'invalid_refusal_state', reason: 'Invalid pull request number.' }
+  }
   const sha = commitOf(repo, head)
   if (!sha) return { hunted: false, docsOnly: false, reason: `${head} is not a commit in this repo (fetch it first)` }
-  let mergeBase = null
+  let mergeBase = null, rangeError = null
   if (base) {
     const baseSha = commitOf(repo, base)
     // Without the base, the hunted range cannot be checked: unknown, not covered.
     if (!baseSha) return { hunted: false, docsOnly: false, head: sha, baseMissing: true, reason: `the base ${base} is not in this clone (fetch it first)` }
-    const mb = git(repo, ['merge-base', baseSha, sha])
-    if (mb.ok && mb.out) {
+    const mb = git(repo, ['merge-base', '--all', baseSha, sha])
+    if (mb.ok && mb.out.includes('\n')) {
+      rangeError = 'multiple merge bases prevent proving coverage. Reconcile the branch histories and review the resulting range.'
+    } else if (mb.ok && mb.out.length === sha.length && /^[0-9a-f]+$/.test(mb.out)) {
       mergeBase = mb.out
-      const paths = mustGit(repo, ['diff', '--no-renames', '--name-only', '-z', mergeBase, sha], 'diffing against the base').split('\0').filter(Boolean)
+      const diff = git(repo, ['diff', '--no-renames', '--name-only', '-z', mergeBase, sha])
+      if (!diff.ok) rangeError = 'cannot compare the local Git trees. Restore the required objects and check the range again.'
+      const paths = diff.ok ? diff.out.split('\0').filter(Boolean) : []
       if (paths.length && paths.every(isDocPath)) return { hunted: false, docsOnly: true, head: sha, reason: 'the change touches documentation only' }
     }
   }
   const common = nativeCommonDirectory(repo)
-  const block = reviewBlock(common)
+  const block = reviewBlock(repo, common, () => pr == null ? { kind: 'branch', label: 'review head', head: sha }
+    : { kind: 'pr', label: `PR #${pr}`, pr, url: prUrl, head: sha })
   if (block) return { hunted: false, docsOnly: false, head: sha, ...block }
+  if (rangeError) return { hunted: false, docsOnly: false, head: sha, blocked: true, reason: rangeError }
+  // A missing or ambiguous range must not turn a based review into a head-only lookup.
+  if (base && !mergeBase) return { hunted: false, docsOnly: false, head: sha, baseMissing: true,
+    reason: 'cannot establish a unique merge base from local history' }
   const cache = new Map()
   const covering = []
   for (const { key, ledger } of ledgers(common)) {
@@ -216,7 +267,7 @@ function main(argv) {
     return 2
   }
   try {
-    console.log(JSON.stringify(reviewStatus(flags.repo, flags.head, { base: flags.base || null, pr: flags.pr || null })))
+    console.log(JSON.stringify(reviewStatus(flags.repo, flags.head, { base: flags.base || null, pr: flags.pr ?? null })))
     return 0
   } catch (e) {
     console.error(`review-status: ${e.message}`)

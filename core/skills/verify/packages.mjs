@@ -31,7 +31,10 @@ export function portFor(path) {
   const physical = existing ? realpathSync.native(path) : join(realpathSync.native(dirname(path)), basename(path))
   // The reserved leaf need not exist. Fold case conservatively,
   // including on case-sensitive volumes where this only adds contention.
-  const key = physical.normalize('NFD').toLowerCase()
+  // Expand multi-character folds and unify final forms (ß/ss, ς/σ).
+  // Drop default ignorables as on Linux casefolded directories.
+  const key = physical.normalize('NFD').replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+    .toLowerCase().toUpperCase().toLowerCase().normalize('NFD')
   return 10000 + createHash('sha256').update(key).digest().readUInt32BE() % 22000
 }
 
@@ -56,7 +59,7 @@ async function acquireVerificationLease(path, signal, onWait) {
 
 export async function withVerificationLease(path, signal, action, onWait) {
   const lease = await acquireVerificationLease(path, signal, onWait)
-  let child, closed, stopping = false
+  let child, closed, stopping = false, killed = false
   function start(command, args, options) {
     signal?.throwIfAborted()
     const fd = lease._handle?.fd
@@ -70,12 +73,13 @@ export async function withVerificationLease(path, signal, action, onWait) {
   // Both callers own the scheduler group. Notify capture first, prevent
   // another check from being scheduled, and reap before closing the lease.
   function stop() {
-    if (stopping) return
+    if (stopping) return killed
     stopping = true
     if (child?.pid > 1 && child.exitCode === null && child.signalCode === null) {
       try { process.kill(-child.pid, 'SIGTERM') } catch { /* group already gone */ }
-      child.kill('SIGKILL')
+      killed = child.kill('SIGKILL') === true
     }
+    return killed
   }
   try {
     signal?.throwIfAborted()

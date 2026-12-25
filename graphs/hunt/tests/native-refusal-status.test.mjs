@@ -250,3 +250,13 @@ await test('native admission: corrupt optional status preserves the known typed 
   } finally { cp.spawnSync = original; syncBuiltinESMExports(); }
   assert.deepEqual(readRefusalAtCommon(f.common), r);
 }));
+await test('historical adoption keeps the PR title and validates its number', () => fixture(f => {
+  const label = 'PR #7: Update\u2028docs\u2029again';
+  Object.assign(f.intake.target, { kind: 'pr', label, pr: 7, url: 'https://github.com/example/repo/pull/7' });
+  writeFileSync(f.intakeFile, JSON.stringify(f.intake));
+  assert.equal(prepareRefusalAdoption(f.adoption()).candidate.target.label, label);
+  assert.equal(f.publish().target.label, label);
+  f.intake.target.pr = 8;
+  writeFileSync(f.intakeFile, JSON.stringify(f.intake));
+  assert.throws(() => prepareRefusalAdoption(f.adoption()), { code: 'REFUSAL_ADOPTION_INVALID' });
+}));

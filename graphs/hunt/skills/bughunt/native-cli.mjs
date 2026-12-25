@@ -48,11 +48,17 @@ export async function main(argv) {
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
   try {
     const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, lockToken, log: console.log, stopped: () => stopping });
+    if (result.outcome?.kind === 'provider_refusal' || result.refusalCode === 'REFUSAL_STATE_INVALID')
+      console.error('HUNT_REFUSAL_STOP: Inspect retained refusal evidence in the hunt log. Do not retry.');
     if (result.ledger) console.log(`HUNT: ${result.ledger.status === 'done' && result.code === 0 ? disposition(result.ledger).disposition : 'incomplete'}; ledger=${join(stateDir, 'ledger.json')}`);
     return result.code || (disposition(result.ledger).disposition === 'pass' ? 0 : 12);
   } finally { process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop); }
   });
 }
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  main(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(error => { console.error(error.message); process.exitCode = 12; });
+  main(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(error => {
+    const stop = ['NATIVE_HUNT_REFUSED', 'REFUSAL_STATE_INVALID'].includes(error.code);
+    console.error(stop ? 'HUNT_REFUSAL_STOP: ' + error.message : error.message);
+    process.exitCode = 12;
+  });
 }

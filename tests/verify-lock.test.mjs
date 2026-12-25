@@ -149,6 +149,20 @@ wait "$!" || exit 1
     }
   })
 
+  await test('Unicode case aliases share a port even for absent lock names', async () => {
+    for (const [a, b] of [['σ', 'ς'], ['ΟΣ', 'οσ'], ['ß', 'ss'], ['ẞ', 'SS'], ['ﬀ', 'ff'], ['café', 'CAFÉ']]) {
+      assert.equal(portFor(join(repo, a + '.lock')), portFor(join(repo, b + '.lock')), a)
+    }
+  })
+
+  await test('the lease supervisor catches TERM before entering its synchronous foreground wait', async () => {
+    // Inspect the live shell disposition without starting a check or leaving an orphan.
+    const source = readFileSync(join(root, 'core/skills/verify/retention.mjs'), 'utf8')
+    const prefix = source.match(/command='([^'\n]*)\(exec 3<&-;/)[1]
+    const trap = execFileSync('bash', ['-c', prefix + 'trap -p TERM'], { encoding: 'utf8' })
+    assert.match(trap, /trap -- ':' SIGTERM/)
+  })
+
   await test('case variants of absent leaves serialize even on case-folding Linux', async () => {
     assert.equal(portFor(lock), portFor(join(repo, 'SHARED.LOCKDIR')))
   })

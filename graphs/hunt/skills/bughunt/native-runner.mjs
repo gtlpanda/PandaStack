@@ -11,8 +11,10 @@ import { codexExecArgs, readCodexResult } from '../../../autobuild/tool/lib/code
 // Through autobuild's re-export, not core directly: an import under core/skills/ is a declared install
 // dependency (catalog drift check), and bughunt does not declare native-runtime.
 import { classifyOutcome } from '../../../autobuild/tool/lib/limits.mjs';
-import { assertNativeHuntAdmission, nativeCommonDirectory, publishNativeRefusal, publishNativePartialStatus,
-  nativeRefusalOutcome, nativeArtifactReference, readRefusalAtCommon, prepareRefusalAdoption, assertNativeInventoryCapacity, nativeRelativePath, refusalMessage } from './native-status.mjs';
+import { nativeTargetPrIdentity } from './refusal-scope.mjs';
+import { readNativeArtifact, readRefusalInventoryAtCommon, nativeCommonDirectory, publishNativeRefusal, publishNativePartialStatus,
+  nativeRefusalOutcome, nativeArtifactReference, readRefusalAtCommon, prepareRefusalAdoption, assertNativeInventoryCapacity, nativeRelativePath, receiptTarget, refusalMessage } from './native-status.mjs';
+import { commitOf, refusalPresentation, scopedRefusalPreflight } from './review-status.mjs';
 import { readHunt } from './land.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { types } from 'node:util';
@@ -188,12 +190,28 @@ export function adoptNativeHuntRefusal(options) {
   catch { /* Receipt remains authoritative; missing status is explicitly pending. */ }
   return refusal;
 }
+function assertScopedAdmission(repo, common, resolveTarget) {
+  const inventory = readRefusalInventoryAtCommon(common);
+  let match;
+  try { match = scopedRefusalPreflight(repo, inventory, resolveTarget); }
+  catch (error) {
+    if (error.code === 'REFUSAL_STATE_INVALID') error.message += ' Retained refusal evidence requires inspection. Do not retry.';
+    throw error;
+  }
+  if (!inventory.length) return;
+  const { outcome, partial } = refusalPresentation(match ?? inventory[0]);
+  const hold = match ? '' : ' A prior retained receipt prevents native hunt dispatch.';
+  const evidence = outcome.refusalSha256 ? `receipt=${outcome.refusalFile}`
+    : `status=${outcome.statusFile}; report=${outcome.reportFile}. Partial report: ${partial?.report.state ?? 'unavailable'}; inspect saved status`;
+  throw Object.assign(new Error(`${refusalMessage} Nonretryable; ${evidence}. A separately reviewed future resolution is required.${hold}`),
+    { code: 'NATIVE_HUNT_REFUSED', outcome });
+}
 // Every entrypoint takes this lock BEFORE intake/prepare, which can replace
 // detached trees. The unforgeable in-process token allows the owner to run the
 // prepared graph without reacquiring its own lock.
-export async function withNativeRepoLock(repo, fn) {
-  assertNativeHuntAdmission(repo);
+export async function withNativeRepoLock(repo, fn, resolveTarget = () => ({ kind: 'branch', label: 'checkout HEAD', head: commitOf(repo, 'HEAD') })) {
   const lock = repoLockPath(repo);
+  assertScopedAdmission(repo, dirname(lock), resolveTarget);
   try { mkdirSync(lock); }
   catch (e) {
     if (e.code !== 'EEXIST') throw e;
@@ -206,7 +224,7 @@ export async function withNativeRepoLock(repo, fn) {
   try {
     writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
     // Recheck after taking ownership, before any preparation can replace artifacts.
-    assertNativeHuntAdmission(repo);
+    assertScopedAdmission(repo, dirname(lock), resolveTarget);
     // Older entrypoints held only per-target locks. Refuse before intake can
     // replace their analysis/fix trees, including interrupted runs left behind.
     const huntRoot = join(dirname(lock), 'bughunt');
@@ -242,15 +260,24 @@ export function considerNativeHuntCleanup(options, owner, result, expectedReport
   } catch { return false; }
 }
 
+function readIntake(stateDir) {
+  const intakeFile = join(stateDir, 'intake.json'), intakeBefore = readFileSync(intakeFile, 'utf8');
+  return { intakeFile, intakeBefore, intake: JSON.parse(intakeBefore) };
+}
+
 // An active run owns its state directory until all leaf and host checks finish.
 export async function runNativeHunt(options) {
-  if (!ownerFor(options.repo, options.lockToken)) {
-    try { return await withNativeRepoLock(options.repo, lockToken => runNativeHunt({ ...options, lockToken })); }
-    catch (e) { if (!['HUNT_LOCKED', 'NATIVE_HUNT_REFUSED', 'REFUSAL_STATE_INVALID'].includes(e.code)) throw e; options.log?.(e.message); return { code: 12, ledger: null, ...(e.outcome ? { outcome: e.outcome } : {}) }; }
-  }
-  try { assertNativeHuntAdmission(options.repo); }
-  catch (e) { if (!['NATIVE_HUNT_REFUSED', 'REFUSAL_STATE_INVALID'].includes(e.code)) throw e; options.log?.(e.message); return { code: 12, ledger: null, ...(e.outcome ? { outcome: e.outcome } : {}) }; }
   const owner = ownerFor(options.repo, options.lockToken);
+  const resolveTarget = () => {
+    const bytes = readNativeArtifact(options.stateDir, 'intake.json', 8 * 1024 * 1024);
+    const target = receiptTarget(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)).target, true);
+    const pr = nativeTargetPrIdentity(target, true);
+    return pr ? { ...target, label: 'PR #' + pr } : target;
+  };
+  try {
+    if (!owner) return await withNativeRepoLock(options.repo, lockToken => runNativeHunt({ ...options, lockToken }), resolveTarget);
+    assertScopedAdmission(options.repo, dirname(owner.lock), resolveTarget);
+  } catch (e) { if (!['HUNT_LOCKED', 'NATIVE_HUNT_REFUSED', 'REFUSAL_STATE_INVALID'].includes(e.code)) throw e; options.log?.(e.message); return { code: 12, ledger: null, ...(e.outcome ? { outcome: e.outcome } : e.code === 'REFUSAL_STATE_INVALID' ? { refusalCode: e.code } : {}) }; }
   const lock = join(options.stateDir, 'native.lock');
   try { mkdirSync(lock); }
   catch (e) {
@@ -276,11 +303,9 @@ export async function runNativeHunt(options) {
  */
 async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', fixBranch, config,
   log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, lockToken }, publication) {
-  const intakeFile = join(stateDir, 'intake.json');
-  const intake = JSON.parse(readFileSync(intakeFile, 'utf8'));
+  const { intakeFile, intakeBefore, intake } = readIntake(stateDir);
   const ledgerFile = join(stateDir, 'ledger.json');
   const prior = readLedger(ledgerFile, intake.key);
-  const intakeBefore = readFileSync(intakeFile, 'utf8');
   const ledgerBefore = existsSync(ledgerFile) ? readFileSync(ledgerFile, 'utf8') : null;
   const started = new Date().toISOString();
   const runDir = join(stateDir, 'native', `${String(runId).replace(/[^a-zA-Z0-9_-]/g, '_')}-${Date.now()}`);

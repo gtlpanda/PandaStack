@@ -138,7 +138,10 @@ export async function captureDirect(argv,limit,write){
    if(lease==='3'){
     if(!fs.fstatSync(3).isSocket())throw Error('Missing verification lease');
     stdio.push(3);
-    command='(exec 3<&-; exec "$@" 2>&1); exit $?';
+    // Bash defers a caught TERM until its synchronous foreground job exits.
+    // The exec resets the trap for the check. Keep the lease and KILL timer
+    // live even when the check redirects its output during shutdown.
+    command='trap : TERM; (exec 3<&-; exec "$@" 2>&1); exit $?';
    }
    child=spawn('bash',['-c',command,'verify-step',...argv],{detached:true,stdio,env});
   }

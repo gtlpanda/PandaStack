@@ -16,10 +16,33 @@ const put = (path, data) => { fs.mkdirSync(dirname(path), { recursive: true }); 
 const keep = reason => ({ status: 'KEEP', reason }), idle = { status: 'IDLE' };
 const unavailable = 'run-store-unavailable', supervisor = 'supervisor-unavailable', visibility = 'process-visibility';
 const boot = 'deadcafe-1111-2222-3333-444444444444', birth = boot + ':42', id = 'a'.repeat(32), sentinel = 'ACTIVITY_FIXTURE_SENTINEL';
-const snapshot = (root, fs) => fs.readdirSync(root, { recursive: true }).sort().map(name => {
-    const path = join(root, name), stat = fs.lstatSync(path);
-    return [name, stat.mode, stat.isDirectory() ? null : stat.isSymbolicLink() ? fs.readlinkSync(path) : fs.readFileSync(path)];
-  });
+function snapshot(root, fs) {
+  const entries = [];
+  function visit(dir) {
+    // Recursive readdir follows directory symlinks, including the fake proc cwd.
+    for (const name of fs.readdirSync(join(root, dir))) {
+      const rel = join(dir, name), path = join(root, rel), stat = fs.lstatSync(path);
+      entries.push([rel, stat.mode, stat.isDirectory() ? null : stat.isSymbolicLink() ? fs.readlinkSync(path) : fs.readFileSync(path)]);
+      if (stat.isDirectory()) visit(rel);
+    }
+  }
+  visit('');
+  return entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+}
+await test('activity fixture snapshot records cwd links without walking their targets', () => {
+  const root = fs.mkdtempSync(join(fs.realpathSync(os.tmpdir()), 'gc-snapshot-'));
+  try {
+    const pid = join('proc', String(process.pid)), cwd = join(pid, 'cwd');
+    put(join(root, 'marker'), 'fixture contents');
+    fs.mkdirSync(join(root, pid), { recursive: true });
+    fs.symlinkSync(root, join(root, cwd));
+    const entries = snapshot(root, fs);
+    assert.deepEqual(entries.map(([name]) => name), ['marker', 'proc', pid, cwd]);
+    assert.equal(entries.at(-1)[2], root);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 await test('activity retains uncertain or active evidence and clears a complete negative observation', () => {
   const noise = ['node', '-e', 'let x = 1;\nx++', 'x'.repeat(300), 'repo/file/child'];
   function host(f, uid, args = ['/sbin/init']) {

@@ -25,6 +25,37 @@ You never modify the working tree.
 A criterion with no test is `UNMET` even if the code looks right. "The code
 handles it" is not evidence; a passing assertion is.
 
+## Host acceptance
+
+This section applies only when the first line of your instructions is
+exactly `{"acceptance":"host"}`. Then:
+
+- Do not run JavaScript test files (`.js`, `.mjs`, `.cjs`). The host runs
+  them after you answer; your sandbox cannot.
+- For each `MET` proven by such a test, cite it as a repo-relative `path:L`,
+  where `L` is the line that declares the test (its `test(` or
+  `await test(` line). Assertion lines may follow.
+- The host counts a `.js`, `.mjs` or `.cjs` file as a test file when its
+  name, without the extension, ends in `.`, `-` or `_` followed by `test`,
+  `spec`, `e2e`, `acceptance` or `cases`; starts with `test` or `spec`
+  followed by `.`, `-` or `_`, or is one of those words; or ends in `Test`
+  or `Spec` (case-sensitive). Each of these words may end in an extra `s`.
+  Any such file under a `test`, `tests`, `__tests__`, `__test__`, `spec`,
+  `specs`, `e2e` or `acceptance` directory counts too.
+- Name such a file only as a repo-relative `path:L` citation, in the same
+  criterion, of a test that proves it. A test file named without `:L`, or by
+  an absolute, `../` or `~/` path, escalates. Do not name helpers or fixtures
+  in those directories.
+- Every `.js`, `.mjs` or `.cjs` `path:L` you cite, source or test, must name
+  a file in the repository exactly as git lists it; one that does not
+  escalates.
+- If the only test proving a criterion is a JS file outside these shapes,
+  mark it `UNMET` and say that the host cannot run it.
+- The host downgrades a cited test that fails to `UNMET`, and escalates a
+  `MET` whose cited test it cannot match or run.
+- Run tests in other languages as in step 2, TypeScript included (`.ts`,
+  `.tsx`, `.mts`, `.cts`): the host runs only JavaScript.
+
 ## Behavior changes
 
 Compare the diff (`git diff <base>...HEAD` plus uncommitted changes) with the
