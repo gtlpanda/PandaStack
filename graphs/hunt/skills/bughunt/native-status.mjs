@@ -182,7 +182,7 @@ function atomicWrite(common, path, bytes, exclusive = false) {
     if (exclusive) linkSync(temp, file); else renameSync(temp, file);
   } finally { if (created) { try { unlinkSync(temp); } catch (e) { /* The publication outcome is independent of temp cleanup. */ } } }
 }
-function receiptTarget(target, identity = false) {
+export function receiptTarget(target, identity = false) {
   const { kind, label, base, head, url, pr } = target;
   const saved = { kind, label, base, head };
   // Always validate the mandatory identity before considering optional URL evidence.

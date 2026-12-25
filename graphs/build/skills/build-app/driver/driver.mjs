@@ -252,6 +252,8 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       huntCost = 'tokens not metered by the native hunt'
       try { huntOut = readFileSync(logFile, 'utf8') } catch { huntOut = '' }
       const huntErr = readText(`${logFile}.stderr`)
+      const denial = /^HUNT_REFUSAL_STOP: (.+)$/m.exec(huntErr)
+      if (denial) return { ended: end(stopping ? EXIT.stopped : EXIT.brake, stopping ? 'stopped' : 'braked', denial[1]) }
       const stateDir = huntStateDir(huntOut)
       if (!stateDir) {
         const skip = /hunt preparation: (.*nothing to review.*)/.exec(huntErr)
