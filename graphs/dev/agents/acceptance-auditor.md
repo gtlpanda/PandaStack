@@ -34,7 +34,8 @@ exactly `{"acceptance":"host"}`. Then:
   them after you answer; your sandbox cannot.
 - For each `MET` proven by such a test, cite it as a repo-relative `path:L`,
   where `L` is the line that declares the test (its `test(` or
-  `await test(` line). Assertion lines may follow.
+  `await test(` line; in a vitest file, its `it(` or `test(` line).
+  Assertion lines may follow.
 - The host counts a `.js`, `.mjs` or `.cjs` file as a test file when its
   name, without the extension, ends in `.`, `-` or `_` followed by `test`,
   `spec`, `e2e`, `acceptance` or `cases`; starts with `test` or `spec`
@@ -49,6 +50,11 @@ exactly `{"acceptance":"host"}`. Then:
 - Every `.js`, `.mjs` or `.cjs` `path:L` you cite, source or test, must name
   a file in the repository exactly as git lists it; one that does not
   escalates.
+- A test file importing `vitest` runs under its own package's vitest: the
+  nearest `package.json` above it must have the test script `vitest run`,
+  and vitest 5 must be installed in that package's `node_modules`. A vitest
+  file without that runner, one vitest's default config does not collect, or
+  one that also imports `node:test` escalates.
 - If the only test proving a criterion is a JS file outside these shapes,
   mark it `UNMET` and say that the host cannot run it.
 - The host downgrades a cited test that fails to `UNMET`, and escalates a

@@ -299,6 +299,27 @@ await test('inherited GIT_DIR and GIT_WORK_TREE do not change the result and are
   assert.deepEqual({ GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE }, saved)
 })
 
+await test('a vitest file is served with its own package runner; no runner refuses NO_RUNNER; mixed is not served', async () => {
+  const VITEST = "import { it } from 'vitest'\nit('v', () => {})\n"
+  const runner = { 'server/node_modules/vitest/package.json': '{"name":"vitest","version":"5.1.1"}',
+    'server/node_modules/vitest/vitest.mjs': '\n' }
+  const repo = repoWith({ '.gitignore': 'node_modules\n', 'server/package.json': '{"scripts":{"test":"vitest run"}}',
+    'server/src/__tests__/a.test.js': VITEST, 'server/src/__tests__/both.test.js': VITEST + NODE, 'tests/n.test.mjs': NODE }, runner)
+  const served = await candidates({ repo, paths: ['server/src/__tests__/a.test.js', 'server/src/__tests__/both.test.js', 'tests/n.test.mjs'] })
+  assert.deepEqual(served, [
+    { path: 'server/src/__tests__/a.test.js', abs: join(repo, 'server/src/__tests__/a.test.js'), kind: 'vitest', source: VITEST,
+      vitest: { dir: join(repo, 'server'), entry: join(repo, 'server/node_modules/vitest/vitest.mjs') } },
+    { path: 'tests/n.test.mjs', abs: join(repo, 'tests/n.test.mjs'), kind: 'node', source: NODE }])
+  // No install: the whole discovery refuses, naming the file, so the person knows to install dependencies.
+  const bare = repoWith({ 'server/package.json': '{"scripts":{"test":"vitest run"}}', 'server/src/__tests__/a.test.js': VITEST })
+  await assert.rejects(candidates({ repo: bare, paths: ['server/src/__tests__/a.test.js'] }),
+    { code: 'HOST_ACCEPT_NO_RUNNER', message: /server\/src\/__tests__\/a\.test\.js/ })
+  // A node_modules linked to another checkout's (the shared-install layout) refuses the same way.
+  const shared = repoWith({ 'server/package.json': '{"scripts":{"test":"vitest run"}}', 'server/src/__tests__/a.test.js': VITEST })
+  symlinkSync(join(repo, 'server/node_modules'), join(shared, 'server/node_modules'))
+  await assert.rejects(candidates({ repo: shared, paths: ['server/src/__tests__/a.test.js'] }), { code: 'HOST_ACCEPT_NO_RUNNER' })
+})
+
 await test('a directory that is not its own git top level or a failing git refuses with HOST_ACCEPT_GIT', async () => {
   await assert.rejects(candidates({ repo: join(MAIN, 'tests'), paths: [] }), gitRefused)
   await assert.rejects(candidates({ repo: mkdtempSync(join(BOX, 'plain-')), paths: ['a.test.mjs'] }), gitRefused)

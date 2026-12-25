@@ -23,6 +23,7 @@ const SPACE = /\s/
 const RUN_RE = /[\w.\/@+-]+/g
 const JS_PREFIX_RE = /\.(?:mjs|cjs|js)(?!\w)/g
 const NODE_RE = /\bfrom\s*(['"])node:test\1|\b(?:require|import)\(\s*(['"])node:test\2\s*\)/
+const VITEST_RE = /\bfrom\s*(['"])vitest\1|\b(?:require|import)\(\s*(['"])vitest\2\s*\)/
 // One alternation on purpose: the \3 backreference counts groups across both branches. Use only with matchAll (g flag).
 const HARNESS_RE = /\bfrom\s*(['"])(\.\.?\/[^'"\n]*)\1|\b(?:require|import)\(\s*(['"])(\.\.?\/[^'"\n]*)\3\s*\)/g
 
@@ -167,6 +168,8 @@ export function testKind(relPath, source) {
   const node = NODE_RE.test(source)
   const harness = [...source.matchAll(HARNESS_RE)]
     .some(m => posix.join(posix.dirname(relPath), m[2] ?? m[4]) === 'scripts/workflow-harness.mjs')
+  // A vitest file runs under the package's vitest (host-accept-vitest.mjs); mixed with another runner it is not served.
+  if (VITEST_RE.test(source)) return node || harness ? null : 'vitest'
   return node && harness ? 'mixed' : node ? 'node' : harness ? 'harness' : null
 }
 
@@ -234,8 +237,12 @@ const usesCounts = kind => kind === 'harness' || kind === 'mixed'
 const failing = e => e.type === 'fail' && !e.skip && !e.todo // F3 todo and F4 skip failures do not fail
 
 // One served file's usable result, or null (NO_RESULT). F1: events null means no events.
+// A record runAcceptance marked with an error is no result, except a vitest file vitest did not collect, which keeps its
+// own code. A vitest result must carry its events: missing events are never read as an empty pass.
 function readResult({ kind, result: r }) {
-  if (!isObj(r) || !Number.isInteger(r.code) || (usesCounts(kind) && !isObj(r.counts))) return null
+  if (isObj(r) && kind === 'vitest' && r.error === 'HOST_ACCEPT_NOT_COLLECTED') return { error: r.error }
+  if (!isObj(r) || r.error !== undefined || !Number.isInteger(r.code) || (usesCounts(kind) && !isObj(r.counts))) return null
+  if (kind === 'vitest' && !Array.isArray(r.events)) return null
   const events = Array.isArray(r.events) ? r.events.filter(isObj) : [], counts = isObj(r.counts) ? r.counts : null
   return { events, counts, stdout: r.stdout, failed: r.code !== 0 || events.some(failing) || counts?.fail > 0 }
 }
@@ -247,6 +254,7 @@ function readResult({ kind, result: r }) {
 function judge(entry, file, line) {
   const ev = file.events.filter(e => e.line === line && e.file === entry.abs)
   if (ev.length > 0) return { failed: ev.some(failing), skipped: ev.some(e => e.skip || e.todo) }
+  if (entry.kind === 'vitest') return null // only vitest's own per-test results count, never a name or count fallback
   const text = typeof entry.source === 'string' ? entry.source.split('\n')[line - 1] : undefined
   const name = harnessName(text), c = file.counts
   let st = null
@@ -264,6 +272,8 @@ function verdict(c, byPath, names) {
   const files = new Map()
   for (const { path } of cites) if (!files.has(path)) files.set(path, readResult(byPath.get(path)))
   if ([...files.values()].includes(null)) return { c, code: 'HOST_ACCEPT_NO_RESULT' }
+  const uncollected = [...files.values()].find(f => f.error !== undefined)
+  if (uncollected) return { c, code: uncollected.error }
   const matched = cites.map(x => ({ ...x, j: judge(byPath.get(x.path), files.get(x.path), x.line) }))
     .filter(x => x.j !== null)
   if (matched.length === 0) return { c, code: 'HOST_ACCEPT_UNMATCHED' }
