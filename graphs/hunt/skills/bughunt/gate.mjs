@@ -44,8 +44,11 @@ const PUSH_VALUE = ['--repo', '-o', '--push-option', '--receive-pack', '--exec']
 function parseFlags(args, valueFlags) {
   const flags = {}
   const positional = []
+  let repoFlags = 0
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]
+    if (valueFlags.includes('-R') && /^-R|^--repo(?:=|$)/.test(a)) repoFlags++
+    if (a.startsWith('-R') && a.length > 2 && valueFlags.includes('-R')) { flags['-R'] = a.slice(2).replace(/^=/, ''); continue }
     if (a === '--') { positional.push(...args.slice(i + 1)); break }
     const eq = a.startsWith('--') ? a.indexOf('=') : -1
     if (eq > 0) { flags[a.slice(0, eq)] = a.slice(eq + 1); continue }
@@ -53,7 +56,7 @@ function parseFlags(args, valueFlags) {
     if (a.startsWith('-') && a !== '-') { flags[a] = true; continue }
     positional.push(a)
   }
-  return { flags, positional }
+  return { flags, positional, repoFlags }
 }
 const flag = (flags, ...names) => { for (const n of names) if (flags[n] !== undefined) return flags[n]; return undefined }
 
@@ -80,14 +83,37 @@ const unexpanded = v => /[$`]|SUBST/.test(String(v))
 
 // The repo gh will act on (-R, else GH_REPO) must be the one checked out
 // here: the /bughunt ledgers live in this clone.
-function wrongRepo(dir, flags, ghRepo) {
-  const r = flag(flags, '-R', '--repo') ?? ghRepo
-  if (r === undefined || r === null || r === '') return null
-  const named = flag(flags, '-R', '--repo') !== undefined ? `-R ${r}` : `GH_REPO=${r}`
-  if (unexpanded(r)) return deny(`\`${named}\`: cannot tell which repo gh will act on.`, LITERAL)
-  const here = repoSlug(git(dir, ['remote', 'get-url', 'origin']))
-  if (here && repoSlug(r) === here) return null
-  return deny(`\`${named}\` names a repo other than this checkout's origin (${here || 'none'}); its /bughunt ledgers live in its own clone.`, 'Run the command from that repo\'s checkout.')
+function repository(value, defaultHost = null) {
+  if (typeof value !== 'string') return null
+  const raw = value.replace(/^git@([A-Za-z0-9.-]+):/, 'ssh://git@$1/')
+  const url = /^(https|ssh):\/\/(?:git@)?([A-Za-z0-9.-]+(?::\d+)?)\/([\w.-]+\/[\w.-]+)\/?$/i.exec(raw)
+  const selector = /^(?:([A-Za-z0-9.-]+(?::\d+)?)\/)?([\w.-]+\/[\w.-]+)$/.exec(raw)
+  const host = url?.[2] ?? selector?.[1] ?? defaultHost
+  const slug = url?.[3] ?? selector?.[2]
+  if (!host || !slug || !/^[A-Za-z0-9.-]+(?::\d+)?$/.test(host)) return null
+  const ssh = url?.[1].toLowerCase() === 'ssh'
+  try {
+    const authority = new URL((ssh ? 'ssh://' : 'https://') + host).host.toLowerCase()
+    return (ssh ? authority.replace(/:22$/, '') : authority) + '/' + slug.toLowerCase().replace(/\.git$/, '')
+  } catch { return null }
+}
+function prIdentity(value, number) {
+  const m = /^(https:\/\/[A-Za-z0-9.:-]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(value)
+  return m && (!number || m[2] === String(number)) ? repository(m[1]) : null
+}
+function wrongRepo(dir, flags, ghRepo, ghHost, target) {
+  const explicit = flag(flags, '-R', '--repo')
+  const r = explicit ?? ghRepo
+  const isUrl = target?.includes('://')
+  if (explicit === undefined && !r && !ghHost && !isUrl) return null
+  const named = explicit !== undefined ? '-R ' + r : ghRepo ? 'GH_REPO=' + r : ghHost ? 'GH_HOST=' + ghHost : target
+  if (unexpanded(r)) return deny('cannot tell which repo gh will act on.', LITERAL)
+  const here = repository(git(dir, ['remote', 'get-url', 'origin']))
+  const host = ghHost || 'github.com'
+  if (here && explicit !== '' && (!r || repository(r, host) === here)
+    && (!ghHost || repository(here.slice(here.indexOf('/') + 1), host) === here)
+    && (!isUrl || prIdentity(target) === here)) return null
+  return deny(named + " names a repo other than this checkout's origin.", 'Run the command from that checkout.')
 }
 
 // Every commit that could become the PR head for a branch: the local tip and
@@ -112,10 +138,11 @@ function prFirstDraft(dir, flags) {
   return draft.length > 0 && draft.every(v => v === true || v === 'true') && isPrFirstDelivery(dir)
 }
 
-function prCreate(dir, args, ghRepo) {
-  const { flags } = parseFlags(args, [...GH_GLOBAL_VALUE, ...PR_CREATE_VALUE])
+function prCreate(dir, args, ghRepo, ghHost) {
+  const { flags, repoFlags } = parseFlags(args, [...GH_GLOBAL_VALUE, ...PR_CREATE_VALUE])
   if (flags['--dry-run'] !== undefined || flags['-w'] !== undefined || flags['--web'] !== undefined) return null
-  const other = wrongRepo(dir, flags, ghRepo)
+  if (repoFlags > 1) return deny('conflicting repository flags cannot be checked.')
+  const other = wrongRepo(dir, flags, ghRepo, ghHost)
   if (other) return other
   let branch = flag(flags, '-H', '--head')
   if (typeof branch === 'string' && branch.includes(':')) {
@@ -141,8 +168,13 @@ function prCreate(dir, args, ghRepo) {
     if (!commitOf(dir, base)) return deny(`the base ${base} is not in this clone, so the gate cannot tell what this draft PR contains.`, 'Fetch the base branch first.')
     return null // Review, full regressions and hunt remain pending at the PR/merge stage.
   }
-  const statuses = tips.map(tip => ({ tip, s: reviewStatus(dir, tip, { base }) }))
-  for (const { s } of statuses) if (s.blocked) return `review gate: ${s.reason}`
+  const statuses = tips.map(tip => {
+    try { return { tip, s: reviewStatus(dir, tip, { base }) } }
+    catch { return { tip, s: null } }
+  })
+  const blocked = statuses.find(x => x.s?.kind === 'provider_refusal') ?? statuses.find(x => x.s?.blocked)
+  if (blocked) return 'review gate: ' + blocked.s.reason
+  if (statuses.some(({ s }) => !s)) return 'review gate: cannot read review evidence for all branch tips.'
   const ok = statuses.filter(x => x.s.docsOnly || x.s.hunted).map(x => x.tip)
   for (const { tip, s } of statuses) {
     if (s.docsOnly || s.hunted) continue
@@ -158,16 +190,18 @@ function prCreate(dir, args, ghRepo) {
   return null
 }
 
-function prMerge(dir, args, ghBin, ghRepo) {
-  const { flags, positional } = parseFlags(args, [...GH_GLOBAL_VALUE, ...PR_MERGE_VALUE])
+function prMerge(dir, args, ghBin, ghRepo, ghHost) {
+  const { flags, positional, repoFlags } = parseFlags(args, [...GH_GLOBAL_VALUE, ...PR_MERGE_VALUE])
   if (flags['--disable-auto'] !== undefined) return null
-  const other = wrongRepo(dir, flags, ghRepo)
+  if (repoFlags > 1) return deny('conflicting repository flags cannot be checked.')
+  const other = wrongRepo(dir, flags, ghRepo, ghHost, positional[0])
   if (other) return other
   const target = positional[0]
   if (target !== undefined && unexpanded(target)) return deny(`cannot tell which PR \`${target}\` is.`, LITERAL)
   const repo = flag(flags, '-R', '--repo')
   const viewArgs = ['pr', 'view', ...(target ? [target] : []), ...(repo ? ['--repo', repo] : []), '--json', 'number,headRefOid,headRefName,baseRefName,url']
   const env = { ...process.env }
+  if (ghHost) env.GH_HOST = ghHost; else delete env.GH_HOST
   if (ghRepo) env.GH_REPO = ghRepo; else delete env.GH_REPO
   const r = spawnSync(ghBin, viewArgs, { cwd: dir, env, encoding: 'utf8', timeout: 10_000 })
   let pr = null
@@ -176,6 +210,10 @@ function prMerge(dir, args, ghBin, ghRepo) {
   if (typeof pinned === 'string' && unexpanded(pinned)) return deny(`cannot tell which commit \`--match-head-commit ${pinned}\` is.`, LITERAL)
   // gh must answer: the PR's base decides what range the hunt had to cover.
   if (!Number.isSafeInteger(pr?.number) || pr.number <= 0 || !pr.headRefOid || !pr.baseRefName) return deny(`could not read the PR (\`gh ${viewArgs.join(' ')}\` failed), so the gate cannot tell what it contains.`, 'Check gh auth and the PR number, then retry.')
+  const origin = repository(git(dir, ['remote', 'get-url', 'origin']))
+  if ((origin || pr.url != null) && (!origin || prIdentity(pr.url, pr.number) !== origin)) {
+    return 'review gate: Cannot determine refusal scope. The returned PR does not identify this checkout. Do not retry.'
+  }
   const head = typeof pinned === 'string' && pinned ? pinned : pr.headRefOid
   const label = pr ? `PR #${pr.number}` : `the PR at ${String(head).slice(0, 12)}`
   if (!commitOf(dir, head)) {
@@ -291,6 +329,7 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
       for (const a of args) { const eq = a.indexOf('='); if (eq > 0) exported[a.slice(0, eq)] = a.slice(eq + 1) }
       continue
     }
+    const ghHost = c.env.GH_HOST ?? exported.GH_HOST ?? env.GH_HOST
     const ghRepo = c.env.GH_REPO ?? exported.GH_REPO ?? env.GH_REPO
     const unknownDir = deny('cannot tell which repo this command runs in (a `cd` or `-C` the gate cannot resolve).', `Run it from the repo's directory. ${LITERAL}`)
     let reason = null
@@ -301,8 +340,8 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
       const verb = v >= 0 ? args[v] : null
       // gh takes -R anywhere: every argument but the group and verb words.
       const own = args.filter((_, i) => i !== g && i !== v)
-      if (group === 'pr' && (verb === 'create' || verb === 'new')) reason = dir ? prCreate(dir, own, ghRepo) : unknownDir
-      else if (group === 'pr' && verb === 'merge') reason = dir ? prMerge(dir, own, ghBin, ghRepo) : unknownDir
+      if (group === 'pr' && (verb === 'create' || verb === 'new')) reason = dir ? prCreate(dir, own, ghRepo, ghHost) : unknownDir
+      else if (group === 'pr' && verb === 'merge') reason = dir ? prMerge(dir, own, ghBin, ghRepo, ghHost) : unknownDir
       else if (group === 'api') reason = ghApi(args.filter((_, i) => i !== g))
       else if (group === 'alias' && (verb === 'set' || verb === 'import')) {
         if (verb === 'import' || /\b(pr\s+(create|new|merge)|api)\b/.test(args.join(' '))) reason = deny('a gh alias for opening or merging PRs would skip the review check.', 'Use `gh pr create` / `gh pr merge` directly.')

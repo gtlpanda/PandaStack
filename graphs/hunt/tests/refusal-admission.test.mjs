@@ -148,3 +148,43 @@ await test('preflight never exposes resolver exceptions or rerun advice', () => 
       e => e.code === invalid.code && !('cause' in e) && !e.message.includes('private'));
   }
 }));
+
+await test('repository selectors must match the origin host before lookup and the returned PR afterward', () => fixture(f => {
+  f.pass(f.b);
+  const gh = join(f.repo, 'stub-gh'), log = join(f.repo, 'queried'), reply = join(f.repo, 'reply');
+  write(gh, '#!' + process.execPath + '\nconst fs=require("node:fs");fs.writeFileSync("queried",process.env.GH_HOST||"");console.log(fs.readFileSync("reply","utf8"));', { mode: 0o700 });
+  const respond = url => write(reply, JSON.stringify({ number: 7, headRefOid: f.b, baseRefName: 'main', url }));
+  const decide = (cmd, env = {}) => gateDecision(cmd, f.repo, { env: { PANDASTACK_GATE_GH: gh, ...env } });
+  respond(url);
+  const merge = 'gh pr merge 7', other = 'elsewhere.example/' + slug;
+  for (const [cmd, env] of [
+    [merge + ' -R ' + other], [merge + ' --repo=' + other], [merge, { GH_REPO: other }],
+    [merge, { GH_HOST: 'elsewhere.example' }], ['export GH_HOST=elsewhere.example; ' + merge],
+    ['GH_HOST=elsewhere.example gh pr create --head topic'], ['gh pr merge https://' + other + '/pull/7'],
+    [merge + ' -R ' + slug + ' --repo ' + other], [merge + ' -R ' + other + ' -R ' + slug],
+    [merge + ' -R github.com:8443/' + slug], [merge + ' -R' + other],
+  ]) {
+    assert.ok(decide(cmd, env), cmd);
+    assert.equal(fs.existsSync(log), false, cmd);
+  }
+  for (const origin of ['git@github.com:acme/widget.git', 'ssh://git@github.com:22/acme/widget.git', 'https://github.com:443/acme/widget']) {
+    f.git('remote', 'set-url', 'origin', origin);
+    assert.equal(decide(merge + ' --repo github.com/' + slug), null);
+  }
+  respond('https://' + other + '/pull/7');
+  assert.match(decide(merge), /Cannot determine refusal scope/);
+  f.git('remote', 'set-url', 'origin', 'https://' + other);
+  assert.equal(decide('GH_HOST=elsewhere.example ' + merge + ' -R ' + slug), null);
+  assert.equal(read(log, 'utf8'), 'elsewhere.example');
+}));
+await test('a blocked tip outranks a ledger error in either order', fixtureCases(['local', 'origin', 'neither'], (f, which) => {
+  if (which !== 'neither') native.publishNativeRefusal(f.seed('known', target(which === 'local' ? f.b : f.a)));
+  else mkdir(join(f.common, 'bughunt'));
+  f.stub(fs, 'readdirSync', (list, path, ...args) => {
+    if (path === join(f.common, 'bughunt')) throw new Error('ledger unavailable');
+    return list(path, ...args);
+  });
+  const decision = gateDecision('gh pr create --head topic', f.repo);
+  assert.match(decision, which === 'neither' ? /cannot read/i : /Provider refusal.*Do not retry/);
+  noAdvice(decision);
+}));
