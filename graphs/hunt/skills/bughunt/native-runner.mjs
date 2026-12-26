@@ -475,7 +475,8 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
   const body = readFileSync(GRAPH, 'utf8').replace(/^export const meta/, 'const meta')
     .replace('const INJECTED_INPUT = null', () => `const INJECTED_INPUT = JSON.parse(${JSON.stringify(JSON.stringify(input))})`);
   const graph = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', body);
-  const args = { repo, tree, configDir, stateDir, mode, fixBranch };
+  // leadAlone: the hunter for the lens Codex is most likely to decline runs before the others are admitted.
+  const args = { repo, tree, configDir, stateDir, mode, fixBranch, leadAlone: true };
   let result = await graph(agent, parallel, pipeline, name => log(`hunt phase: ${name}`), log, args, null);
   const protectedChanged = gitControlChanges(cfg, control).length || git(cfg, ['rev-parse', 'HEAD']).output.trim() !== beforeHead
     || git({ ...cfg, root: tree }, ['status', '--porcelain']).output !== beforeTree

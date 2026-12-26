@@ -158,6 +158,50 @@ await test('impact, then one hunter per routed lens in lens order; impact can ad
   assert.deepEqual(result.coverage.map(c => [c.lens, c.status]), [['logic', 'covered'], ['regression', 'covered'], ['security', 'covered'], ['concurrency', 'covered']])
   assert.equal(result.impact.protections[0].rule, 'total is never negative')
 })
+// A hunter that records whether the security hunter had finished when it started.
+const slowSecurity = state => async () => { await new Promise(r => setTimeout(r, 5)); state.securityDone = true; return HUNT('security') }
+const watching = (state, lens) => () => { state.startedBeforeSecurity.push(...(state.securityDone ? [] : [lens])); return HUNT(lens) }
+await test('leadAlone: the security hunter runs alone before any other hunter starts; routing and coverage order are unchanged', async () => {
+  const state = { securityDone: false, startedBeforeSecurity: [] }
+  const { result, calls } = await go({
+    'impact-mapper': [IMPACT(['concurrency'])],
+    hunter: huntersBy({ security: slowSecurity(state), logic: watching(state, 'logic'), regression: watching(state, 'regression'), concurrency: watching(state, 'concurrency') }),
+  }, ARGS({ leadAlone: true }))
+  assert.equal(result.status, 'done')
+  assert.deepEqual(state.startedBeforeSecurity, [], 'no other hunter may start while the security hunter runs')
+  assert.deepEqual(calls.filter(c => c.agentType === 'hunter').map(lensOf), ['security', 'logic', 'regression', 'concurrency'])
+  assert.deepEqual(result.routing.lenses, ['logic', 'regression', 'security', 'concurrency'], 'LENS_ORDER and routing stay as they are')
+  assert.deepEqual(result.coverage.map(c => [c.lens, c.status]), [['logic', 'covered'], ['regression', 'covered'], ['security', 'covered'], ['concurrency', 'covered']])
+})
+await test('without leadAlone === true, every hunter starts together as before (the Claude Workflow path)', async () => {
+  for (const leadAlone of [undefined, false, 'true', 1]) {
+    const state = { securityDone: false, startedBeforeSecurity: [] }
+    const { result } = await go({
+      'impact-mapper': [IMPACT()],
+      hunter: huntersBy({ security: slowSecurity(state), logic: watching(state, 'logic'), regression: watching(state, 'regression') }),
+    }, ARGS({ leadAlone }))
+    assert.equal(result.status, 'done')
+    assert.deepEqual(state.startedBeforeSecurity.sort(), ['logic', 'regression'], `leadAlone=${JSON.stringify(leadAlone)}`)
+  }
+})
+await test('leadAlone with security not routed: the other hunters start together', async () => {
+  let finished = 0
+  const started = []
+  const hunter = lens => async () => { started.push([lens, finished]); await new Promise(r => setTimeout(r, 5)); finished += 1; return HUNT(lens) }
+  const { result } = await go({ 'impact-mapper': [IMPACT()], hunter: huntersBy({ logic: hunter('logic'), regression: hunter('regression') }) }, ARGS({ leadAlone: true, intake: INTAKE(['logic', 'regression']) }))
+  assert.equal(result.status, 'done')
+  assert.deepEqual(started.sort(), [['logic', 0], ['regression', 0]])
+})
+await test('leadAlone: a security hunter that returns nothing leaves security not_covered and the rest still hunt', async () => {
+  const { result, calls } = await go({
+    'impact-mapper': [IMPACT()],
+    hunter: huntersBy({ security: null, logic: HUNT('logic'), regression: HUNT('regression') }),
+  }, ARGS({ leadAlone: true }))
+  assert.equal(result.status, 'done')
+  assert.deepEqual(calls.filter(c => c.agentType === 'hunter').map(lensOf), ['security', 'logic', 'regression'])
+  assert.deepEqual(result.coverage.map(c => [c.lens, c.status]), [['logic', 'covered'], ['regression', 'covered'], ['security', 'not_covered']])
+  assert.equal(disposition(result).disposition, 'manual_review')
+})
 await test('the hunter prompt names its lens file, the tree, the impact focus, and fences the PR description', async () => {
   const { calls } = await go({ 'impact-mapper': [IMPACT()], hunter: huntersBy({ logic: HUNT('logic'), regression: HUNT('regression'), security: HUNT('security') }) }, ARGS())
   const p = calls.find(c => c.label === 'hunt: security').prompt

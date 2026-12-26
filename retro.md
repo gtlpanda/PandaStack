@@ -5520,3 +5520,17 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests:** `tests/in-your-own-words.test.mjs`, 7 tests. Each of the 39 body phrases was removed on its own, and the
   test failed each time. Two pins first matched a second place in the body too, so they were tightened. The last test
   checks the README and `docs/install.md` counts against `kit/skills` and the catalog.
+
+## 121. Codex hunts run the security hunter alone first, so a decline costs one hunter (2026-12-25)
+
+- **What changed:** with `args.leadAlone` (only the native Codex runner sets it), `bughunt-flow.js` runs the security
+  hunter by itself, then the other routed lenses in parallel. Three declined Codex hunts had the same shape: impact,
+  then logic, regression, security and contract dispatched together; security refused, contract still ran to the end,
+  errors and concurrency were never admitted. Reordering `LENS_ORDER` alone would have started the same leaves, so the
+  order, the routing and the coverage rows are unchanged (the frozen hf-01 acceptance test pins them). Claude Workflow
+  hunts keep full parallel dispatch. Cost: one hunter of extra latency on Codex hunts that route security.
+- **Tests:** 4 graph tests in `graphs/hunt/tests/bughunt-flow.test.mjs` (lead runs alone; no lead without
+  `leadAlone === true`; no lead when security is not routed; a null lead hunter leaves security not_covered). 2 native
+  tests in `graphs/hunt/test-native/native-runner.test.mjs`: a scripted security refusal now dispatches no other
+  hunter (before the change: logic, regression, security and contract), and a clean run hunts security first and
+  passes. Workflow pin for `bughunt-flow.js` re-pinned in `spec/offering-capabilities.json`.

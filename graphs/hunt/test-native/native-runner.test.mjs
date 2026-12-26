@@ -210,3 +210,65 @@ test('Claude role customization does not change native Codex role models or effo
     assert.ok(args.includes('model_reasoning_effort="medium"'));
   }
 });
+
+// Security routed by the impact map; the security hunter is scripted to answer `security`.
+function securityRouted(security) {
+  const base = leaves('clean', []);
+  const seen = { hunters: [], activeAtSecurity: null, active: 0 };
+  const processRunner = async (bin, argv, opts) => {
+    const role = opts.env?.PANDASTACK_HUNT_ROLE;
+    if (bin !== 'scripted-codex') return base(bin, argv, opts);
+    if (role === 'impact-mapper') {
+      writeFileSync(opts.logFile + '.stderr', '');
+      writeFileSync(opts.logFile, JSON.stringify({ type: 'turn.completed', usage: {} }) + '\n');
+      const output = argv[argv.indexOf('--output-last-message') + 1];
+      const schema = JSON.parse(readFileSync(argv[argv.indexOf('--output-schema') + 1], 'utf8'));
+      writeFileSync(output, JSON.stringify({ ...sample(schema), lenses: [{ lens: 'security', relevant: true, why: 'scripted', focus: [] }] }));
+      return 0;
+    }
+    if (role !== 'hunter') return base(bin, argv, opts);
+    const lens = opts.input.match(/Your lens: (\w+)/)[1];
+    seen.hunters.push(lens);
+    seen.active++;
+    if (lens === 'security') seen.activeAtSecurity = seen.active;
+    try {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      if (lens === 'security' && security === 'refuse') {
+        writeFileSync(opts.logFile + '.stderr', '');
+        writeFileSync(opts.logFile, JSON.stringify({ type: 'turn.failed', error: { message: 'This content was flagged for possible cybersecurity risk.' } }) + '\n');
+        return 1;
+      }
+      return await base(bin, argv, opts);
+    } finally { seen.active--; }
+  };
+  return { seen, processRunner };
+}
+
+test('Codex hunts the security lens alone first, so a refusal admits no other hunter', async () => {
+  const f = repoFixture();
+  try {
+    f.config.maxConcurrentSubagents = 4;
+    const { seen, processRunner } = securityRouted('refuse');
+    const r = await runNativeHunt({ repo: f.repo, tree: join(f.prep.stateDir, 'tree'), stateDir: f.prep.stateDir, config: f.config, mode: 'discover', processRunner });
+    assert.equal(r.outcome?.kind, 'provider_refusal');
+    assert.equal(r.code, 12);
+    assert.deepEqual(seen.hunters, ['security'], 'no other hunter may be dispatched after the refusal');
+    assert.equal(seen.activeAtSecurity, 1);
+    assert.equal(reviewStatus(f.repo, 'HEAD', { base: 'main' }).hunted, false);
+  } finally { f.close(); }
+});
+
+test('Codex hunts the security lens alone first, then the other lenses together, and finishes', async () => {
+  const f = repoFixture();
+  try {
+    f.config.maxConcurrentSubagents = 4;
+    const { seen, processRunner } = securityRouted('answer');
+    const r = await runNativeHunt({ repo: f.repo, tree: join(f.prep.stateDir, 'tree'), stateDir: f.prep.stateDir, config: f.config, mode: 'discover', processRunner });
+    assert.equal(r.code, 0);
+    assert.equal(seen.hunters[0], 'security');
+    assert.equal(seen.activeAtSecurity, 1);
+    assert.ok(seen.hunters.length >= 3, JSON.stringify(seen.hunters));
+    assert.deepEqual(r.ledger.routing.lenses, ['logic', 'regression', 'security', 'contract']);
+    assert.equal(reviewStatus(f.repo, 'HEAD', { base: 'main' }).disposition, 'pass');
+  } finally { f.close(); }
+});
