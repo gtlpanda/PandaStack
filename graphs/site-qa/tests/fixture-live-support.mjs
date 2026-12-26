@@ -41,15 +41,26 @@ export async function runCases(cases, register, { offline = false } = {}) {
   // Native Node filters omit callbacks. Live runs and workflow gates still require every case.
   if (!offline || register !== nodeTest) assert.deepEqual(invoked, names, 'Incomplete fixture case results')
 }
-export async function preflight(platform, uid, prepare, probe) {
+export async function preflight(platform, uid, prepare, probe, files = fs) {
   assert.ok(platform === 'linux' && uid > 0, 'Live fixture tests require non-root Linux')
   const native = probe(); for (const flag of flags) assert.equal(native[flag], true, 'Missing native fixture isolation: ' + flag)
   const kit = await prepare(), { executablePath } = kit
   try {
-    assert.ok(absolutePath(executablePath))
-    const path = fs.realpathSync(executablePath)
-    assert.ok(fs.statSync(path).isFile())
-    fs.accessSync(path, fs.constants.X_OK)
+    assert.ok(absolutePath(executablePath) && executablePath.isWellFormed())
+    const parts = executablePath.slice(1).split('/')
+    assert.ok(parts.every(part => part && part !== '.' && part !== '..'))
+    // Inspect each parent before descending. Resolving links first would hide them.
+    let path = '/'
+    for (let i = 0; i <= parts.length; i++) {
+      const info = files.lstatSync(path)
+      assert.ok(!info.isSymbolicLink() && (info.uid === 0 || info.uid === uid) && !(info.mode & 0o022))
+      if (i === parts.length) assert.ok(info.isFile())
+      else {
+        assert.ok(info.isDirectory())
+        path = join(path, parts[i])
+      }
+    }
+    files.accessSync(path, fs.constants.X_OK)
     return { ...kit, executablePath: path }
   } catch { throw Error('Missing or invalid Chromium executable') }
 }
@@ -72,7 +83,7 @@ const resolverProgram = `import { pathToFileURL } from 'node:url'
   process.stdout.write(JSON.stringify((playwright.chromium ?? playwright.default?.chromium).executablePath()) + '\\n')`
 function resolveChromium(entry, cwd, environment = process.env, { wrap = wrapIsolation, launch = spawnSync } = {}) {
   const { PATH, HOME, TMPDIR, PLAYWRIGHT_BROWSERS_PATH: browserStore } = environment, timeout = 5000
-  assert.ok(browserStore === undefined || absolutePath(browserStore), 'Invalid PLAYWRIGHT_BROWSERS_PATH')
+  assert.ok(browserStore === undefined || browserStore === '0' || absolutePath(browserStore), 'Invalid PLAYWRIGHT_BROWSERS_PATH')
   const argv = [process.execPath, '--unhandled-rejections=strict', '--input-type=module', '--eval', resolverProgram, '--', entry]
   if (browserStore !== undefined) argv.push(browserStore)
   const [command, ...args] = wrap(argv, timeout)
@@ -355,6 +366,9 @@ export function checkResolver() {
     JSON.stringify(browserStore + '/chromium') + '\n')
   assert.equal(invoke({}, {}, { ...env, PLAYWRIGHT_BROWSERS_PATH: undefined }), executable)
   assert.deepEqual(calls.at(-2)[0].slice(-2), ['--', entry])
+  const local = '/kit/.local-browsers/chrome'
+  assert.equal(invoke({ stdout: JSON.stringify(local) + '\n' }, {}, { ...env, PLAYWRIGHT_BROWSERS_PATH: '0' }), local)
+  assert.deepEqual(calls.at(-2)[0].slice(-3), ['--', entry, '0'])
   const cache = '/custom cache/#1'
   for (const [store, xdg, expected] of [[undefined, cache, cache], [browserStore, cache, undefined], [undefined, 'relative', undefined]]) {
     invoke({}, {}, { ...env, PLAYWRIGHT_BROWSERS_PATH: store, XDG_CACHE_HOME: xdg })

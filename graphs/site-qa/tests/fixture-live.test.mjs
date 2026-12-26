@@ -88,23 +88,47 @@ const construction = [
         const native = { ...available, [flag]: value }; if (value === undefined) delete native[flag]
         return [{ native }, new RegExp(flag), prepared.slice(0, i + 2)]
       })),
-      [{}, null, prepared]
     ]) {
       const order = [], { platform = 'linux', uid = 1000, prepare = () => ({ executablePath: process.execPath }), native = available } = patch
       const check = () => preflight(platform, uid, () => { order.push('resolve'); return prepare() },
         () => { order.push('isolation'); return new Proxy(native, { get(target, flag) { order.push(flag); return target[flag] } }) })
-      if (message) await assert.rejects(check, message); else assert.equal((await check()).executablePath, fs.realpathSync(process.execPath))
+      await assert.rejects(check, message)
       assert.deepEqual(order, expected)
     }
-    const link = fs.mkdtempSync(join(tmpdir(), 'fixture-browser-link-'))
-    try {
-      const executablePath = join(link, 'chromium')
-      const check = () => preflight('linux', 1000, () => ({ executablePath }), () => available)
-      fs.symlinkSync(process.execPath, executablePath)
-      assert.equal((await check()).executablePath, fs.realpathSync(process.execPath))
-      fs.unlinkSync(executablePath)
-      await assert.rejects(check, { message: 'Missing or invalid Chromium executable' })
-    } finally { fs.rmSync(link, { recursive: true, force: true }) }
+    for (const store of ['cache', '.local-browsers']) {
+      const path = '/kit/' + store + '/chrome', chain = ['/', '/kit', '/kit/' + store, path]
+      const seen = [], denied = { message: 'Missing or invalid Chromium executable' }
+      const check = (target, patch, executablePath = path) => preflight('linux', 1000,
+        () => ({ executablePath }), () => available, {
+          lstatSync(name) {
+            seen.push(name)
+            if (name === target && !patch) throw Error('lookup failed')
+            return { uid: name === '/' ? 0 : 1000, mode: 0o755,
+              isDirectory: () => name !== path, isFile: () => name === path, isSymbolicLink: () => false,
+              ...(name === target ? patch : {}) }
+          },
+          accessSync(name, mode) {
+            seen.push([name, mode])
+            if (target === 'access') throw Error('permission denied')
+          }
+        })
+      assert.equal((await check()).executablePath, path)
+      assert.deepEqual(seen, [...chain, [path, fs.constants.X_OK]])
+      for (const name of chain) {
+        for (const patch of [undefined, { uid: 1001 }, { mode: 0o775 }, { mode: 0o757 }, { mode: 0o1777 },
+          { isSymbolicLink: () => true }, { isDirectory: () => false, isFile: () => false }]) {
+          seen.length = 0
+          await assert.rejects(check(name, patch), denied)
+          assert.deepEqual(seen, chain.slice(0, chain.indexOf(name) + 1))
+        }
+      }
+      await assert.rejects(check('access'), denied)
+      for (const bad of ['/kit/../chrome', '/kit/./chrome', '/kit//chrome', path + '/']) {
+        seen.length = 0
+        await assert.rejects(check(undefined, undefined, bad), denied)
+        assert.deepEqual(seen, [])
+      }
+    }
     checkResolver(); checkGitParent()
     withWorkspace(checkInstalledEntry)
   }],

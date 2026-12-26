@@ -14,6 +14,12 @@ If needed, install Chromium with `optional/site-qa/node_modules/.bin/playwright 
 The tests start a temporary loopback app. No live accounts or model calls are needed.
 
 The live revision fixture requires Git 2.36 or newer for `git ls-tree --format`.
+Use an absolute browser cache path, the default cache, or Playwright's package-local
+store (`PLAYWRIGHT_BROWSERS_PATH=0`). The live fixture checks the resolved Chromium
+executable and every directory from `/`. Each must belong to root or the runner,
+with no symlinks or group or other write permissions. Even sticky shared parents fail.
+Trust boundary is other Linux accounts on a normal local filesystem. This is not
+binary provenance or protection against the same UID.
 
 ## Browser helper
 
