@@ -27,7 +27,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/driver/hooks/guard-rules.mjs'
 import { reviewStatus, commitOf } from './review-status.mjs'
-import { mergeForceProblem, disablesAutoMerge, planApprovalProblem } from './merge-guards.mjs'
+import { mergeForceProblem, disablesAutoMerge, planApprovalProblem, namesPlanApproval } from './merge-guards.mjs'
 
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const OVERRIDE = 'A person can run it themselves in their own terminal (in Claude Code, `! <command>`), or start the agent (Claude Code or Codex) with PANDASTACK_REVIEW_GATE=0.'
@@ -342,7 +342,7 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
   for (const c of simpleCommands(text)) {
     const { word, args } = c
     if (c.tooDeep || c.stdinScript) {
-      if (GATED_TEXT.test(text)) return deny(c.tooDeep ? 'a command nested too deeply to check.' : 'a script fed to a shell on its input cannot be checked.', 'Run the commands directly.')
+      if (GATED_TEXT.test(text) || namesPlanApproval(text)) return deny(c.tooDeep ? 'a command nested too deeply to check.' : 'a script fed to a shell on its input cannot be checked.', 'Run the commands directly.')
       continue
     }
     if (word === 'cd' || word === 'pushd') { dir = cdTo(dir, args); continue }
