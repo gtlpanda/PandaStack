@@ -49,6 +49,13 @@ await test('vitestPackage refuses HOST_ACCEPT_NO_RUNNER, naming the file, for ev
   for (const version of ['4.1.0', '6.0.0', '50.1.0', 'v5.1.1', '', '5']) {
     assert.throws(() => vitestPackage({ repo: repoWith({ version }), path }), noRunner, version)
   }
+  // A different package installed under the name vitest (an alias or a fork): its manifest must say it is vitest.
+  for (const meta of [{ name: 'vitest-fork', version: '5.1.1' }, { version: '5.1.1' }, { name: '@acme/vitest', version: '5.1.1' },
+    { name: ['vitest'], version: '5.1.1' }, { name: 'Vitest', version: '5.1.1' }]) {
+    const repo = repoWith()
+    writeFileSync(join(repo, 'server/node_modules/vitest/package.json'), JSON.stringify(meta))
+    assert.throws(() => vitestPackage({ repo, path }), noRunner, JSON.stringify(meta))
+  }
   assert.throws(() => vitestPackage({ repo: repoWith({ install: false }), path }), { ...noRunner, message: /a\.test\.js/ })
   // A link anywhere on the runner's path refuses: node_modules itself (shared checkouts), the vitest dir, its entry.
   for (const link of ['node_modules', 'node_modules/vitest', 'node_modules/vitest/vitest.mjs']) {
@@ -108,8 +115,9 @@ await test('vitestPackage: a nearest package.json it cannot validate refuses; th
   // server/ exists, so the over-long segment, not a missing parent, is what lstat fails on.
   const long = 'server/' + 'x'.repeat(256) + '/a.test.js', named = repoWith({ pkg: '' })
   mkdirSync(join(named, 'server'))
-  assert.throws(() => vitestPackage({ repo: named, path: long }), { code: 'HOST_ACCEPT_NO_RUNNER',
-    message: /: \/\S+\/server\/x{256}\/package\.json cannot be read as a JSON object/ })
+  const manifest = join(named, 'server', 'x'.repeat(256), 'package.json') // the exact path: TMPDIR may hold spaces
+  assert.throws(() => vitestPackage({ repo: named, path: long }),
+    e => e.code === 'HOST_ACCEPT_NO_RUNNER' && e.message.includes(': ' + manifest + ' cannot be read as a JSON object'))
 })
 
 await test('vitestPackage accepts every semver form of major 5 and nothing else', () => {
@@ -146,7 +154,14 @@ await test('vitestArgv runs the package vitest on the absolute file, JSON report
 // A vitest JSON report: the shape vitest 5.1.1 writes (probed), trimmed to the fields read.
 const ABS = join(BOX, 'repo/server/src/__tests__/a.test.js')
 const A = (status, line, ancestors = 0) => ({ status, location: { line, column: 3 }, ancestorTitles: Array(ancestors).fill('d'), title: 't' })
-const REPORT = (results, extra = {}) => ({ numTotalTests: results.length, success: true, testResults: [
+// The five counts vitest 5.1.1 writes, which reconcile with the rows of a one-file report (probed: 7 rows passed x4,
+// skipped x2, todo x1 gave 7/4/0/2/1; one failing row gave 1/0/1/0/0).
+const COUNTS = results => {
+  const n = s => results.filter(a => a !== null && typeof a === 'object' && (Array.isArray(s) ? s.includes(a.status) : a.status === s)).length
+  return { numTotalTests: results.length, numPassedTests: n('passed'), numFailedTests: n('failed'),
+    numPendingTests: n(['skipped', 'pending']), numTodoTests: n('todo') }
+}
+const REPORT = (results, extra = {}) => ({ ...(Array.isArray(results) ? COUNTS(results) : {}), success: true, testResults: [
   { name: ABS, status: 'passed', message: '', assertionResults: results, ...extra }] })
 let n = 0
 const write = report => {
@@ -211,6 +226,29 @@ await test('vitestEvents reads every field at its exact type; any other shape an
   ]
   for (const [label, report] of shapes) assert.deepEqual(vitestEvents({ dest: write(report), abs: ABS }), none, label)
   assert.deepEqual(vitestEvents({ dest: write(REPORT([good])), abs: ABS }), { events: [ev('pass', 2, 0)], error: null }, 'control')
+})
+
+await test('vitestEvents: the rows must reconcile with the report counts, row for row, or the report is NO_RESULT', () => {
+  const none = { events: null, error: 'HOST_ACCEPT_NO_RESULT' }, p = A('passed', 2), q = A('passed', 3)
+  const with_ = (rows, counts) => ({ ...REPORT(rows), ...counts })
+  const cases = [
+    ['a declared test with no row', with_([p], { numTotalTests: 2, numPassedTests: 2 })],
+    ['a declared test with no row, total only', with_([p], { numTotalTests: 2 })],
+    ['an extra row', with_([p, q], { numTotalTests: 1, numPassedTests: 1 })],
+    ['a duplicated row', with_([p, p], { numTotalTests: 1, numPassedTests: 1 })],
+    ['a pass counted as a failure', with_([p], { numPassedTests: 0, numFailedTests: 1 })],
+    ['a skip not counted', with_([p, A('skipped', 3)], { numPendingTests: 0, numPassedTests: 2 })],
+    ['a todo not counted', with_([p, A('todo', 3)], { numTodoTests: 0, numPassedTests: 2 })],
+    ...['numTotalTests', 'numPassedTests', 'numFailedTests', 'numPendingTests', 'numTodoTests'].flatMap(k => [
+      ['no ' + k, (() => { const r = REPORT([p]); delete r[k]; return r })()],
+      ...['1', 1.5, -1, null, [1]].map(v => [k + ' ' + JSON.stringify(v), with_([p], { [k]: v })])]),
+  ]
+  for (const [label, report] of cases) assert.deepEqual(vitestEvents({ dest: write(report), abs: ABS }), none, label)
+  // Control: the probed real shape reconciles.
+  const real = REPORT([A('passed', 2), A('passed', 5, 2), A('skipped', 7, 1), A('todo', 8, 1), A('passed', 9, 1), A('passed', 9, 1),
+    A('skipped', 11, 1)])
+  assert.deepEqual([real.numTotalTests, real.numPassedTests, real.numFailedTests, real.numPendingTests, real.numTodoTests], [7, 4, 0, 2, 1])
+  assert.equal(vitestEvents({ dest: write(real), abs: ABS }).events.length, 7)
 })
 
 await test('vitestEvents compares the report name with the exact absolute path it was given', () => {

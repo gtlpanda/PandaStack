@@ -52,6 +52,8 @@ export function vitestPackage({ repo, path } = {}) {
     if (!isObj(meta) || !isStr(meta.version)) {
       throw noRunner(path, 'vitest is not installed in ' + join(dir, 'node_modules') + ' as a real directory (install dependencies there)')
     }
+    // A different package installed under the name (an alias or a fork) is not vitest, whatever its version.
+    if (meta.name !== 'vitest') throw noRunner(path, join(dir, 'node_modules/vitest/package.json') + ' does not name the package vitest')
     if (!MAJOR_5.test(meta.version)) throw noRunner(path, 'vitest ' + meta.version + ' is not major 5')
     const entry = join(dir, 'node_modules/vitest/vitest.mjs')
     let bytes = null
@@ -91,6 +93,16 @@ function eventOf(a, abs) {
   return { type, file: abs, line, nesting: a.ancestorTitles.length, skip, todo }
 }
 const NO_RESULT = { events: null, error: 'HOST_ACCEPT_NO_RESULT' }
+// The report's five counts, each a non-negative integer, must reconcile with the rows: total = rows, and each count =
+// the rows of its statuses (skipped and pending are both counted as pending). A declared test with no row, an extra or
+// duplicated row, or a wrong count means the rows are not the whole result.
+const COUNTED = [['numPassedTests', ['passed']], ['numFailedTests', ['failed']], ['numPendingTests', ['skipped', 'pending']],
+  ['numTodoTests', ['todo']]]
+const count = v => Number.isInteger(v) && v >= 0
+function reconciles(report, rows) {
+  if (!count(report.numTotalTests) || report.numTotalTests !== rows.length) return false
+  return COUNTED.every(([key, statuses]) => count(report[key]) && report[key] === rows.filter(a => statuses.includes(a.status)).length)
+}
 
 // { events, error: null } for a report holding exactly one file, named exactly abs, with one valid entry per test;
 // { events: null, error } otherwise. Zero files is HOST_ACCEPT_NOT_COLLECTED (vitest exits 1 and writes an empty
@@ -108,5 +120,6 @@ export function vitestEvents({ dest, abs } = {}) {
   if (report.testResults.length !== 1 || !isObj(file) || !isStr(file.name) || file.name !== abs) return NO_RESULT
   if (!Array.isArray(file.assertionResults) || file.assertionResults.length === 0) return NO_RESULT
   const events = file.assertionResults.map(a => eventOf(a, abs))
-  return events.includes(null) ? NO_RESULT : { events, error: null }
+  if (events.includes(null) || !reconciles(report, file.assertionResults)) return NO_RESULT
+  return { events, error: null }
 }
