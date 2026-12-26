@@ -26,7 +26,7 @@ which returns:
   - `head-changed` when the heads differ;
   - else `uncommitted-changes`.
 
-**`ci`** is the newest attempt (by `startedAt`) whose `headSha === head`. When there is none,
+**`ci`** is chosen among the latest attempt of each workflow whose `headSha === head`: the newest whose `conclusion` is `failure`, else the newest whose `conclusion` is not `success`, `skipped` or `neutral`, else the newest, using `newestFirst` order and identifying each workflow by nonempty `workflowPath`, otherwise by nonempty `workflow` name, otherwise by `runId`. When there is none,
 `ci` is `null` and `notes` gets `NO_CI_RESULT_FOR_HEAD`. `notes` also gets `NO_HISTORY` when
 `attempts` is empty.
 
