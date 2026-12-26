@@ -1,7 +1,7 @@
 // release-native-policy.test.mjs - the Codex release CLI's merge-policy approval (skills/release-pr/release-native.mjs,
 // merge-policy P7a, P7b): `approve` with policy:true records { pr, head, base, by: 'policy' } only when the merge policy finds
 // the PR eligible at that exact head and base, and never replaces a person's approval of the same head; a person's approval
-// is unchanged; `land` does not yet merge a policy approval, so it refuses one before any leaf.
+// is unchanged; `land` merges only a person's approval (a policy approval is merged by `policy-merge`).
 // Run by scripts/test-workflow.mjs. Every fixture is a real temp repo with a fake gh on PATH (release-native-fixture.mjs).
 import assert from 'node:assert/strict'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -54,11 +54,11 @@ await test('policy must be true and needs the full 40-hex head; a person approva
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev' })
 }))
 
-await test('land refuses a policy approval before any leaf until the policy merge is wired (P7a)', () => fixture(({ root, head, cli, approval }) => {
+await test('land refuses a policy approval before any leaf: policy-merge merges it (P7a, P7b)', () => fixture(({ root, head, cli, approval }) => {
   assert.equal(cli('approve', { head, base: 'dev', policy: true }).exit, 0)
   const host = { installationRoot: root, codexBin: join(root, 'no-codex'), env: {}, timeoutMs: 60000 }
   const r = cli('land', host)
-  assert.deepEqual([r.exit, r.error], [2, 'POLICY_MERGE_NOT_WIRED'])
+  assert.deepEqual([r.exit, r.error], [2, 'USE_POLICY_MERGE'])
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' }, 'the approval is kept')
   assert.equal(existsSync(join(root, 'repo', '.git', 'harness-release', '7', 'merge-attempt.json')), false, 'no merge was attempted')
 }))
@@ -72,16 +72,19 @@ await test('a policy approve never replaces a person approval of the same head: 
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev' }, 'the person approval is unchanged')
   assert.equal(calls().length, before, 'the policy was not asked: no gh call')
   const host = { installationRoot: root, codexBin: join(root, 'no-codex'), env: {}, timeoutMs: 60000 }
-  assert.notEqual(cli('land', host).error, 'POLICY_MERGE_NOT_WIRED', 'land takes the kept person approval')
+  // land takes the kept person approval: it gets past the approval to the host, which finds no workflow in this root.
+  assert.deepEqual([cli('land', host).exit, cli('land', host).error], [2, 'NOT_FOUND'])
   // The other way round, a person's approval replaces the policy's.
   assert.equal(cli('approve', { head, base: 'dev', policy: true }, { 'pr view 7 --json number': null }).exit, 0, 'kept: gh is never asked')
   assert.equal(cli('approve', { head, base: 'dev' }).exit, 0)
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev' })
 }))
 
-await test('a policy approve replaces an earlier policy approval and a person approve replaces a policy one (P7b)', () => fixture(({ head, cli, approval }) => {
+await test('a policy approve replaces an earlier policy approval and a person approve replaces a policy one (P7b)', () => fixture(({ head, cli, approval, calls }) => {
   assert.equal(cli('approve', { head, base: 'dev', policy: true }).exit, 0)
-  assert.equal(cli('approve', { head, base: 'dev', policy: true }).exit, 0)
+  const before = calls().length
+  assert.deepEqual(JSON.parse(cli('approve', { head, base: 'dev', policy: true }).stdout), { approved: true, head, by: 'policy' })
+  assert.ok(calls().length > before, 'an earlier policy approval is judged again, never kept')
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' })
   assert.equal(cli('approve', { head, base: 'dev' }).exit, 0)
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev' })

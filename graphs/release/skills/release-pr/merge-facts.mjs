@@ -114,8 +114,8 @@ export function deployMergeMethod(repo, oid) {
 // ---------- P5b: the GitHub facts, the hunt, and the check CLI ----------
 
 // gh in the repo's directory, so gh resolves the repository from its remote (or GH_REPO, or gh's default repo: the
-// 'repo' rule checks the answer is this checkout's). Never throws.
-function defaultGh(repo) {
+// 'repo' rule checks the answer is this checkout's). Never throws. release-native.mjs merges through it too.
+export function defaultGh(repo) {
   return args => {
     try {
       const r = spawnSync('gh', args, { cwd: repo, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
