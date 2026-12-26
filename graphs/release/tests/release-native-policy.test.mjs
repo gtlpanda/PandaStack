@@ -1,7 +1,8 @@
 // release-native-policy.test.mjs - the Codex release CLI's merge-policy approval (skills/release-pr/release-native.mjs,
 // merge-policy P7a, P7b): `approve` with policy:true records { pr, head, base, by: 'policy', url, readySha } only when the merge policy finds
-// the PR eligible at that exact head and base, and never replaces a person's approval of the same head; a person's approval
-// is unchanged; `land` merges only a person's approval (a policy approval is merged by `policy-merge`).
+// the PR eligible at that exact head and base. It replaces any approval held when it starts (one from an earlier reading;
+// P7b2 hunt F1) but keeps a person's approval saved while it judges; a person's approval is unchanged by a refusal;
+// `land` merges only a person's approval (a policy approval is merged by `policy-merge`).
 // Run by scripts/test-workflow.mjs. Every fixture is a real temp repo with a fake gh on PATH (release-native-fixture.mjs).
 import assert from 'node:assert/strict'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -47,7 +48,7 @@ await test('a policy approval is for the head and base GitHub reports now, as we
   assert.equal(cli('approve', { head, base: 'main', policy: true }).error, 'HEAD_MISMATCH')
 }))
 
-await test('policy must be true and needs the full 40-hex head; a person approval is unchanged (P7a)', () => fixture(({ head, cli, approval }) => {
+await test('policy must be true and needs the full 40-hex head; a person approval is unchanged (P7a)', () => fixture(({ head, cli, approval, read }) => {
   for (const args of [{ head, base: 'dev', policy: false }, { head, base: 'dev', policy: 'yes' }, { head, base: 'dev', policy: 1 }, { head: head.slice(0, 12), base: 'dev', policy: true }]) {
     assert.deepEqual([cli('approve', args).exit, cli('approve', args).error], [1, 'INVALID_ARGS'], J(args))
   }
@@ -66,19 +67,17 @@ await test('land refuses a policy approval before any leaf: policy-merge merges 
   assert.equal(existsSync(join(root, 'repo', '.git', 'harness-release', '7', 'merge-attempt.json')), false, 'no merge was attempted')
 }))
 
-await test('a policy approve never replaces a person approval of the same head: it keeps it and judges nothing (P7b, P7a hunt F1)', () => fixture(({ root, head, base, cli, approval, calls }) => {
+await test('a person approval held before a policy approve is judged over and replaced when eligible (reverses P7a hunt F1; P7b2 hunt F1)', () => fixture(({ root, head, cli, approval, read, calls }) => {
   assert.equal(cli('approve', { head, base: 'dev' }).exit, 0)
   const before = calls().length
   const r = cli('approve', { head, base: 'dev', policy: true })
-  assert.equal(r.exit, 0, r.error)
-  assert.deepEqual(JSON.parse(r.stdout), { approved: true, head, by: 'person', kept: true })
-  assert.deepEqual(approval(), { pr: 7, head, base: 'dev' }, 'the person approval is unchanged')
-  assert.equal(calls().length, before, 'the policy was not asked: no gh call')
+  assert.deepEqual(JSON.parse(r.stdout), { approved: true, head, by: 'policy' })
+  assert.ok(calls().length > before, 'the policy judged')
+  assert.deepEqual(approval(), policyBound(head, read))
+  // land then refuses the policy's approval before any leaf: policy-merge merges it.
   const host = { installationRoot: root, codexBin: join(root, 'no-codex'), env: {}, timeoutMs: 60000 }
-  // land takes the kept person approval: it gets past the approval to the host, which finds no workflow in this root.
-  assert.deepEqual([cli('land', host).exit, cli('land', host).error], [2, 'NOT_FOUND'])
-  // The other way round, a person's approval replaces the policy's.
-  assert.equal(cli('approve', { head, base: 'dev', policy: true }, { 'pr view 7 --json number': null }).exit, 0, 'kept: gh is never asked')
+  assert.deepEqual([cli('land', host).exit, cli('land', host).error], [2, 'USE_POLICY_MERGE'])
+  // A person's approval replaces the policy's.
   assert.equal(cli('approve', { head, base: 'dev' }).exit, 0)
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev' })
 }))
@@ -110,11 +109,34 @@ await test('a policy approve reads this checkout, whatever GIT_* it inherited (P
   }
 }))
 
-await test('a person approve made while the policy is judged is kept, never overwritten (P7b1a hunt F3)', () => fixture(({ head, cli, approval, stateDir }) => {
+await test('a person approve made while the policy is judged is kept, never overwritten (P7b1a hunt F3)', () => fixture(({ head, cli, approval, read, stateDir }) => {
   const person = { pr: 7, head, base: 'dev' }
   const during = { FAKE_GH_WRITE: J({ on: 'pr checks', file: join(stateDir, 'approval.json'), text: J(person) }) }
   const r = cli('approve', { head, base: 'dev', policy: true }, {}, during)
   assert.equal(r.exit, 0, r.error)
   assert.deepEqual(JSON.parse(r.stdout), { approved: true, head, by: 'person', kept: true })
   assert.deepEqual(approval(), person)
+}))
+
+await test('an approval left from an earlier reading never carries over: replaced when eligible, gone when not, so land never finds it (P7b2 hunt F1)', () => fixture(({ root, head, base, cli, approval, read, calls, stateDir }) => {
+  // Claude's session writes { pr, head, base } itself, and an old one, left by an escalated or blocked land, survives a
+  // new reading there.
+  const host = { installationRoot: root, codexBin: join(root, 'no-codex'), env: {}, timeoutMs: 60000 }
+  const moved = { 'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: base, baseRefName: 'dev', baseRefOid: base }), 'pr view 7 --json headRefOid': J({ headRefOid: base }) }
+  for (const held of [{ pr: 7, head, base: 'dev' }, { pr: 7, head, base: 'dev', readySha: 'e'.repeat(64) }]) {
+    writeFileSync(join(stateDir, 'approval.json'), J(held))
+    const before = calls().length
+    const r = cli('approve', { head, base: 'dev', policy: true })
+    assert.deepEqual(JSON.parse(r.stdout), { approved: true, head, by: 'policy' }, J(held))
+    assert.ok(calls().length > before, 'the policy judged')
+    assert.deepEqual(approval(), policyBound(head, read), J(held))
+    // Refused: the old approval is gone, so step 4 asks the person, and land refuses before any leaf.
+    for (const [answers, error, exit] of [[{ 'pr checks': J([{ name: 'test', bucket: 'fail' }]) }, 'NOT_ELIGIBLE', 2],
+      [{ 'pr view 7 --json number': null }, 'POLICY_UNREADABLE', 3], [moved, 'HEAD_MISMATCH', 2]]) {
+      writeFileSync(join(stateDir, 'approval.json'), J(held))
+      const no = cli('approve', { head, base: 'dev', policy: true }, answers)
+      assert.deepEqual([no.exit, no.error, approval()], [exit, error, null], J([held, error]))
+      assert.deepEqual([cli('land', host).exit, cli('land', host).error], [2, 'NO_APPROVAL'], J([held, error]))
+    }
+  }
 }))
