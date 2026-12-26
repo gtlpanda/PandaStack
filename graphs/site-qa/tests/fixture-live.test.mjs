@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
-import { checkGitParent, checkObserver, checkPolicy, checkResolver, flags, liveCase, preflight, runCases, runChild } from './fixture-live-support.mjs'
+import { checkGitParent, checkObserver, checkPolicy, checkResolver, flags, liveCase, ownedPath, preflight, runCases, runChild } from './fixture-live-support.mjs'
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as liveSupport from './fixture-live-support.mjs'
 
 function withWorkspace(run) {
-  const owned = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'site-qa-check-'))
+  // Children import files from this workspace, so no other account may be able to replace it.
+  const owned = fs.mkdtempSync(join(ownedPath(fs.realpathSync(tmpdir()), process.getuid(), fs, info => info.isDirectory(), true), 'site-qa-check-'))
   try { run(owned) } finally { fs.rmSync(owned, { recursive: true, force: true }) }
 }
 function checkInstalledEntry(root) {
@@ -128,6 +129,16 @@ const construction = [
         await assert.rejects(check(undefined, undefined, bad), denied)
         assert.deepEqual(seen, [])
       }
+    }
+    {
+      // Temporary parents follow the same walk. Only a sticky directory may be writable by others.
+      const walk = (modes, sticky, uid = 1000) => ownedPath('/tmp/work', 1000, { lstatSync: name =>
+        ({ uid: name === '/' ? 0 : uid, mode: modes[name] ?? 0o755, isDirectory: () => true, isSymbolicLink: () => false }) },
+        info => info.isDirectory(), sticky)
+      assert.equal(walk({ '/tmp': 0o1777 }, true), '/tmp/work')
+      assert.equal(walk({ '/tmp': 0o1777, '/tmp/work': 0o1777 }, true), '/tmp/work')
+      for (const [modes, sticky, uid] of [[{ '/tmp': 0o777 }, true], [{ '/tmp': 0o1777 }, false], [{ '/tmp/work': 0o777 }, true],
+        [{ '/tmp': 0o775 }, true], [{}, true, 1001]]) assert.throws(() => walk(modes, sticky, uid))
     }
     checkResolver(); checkGitParent()
     withWorkspace(checkInstalledEntry)

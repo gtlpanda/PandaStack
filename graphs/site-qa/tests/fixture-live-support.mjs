@@ -41,25 +41,33 @@ export async function runCases(cases, register, { offline = false } = {}) {
   // Native Node filters omit callbacks. Live runs and workflow gates still require every case.
   if (!offline || register !== nodeTest) assert.deepEqual(invoked, names, 'Incomplete fixture case results')
 }
+// One rule for every path this suite executes or imports from: walk it from / without following links.
+// Each node belongs to root or the runner and no other account can write it. A sticky directory is
+// accepted only where asked, because its entries cannot be replaced by other accounts.
+export function ownedPath(target, uid, files = fs, leaf = info => info.isDirectory(), sticky = false) {
+  assert.ok(absolutePath(target) && target.isWellFormed())
+  const parts = target.slice(1).split('/')
+  assert.ok(parts.every(part => part && part !== '.' && part !== '..'))
+  // Inspect each parent before descending. Resolving links first would hide them.
+  let path = '/'
+  for (let i = 0; i <= parts.length; i++) {
+    const info = files.lstatSync(path), shared = info.mode & 0o022
+    assert.ok(!info.isSymbolicLink() && (info.uid === 0 || info.uid === uid))
+    assert.ok(!shared || (sticky && info.isDirectory() && info.mode & 0o1000))
+    if (i === parts.length) assert.ok(leaf(info))
+    else {
+      assert.ok(info.isDirectory())
+      path = join(path, parts[i])
+    }
+  }
+  return path
+}
 export async function preflight(platform, uid, prepare, probe, files = fs) {
   assert.ok(platform === 'linux' && uid > 0, 'Live fixture tests require non-root Linux')
   const native = probe(); for (const flag of flags) assert.equal(native[flag], true, 'Missing native fixture isolation: ' + flag)
   const kit = await prepare(), { executablePath } = kit
   try {
-    assert.ok(absolutePath(executablePath) && executablePath.isWellFormed())
-    const parts = executablePath.slice(1).split('/')
-    assert.ok(parts.every(part => part && part !== '.' && part !== '..'))
-    // Inspect each parent before descending. Resolving links first would hide them.
-    let path = '/'
-    for (let i = 0; i <= parts.length; i++) {
-      const info = files.lstatSync(path)
-      assert.ok(!info.isSymbolicLink() && (info.uid === 0 || info.uid === uid) && !(info.mode & 0o022))
-      if (i === parts.length) assert.ok(info.isFile())
-      else {
-        assert.ok(info.isDirectory())
-        path = join(path, parts[i])
-      }
-    }
+    const path = ownedPath(executablePath, uid, files, info => info.isFile())
     files.accessSync(path, fs.constants.X_OK)
     return { ...kit, executablePath: path }
   } catch { throw Error('Missing or invalid Chromium executable') }
