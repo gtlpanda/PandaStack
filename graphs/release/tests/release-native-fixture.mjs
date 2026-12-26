@@ -7,6 +7,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 
 const CLI = fileURLToPath(new URL('../skills/release-pr/release-native.mjs', import.meta.url))
@@ -14,11 +15,17 @@ const ENV = { ...gitEnv(), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_CO
 export const J = JSON.stringify
 export const PR_URL = 'https://github.com/o/r/pull/7'
 export const MERGE_SHA = 'c'.repeat(40)
+export const MERGED_AT = '2026-12-25T22:00:00Z'
+// What policy-merge reads by the PR's url: the last look before the merge, and the read-back after it.
+export const LOOK = `pr view ${PR_URL} --json url`
+export const READBACK = `pr view ${PR_URL} --json state`
+// The ready reading an approval is bound to: sha256 of the ready ledger's JSON.
+export const readySha = ledger => createHash('sha256').update(J(ledger)).digest('hex')
 
 // PR 7 (branch pr into dev; main, the default branch, is production) changes only docs/guide.md, so it is eligible
 // when gh answers as `replies` says. The last `ready` stage reported this head and base, and one deploy target.
-// After `pr merge`, gh reports the PR MERGED at the head as MERGE_SHA.
-export function fixture(work) {
+// After `pr merge`, gh reports the PR MERGED at the head as MERGE_SHA. method: the deploy configuration's merge_method.
+export function fixture(work, { method = 'squash' } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'release-native-policy-')))
   const repo = join(root, 'repo'), bin = join(root, 'bin'), log = join(root, 'gh.log')
   mkdirSync(repo); mkdirSync(bin)
@@ -30,7 +37,7 @@ export function fixture(work) {
   try {
     git('init', '-q', '-b', 'main')
     git('remote', 'add', 'origin', 'https://github.com/o/r.git')
-    const base = commit({ 'CLAUDE.md': '# P\n\n## Deploy Configuration\nmerge_method: squash\n' })
+    const base = commit({ 'CLAUDE.md': `# P\n\n## Deploy Configuration\nmerge_method: ${method}\n` })
     git('update-ref', 'refs/remotes/origin/dev', base)
     git('update-ref', 'refs/remotes/origin/main', base)
     git('switch', '-qc', 'pr')
@@ -44,14 +51,18 @@ export function fixture(work) {
     const replies = {
       'pr view 7 --json number': view(),
       'pr view 7 --json headRefOid': J({ headRefOid: head }),
-      'pr view 7 --json state': J({ state: 'MERGED', mergeCommit: { oid: MERGE_SHA }, headRefOid: head }),
+      [LOOK]: view(),
+      [READBACK]: J({ state: 'MERGED', url: PR_URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev' }),
+      // The read-back by number, as before the url binding (so a test can show the old path).
+      'pr view 7 --json state': J({ state: 'MERGED', mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev' }),
       'pr merge': '',
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
       api: J({ contexts: ['test'], checks: [] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
     }
-    // cli(verb, args, answers, env): runs the CLI with a fake gh that knows `answers` on top of the replies (null: gh
-    // fails), with env added to its environment.
+    // cli(verb, args, answers, env): runs the CLI with a fake gh that knows `answers` on top of the replies, with env
+    // added to its environment. An answer is printed with exit 0; null fails; { out, err, status } is printed to stdout
+    // and stderr and exits status.
     const cli = (verb, args, answers = {}, env = {}) => {
       writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\nconst fs = require('node:fs')\nconst all = ${J({ ...replies, ...answers })}\n` +
         `const argv = process.argv.slice(2), line = argv.join(' ')\n` +
@@ -60,8 +71,9 @@ export function fixture(work) {
         // changing state while gh runs).
         `const hook = process.env.FAKE_GH_WRITE ? JSON.parse(process.env.FAKE_GH_WRITE) : null\n` +
         `if (hook && line.startsWith(hook.on)) fs.writeFileSync(hook.file, hook.text)\n` +
-        `const key = Object.keys(all).find(k => line.startsWith(k))\nif (key === undefined || all[key] === null) { process.stderr.write('no answer for ' + line); process.exit(1) }\n` +
-        `process.stdout.write(all[key])\n`)
+        `const key = Object.keys(all).filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0]\nif (key === undefined || all[key] === null) { process.stderr.write('no answer for ' + line); process.exit(1) }\n` +
+        `const a = typeof all[key] === 'string' ? { out: all[key] } : all[key]\n` +
+        `process.stdout.write(a.out || ''); process.stderr.write(a.err || ''); process.exitCode = a.status || 0\n`)
       chmodSync(join(bin, 'gh'), 0o755)
       const file = join(root, 'args.json')
       writeFileSync(file, J({ repo, pr: 7, ...args }))

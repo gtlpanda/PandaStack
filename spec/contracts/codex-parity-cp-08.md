@@ -63,9 +63,14 @@ Safety boundaries held by the CLI (the same as on Claude, where the session hold
    dispatched attempt cannot merge on Codex (SKILL.md says never retry the merge); the graph
    host CLI (`graph-host.mjs`) does not go through this marker, so the marker guards this CLI's
    path, not every possible way to run release-flow.
-4. No branch-protection bypass, force-push or rollback: the CLI runs no git except
-   `rev-parse`, no `gh`, and the graph's roles are unchanged. A failed deploy ends in
-   `rollback-recommended` for the human.
+4. No branch-protection bypass, force-push or rollback: the CLI never passes `--admin` or
+   `--auto`, never force-pushes or rolls back, and runs git and `gh` only to read
+   (`rev-parse`, the merge policy's facts in merge-facts.mjs at `approve` with
+   `policy: true` and at `policy-merge`, and the pull request's state after a policy merge)
+   and for the one policy merge, `gh pr merge <pr> --match-head-commit <head> --<method>
+   --body <body>`, run as an argument list with no shell, at most once per pull request
+   under the same `merge-attempt.json` marker. The graph's roles are unchanged. A failed
+   deploy ends in `rollback-recommended` for the human.
 5. No fallback: a refused or failed leaf ends the stage as an `escalate` ledger; the CLI never
    starts another provider.
 6. `verify` reads the merge SHA and targets from `merge.json`, written when `land` reports

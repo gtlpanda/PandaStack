@@ -114,8 +114,8 @@ export function deployMergeMethod(repo, oid) {
 // ---------- P5b: the GitHub facts, the hunt, and the check CLI ----------
 
 // gh in the repo's directory, so gh resolves the repository from its remote (or GH_REPO, or gh's default repo: the
-// 'repo' rule checks the answer is this checkout's). Never throws.
-function defaultGh(repo) {
+// 'repo' rule checks the answer is this checkout's). Never throws. release-native.mjs merges through it too.
+export function defaultGh(repo) {
   return args => {
     try {
       const r = spawnSync('gh', args, { cwd: repo, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
@@ -189,7 +189,8 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
     files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),
   }
   facts.pr.headRefOidAfter = ghJson(gh, ['pr', 'view', String(pr), '--json', 'headRefOid']).headRefOid // last: did the head move meanwhile?
-  return { facts, policyResult }
+  // prUrl: the PR's url when it is this checkout's origin repository (the 'repo' rule), else null.
+  return { facts, policyResult, prUrl: inCheckout ? view.url : null }
 }
 
 // `check --repo DIR --pr N`: prints { eligible, reasons, facts } as JSON. Exit 0 eligible, 3 not eligible,
