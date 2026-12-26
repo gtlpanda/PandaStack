@@ -29,7 +29,7 @@ import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome 
 import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
 import { gitEnv } from './git-env.mjs'
-import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, disposition, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
 import { fillLedgerPath } from './lens-providers.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads.
@@ -354,9 +354,14 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     const fixedHere = new Set(exempt.map(e => e.fixed).filter(Boolean))
     const legs = withFills(join(common, 'bughunt', key), key, ledger)
     const read = legs.ledger || ledger
-    let d = disposition({ ...read, findings: read.findings.filter(f => !fixedHere.has(f.finding_id)) })
+    const findings = read.findings.filter(f => !fixedHere.has(f.finding_id))
+    let d = disposition({ ...read, findings })
     if (legs.problem) d = { disposition: d.disposition === 'pass' ? 'manual_review' : d.disposition, because: [...d.because, legs.problem] }
-    covering.push({ key, ledger, head: h, exempt, d, fills: legs.fills || [] })
+    // open: the open findings by id, or null when the list is not known in full: a fill missing or unreadable, the
+    // last run unfinished, or a routed lens not covered (uncoveredLenses, the rule disposition uses).
+    const complete = !legs.problem && read.status === 'done' && uncoveredLenses(read).length === 0
+    const open = complete ? findings.filter(OPEN).map(f => f.finding_id) : null
+    covering.push({ key, ledger, head: h, exempt, d, open, fills: legs.fills || [] })
   }
   if (!covering.length && block) return denied()
   if (!covering.length) return { hunted: false, docsOnly: false, head: sha, reason: `no finished /bughunt covers ${sha.slice(0, 12)}` }
@@ -367,7 +372,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   const best = pool.reduce((a, b) => ((WORST[b.d.disposition] ?? 1) > (WORST[a.d.disposition] ?? 1) ? b : a))
   return {
     ...(block ? { kind: block.kind, resolvedReceipts: block.resolvedReceipts, reviewRequired: false } : {}),
-    hunted: true, docsOnly: false, key: best.key, head: best.head, target: sha, disposition: best.d.disposition, because: best.d.because,
+    hunted: true, docsOnly: false, key: best.key, head: best.head, target: sha, disposition: best.d.disposition, because: best.d.because, open: best.open,
     exempt: best.exempt.map(e => ({ commit: e.commit, because: e.because })),
     ...(best.fills.length ? { fills: best.fills } : {}),
   }

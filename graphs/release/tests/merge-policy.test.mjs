@@ -12,7 +12,7 @@ const PLAN = 'd'.repeat(64)
 const FACTS = Object.freeze({
   pr: { state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: H('a'), headRefOidAfter: H('a'), baseRefName: 'main', baseRefOid: H('b'), inCheckout: true },
   localBaseOid: H('b'),
-  hunt: { hunted: true, docsOnly: false, head: H('a'), disposition: 'pass' },
+  hunt: { hunted: true, docsOnly: false, head: H('a'), disposition: 'pass', open: [] },
   requiredChecks: { source: 'branch-protection', names: ['test'] },
   checks: [{ name: 'test', bucket: 'pass' }],
   files: [{ path: 'src/a.js', class: null }, { path: 'CLAUDE.md', class: 'protected' }],
@@ -41,7 +41,7 @@ const problem = (fn, input, want, why) => {
 // Every documented facts field: it must be present (own) and of its type.
 const FIELDS = [
   ['pr'], ['pr', 'state'], ['pr', 'isDraft'], ['pr', 'mergeStateStatus'], ['pr', 'headRefOid'], ['pr', 'headRefOidAfter'], ['pr', 'baseRefName'], ['pr', 'baseRefOid'], ['pr', 'inCheckout'],
-  ['localBaseOid'], ['hunt'], ['hunt', 'hunted'], ['hunt', 'docsOnly'], ['hunt', 'head'], ['hunt', 'disposition'],
+  ['localBaseOid'], ['hunt'], ['hunt', 'hunted'], ['hunt', 'docsOnly'], ['hunt', 'head'], ['hunt', 'disposition'], ['hunt', 'open'],
   ['requiredChecks'], ['requiredChecks', 'source'], ['requiredChecks', 'names'], ['requiredChecks', 'names', 0],
   ['checks'], ['checks', 0], ['checks', 0, 'name'], ['checks', 0, 'bucket'],
   ['files'], ['files', 1], ['files', 1, 'path'], ['files', 1, 'class'],
@@ -92,6 +92,8 @@ await test('a policy result that is unusable is a problem naming why (P4a)', () 
     [edit(POLICY, ['policy', 'productionBranches'], [5]), 'productionBranches'], [edit(POLICY, ['policy', 'mergeMethod'], 'rebase'), 'mergeMethod'],
   ]) problem(policyProblem, input, want, JSON.stringify(input) ?? 'undefined')
   problem(policyProblem, edit(POLICY, ['policy', 'mergeMethod'], 'squash'), null, 'squash is a valid method')
+  problem(policyProblem, edit(POLICY, ['policy', 'autoMerge'], 'all'), null, 'all is a valid autoMerge (automerge-switch S1)')
+  for (const v of ['All', 'yes', '', 1, null]) problem(policyProblem, edit(POLICY, ['policy', 'autoMerge'], v), 'autoMerge', `autoMerge ${JSON.stringify(v)}`)
 })
 
 // ---------- P4b: the rules ----------
@@ -144,7 +146,9 @@ await test('each failing fact fails exactly its own rule (P4b)', () => {
   ]
   for (const [rule, ...pairs] of rows) fails([rule], change(FACTS, ...pairs), POLICY, `${rule} <- ${JSON.stringify(pairs)}`)
   // docs-only: no hunt needed, but a protected CLAUDE.md still needs an approved plan listing it.
+  // The hunt fact as collected before 'open' existed: an unhunted PR has no open findings (am-s1 F4).
   const docsOnly = { hunted: false, docsOnly: true, head: null, disposition: null }
+  passes(edit(FACTS, ['hunt'], { ...docsOnly, open: [] }), POLICY, 'with an empty open list too')
   passes(edit(FACTS, ['hunt'], docsOnly), POLICY, 'a docs-only PR needs no hunt')
   fails(['files'], change(FACTS, [['hunt'], docsOnly], [['approvals', PLAN, 'protectedChanges'], []]), POLICY, 'docs-only still judges files')
   // A real docs-only PR: every commit is docs-only, so none is traced. Unprotected docs merge; a protected

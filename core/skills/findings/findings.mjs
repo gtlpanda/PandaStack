@@ -423,7 +423,16 @@ export function missingEvidence(finding, readAt) {
 
 // A verified fix lives on the fix branch, not in the PR's head, so it never
 // closes a finding: the PR still has the bug until the fix is merged into it.
-const OPEN = f => !f.stale && f.verification_status !== 'refuted' && f.verification_status !== 'preexisting'
+export const OPEN = f => !f.stale && f.verification_status !== 'refuted' && f.verification_status !== 'preexisting'
+
+// The lenses a hunt did not fully cover: every coverage row not 'covered', and every lens the hunt routed (run here
+// or assigned to another provider) that has no row. Findings are known in full only when this is empty.
+export function uncoveredLenses(ledger) {
+  const rows = ledger.coverage || []
+  const routed = [...(Array.isArray(ledger.routing?.lenses) ? ledger.routing.lenses : []), ...Object.keys(ledger.routing?.assigned || {})]
+  return [...rows.filter(c => !c || c.status !== 'covered'),
+    ...routed.filter(lens => !rows.some(c => c && c.lens === lens)).map(lens => ({ lens, status: 'not_covered', missing: true }))]
+}
 
 // The PR's disposition, computed from findings and acceptance verdicts, never chosen by a model:
 // manual_review when the last run did not finish; changes_requested when a
@@ -438,11 +447,7 @@ export function disposition(ledger) {
   const failed = acceptance.filter(a => a.verdict === 'FAIL')
   if (actionable.length || failed.length) return { disposition: 'changes_requested', because: [...actionable.map(f => f.finding_id), ...failed.map(a => `${a.id} acceptance test fails at the head`)] }
   const unsettled = open.filter(f => BLOCKING.includes(f.severity) && ['candidate', 'contested', 'not_reproduced'].includes(f.verification_status))
-  const rows = ledger.coverage || []
-  // Every lens the hunt routed (run here or assigned elsewhere) needs a row; a missing one is not covered.
-  const routed = [...(Array.isArray(ledger.routing?.lenses) ? ledger.routing.lenses : []), ...Object.keys(ledger.routing?.assigned || {})]
-  const uncovered = [...rows.filter(c => !c || c.status !== 'covered'),
-    ...routed.filter(lens => !rows.some(c => c && c.lens === lens)).map(lens => ({ lens, status: 'not_covered', missing: true }))]
+  const uncovered = uncoveredLenses(ledger)
   const pending = acceptance.filter(a => a.verdict !== 'PASS')
   if (unsettled.length || uncovered.length || pending.length) {
     return { disposition: 'manual_review', because: [

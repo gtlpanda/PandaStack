@@ -136,6 +136,30 @@ try {
     const first = leg({ coverage: [row('security', { status: 'not_covered', assignedTo: 'claude', areas: 0 }), row('logic', { status: 'not_covered', assignedTo: 'codex', areas: 0 })] })
     assert.match(hunt(first, fill()).because.at(-1), /logic assigned to codex: no fill at this head/)
   })
+  await test('the open findings of both legs are listed by id, fills prefixed by provider; refuted and preexisting ones are not (automerge-switch S1)', () => {
+    const r = hunt(leg({ findings: [FINDING('F1'), FINDING('F2', { verification_status: 'refuted' }), FINDING('F3', { severity: 'LOW', verification_status: 'confirmed' })] }),
+      fill({ findings: [FINDING('F1', { severity: 'LOW' }), FINDING('F2', { verification_status: 'preexisting' })] }))
+    assert.deepEqual(r.open, ['F1', 'F3', 'claude:F1'])
+    assert.deepEqual(hunt(leg(), fill()).open, [])
+  })
+  // Every way the combined findings can be incomplete gives open: null; only a complete hunt lists them (am-s1 F1, r2 F1).
+  await test('split: open is null whenever a routed lens is not covered or a fill cannot stand in, never the first leg alone', () => {
+    const otherHead = { ...fill(), target: { head: other, mergeBase: base, pr: 7 }, runs: [{ status: 'done', head: other, fill: { lenses: ['security'], provider: 'claude' } }] }
+    const unknown = [
+      ['no fill at this head', leg(), undefined],
+      ['the fill cannot be read', leg(), '{'],
+      ['the assignment kept, its coverage row lost, no fill', leg({ coverage: [row('logic', { provider: 'codex' })] }), undefined],
+      ['a routed lens with no row and no assignment', leg({ routing: { lenses: ['logic', 'errors'], skipped: [], reasons: {}, assigned: {} }, coverage: [row('logic', { provider: 'codex' })] }), undefined],
+      ['a lens only partly covered', leg({ routing: { lenses: ['logic'], skipped: [], reasons: {}, assigned: {} }, coverage: [row('logic', { status: 'partial', provider: 'codex' })] }), undefined],
+      ['the fill did not finish', leg(), fill({ status: 'escalate', runs: [{ status: 'escalate', head, fill: { lenses: ['security'], provider: 'claude' } }] })],
+      ['the fill is at another head', leg(), otherHead],
+      ['the fill is by another provider', leg(), fill({ fill: { lenses: ['security'], provider: 'codex' } })],
+      ['the fill covered its lens only partly', leg(), fill({ coverage: [row('security', { provider: 'claude', status: 'partial' })] })],
+    ]
+    for (const [why, first, second] of unknown) assert.equal(hunt(first, second).open, null, why)
+    assert.deepEqual(hunt(leg(), fill()).open, [], 'a complete split hunt: the combined list')
+    assert.deepEqual(hunt(leg({ routing: { lenses: ['logic'], skipped: [], reasons: {}, assigned: {} }, coverage: [row('logic', { provider: 'codex' })] })).open, [], 'a complete hunt on one provider')
+  })
 } finally {
   rmSync(repo, { recursive: true, force: true })
 }
