@@ -5571,3 +5571,16 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests:** 10 in `graphs/hunt/tests/split-review-status.test.mjs` (pass, each leg's confirmed bug, no cross-leg
   refutation, an unsound or partial fill row, another head or merge-base, nine malformed fills, a fill per provider);
   one more case in `refusal-admission.test.mjs`. Removing the merge-base check or the leg reading fails them.
+
+## 124. Split hunt, part c: `bughuntLensProviders` assigns lenses away from a Codex discover hunt (2026-12-25)
+
+- **What changed:** autobuild.json `bughuntLensProviders` (`{"security": "claude"}`) is validated before intake
+  (`lens-providers.mjs lensAssignments`). A Codex discover hunt (`native-cli.mjs` → `native-runner.mjs`) passes the
+  lenses assigned elsewhere to the graph as `elsewhere`, with `provider: 'codex'`; after a finished hunt it prints one
+  line per assigned provider: the fill to run (all that provider's lenses at once, with key, head and merge-base), or
+  that its fill is saved, or that one already started at this head and is never offered again. Propose/fix hunts and
+  autobuild's repair hunt run every lens and log that they ignore the key (`huntAssignments`).
+- **Tests:** 8 in `graphs/hunt/tests/lens-providers.test.mjs` (one runs native-cli with a malformed key: exit 12
+  before intake); 1 in `native-runner.test.mjs`: security assigned to
+  Claude is never dispatched on Codex, so a Codex refusal of it cannot happen, and review-status says why the head
+  waits.

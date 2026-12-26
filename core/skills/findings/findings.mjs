@@ -193,7 +193,7 @@ function transition(f, field, to, why) {
 // ---- end shared ----
 
 export {
-  SEVERITIES, BLOCKING, LENSES, CONFIDENCE_FLOOR, UNREPRODUCED_CAP, REPRODUCED_CONFIDENCE, MOVES,
+  SEVERITIES, BLOCKING, LENSES, PROVIDERS, CONFIDENCE_FLOOR, UNREPRODUCED_CAP, REPRODUCED_CONFIDENCE, MOVES,
   candidateProblems, sameFinding, mergeFindings, transition, touchedByChange, WROTE_THESE_LINES,
 }
 

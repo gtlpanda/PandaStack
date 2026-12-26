@@ -272,3 +272,20 @@ test('Codex hunts the security lens alone first, then the other lenses together,
     assert.equal(reviewStatus(f.repo, 'HEAD', { base: 'main' }).disposition, 'pass');
   } finally { f.close(); }
 });
+
+test('a lens assigned to Claude by configuration is never dispatched on Codex and keeps the hunt from passing', async () => {
+  const f = repoFixture();
+  try {
+    const { seen, processRunner } = securityRouted('refuse');
+    const r = await runNativeHunt({ repo: f.repo, tree: join(f.prep.stateDir, 'tree'), stateDir: f.prep.stateDir, config: f.config, mode: 'discover', processRunner, elsewhere: { security: 'claude' } });
+    assert.equal(r.code, 0);
+    assert.equal(r.outcome, undefined, 'no provider refusal: Codex never saw the security lens');
+    assert.equal(seen.hunters.includes('security'), false);
+    const security = r.ledger.coverage.find(c => c.lens === 'security');
+    assert.deepEqual([security.status, security.assignedTo, security.provider], ['not_covered', 'claude', undefined]);
+    assert.ok(r.ledger.coverage.filter(c => c.lens !== 'security').every(c => c.provider === 'codex'));
+    const gate = reviewStatus(f.repo, 'HEAD', { base: 'main' });
+    assert.deepEqual([gate.hunted, gate.disposition, gate.because], [true, 'manual_review',
+      ['security not covered (assigned to claude)', 'security assigned to claude: no fill at this head']]);
+  } finally { f.close(); }
+});
