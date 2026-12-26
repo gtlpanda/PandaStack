@@ -13,6 +13,8 @@ node --test integration/browser.test.mjs
 If needed, install Chromium with `optional/site-qa/node_modules/.bin/playwright install chromium`.
 The tests start a temporary loopback app. No live accounts or model calls are needed.
 
+The live revision fixture requires Git 2.36 or newer for `git ls-tree --format`.
+
 ## Browser helper
 
 Use only disposable local fixtures. Copy [example.json](optional/site-qa/example.json)
