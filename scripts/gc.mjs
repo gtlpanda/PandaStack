@@ -18,13 +18,26 @@ function directory(path, options) {
   const stat = lstatSync(path, options); require(stat.isDirectory(), 'unsafe'); return stat; }
 function* rawNames(path) { const dir = opendirSync(path, { encoding: 'buffer', bufferSize: 1 });
   try { for (let entry; (entry = dir.readSync());) yield entry.name; } finally { dir.closeSync(); } }
-// Node's Dirent may stat unrelated names. For filtered scans, request only
-// names, stopping after one lookahead, even when the filesystem lacks d_type.
-function* kitNames(path, limit) {
-  const code = 'import os,itertools,sys\nwith os.scandir(os.fsencode(sys.argv[1])) as d:\n for e in itertools.islice(d,int(sys.argv[2])): sys.stdout.buffer.write(e.name+b"\\0")';
+// Enumerate the opened directory without following links or statting its entries.
+function* discoveryNames(path, limit) {
+  const code = `import itertools, os, sys
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+search = getattr(os, 'O_SEARCH', getattr(os, 'O_PATH', os.O_RDONLY)) | os.O_DIRECTORY | os.O_NOFOLLOW
+fd = os.open('/', search)
+for part in sys.argv[1].split('/')[1:]:
+ if part:
+  child = os.open(part, search, dir_fd=fd)
+  os.close(fd)
+  fd = child
+scan = os.open('.', flags, dir_fd=fd)
+os.close(fd)
+with os.scandir(scan) as entries:
+ for entry in itertools.islice(entries, int(sys.argv[2])):
+  sys.stdout.buffer.write(os.fsencode(entry.name) + b"\\0")
+os.close(scan)`;
   let bytes, failed = false;
   try {
-    bytes = execFileSync('python3', ['-IS', '-c', code, path, String(limit + 1)], {
+    bytes = execFileSync('python3', ['-ISu', '-c', code, path, String(limit + 1)], {
       env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 << 20, timeout: 5000,
     });
   } catch (error) { bytes = error.stdout ?? Buffer.alloc(0); failed = true; }
@@ -60,8 +73,8 @@ function gitPath(repo, ...args) { const result = git(repo, 'rev-parse', ...args)
   const value = decoder.decode(result.stdout); require(value.endsWith('\n')); return value.slice(0, -1); }
 const registration = /^worktree ([^\0]+)\0(?:bare|HEAD ([^\0]+)\0(detached|branch refs\/[^\0]*)(\0locked(?: [^\0]+)?)?(\0prunable(?: [^\0]+)?)?)$/;
 const displayBytes = raw => raw.toString('utf8') + ' [bytes=' + raw.toString('hex') + ']';
-function worktrees(repo, gap, linked, partial) {
-  const result = git(repo, 'worktree', 'list', '--porcelain', '-z'), seen = new Set();
+function worktrees(repo, result, gap, linked, partial) {
+  const seen = new Set();
   const bytes = result.stdout ?? Buffer.alloc(0); let start = 0, selected = 0;
   if (!success(result)) gap('listing-unavailable');
   for (let end; (end = bytes.indexOf('\0\0', start)) !== -1;) {
@@ -87,6 +100,30 @@ function worktrees(repo, gap, linked, partial) {
   return selected === 1;
 }
 const identity = stat => [stat.dev, stat.ino, stat.ctimeNs].join(':');
+function registrationStamp(common) {
+  const options = { bigint: true }, root = join(common, 'worktrees');
+  const stamp = [identity(directory(common, options))];
+  const base = lstatSync(root, { ...options, throwIfNoEntry: false });
+  if (!base) return stamp.join('\n');
+  require(base.isDirectory());
+  stamp.push(identity(base));
+  const entries = [];
+  for (const raw of rawNames(root)) {
+    require(entries.length < 8192);
+    const name = decoder.decode(raw), admin = join(root, name);
+    const folder = directory(admin, options);
+    const pointer = lstatSync(join(admin, 'gitdir'), { ...options, throwIfNoEntry: false });
+    require(!pointer || pointer.isFile());
+    entries.push(JSON.stringify([name, identity(folder), pointer && identity(pointer)]));
+  }
+  return stamp.concat(entries.sort()).join('\n');
+}
+function guardedListing(repo, common) {
+  const before = registrationStamp(common);
+  const result = git(repo, 'worktree', 'list', '--porcelain', '-z');
+  require(registrationStamp(common) === before);
+  return result;
+}
 function checkout(path, common) {
   const file = join(path, '.git');
   if (file === common) { directory(file); return; }
@@ -145,7 +182,7 @@ export function inventory(repo, clonesRoot) {
   const source = scope => {
     let remaining = 65536;
     const failed = (path, error, kind = 'source') => {
-      const code = 'scan-' + (['unsafe', 'limit'].includes(error.code) ? error.code : 'unavailable');
+      const code = 'scan-' + (['unsafe', 'limit', 'changed'].includes(error.code) ? error.code : 'unavailable');
       gap(scope, path, code);
       if (!linked.has(path)) partial(kind, path, code);
     };
@@ -159,17 +196,21 @@ export function inventory(repo, clonesRoot) {
     };
     return (path, kind, visit, prefix = '') => {
       if (remaining < 0) return;
-      try { directory(path); } catch (error) { if (error.code !== 'ENOENT') failed(path, error); return; }
-      const names = [], filter = Buffer.from(prefix); let count = 0;
-      // Dirents may stat unknown types before we can filter by name.
-      try { for (const raw of prefix ? kitNames(path, Math.min(8192, remaining)) : rawNames(path)) {
+      const options = { bigint: true };
+      let before;
+      try { before = identity(directory(path, options)); } catch (error) { if (error.code !== 'ENOENT') failed(path, error); return; }
+      const names = [], invalid = [], filter = Buffer.from(prefix); let count = 0;
+      try { for (const raw of discoveryNames(path, Math.min(8192, remaining))) {
         remaining--; require(++count <= 8192 && remaining >= 0, 'limit');
         if (!raw.subarray(0, filter.length).equals(filter)) continue;
-        try { names.push(decoder.decode(raw)); } catch {
-          gap(scope, path, 'scan-name-invalid');
-          partial(kind, join(path, displayBytes(raw)), 'scan-name-invalid');
-        }
+        try { names.push(decoder.decode(raw)); } catch { invalid.push(raw); }
       } } catch (error) { failed(path, error); }
+      try { require(identity(directory(path, options)) === before, 'changed'); }
+      catch (error) { failed(path, error); return; }
+      for (const raw of invalid) {
+        gap(scope, path, 'scan-name-invalid');
+        partial(kind, join(path, displayBytes(raw)), 'scan-name-invalid');
+      }
       for (const name of names.sort()) {
         const child = join(path, name);
         if (ordinary(child, kind)) visit(child, name, ordinary);
@@ -179,9 +220,13 @@ export function inventory(repo, clonesRoot) {
     directory(repo); accessible(repo); require(gitMarker(join(repo, '.git')) && gitPath(repo, '--show-toplevel') === repo);
     const path = gitPath(repo, '--path-format=absolute', '--git-common-dir'); require(canonical(path)); directory(path); accessible(path); common = path;
   } catch { gap('repo', repo, 'root-unavailable'); }
-  let complete = true;
+  let complete = true, listing;
   if (common) {
-    const selected = worktrees(repo, code => { complete = false; gap('worktrees', repo, code); }, linked, partial);
+    try { listing = guardedListing(repo, common); }
+    catch { complete = false; gap('worktrees', repo, 'registration-unavailable'); }
+    const selected = !listing || worktrees(repo, listing, code => {
+      complete = false; gap('worktrees', repo, code);
+    }, linked, partial);
     try { require(selected); checkout(repo, common); }
     catch { partial('checkout', repo, 'checkout-mismatch'); gap('repo', repo, 'checkout-mismatch'); common = null; }
   }
@@ -223,6 +268,15 @@ export function inventory(repo, clonesRoot) {
     const result = reason ? uncertain(reason) : measure(item, gap, identities.get(item.path), common);
     return { ...item, ...result };
   }
-  const measured = items.sort((a, b) => compare(a.path, b.path) || compare(a.kind, b.kind)).map(assess);
+  let measured = items.sort((a, b) => compare(a.path, b.path) || compare(a.kind, b.kind)).map(assess);
+  if (common && complete && listing) try {
+    const current = guardedListing(repo, common);
+    require(success(current) && listing.stdout.equals(current.stdout));
+  } catch {
+    gap('worktrees', repo, 'listing-changed');
+    measured = measured.map(item => ['worktree', 'hunt'].includes(item.kind) ? {
+      ...item, ...uncertain('listing-changed'), registered: null, locked: null, prunable: null,
+    } : item);
+  }
   const ordered = [...diagnostics.values()].sort((a, b) => compare(a.scope, b.scope) || compare(a.path, b.path) || compare(a.code, b.code));
   return { items: measured, diagnostics: ordered, incomplete: diagnostics.size > 0 }; }

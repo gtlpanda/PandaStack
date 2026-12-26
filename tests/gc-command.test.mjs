@@ -21,19 +21,17 @@ const snapshot = root => ['', ...fs.readdirSync(root, { recursive: true }).sort(
   const p = join(root, name), s = fs.lstatSync(p); return [name, s.mode, s.isDirectory() ? null : s.isSymbolicLink() ? fs.readlinkSync(p) : fs.readFileSync(p)]; });
 async function fixture(work) {
   const root = fs.mkdtempSync(join(fs.realpathSync(os.tmpdir()), 'gc-command-'));
-  const env = { ...process.env }, undo = [], calls = [], probes = [], probe = fs.lstatSync, read = fs.opendirSync, output = [];
+  const env = { ...process.env }, undo = [], calls = [], probes = [], probe = fs.lstatSync, read = fs.opendirSync;
   const patch = (obj, key, value) => { const prev = obj[key]; undo.unshift(() => { obj[key] = prev; }); obj[key] = value; syncBuiltinESMExports(); };
   try {
-    for (const stream of [process.stdout, process.stderr]) patch(stream, 'write', chunk => (output.push(chunk), true));
     const home = process.env.HOME = dir(join(root, 'home')), repo = dir(join(root, 'repo')), common = dir(join(repo, '.git')), clones = dir(join(home, 'autobuild'));
     process.env.GIT_DIR = process.env.GIT_WORK_TREE = sentinel;
-    const clone = dirname(dir(join(clones, 'clone/.git'))), tools = '/Library/Developer/CommandLineTools/usr/bin';
-    if (process.platform === 'darwin' && fs.existsSync(join(tools, 'git'))) process.env.PATH = tools + ':' + process.env.PATH;
+    const clone = dirname(dir(join(clones, 'clone/.git')));
     const gitEnv = { ...process.env.PATH !== undefined && { PATH: process.env.PATH }, HOME: home, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_ALLOW_PROTOCOL: '' };
     const mock = (listing = record(repo), overrides = []) => {
       calls.length = probes.length = 0; const replies = [reply(repo + '\n'), reply(common + '\n'), reply(listing)];
-      patch(cp, 'spawnSync', (...args) => { const i = calls.push(args) - 1; return overrides[i] ?? replies[i]; }); };
+      patch(cp, 'spawnSync', (...args) => { const i = calls.push(args) - 1; return overrides[i] ?? replies[Math.min(i, 2)]; }); };
     const track = (stat = probe, keys = ['lstatSync']) => keys.forEach(key => {
       const original = key === 'lstatSync' ? stat : fs[key];
       patch(fs, key, (p, ...args) => { if (key !== 'openSync' || !(p instanceof URL && p.pathname.endsWith('.mjs'))) probes.push(p); return original(p, ...args); }); });
@@ -42,11 +40,16 @@ async function fixture(work) {
     for (const restore of undo) restore();
     for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
     Object.assign(process.env, env); syncBuiltinESMExports();
-    fs.rmSync(root, { recursive: true, force: true }); assert.equal(output.join(''), ''); } }
+    fs.rmSync(root, { recursive: true, force: true }); } }
 const { inventory } = await fixture(async f => {
   f.mock(); f.track(undefined, pathProbes); f.patch(process.argv, 1, join(f.root, 'missing-entry'));
   const loaded = await import('../scripts/gc.mjs');
   assert.deepEqual([f.calls, f.probes], [[], []]); return loaded; });
+await test('inventory import produces no output in its own process', () => {
+  const url = new URL('../scripts/gc.mjs', import.meta.url);
+  const result = cp.spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url.href)})`]);
+  assert.deepEqual([result.status, String(result.stdout), String(result.stderr)], [0, '', '']);
+});
 await test('real checkout selection is silent, deterministic and read-only', () => fixture(f => {
   const git = (...args) => cp.execFileSync('git', ['-C', f.repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { env: f.gitEnv });
   const linked = join(f.root, 'linked'); git('init', '-q', '--template='); git('commit', '--allow-empty', '-qm', 'fixture');
@@ -56,7 +59,8 @@ await test('real checkout selection is silent, deterministic and read-only', () 
   assert.deepEqual(expected.items.map(item => [item.path, item.kind]), [[f.clone, 'clone'], [linked, 'worktree']]);
   f.mock(record(f.repo) + record(linked)); assert.deepEqual(inventory(f.repo), expected);
   const flags = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false'],
-    args = [['rev-parse', '--show-toplevel'], ['rev-parse', '--path-format=absolute', '--git-common-dir'], ['worktree', 'list', '--porcelain', '-z']];
+    listing = ['worktree', 'list', '--porcelain', '-z'],
+    args = [['rev-parse', '--show-toplevel'], ['rev-parse', '--path-format=absolute', '--git-common-dir'], listing, listing];
   assert.deepEqual(f.calls, args.map(argv => ['git', ['-C', f.repo, ...flags, ...argv],
     { env: f.gitEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, maxBuffer: 4 << 20 }])); }));
 await test('invalid checkout and common paths stop Git and preserve clones', () => fixture(f => {
@@ -139,14 +143,20 @@ await test('throwing fixtures restore hooks, built-ins, environment and temporar
   }), { message: sentinel }); assert.deepEqual([state(), fs.existsSync(root)], [before, false]); });
 function streams(f, entries) { const opened = new Set(), busy = new Set();
   f.patch(cp, 'execFileSync', (file, args, opts) => {
-    const names = file === 'python3' && entries(args.at(-2));
-    if (!names) return f.execute(file, args, opts);
     const chunks = [];
-    for (const name of names) {
-      chunks.push(Buffer.from(name), Buffer.from([0]));
-      if (chunks.length >= Number(args.at(-1)) * 2) break;
+    if (file === 'python3') {
+      try {
+        const names = entries(args.at(-2));
+        if (names) {
+          for (const name of names) {
+            chunks.push(Buffer.from(name), Buffer.from([0]));
+            if (chunks.length >= Number(args.at(-1)) * 2) break;
+          }
+          return Buffer.concat(chunks);
+        }
+      } catch (error) { throw Object.assign(error, { stdout: Buffer.concat(chunks) }); }
     }
-    return Buffer.concat(chunks);
+    return f.execute(file, args, opts);
   });
   f.patch(fs, 'opendirSync', (p, opts) => {
     const names = entries(p), d = names ? null : f.read(p, opts); opened.add(p);
@@ -234,7 +244,8 @@ await test('inventory refuses linked discovery paths and markers without visitin
   const result = inventory(f.repo);
   for (const [scope, path] of aliases) gap(result, scope, 'scan-unsafe', path);
   for (const path of [marker, bare]) gap(result, 'clones', 'marker-uncertain', path);
-  gap(result, 'size', 'size-unsafe', linked);
+  gap(result, 'worktrees', 'registration-unavailable', f.repo);
+  assert.ok(!row(result, linked));
   assert.ok(!f.probes.some(p => p === target || links.some(link => p.startsWith(link + '/'))));
   assert.ok(row(result, f.clone));
 }));
@@ -383,4 +394,52 @@ await test('discovery stops the directory reader at the first excess entry', () 
   f.patch(fs, 'readdirSync', denied);
   gap(inventory(f.repo), 'clones', 'scan-limit');
   assert.equal(count, 8193); assert.equal(busy.size, 0);
+}));
+
+await test('a changed directory source contributes no discovered names', () => fixture(f => {
+  const runs = dir(join(f.common, 'harness-dev/native-runs')), run = dir(join(runs, 'ordinary'));
+  f.mock();
+  let read = false;
+  streams(f, p => p === runs ? (function* () { yield basename(run); read = true; })() : null);
+  f.track((p, ...args) => {
+    const stat = f.probe(p, ...args);
+    if (p === runs && read) stat.ino = args[0]?.bigint ? 99n : 99;
+    return stat;
+  });
+  const result = inventory(f.repo);
+  gap(result, 'common-admin', 'scan-changed', runs);
+  assert.ok(!row(result, run) && row(result, f.clone));
+}));
+
+await test('worktree registration changes invalidate size and flags', () => fixture(f => {
+  const linked = registered(f, dir(join(f.root, 'linked')));
+  const initial = record(f.repo) + record(linked, 'detached', '\0prunable');
+  f.mock(initial, [,,, reply(record(f.repo) + record(linked))]);
+  const result = inventory(f.repo);
+  gap(result, 'worktrees', 'listing-changed', f.repo);
+  assert.deepEqual([row(result, linked).locked, row(result, linked).prunable, ...size(row(result, linked))],
+    [null, null, null, 'listing-changed']);
+}));
+
+await test('nonordinary worktree registration markers prevent Git listing', () => fixture(f => {
+  const admin = dir(join(f.common, 'worktrees/linked'));
+  fs.symlinkSync(join(f.root, 'absent'), join(admin, 'gitdir'));
+  f.mock();
+  const result = inventory(f.repo);
+  gap(result, 'worktrees', 'registration-unavailable', f.repo);
+  assert.equal(f.calls.length, 2);
+  assert.ok(row(result, f.clone));
+}));
+
+await test('kit reader preserves complete names received before a timeout', () => fixture(f => {
+  const dev = dir(join(f.common, 'harness-dev')), kit = dir(join(dev, 'kit-ordinary'));
+  f.mock();
+  f.patch(cp, 'execFileSync', (file, args, opts) => {
+    if (file !== 'python3' || args.at(-2) !== dev) return f.execute(file, args, opts);
+    const stdout = args.includes('-ISu') ? Buffer.from(basename(kit) + '\0kit-partial') : Buffer.alloc(0);
+    throw Object.assign(Error('reader timeout'), { code: 'ETIMEDOUT', stdout });
+  });
+  const result = inventory(f.repo);
+  gap(result, 'common-admin', 'scan-unavailable', dev);
+  assert.equal(row(result, kit)?.kind, 'installation');
 }));
