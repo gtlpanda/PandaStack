@@ -9,7 +9,7 @@ import { createRequire } from 'node:module'
 const require_ = createRequire(import.meta.url)
 import { test, load, run, agentField, REPO } from '../../../scripts/workflow-harness.mjs'
 import * as intakeHost from '../skills/bughunt/intake.mjs'
-import { disposition, emptyLedger, renderReport, saveRun } from '../../../core/skills/findings/findings.mjs'
+import { disposition, emptyLedger, ledgerProblems, renderReport, saveRun } from '../../../core/skills/findings/findings.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const wfFile = join(here, '..', 'workflows', 'bughunt-flow.js')
@@ -297,6 +297,189 @@ await test('a change with nothing for any lens runs no hunter and keeps the earl
   assert.equal(result.status, 'done')
   assert.match(result.reason, /no code or tests for any lens/)
   assert.deepEqual(result.routing.lenses, [])
+})
+
+console.log('== bughunt-flow: a lens assigned to another provider by configuration (split hunt)')
+// Leg 1 (Codex): security is assigned to Claude before the hunt. Leg 2 (Claude) fills only that lens and saves
+// its own ledger; review-status reads the two together. No save ever rewrites the other leg's ledger.
+const AT = '2026-12-25T00:00:00Z'
+const SEC = CAND({ bug_category: 'security', file_path: 'src/auth.js', line_range: [3, 4], title: 'Token compared with ==', evidence: [{ file: 'src/auth.js', line: 3, quote: 'if (token == expected) allow()' }] })
+const INTAKE_AT = INTAKE(undefined, { at: AT })
+const rows = r => r.coverage.map(c => [c.lens, c.status, c.provider || null, c.assignedTo || null])
+async function codexLeg(extra = {}, hunters = { logic: HUNT('logic', [CAND()]), regression: HUNT('regression') }) {
+  const { result, calls } = await go({ 'impact-mapper': [IMPACT()], hunter: huntersBy(hunters) }, ARGS({ provider: 'codex', elsewhere: { security: 'claude' }, leadAlone: true, intake: INTAKE_AT, ...extra }))
+  return { result, calls, ledger: saveRun(emptyLedger('pr-7'), INTAKE_AT, result, AT) }
+}
+async function claudeFill(ledger, hunters = { security: HUNT('security', [SEC]) }, extra = {}) {
+  return go({ hunter: huntersBy(hunters) }, ARGS({ provider: 'claude', only: ['security'], intake: INTAKE_AT, priorImpact: ledger.impact, ...extra }))
+}
+await test('split leg 1: the assigned lens gets no hunter and no slot; its row is not_covered, assigned to claude; not a pass', async () => {
+  const { result, calls, ledger } = await codexLeg()
+  assert.equal(result.status, 'done')
+  assert.deepEqual(calls.filter(c => c.agentType === 'hunter').map(lensOf), ['logic', 'regression'], 'the security hunter never runs on codex')
+  assert.deepEqual(result.routing.lenses, ['logic', 'regression'], 'routing.lenses lists only the lenses run here')
+  assert.deepEqual(result.routing.assigned, { security: 'claude' })
+  assert.deepEqual(rows(result), [['security', 'not_covered', null, 'claude'], ['logic', 'covered', 'codex', null], ['regression', 'covered', 'codex', null]])
+  assert.match(result.coverage[0].note, /assigned to claude by configuration before the hunt/)
+  assert.deepEqual(ledgerProblems(ledger), [])
+  assert.equal(ledger.runs.at(-1).full, false, 'a split leg is never an ordinary full hunt')
+  assert.deepEqual(disposition(ledger), { disposition: 'manual_review', because: ['security not covered (assigned to claude)'] })
+  assert.match(renderReport(ledger), /- security: not_covered, assigned to claude \(assigned to claude by configuration/)
+  assert.match(renderReport(ledger), /- logic: covered by codex/)
+})
+await test('split leg 2: the fill hunts only its lens, without an impact mapper or earlier findings, into a ledger of its own', async () => {
+  const { ledger } = await codexLeg()
+  let prompt = ''
+  const { result, calls } = await claudeFill(ledger, { security: p => { prompt = p; return HUNT('security', [SEC]) } })
+  assert.equal(result.status, 'done')
+  assert.equal(types(calls).split(',').includes('impact-mapper'), false, 'the fill reuses the earlier impact; no impact mapper')
+  assert.deepEqual(calls.filter(c => c.agentType === 'hunter').map(lensOf), ['security'])
+  assert.match(prompt, /An earlier run's impact map named these paths/)
+  assert.match(prompt, /src\/api\.js/)
+  assert.deepEqual(result.fill, { lenses: ['security'], provider: 'claude' })
+  const fill = saveRun(emptyLedger('pr-7'), INTAKE_AT, result, AT)
+  assert.deepEqual(ledgerProblems(fill), [])
+  assert.deepEqual(fill.fill, { lenses: ['security'], provider: 'claude' })
+  assert.deepEqual(rows(fill), [['security', 'covered', 'claude', null]])
+  assert.deepEqual(fill.findings.map(f => [f.finding_id, f.source_agent]), [['F1', 'hunter:security']], 'only the fill\'s own findings')
+  assert.equal(fill.acceptance, null, 'the first leg owns the acceptance runs')
+  assert.deepEqual(fill.runs.at(-1).fill, { lenses: ['security'], provider: 'claude' })
+  assert.equal(fill.runs.at(-1).full, false, 'a fill is never an ordinary full hunt')
+  assert.deepEqual(disposition(fill), { disposition: 'pass', because: [] })
+  assert.match(renderReport(fill), /- security: covered by claude/)
+})
+await test('F1 (r1 hunt): a fill is never saved onto the first leg\'s ledger, so it cannot erase a confirmed finding', async () => {
+  const { ledger } = await codexLeg()
+  ledger.findings[0].verification_status = 'confirmed'
+  assert.equal(disposition(ledger).disposition, 'changes_requested')
+  const { result } = await claudeFill(ledger, { security: HUNT('security') })
+  const before = JSON.stringify(ledger)
+  assert.throws(() => saveRun(ledger, INTAKE_AT, result, AT), /a fill saves its own ledger; this ledger already holds a run/)
+  assert.equal(JSON.stringify(ledger), before)
+  assert.equal(disposition(ledger).disposition, 'changes_requested')
+})
+await test('F2 (r1 hunt): a fill takes no earlier findings, so the first leg\'s verdicts never settle the fill\'s reports', async () => {
+  const { ledger } = await codexLeg()
+  ledger.findings[0].verification_status = 'refuted'
+  const { result, calls } = await run(fn, {}, ARGS({ provider: 'claude', only: ['security'], intake: INTAKE_AT, prior: ledger.findings }))
+  assert.equal(result.status, 'escalate')
+  assert.match(result.reason, /a fill run takes no earlier findings/)
+  assert.equal(calls.length, 0)
+})
+await test('F3 (r1 hunt): only a covered row counts as covered; a row with no status, or another one, is uncovered and unsound', () => {
+  const base = { ...emptyLedger('pr-7'), status: 'done' }
+  for (const row of [{ lens: 'security', note: '', areas: 0 }, { lens: 'security', status: 'done', areas: 1 }, { lens: 'security', status: null }, null]) {
+    assert.equal(disposition({ ...base, coverage: [row] }).disposition, 'manual_review', JSON.stringify(row))
+    assert.match(ledgerProblems({ ...base, coverage: [row] }).join(), /coverage\[0\]/, JSON.stringify(row))
+  }
+  assert.deepEqual(disposition({ ...base, coverage: [{ lens: 'security', status: 'covered', note: '', areas: 1 }] }), { disposition: 'pass', because: [] })
+})
+await test('F4 (r1 hunt): an assigned lens takes no hunter slot, so the cap never drops its assignment', async () => {
+  const intake = INTAKE(['logic', 'regression', 'security', 'contract'])
+  const { result, calls } = await go({ 'impact-mapper': [IMPACT()], hunter: huntersBy({ logic: HUNT('logic'), regression: HUNT('regression'), contract: HUNT('contract') }) },
+    ARGS({ provider: 'codex', elsewhere: { security: 'claude' }, maxHunters: 3, intake }))
+  assert.deepEqual(calls.filter(c => c.agentType === 'hunter').map(lensOf).sort(), ['contract', 'logic', 'regression'])
+  assert.deepEqual(rows(result).find(r => r[0] === 'security'), ['security', 'not_covered', null, 'claude'])
+  assert.deepEqual(result.routing.skipped.filter(s => s.why.startsWith('over')), [])
+})
+await test('F5 (r1 hunt): a result is never saved against another merge-base than the one its graph reviewed', async () => {
+  const { result } = await codexLeg()
+  assert.equal(result.mergeBase, MB)
+  const moved = INTAKE(undefined, { at: AT, target: { ...INTAKE().target, mergeBase: 'f'.repeat(40) } })
+  assert.throws(() => saveRun(emptyLedger('pr-7'), moved, result, AT), /reviewed d{40}\.\.c{40}, not the intake's f{40}\.\.c{40}/)
+  const fill = (await claudeFill({ impact: null }, { security: HUNT('security') })).result
+  assert.throws(() => saveRun(emptyLedger('pr-7'), moved, fill, AT), /not the intake's f{40}/)
+})
+await test('F6 (r1 hunt): the report lists the lenses run here apart from the ones assigned to another provider', async () => {
+  const report = renderReport((await codexLeg()).ledger)
+  assert.match(report, /Lenses run: logic, regression; skipped: /)
+  assert.match(report, /Assigned to another provider, not run here: security \(claude\)\./)
+})
+await test('C6 (r2 hunt): a result is never saved against another head than the one its graph reviewed, ordinary or fill', async () => {
+  const moved = INTAKE(undefined, { at: AT, target: { ...INTAKE().target, head: 'e'.repeat(40) } })
+  for (const { result } of [await codexLeg(), await claudeFill({ impact: null }, { security: HUNT('security') })]) {
+    assert.equal(result.head, HEAD)
+    assert.throws(() => saveRun(emptyLedger('pr-7'), moved, result, AT), /reviewed d{40}\.\.c{40}, not the intake's d{40}\.\.e{40}/)
+  }
+})
+await test('C4 (r2 hunt): with every routed lens assigned elsewhere, a failed impact mapper escalates; the leg is not done', async () => {
+  const elsewhere = { logic: 'claude', regression: 'claude', security: 'claude' }
+  const { result, calls } = await go({ 'impact-mapper': [null, null] }, ARGS({ provider: 'codex', elsewhere, intake: INTAKE_AT }))
+  assert.deepEqual([result.status, calls.filter(c => c.agentType === 'hunter').length], ['escalate', 0])
+  assert.match(result.reason, /^impact-mapper returned no result; every routed lens is assigned to another provider \(logic, regression, security\), so nothing was hunted$/)
+  const mapped = (await go({ 'impact-mapper': [IMPACT()] }, ARGS({ provider: 'codex', elsewhere, intake: INTAKE_AT }))).result
+  assert.equal(mapped.status, 'done', 'with the impact map, the leg finishes by assigning')
+})
+await test('split: a fill lens the fill did not complete stays not_covered in the fill\'s own ledger', async () => {
+  const intake = INTAKE(['logic', 'regression', 'security', 'errors'])
+  const { result } = await go({ hunter: huntersBy({ security: HUNT('security'), errors: null }) }, ARGS({ provider: 'claude', only: ['security', 'errors'], intake }))
+  const fill = saveRun(emptyLedger('pr-7'), intake, result, AT)
+  assert.deepEqual(rows(fill), [['security', 'covered', 'claude', null], ['errors', 'not_covered', 'claude', null]])
+  assert.deepEqual(disposition(fill).because, ['errors not covered'])
+})
+await test('split: a fill whose every hunter returns nothing escalates; its ledger records the stop and covers nothing', async () => {
+  const { ledger } = await codexLeg()
+  const { result } = await claudeFill(ledger, { security: null })
+  assert.equal(result.status, 'escalate')
+  const fill = saveRun(emptyLedger('pr-7'), INTAKE_AT, result, AT)
+  assert.equal(fill.status, 'escalate')
+  assert.deepEqual(fill.coverage, [])
+  assert.equal(disposition(fill).disposition, 'manual_review')
+})
+await test('split: a malformed fill claim is refused without writing', async () => {
+  const { result } = await claudeFill({ impact: null }, { security: HUNT('security') })
+  for (const fill of [false, 0, '', [], 'security', { lenses: [], provider: 'claude' }, { lenses: ['security'], provider: 'gemini' },
+    { lenses: ['security', 'security'], provider: 'claude' }, { lenses: ['secrets'], provider: 'claude' }]) {
+    assert.throws(() => saveRun(emptyLedger('pr-7'), INTAKE_AT, { ...result, fill }, AT), /a fill must name distinct lenses/, JSON.stringify(fill))
+  }
+})
+await test('split args: malformed assignments and fills escalate before any agent runs', async () => {
+  for (const [extra, why] of [
+    [{ elsewhere: { security: 'claude' } }, /args.provider/],
+    [{ provider: 'codex', elsewhere: { security: 'codex' } }, /another provider/],
+    [{ provider: 'codex', elsewhere: { secrets: 'claude' } }, /args.elsewhere/],
+    [{ provider: 'codex', elsewhere: { security: 'gemini' } }, /args.elsewhere/],
+    [{ provider: 'codex', elsewhere: ['security'] }, /args.elsewhere/],
+    [{ provider: 'gemini', only: ['security'] }, /args.provider/],
+    [{ only: ['security'] }, /args.provider/],
+    [{ provider: 'claude', only: [] }, /args.only/],
+    [{ provider: 'claude', only: ['security', 'security'] }, /args.only/],
+    [{ provider: 'claude', only: ['secrets'] }, /args.only/],
+    [{ provider: 'claude', only: 'security' }, /args.only/],
+    [{ provider: 'claude', only: ['security'], elsewhere: { logic: 'codex' } }, /both/],
+    [{ provider: 'claude', only: ['security', 'errors'], maxHunters: 1 }, /over the 1-hunter cap/],
+  ]) {
+    const { result, calls } = await run(fn, {}, ARGS(extra))
+    assert.equal(result.status, 'escalate', JSON.stringify(extra))
+    assert.match(result.reason, why, JSON.stringify(extra))
+    assert.equal(calls.length, 0)
+  }
+})
+await test('split: an assigned lens that nothing routes adds no row, so the codex hunt alone can pass', async () => {
+  const { result } = await go({ 'impact-mapper': [IMPACT()], hunter: huntersBy({ logic: HUNT('logic'), regression: HUNT('regression') }) },
+    ARGS({ provider: 'codex', elsewhere: { security: 'claude' }, intake: INTAKE(['logic', 'regression']) }))
+  assert.deepEqual(rows(result), [['logic', 'covered', 'codex', null], ['regression', 'covered', 'codex', null]])
+  assert.equal(disposition(saveRun(emptyLedger('pr-7'), INTAKE(['logic', 'regression']), result, AT)).disposition, 'pass')
+})
+await test('split: when every routed lens is assigned elsewhere, no hunter runs and the run finishes with only assigned rows', async () => {
+  const { result, calls } = await go({ 'impact-mapper': [IMPACT()] }, ARGS({ provider: 'codex', elsewhere: { logic: 'claude', regression: 'claude', security: 'claude' } }))
+  assert.equal(result.status, 'done')
+  assert.equal(calls.filter(c => c.agentType === 'hunter').length, 0)
+  assert.deepEqual(rows(result).map(r => r[3]), ['claude', 'claude', 'claude'])
+})
+await test('ledger: provider, assignedTo and fill are checked, and an assigned row is never covered', () => {
+  const base = { ...emptyLedger('pr-7') }
+  const row = extra => ({ lens: 'security', status: 'not_covered', note: '', areas: 0, ...extra })
+  assert.deepEqual(ledgerProblems({ ...base, coverage: [row({ provider: 'codex' }), row({ lens: 'logic', assignedTo: 'claude' })] }), [])
+  assert.match(ledgerProblems({ ...base, coverage: [row({ provider: 'gemini' })] }).join(), /coverage\[0\].provider/)
+  assert.match(ledgerProblems({ ...base, coverage: [row({ assignedTo: 7 })] }).join(), /coverage\[0\].assignedTo/)
+  assert.match(ledgerProblems({ ...base, coverage: [row({ status: 'covered', assignedTo: 'claude' })] }).join(), /only a not_covered row/)
+  assert.deepEqual(ledgerProblems({ ...base, fill: { lenses: ['security'], provider: 'claude' } }), [])
+  for (const fill of [null, {}, { lenses: [], provider: 'claude' }, { lenses: ['security'], provider: 'gemini' }]) {
+    assert.match(ledgerProblems({ ...base, fill }).join(), /fill must name/, JSON.stringify(fill))
+  }
+  assert.match(ledgerProblems({ ...base, fill: {}, coverage: [row({ provider: 'gemini' })] }).join(), /coverage\[0\].provider/, 'a bad fill still has its rows checked')
+  assert.deepEqual(ledgerProblems({ ...base, coverage: 'none' }), ['coverage must be a list'])
 })
 
 console.log('== bughunt-flow: verify, referee, reproduce')

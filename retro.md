@@ -5534,3 +5534,75 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   tests in `graphs/hunt/test-native/native-runner.test.mjs`: a scripted security refusal now dispatches no other
   hunter (before the change: logic, regression, security and contract), and a clean run hunts security first and
   passes. Workflow pin for `bughunt-flow.js` re-pinned in `spec/offering-capabilities.json`.
+
+## 122. Split hunt, part a: a lens assigned to another provider by configuration; each leg keeps its own ledger (2026-12-25)
+
+- **What changed:** `bughunt-flow.js` takes `provider`, `elsewhere` ({lens: provider}) and `only` ([lens]). A routed
+  lens assigned elsewhere gets no hunter and no hunter slot; its coverage row is `not_covered` with `assignedTo`, so
+  `disposition` stays `manual_review`. A fill run (`only`) hunts just those lenses with no impact mapper (the hunters
+  get the first leg's impact paths) and no earlier findings. `saveRun` saves a fill only into a new, empty ledger of
+  its own: it never rewrites the first leg's ledger, so neither leg can drop or settle the other's findings. Reading
+  the two legs together is part b's review-status work. The graph's result carries the merge-base it reviewed, and
+  `saveRun` refuses to record any run against another one. `disposition` counts only a `covered` row as covered (an
+  allowlist; the ledger check rejects any other status). The report lists assigned lenses apart from "Lenses run".
+  A split leg never counts as #186's `run.full`.
+- **Why rebuilt:** the first design merged the fill into the first leg's ledger; a Codex hunt confirmed six findings,
+  four of them that merge passing when it should not. Separate ledgers remove the merge instead of guarding it.
+- **Check before the allowlist:** the coverage enum is `covered | partial | not_covered` (`native-status.mjs`), the
+  graph writes only those three, and the 711 coverage rows in the main checkout's ledgers are 687 `covered` and 24
+  `partial`: no ledger had a status the old denylist let through.
+- **Tests:** 15 in `graphs/hunt/tests/bughunt-flow.test.mjs`, one per hunt finding F1-F6; each of those fails on the
+  first design's commit (cee14ee) and passes here.
+
+## 123. Split hunt, part b: review-status reads the two legs together (2026-12-25)
+
+- **What changed:** a ledger whose rows are assigned to another provider counts only beside that provider's fill,
+  saved at `<state dir>/fills/<head>-<provider>/ledger.json` (`lens-providers.mjs fillLedgerPath`; review-status
+  never discovers it as a hunt of its own). The fill must have finished at the same head and merge-base, name that
+  provider and exactly the assigned lenses, and hold one row by that provider per lens. Each assigned row is then
+  replaced by the fill's row, and the findings are both legs' (the fill's ids prefixed `claude:`); `disposition`
+  runs once over that, so a confirmed bug in either leg decides and nothing is settled across legs. Anything else
+  keeps the head at `manual_review` with the reason; the result names the fills it read. After a resolved refusal,
+  the split never stands in for the ordinary full hunt (#186).
+- **Bug caught by a test:** the fill path took only 40-character heads; SHA-256 repositories have 64.
+- **Bug caught in review:** a fill was read only while a row was still assigned, so a later hunt at the same head
+  without the assignment (a plain `/bughunt`, or security not routed this time) dropped the fill's confirmed bug and
+  passed; every fill saved at the head now adds its findings.
+- **Tests:** 11 in `graphs/hunt/tests/split-review-status.test.mjs` (pass, a same-head re-hunt, each leg's confirmed bug, no cross-leg
+  refutation, an unsound or partial fill row, another head or merge-base, nine malformed fills, a fill per provider);
+  one more case in `refusal-admission.test.mjs`. Removing the merge-base check or the leg reading fails them.
+
+## 124. Split hunt, part c: `bughuntLensProviders` assigns lenses away from a Codex discover hunt (2026-12-25)
+
+- **What changed:** autobuild.json `bughuntLensProviders` (`{"security": "claude"}`) is validated before intake
+  (`lens-providers.mjs lensAssignments`). A Codex discover hunt (`native-cli.mjs` → `native-runner.mjs`) passes the
+  lenses assigned elsewhere to the graph as `elsewhere`, with `provider: 'codex'`; after a finished hunt it prints one
+  line per assigned provider: the fill to run (all that provider's lenses at once, with key, head and merge-base), or
+  that its fill is saved, or that one already started at this head and is never offered again. Propose/fix hunts and
+  autobuild's repair hunt run every lens and log that they ignore the key (`huntAssignments`).
+- **Tests:** 8 in `graphs/hunt/tests/lens-providers.test.mjs` (one runs native-cli with a malformed key: exit 12
+  before intake); 1 in `native-runner.test.mjs`: security assigned to
+  Claude is never dispatched on Codex, so a Codex refusal of it cannot happen, and review-status says why the head
+  waits.
+
+## 125. Split hunt, part d: `/bughunt --fill` runs the assigned lenses on Claude in a state dir of its own (2026-12-25)
+
+- **What changed:** `graph-input <dir> --fill <lenses> --provider claude` admits a fill only for a hunt finished at
+  the intake's head and merge-base, all lenses assigned to that provider, none saved or started there. It records the
+  fill first (markers in `<common>/bughunt/fill-attempts`, shared by every key), then writes `<dir>/fills/<head>-
+  <provider>/`, where the fill's repros, evidence and ledger stay: its ids (F1 again) never touch the first leg's.
+- **Bug caught in review:** `graph-input .` hid the record from the next fill; the dir must be `<...>/bughunt/<key>`.
+- **Tests:** 6 in `lens-providers.test.mjs`; one end to end (runner, re-intake, `--fill`, run-script, graph, save,
+  recheck): `pass` from both ledgers, the Codex one byte-identical.
+
+## 126. Split hunt, part e: a fill can never stand as a hunt; a result saves only at the head it reviewed (2026-12-26)
+
+- **What changed:** from a Codex hunt of part a whose referee never ran, triaged by real runs. (1) C1-3: `findings.mjs
+  save` writes a fill result only to `fills/<head>-<provider>/ledger.json`; review-status never counts a key ledger
+  marked as a fill (ledger or run), and `disposition` reads a routed lens with no coverage row as not covered. (2) C6,
+  pre-existing on main: `saveRun` refuses a result from another head, beside the merge-base check. (3) C4: a leg with
+  every lens assigned elsewhere whose impact mapper failed escalates instead of finishing.
+- **Not fixed, listed:** C5 (a fill with earlier findings, saved over a hunt, marks it stopped: fails closed, and
+  graph-input never passes earlier findings); C7 (a fill row says acceptance-settled; the first leg's runs still gate).
+- **Tests:** 5, each failing on part d: save paths, two review-status reads, head on both result kinds, the mapper.
+  `refusal-admission` saved a result from another head and expected a denial; it now expects the save refused.

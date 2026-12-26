@@ -173,6 +173,7 @@ When every feature passes (and the final review ran), the loop runs `/bughunt --
 
 Exit 0 only when the hunt's disposition (after its fixes) is `pass`. Anything else is exit 12 for a human: findings left open, a lens not covered, or a hunt that could not run or land (the log line says which, and the hunt's branch is kept). A usage limit, billing or auth problem during the hunt exits 8, 9 or 10. A hunt runs once per head: rerunning `autobuild run` at the same commit reports the earlier result.
 
+- **`bughuntLensProviders`** (e.g. `{"security": "claude"}`) assigns lenses to a provider before a hunt. A Codex discover hunt (`native-cli.mjs`) leaves them not covered, assigned, and prints `HUNT: awaiting ...`; a Claude `/bughunt --fill` hunts them into a ledger of its own, which review-status reads with the Codex one. Repair hunts, this loop's included, ignore it and log so.
 - **The base** is the repo's default branch (`origin/HEAD`, else `main`, else `master`); set `bughuntBase` when the branch merges elsewhere. With no base to compare against, the loop exits 12 and says so.
 - **Off switch:** `"bughunt": false` in `autobuild.json`, or `AUTOBUILD_BUGHUNT=0` for one run.
 
