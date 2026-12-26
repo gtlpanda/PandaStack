@@ -633,3 +633,27 @@ await test('preview retains a hunt when its proof changes after activity clears'
     assert.deepEqual(order, ['proof', 'activity', 'proof']);
   }
 });
+
+await test('explicit default clone root accepts a trailing separator in HOME', () => fixture(f => {
+  process.env.HOME = f.home + '/';
+  f.mock();
+  const result = inventory(f.repo, f.clones);
+  assert.equal(result.incomplete, false);
+  assert.equal(row(result, f.clone)?.kind, 'clone');
+}));
+
+await test('preview rechecks repository lock after the final proof', () => fixture(async f => {
+  const path = join(f.common, 'bughunt/h/tree'), candidate = { status: 'CANDIDATE', path };
+  const lock = join(f.common, 'native-hunt.lock');
+  let checks = 0;
+  const result = await report(['--repo', f.repo], {
+    inventory: () => sample({ ...huntItem, path }), platform: 'linux', recordedRoot: () => f.repo,
+    inspectHuntTree() {
+      if (++checks === 2) fs.mkdirSync(lock);
+      return candidate;
+    },
+    inspectHuntActivity: () => ({ status: 'IDLE' }),
+  });
+  assert.equal(checks, 2);
+  assert.deepEqual(result, { status: 0, err: [], out: [`KEEP hunt bytes=256 ${JSON.stringify(path)} hunt-lock`] });
+}));

@@ -163,6 +163,12 @@ function alias(path) {
   catch (error) { if (error.code !== 'ENOENT' || lstatIfPresent(path)) throw error; return join(alias(dirname(path)), basename(path)); }
 }
 function lstatIfPresent(path) { try { return lstatSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
+function gcEntrypoint(path, cwd) {
+  if (basename(path) === 'pandastack.mjs') return true;
+  if (!cwd && !isAbsolute(path)) return false;
+  try { return basename(realpathSync.native(resolve(cwd ?? '/', path))) === 'pandastack.mjs'; }
+  catch { return false; }
+}
 const huntCommand = /(?:^|[\/\s'"])(?:bughunt|hunt|autobuild|intake\.mjs|native-(?:cli|runner|status)\.mjs|review-status\.mjs|gate\.mjs|(?:land|findings|evidence)(?:\.mjs)?)(?:$|[\s'"])/;
 function privatePath(path) {
   for (; path !== '/'; path = dirname(path)) {
@@ -201,7 +207,7 @@ function processActive(protectedPaths) {
     }
     const args = argv.slice(0, -1).split('\0'), commands = [];
     const gc = +pid === process.pid ? args.findIndex((arg, i) =>
-      arg === 'gc' && i > 0 && basename(args[i - 1]) === 'pandastack.mjs') : -1;
+      arg === 'gc' && i > 0 && gcEntrypoint(args[i - 1], cwd)) : -1;
     for (const [i, arg] of args.entries()) {
       // A path option on this report is not a command. Still check the path and its aliases.
       const option = gc >= 0 && i > gc && ['--repo', '--clones-root'].includes(args[i - 1]);

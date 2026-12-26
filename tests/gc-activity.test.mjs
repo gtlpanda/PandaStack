@@ -58,6 +58,11 @@ await test('activity retains uncertain or active evidence and clears a complete 
   const cases = [
     ...['locked', 'prunable'].map(flag => ['later ' + flag, 'binding-unavailable', f => { f.late = flag; }]),
     ['gc explicit default', idle, f => { f.argv = ['node', '/kit/scripts/pandastack.mjs', 'gc', '--repo', f.repo, '--clones-root', join(f.root, 'autobuild')]; }],
+    ...[false, true].map(active => ['gc symlink entry ' + active, active ? 'process-active' : idle, f => {
+      const script = join(f.root, 'pandastack.mjs'), bin = join(f.root, 'pandastack');
+      put(script, ''); fs.symlinkSync(script, bin);
+      f.argv = ['node', bin, 'gc', '--repo', f.repo, '--clones-root', active ? f.tree : join(f.root, 'autobuild')];
+    }]),
     ['gc path still active', 'process-active', f => { f.argv = ['node', '/kit/scripts/pandastack.mjs', 'gc', '--repo', f.repo, '--clones-root', f.tree]; }],
     ...[false, true].map(active => ['prunable ' + active, active ? 'local-marker' : idle, f => {
       const sibling = join(f.root, 'gone');

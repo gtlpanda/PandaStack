@@ -253,8 +253,9 @@ export function inventory(repo, clonesRoot) {
   }
   if (clonesRoot !== undefined && !canonical(clonesRoot)) gap('clones', null, 'root-invalid');
   else try {
-    const optional = clonesRoot === undefined || clonesRoot === join(homedir(), 'autobuild');
-    if (optional) { const home = homedir(); require(canonical(home)); directory(home); accessible(home); clonesRoot = join(home, 'autobuild'); }
+    const home = homedir().replace(/([^/])\/+$/, '$1'), defaultRoot = join(home, 'autobuild');
+    const optional = clonesRoot === undefined || clonesRoot === defaultRoot;
+    if (optional) { require(canonical(home)); directory(home); accessible(home); clonesRoot = defaultRoot; }
     if (!optional || marker(clonesRoot)) { directory(clonesRoot); accessible(clonesRoot);
       source('clones')(clonesRoot, 'clone', path => {
         try { if (clone(path)) add('clone', path); }
@@ -345,7 +346,10 @@ async function preview(item, roots, options) {
     unavailable = 'tree-proof-unavailable';
     const current = tree(repo, item.key);
     if (current.status !== 'CANDIDATE') return treeReason(current.reason);
-    return isDeepStrictEqual(current, candidate) ? 'verified-idle' : 'candidate-changed';
+    if (!isDeepStrictEqual(current, candidate)) return 'candidate-changed';
+    unavailable = 'activity-unavailable';
+    const common = dirname(dirname(dirname(item.path)));
+    return marker(join(common, 'native-hunt.lock')) ? 'hunt-lock' : 'verified-idle';
   } catch { return unavailable; }
 }
 export async function gcMain(args, options = {}) {

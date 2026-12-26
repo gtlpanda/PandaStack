@@ -3,8 +3,8 @@ import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { run } from '../../../build/skills/build-app/driver/proc.mjs';
-import { readHunt } from './land.mjs';
-import { refusalMessage } from './native-status.mjs';
+import { ledgerProblems } from '../../../../core/skills/findings/findings.mjs';
+import { readNativeArtifact, refusalMessage } from './native-status.mjs';
 
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -86,8 +86,10 @@ export function inspectHuntTree(repo, key) {
     requireProof(intake?.version === 1 && intake.key === key && intake.repo === repo && intake.stateDir === stateDir
       && intake.tree === path && intake.target?.dirty === false && typeof head === 'string' && oid.test(head), 'Intake identity mismatch');
     entry(join(stateDir, 'ledger.json'));
-    const { ledger, lastRun, finished } = readHunt({ stateDir, key, head });
-    requireProof(finished && ledger.key === key && ledger.status === 'done' && isDeepStrictEqual(ledger.target, intake.target)
+    const ledger = JSON.parse(readNativeArtifact(common, `bughunt/${key}/ledger.json`, 8 << 20).toString('utf8'));
+    requireProof(!ledgerProblems(ledger).length, 'Incomplete or mismatched publication');
+    const lastRun = ledger.runs.at(-1);
+    requireProof(lastRun?.status === 'done' && lastRun.head === head && ledger.key === key && ledger.status === 'done' && isDeepStrictEqual(ledger.target, intake.target)
       && typeof lastRun.at === 'string' && lastRun.at && ledger.reason === lastRun.reason
       && (ledger.reason == null || typeof ledger.reason === 'string') && ledger.reason !== refusalMessage
       && read(join(stateDir, 'report.md')).length, 'Incomplete or mismatched publication');
