@@ -9,6 +9,9 @@
     "sessionTimeoutMinutes": 25
   },
   "bughunt": true,
+  "bughuntLensProviders": {
+    "security": "claude"
+  },
   "bughuntBase": "e69468a2682990697b9d334bfe14b664e84d48d7",
   "limits": {
     "maxIterations": 10,
