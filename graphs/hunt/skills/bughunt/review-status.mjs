@@ -201,6 +201,27 @@ export function refusalPresentation({ refusal, digest, index }) {
   return { outcome, partial }
 }
 
+export function automationBlock(repo, head) {
+  return reviewBlock(repo, nativeCommonDirectory(repo), () => ({ kind: 'branch', head, label: 'integration' }))
+}
+
+export function assertFreshStart(resolvedAt, at, skips) {
+  if (!resolvedAt) return
+  if (!skips?.length && typeof at === 'string' && Date.parse(at) > Date.parse(resolvedAt)
+      && new Date(at).toISOString() === at) return
+  throw Object.assign(new Error('Inspect retained refusal evidence. A new owner-initiated full intake without skips is required. Do not retry.'),
+    { code: 'REFUSAL_STATE_INVALID' })
+}
+
+export function assertIntakeAdmission(repo, target, at, skips) {
+  const state = reviewBlock(repo, nativeCommonDirectory(repo), () => target)
+  if (!state) return
+  if (state.reviewRequired) return assertFreshStart(state.resolvedAt, at, skips)
+  throw Object.assign(new Error(state.reason), {
+    code: state.kind === 'provider_refusal' ? 'NATIVE_HUNT_REFUSED' : 'REFUSAL_STATE_INVALID', outcome: state,
+  })
+}
+
 function freshFullRun(ledger, sha, block) {
   const row = ledger.runs.at(-1)
   const canonical = value => typeof value === 'string' && Number.isFinite(Date.parse(value))

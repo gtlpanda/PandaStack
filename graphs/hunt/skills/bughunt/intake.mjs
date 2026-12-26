@@ -20,6 +20,7 @@ import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs'
 import { featuresWithoutPasses } from '../../../autobuild/tool/lib/features.mjs'
 import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evidence-paths.mjs'
 import { readLedger } from '../../../../core/skills/findings/findings.mjs'
+import { assertIntakeAdmission } from './review-status.mjs'
 import { isolation } from './evidence.mjs'
 
 // The host supplies this separately from the persisted intake. The graph
@@ -331,6 +332,7 @@ export function intake(opts, at) {
   const baseSha = commitOf(repo, t.base)
   const mergeBase = must(git(repo, ['merge-base', baseSha, head]), `finding the merge-base of ${t.base} and ${t.head}`)
   if (mergeBase === head) throw new Error(`${t.label} has no commits beyond ${t.base}: nothing to review`)
+  assertIntakeAdmission(repo, { ...t, head }, at, opts.skip)
   const { files, skipped, attributes } = changedFiles(repo, mergeBase, head, { skip: opts.skip || [] })
   const lenses = routeLenses(files)
   const common = must(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'finding the git directory')
@@ -373,6 +375,7 @@ function main(argv) {
     try {
       const dir = argv[1]
       const intake = JSON.parse(readFileSync(join(dir, 'intake.json'), 'utf8'))
+      if (intake.repo) assertIntakeAdmission(intake.repo, intake.target, intake.at, intake.target?.skipped?.operatorGlobs)
       const { findings } = readLedger(join(dir, 'ledger.json'), intake.key)
       const path = join(dir, 'input.json')
       writeFileSync(path, JSON.stringify(huntGraphInput(intake, findings), null, 2) + '\n')

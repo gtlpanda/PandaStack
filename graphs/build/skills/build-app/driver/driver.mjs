@@ -36,6 +36,7 @@ import {
 } from '../../../../../core/skills/backlog/backlog.mjs'
 import { defaultBase, finalQaPrompt, qaReport, prBody, pushAndOpenPr } from './finish.mjs'
 import { isPrFirstDelivery } from '../../../../hunt/skills/bughunt/gate.mjs'
+import { automationBlock } from '../../../../hunt/skills/bughunt/review-status.mjs'
 import { prepareHunt, readHunt, landHunt, keepAttempt, bughuntPrompt, bughuntLine } from '../../../../hunt/skills/bughunt/land.mjs'
 import { parseResetTime, planLimitWait } from '../../../../../core/skills/native-runtime/limits.mjs'
 import { buildEnv, git, run, isOurs, tail } from './proc.mjs'
@@ -236,6 +237,8 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
     // A hunt already landed at this head (a resume after a failed push) is not repeated.
     const head0 = git(repo, ['rev-parse', integration]).stdout.trim()
+    const stop = automationBlock(repo, head0)
+    if (stop) return { ended: end(EXIT.brake, 'braked', `Refusal evidence requires inspection. ${stop.reason}`) }
     let previous = null
     try { previous = JSON.parse(readFileSync(files.hunt, 'utf8')) } catch { previous = null }
     if (previous && previous.head === head0 && typeof previous.line === 'string') {
