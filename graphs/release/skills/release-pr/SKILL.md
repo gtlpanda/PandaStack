@@ -1,6 +1,6 @@
 ---
 name: release-pr
-description: Release one green pull request with the release graph - docs into the PR, readiness on the exact head commit, a merge you approve for that head, then deploy evidence for the merge commit and health checks. Never merges or rolls back without you. Use when the user says "/release-pr [PR#]", "release this PR", "merge and deploy this", or "ship it" for a PR the dev and QA graphs already made green.
+description: Release one green pull request with the release graph - docs into the PR, readiness on the exact head commit, a merge you approve for that head, then deploy evidence for the merge commit and health checks. Merges without you only when the repo's merge policy passes at the exact head; never rolls back without you. Use when the user says "/release-pr [PR#]", "release this PR", "merge and deploy this", or "ship it" for a PR the dev and QA graphs already made green.
 ---
 
 # /release-pr
@@ -11,7 +11,9 @@ the commits, the push, the approval question, and the saved state. Invoking
 `/release-pr` is the user's opt-in to the Workflow tool for this release.
 
 Never merge, revert, force-push, or deploy yourself. The merge happens only
-inside stage `land`, only with an approval the user gave for one exact head.
+inside stage `land`, with an approval the user gave for one exact head, or
+inside `release-native.mjs policy-merge`, with the merge policy's approval for
+one exact head (step 4).
 
 ## Codex runner
 
@@ -41,13 +43,15 @@ with exactly the keys in the table:
 
 ```bash
 node "$SKILL_DIR/release-native.mjs" <docs|ready|approve|land|verify> --args-file <file>
+node "$SKILL_DIR/release-native.mjs" policy-merge --args-file <file>
 ```
 
 | verb | replaces | args file keys (optional in brackets) |
 |---|---|---|
 | `docs` | stage `docs` (1) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs` |
 | `ready` | stage `ready` (2) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs` |
-| `approve` | the approval (4) | `repo`, `pr`, `head`, `base` |
+| `approve` | the approval (4) | `repo`, `pr`, `head`, `base`, [`policy`] |
+| `policy-merge` | the policy's merge (4, 5) | `repo`, `pr` |
 | `land` | stage `land` (5) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs` |
 | `verify` | stage `verify` (3, 6) | `repo`, `pr`, `installationRoot` (`ROOT`), `codexBin` (`CODEX`), `env`, `timeoutMs`, [`verifyRound`], [`prior`] |
 
@@ -58,7 +62,8 @@ node "$SKILL_DIR/release-native.mjs" <docs|ready|approve|land|verify> --args-fil
 - `approve` saves the approval only for the `head` and `base` the last
   `ready` stage reported as `ready-to-merge` (exit 2 `NOT_READY` or
   `HEAD_MISMATCH` otherwise). Run it only after the human chose to merge that
-  exact head in step 4. `docs` and `ready` delete any saved approval.
+  exact head in step 4, or with `policy: true` (step 4). `docs` and `ready`
+  delete any saved approval.
 - `land` needs that saved approval (exit 2 `NO_APPROVAL` otherwise) and the
   graph re-reads the head on GitHub: a moved head is `stale`, and the CLI
   deletes the approval. The merge is attempted at most once per pull request:
@@ -101,7 +106,10 @@ one action the user must take at the top of your final message.
    step 6, `ready-to-merge` at step 4, anything else at step 1.
 3. Run the workflow with the Workflow tool, `name: "release-flow"` (if not
    found, `scriptPath` set to the absolute path of `~/.claude/workflows/release-flow.js`),
-   args `{"repo": REPO, "pr": <pr>, "stage": <stage>, ...}`.
+   args `{"repo": REPO, "pr": <pr>, "stage": <stage>, ...}`. Before every
+   stage `docs` or `ready`, delete `$D/approval.json`: a new reading makes any
+   earlier approval stale, and it never carries over (the Codex CLI does this
+   itself).
 
 ## 1. Stage `docs`
 
@@ -134,6 +142,17 @@ set to the previous ledger's `deploy`. Stop after `deployWaitMinutes`
 (default 20): report each target as it stands.
 
 ## 4. Approval
+
+First ask the merge policy: run `release-native.mjs approve` (the Codex
+runner's command; in Claude Code it is in
+`${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/release-pr/`) with `{repo, pr, head,
+base, "policy": true}`, the head and base stage `ready` reported. Exit 0 with
+`by: "policy"`: run `release-native.mjs policy-merge` with `{repo, pr}`, ask
+nothing, and act on the `status` it prints (its ledger is `$D/ledger.json`) as
+step 5 says. Exit 0 with `kept: true`: the user approved this head while the
+policy was judging; run stage `land`. Exit 2 `NOT_ELIGIBLE` or exit 3: ask as below
+(`merge-facts.mjs check` shows why). Exit 2 `NOT_READY` or `HEAD_MISMATCH`:
+run stage `ready` again.
 
 Show: the PR, its head SHA, base, the checks, every warning, and the release
 notes. Ask with AskUserQuestion to **merge #<pr> at <head>** (recommended only
@@ -185,5 +204,8 @@ must learn the release is waiting on them without checking the session.
 | `rollback-recommended` | Show the advisor's diagnosis and ask; never roll back yourself (a rollback is a revert PR through the same graphs). |
 | Codex: `approve` exits 2 `NOT_READY` or `HEAD_MISMATCH` | Run stage `ready` again and approve only the head and base it reports as `ready-to-merge`. |
 | Codex: `land` exits 2 `NO_APPROVAL` | Ask for the approval (step 4) and run `approve` before `land`. |
+| `land` exits 2 `USE_POLICY_MERGE` | The saved approval is the merge policy's: run `policy-merge`, not `land`. |
+| `policy-merge` exits 2 | Nothing was merged: go back to step 4. `MERGE_ALREADY_ATTEMPTED` means another merge attempt exists: a person checks the PR. |
+| `policy-merge` exits 3 | Run it once more: it merges at most once; after a merge it rewrites the land ledger, otherwise it reads the PR back. Still 3: report the `{"error"}` line and stop. |
 | Codex: a verb exits 3 with `USAGE_LIMIT_PAUSED` | The provider's usage limit was reached, and the verb's own wait for the reset (every 30 minutes, up to 26 hours, silent; SIGTERM or Ctrl-C stops it cleanly) ran out or was stopped: report it and stop. Once it resets the verb can run again; it starts a new invocation. If the limit stopped `land`'s merger, its merge marker refuses a second attempt (`MERGE_ALREADY_ATTEMPTED`): a person checks the PR. |
 | Codex: any verb exits 1, 3 or 4 | Report the `{"error"}` line from stderr and stop. |
