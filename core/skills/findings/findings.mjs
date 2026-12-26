@@ -285,6 +285,10 @@ export function saveRun(ledger, intake, result, at, started = null) {
     : { ...ledger, target: ledger.target || intake.target }
   next.status = result.status || null
   next.reason = result.reason || null
+  if (finished) {
+    if (result.reproductionSkipReason) next.reproductionSkipReason = result.reproductionSkipReason
+    else delete next.reproductionSkipReason
+  }
   const run = {
     at, mode: result.mode || 'discover', head: intake.target.head, status: result.status || null, reason: result.reason || null,
     added: result.added || [], merged: (result.merged || []).length, dropped: (result.dropped || []).length,
@@ -454,6 +458,7 @@ export function renderReport(ledger, evidence = {}) {
     L.push(`Not hunted: ${t.skipped.count} non-code file(s) declared not worth hunting (${Object.entries(t.skipped.reasons || {}).sort().map(([k, n]) => `${k} ${n}`).join(', ')}); every path is in ${t.skipped.list}.`)
   }
   L.push(`Disposition: **${d.disposition.replace('_', ' ')}**${d.because.length ? ` (${d.because.join(', ')})` : ''}.`)
+  if (ledger.reproductionSkipReason) L.push(`Reproductions were skipped on this host. ${ledger.reproductionSkipReason}. Run the hunt on Linux with working isolation to reproduce findings.`)
   if (ledger.status && ledger.status !== 'done') L.push(`The last run stopped early: ${ledger.reason || ledger.status}.`)
   if (ledger.routing) {
     const r = ledger.routing
@@ -472,7 +477,8 @@ export function renderReport(ledger, evidence = {}) {
     L.push(`- **Where:** \`${f.file_path}:${f.line_range[0]}${f.line_range[1] !== f.line_range[0] ? `-${f.line_range[1]}` : ''}\` (${f.bug_category}; found by ${f.sources.join(', ')}; confidence ${f.confidence})`)
     L.push(`- **Status:** ${f.verification_status}; fix ${f.fix_status}`)
     const staticOnly = ['confirmed', 'contested', 'candidate'].includes(f.verification_status) ? ' Static evidence only.' : ''
-    if (ra && ra.verdict) L.push(`- **Reproduction:** ${ra.verdict}: ${ra.reason}${ra.test_file ? ` (\`${ra.test_file}\`)` : ''}.${staticOnly}`)
+    if (ra?.written === false && ra.skipped === true) L.push(`- **Reproduction:** skipped: ${ra.reason}.${staticOnly}`)
+    else if (ra && ra.verdict) L.push(`- **Reproduction:** ${ra.verdict}: ${ra.reason}${ra.test_file ? ` (\`${ra.test_file}\`)` : ''}.${staticOnly}`)
     else if (ra && ra.written === false) L.push(`- **Reproduction:** no test written: ${ra.reason}.${staticOnly}`)
     else if (ra && ra.written === true) L.push(`- **Reproduction:** attempted (\`${ra.test_file}\`), no verdict: ${ra.reason || 'unknown'}.${staticOnly}`)
     else if (staticOnly) L.push(`- **Reproduction:** not attempted.${staticOnly}`)

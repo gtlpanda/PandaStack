@@ -73,18 +73,35 @@ let full
 const fullRun = () => full ??= matrixRun({ mode: 'unresolved', limits: { finalReview: true },
   script: [{ error: "You've hit your usage limit" }, { ok: true }, BUILD, { review: true }] })
 
+const expectedRoles = Object.keys(EXPECTED).filter(role => !NO_REPRO || role !== 'reproducer').sort()
+function assertSkippedReproductions({ root, launches, status }) {
+  assert.ok(!launches.some(launch => launch.role === 'reproducer'))
+  assert.equal(status.hunted, true, JSON.stringify(status))
+  assert.equal(status.disposition, 'changes_requested', JSON.stringify(status))
+  const ledger = JSON.parse(readFileSync(join(root, '.git', 'bughunt', status.key, 'ledger.json'), 'utf8'))
+  assert.ok(ledger.findings.length > 0)
+  for (const finding of ledger.findings) {
+    assert.equal(finding.verification_status, 'confirmed')
+    assert.deepEqual(finding.reproduction_artifact, {
+      written: false, skipped: true, reason: 'Required non-root execution isolation is unavailable',
+    })
+  }
+}
+
 test('every Codex step autobuild and its hunt launch gets today\'s exact command line and the configured model', () => {
   const got = fullRun()
   assert.equal(got.code, 12, got.out) // the unresolved finding keeps the hunt short of pass
   // No step outside the pinned set launches, and every pinned step does.
-  assert.deepEqual(roles(got.launches), Object.keys(EXPECTED).sort())
+  assert.deepEqual(roles(got.launches), expectedRoles)
+  if (NO_REPRO) assertSkippedReproductions(got)
   for (const launch of got.launches) assert.deepEqual(shape(launch.args), EXPECTED[launch.role], `${launch.role} ${launch.label ?? ''}`)
   assert.equal(got.claudeLaunched, false, 'no Claude launch on a Codex run')
 })
 
 test('every Codex step is told it runs on Codex and never joins the parent\'s Codex thread', () => {
   const got = fullRun()
-  assert.deepEqual(roles(got.launches), Object.keys(EXPECTED).sort())
+  assert.deepEqual(roles(got.launches), expectedRoles)
+  if (NO_REPRO) assertSkippedReproductions(got)
   for (const launch of got.launches) {
     const where = `${launch.role} ${launch.label ?? ''}`
     assert.equal(launch.env.PANDASTACK_PROVIDER, 'codex', where)
@@ -107,9 +124,12 @@ for (const [role, mode] of [['impact-mapper', 'clean'], ['hunter', 'clean'], ['s
   test(`a failed ${role} stops the hunt short of a finished review, without Claude`, () => {
     const got = matrixRun({ mode, failRole: role, script: [BUILD] })
     assert.equal(got.code, 12, got.out)
-    assert.ok(got.launches.some(launch => launch.role === role), `${role} never launched`)
-    assert.match(got.out, /Native hunt .+ failed \(exit 1; normal\)/)
-    assert.equal(got.status.hunted, false, JSON.stringify(got.status))
+    if (role === 'reproducer' && NO_REPRO) assertSkippedReproductions(got)
+    else {
+      assert.ok(got.launches.some(launch => launch.role === role), `${role} never launched`)
+      assert.match(got.out, /Native hunt .+ failed \(exit 1; normal\)/)
+      assert.equal(got.status.hunted, false, JSON.stringify(got.status))
+    }
     assert.doesNotMatch(got.out, /every feature passes\. Done/)
     assert.equal(got.claudeLaunched, false)
   })

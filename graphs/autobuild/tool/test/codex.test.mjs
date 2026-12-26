@@ -105,10 +105,21 @@ test("Codex hunt keeps confirmed unreproduced findings open instead of claiming 
   assert.equal(result.code, 12, result.out);
   const calls = huntCalls(root);
   assert.ok(calls.some(c => c.role === "skeptic"));
-  assert.ok(calls.some(c => c.role === "reproducer"));
+  assert.equal(calls.some(c => c.role === "reproducer"), !NO_REPRO);
   const status = reviewStatus(root);
   assert.equal(status.hunted, true, "finished review is recorded even though it requires changes");
   assert.notEqual(status.disposition, "pass", JSON.stringify(status));
+  if (NO_REPRO) {
+    assert.equal(status.disposition, "changes_requested", JSON.stringify(status));
+    const ledger = JSON.parse(readFileSync(path.join(root, ".git", "bughunt", status.key, "ledger.json"), "utf8"));
+    assert.ok(ledger.findings.length > 0);
+    for (const finding of ledger.findings) {
+      assert.equal(finding.verification_status, "confirmed");
+      assert.deepEqual(finding.reproduction_artifact, {
+        written: false, skipped: true, reason: "Required non-root execution isolation is unavailable",
+      });
+    }
+  }
   assert.doesNotMatch(result.out, /every feature passes\. Done/);
 });
 test("Codex hunt reproduces, repairs, independently verifies and lands only the verified fix", { skip: NO_REPRO }, () => {

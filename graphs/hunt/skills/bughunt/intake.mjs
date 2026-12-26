@@ -9,7 +9,7 @@
 // Writes <git common dir>/bughunt/<key>/intake.json and the worktree
 // <git common dir>/bughunt/<key>/tree, prints the intake path, then
 // INTAKE: OK|FAIL. Exit 0 ok, 1 fail, 2 usage.
-import { existsSync, mkdirSync, writeFileSync, renameSync, rmSync, realpathSync, mkdtempSync, openSync, readSync, closeSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, realpathSync, mkdtempSync, openSync, readSync, closeSync } from 'node:fs'
 import { join, posix } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -19,6 +19,15 @@ import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs'
 import { featuresWithoutPasses } from '../../../autobuild/tool/lib/features.mjs'
 import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evidence-paths.mjs'
+import { readLedger } from '../../../../core/skills/findings/findings.mjs'
+import { isolation } from './evidence.mjs'
+
+// The host supplies this separately from the persisted intake. The graph
+// never uses an intake field or workflow argument to disable reproduction.
+export function huntGraphInput(intake, prior, probe = isolation) {
+  const reproductionSkipReason = probe().pidns === true ? null : 'Required non-root execution isolation is unavailable'
+  return { intake, prior, reproductionSkipReason }
+}
 
 export { globRegex }
 
@@ -357,9 +366,23 @@ export function intake(opts, at) {
   return { path, doc }
 }
 
-const USAGE = 'usage: intake.mjs <repo> [--pr <n> | --branch <name> | --range <base>..<head>] [--base <ref>] [--skip <glob>]...'
+const USAGE = 'usage: intake.mjs <repo> [--pr <n> | --branch <name> | --range <base>..<head>] [--base <ref>] [--skip <glob>]... | intake.mjs graph-input <state dir>'
 
 function main(argv) {
+  if (argv[0] === 'graph-input' && argv.length === 2) {
+    try {
+      const dir = argv[1]
+      const intake = JSON.parse(readFileSync(join(dir, 'intake.json'), 'utf8'))
+      const { findings } = readLedger(join(dir, 'ledger.json'), intake.key)
+      const path = join(dir, 'input.json')
+      writeFileSync(path, JSON.stringify(huntGraphInput(intake, findings), null, 2) + '\n')
+      console.log(`GRAPH INPUT: OK ${path}`)
+      return 0
+    } catch (e) {
+      console.error(`GRAPH INPUT: FAIL ${e.message}`)
+      return 1
+    }
+  }
   let opts
   try { opts = parseArgs(argv) } catch { console.error(USAGE); return 2 }
   try {
