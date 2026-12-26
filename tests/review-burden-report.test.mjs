@@ -33,7 +33,7 @@ function fixture(work) {
     return intent
   }
   const report = input => {
-    const result = run('review-burden-report', [], input)
+    const result = run('review-burden-report', input === undefined ? [] : ['--runs'], input)
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stderr, '')
     return JSON.parse(result.stdout)
@@ -204,6 +204,92 @@ await test('a closed stdout is one IO_ERROR line and status 1, for both tools', 
     const shell = spawnSync('/bin/sh', ['-c', line], { cwd, encoding: 'utf8', env: { ...env, NODE: process.execPath, TOOL: script(tool), OUT: out } })
     assert.deepEqual([shell.error, shell.status], [undefined, 0], tool + ' launch')
     assert.deepEqual([readFileSync(out, 'utf8'), readFileSync(out + '.err', 'utf8')], ['1\n', 'IO_ERROR\n'], tool)
+  }
+}))
+
+const runFacts = (taskId, attemptId, runId, changes = {}) => ({
+  taskId, attemptId, runId, outcome: 'finished', durationMs: 100, costUsd: 0,
+  independentlyVerified: false, plannedApprovals: 0, ...changes,
+})
+const asInput = attempts => JSON.stringify({ attempts })
+
+await test('run reports count retries, planned approvals and one active sample per task', () => fixture(({ event, report }) => {
+  for (const [taskId, attemptId, start, minutes] of [
+    [task, attempt, 0, 1], [task, retry, 10, 5], [otherTask, otherAttempt, 20, 12],
+    [thirdTask, thirdAttempt, 40, 2],
+  ]) {
+    event(start, 'register', taskId, attemptId, 'dev', 'codex')
+    event(start, 'start', taskId, attemptId)
+    event(start + minutes, 'stop', taskId, attemptId)
+    if (attemptId === attempt) event(start + minutes, 'correct', taskId, attemptId, 'tests')
+    event(start + minutes, 'close', taskId, attemptId, attemptId === attempt ? 1 : 0)
+  }
+  const failed = runFacts(task, attempt, 'first', { outcome: 'failed', costUsd: 2, plannedApprovals: 3 })
+  const result = report(asInput([
+    failed, runFacts(task, retry, 'second', { costUsd: 4, independentlyVerified: true }),
+    runFacts(otherTask, otherAttempt, 'second'), runFacts(thirdTask, thirdAttempt, 'second'), failed,
+  ]))
+  const [first, second] = result.runs
+  assert.equal(first.runId, 'first')
+  assert.deepEqual(first.outcomes, { failed: 1 })
+  assert.equal(first.costPerVerifiedCompletionUsd, null)
+  assert.equal(second.runId, 'second')
+  assert.equal(second.costPerVerifiedCompletionUsd, 4)
+  assert.equal(second.medianActiveReviewMinutes, 5)
+  assert.equal(result.attempts.length, 4)
+  assert.deepEqual(result.acrossRuns, {
+    observedCorrections: 1, medianActiveReviewMinutes: 6, timedTasks: 3, tasks: 3, attempts: 4,
+    outcomes: { failed: 1, finished: 3 }, durationMs: 400, observedCostUsd: 6,
+    verifiedCompletions: 1, costPerVerifiedCompletionUsd: 6, observedPlannedApprovals: 3,
+    missing: { runId: 0, outcome: 0, durationMs: 0, costUsd: 0, independentlyVerified: 0, plannedApprovals: 0,
+      journal: 0 },
+  })
+}))
+
+await test('unknown spend and missing run or journal evidence remain visible', () => fixture(({ event, report }) => {
+  event(0, 'register', task, attempt, 'dev', 'codex')
+  const input = asInput([
+    { taskId: otherTask, attemptId: otherAttempt, runId: 'unknown', independentlyVerified: true },
+    runFacts(thirdTask, thirdAttempt, 'free', { independentlyVerified: true }),
+  ])
+  const { runs: [unknown, free], acrossRuns, attempts } = report(input)
+  assert.equal(unknown.observedCostUsd, null)
+  assert.equal(unknown.costPerVerifiedCompletionUsd, null)
+  assert.equal(unknown.verifiedCompletions, 1)
+  assert.equal(unknown.durationMs, null)
+  assert.deepEqual(unknown.outcomes, {})
+  assert.equal(unknown.observedPlannedApprovals, null)
+  assert.equal(free.observedCostUsd, 0)
+  assert.equal(free.costPerVerifiedCompletionUsd, 0)
+  assert.equal(acrossRuns.costPerVerifiedCompletionUsd, null)
+  assert.deepEqual(acrossRuns.missing, { runId: 1, outcome: 2, durationMs: 2, costUsd: 2,
+    independentlyVerified: 1, plannedApprovals: 2, journal: 2 })
+  assert.deepEqual(attempts.find(row => row.attemptId === attempt).missing, ['timer', 'close'])
+  assert.deepEqual(attempts.find(row => row.attemptId === otherAttempt).missing, ['journal'])
+  assert.equal(acrossRuns.medianActiveReviewMinutes, null)
+}))
+
+await test('cost per completion uses distinct verified tasks and requires verification coverage', () => fixture(({ report }) => {
+  const first = runFacts(task, attempt, 'one', { costUsd: 1, independentlyVerified: true })
+  const second = runFacts(task, retry, 'two', { costUsd: 2, independentlyVerified: true })
+  const complete = report(asInput([first, second])).acrossRuns
+  assert.equal(complete.verifiedCompletions, 1)
+  assert.equal(complete.costPerVerifiedCompletionUsd, 3)
+  const incomplete = report(asInput([first, { ...second, independentlyVerified: null }])).acrossRuns
+  assert.equal(incomplete.verifiedCompletions, 1)
+  assert.equal(incomplete.observedCostUsd, 3)
+  assert.equal(incomplete.costPerVerifiedCompletionUsd, null)
+}))
+
+await test('run evidence rejects malformed and conflicting records before emitting a report', () => fixture(({ run }) => {
+  const facts = runFacts(task, attempt, 'local')
+  for (const input of ['not JSON', asInput([{ ...facts, durationMs: -1 }]),
+    asInput([{ ...facts, runId: '../outside' }]), asInput([{ ...facts, plannedApprovals: 0.5 }]),
+    asInput([{ ...facts, extra: true }]), asInput([facts, { ...facts, costUsd: 1 }])]) {
+    const result = run('review-burden-report', ['--runs'], input)
+    assert.equal(result.status, 2)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr, 'INVALID_INPUT\n')
   }
 }))
 

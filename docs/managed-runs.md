@@ -161,6 +161,34 @@ attempts, when every attempt has a complete timer and close. Attempts list any
 missing timer, stop or close. The median includes the timed task count and is
 `null` when there are no complete samples.
 
+### Include local run evidence
+
+Pass `--runs` and pipe a local JSON file into the command.
+
+```sh
+node /absolute/path/to/PandaStack/scripts/review-burden-report.mjs --runs < run-evidence.json
+```
+
+The file contains an `attempts` array. Each row requires `taskId`, `attemptId`
+and `runId`. Use the exact journal IDs for a match. Each row may also include
+`outcome` (a short identifier such as `finished` or `failed`), `durationMs`,
+`costUsd`, `independentlyVerified` (boolean) and `plannedApprovals`
+(nonnegative integer). Omitted and null facts are reported as missing. Duplicate
+rows for the same task and attempt must agree. The report includes attempts
+with missing journal events or missing run evidence, and counts their missing
+fields.
+
+The output provides per-run summaries and one summary across the input. For
+each scope, outcome counts and observed approvals are reported separately
+from corrections. The duration total requires duration evidence for every
+attempt. Spend includes failed attempts and retries. Cost per completion
+requires known spend and verification status for every attempt, plus at least
+one independently verified task. Observed spend is available when only some
+attempts have cost evidence. A task counts once as a verified completion in
+each summary, even if it has multiple independently verified attempts. The
+input supplies verification status explicitly. Closing a journal attempt
+records the review and its correction count.
+
 ## Opt-in managed decision waiting
 
 Autobuild can wait for explicitly assigned ordinary questions immediately before
