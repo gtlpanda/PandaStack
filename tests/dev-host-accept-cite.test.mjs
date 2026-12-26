@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { citations, testKind, isTestFile, harnessName, harnessStatus, confirm, TEST_SHAPES, testShapeProse, acceptanceTargets, mentionsJs,
   citationCandidates }
   from '../graphs/dev/skills/dev/host-accept-cite.mjs'
@@ -72,7 +74,43 @@ await test('testKind classifies node, harness, mixed and neither', () => {
     [t, "await import('../scripts/workflow-harness.mjs')", 'harness'], [t, nodeImport + '\n' + harnessImport, 'mixed'],
     [t, "import x from './scripts/workflow-harness.mjs'", null], [t, "import x from 'node:testing'", null],
     [t, "import x from '../scripts/workflow-harness.mjs\"", null], [t, 'const x = 1', null],
-    [t, "// import { test } from 'node:test'", 'node']]) assert.equal(testKind(path, source), kind, source)
+    [t, "// import { test } from 'node:test'", 'node'],
+    // Whitespace (a space, a tab, a newline) between import or require and its parenthesis is the same call.
+    [t, "const { test } = await import ('node:test')", 'node'], [t, 'const { test } = require\t("node:test")', 'node'],
+    [t, "await import\n('../scripts/workflow-harness.mjs')", 'harness'], [t, "require ( '../scripts/workflow-harness.mjs' )", 'harness'],
+    [t, "importx('node:test')", null], [t, "my_require ('node:test')", null],
+    // A method or property named require or import is not an import, with or without the space.
+    [t, nodeImport + "\nfixture.require ('../scripts/workflow-harness.mjs')", 'node'], [t, nodeImport + "\nfixture.require('../scripts/workflow-harness.mjs')", 'node'],
+    [t, "loader.import('node:test')", null], [t, "$require('node:test')", null], [t, "x = require('node:test')", 'node'],
+    [t, "(require('node:test'))", 'node'], [t, "!import('../scripts/workflow-harness.mjs')", 'harness']]) assert.equal(testKind(path, source), kind, source)
+})
+
+await test('testKind is vitest only for a file importing neither node:test nor the harness', () => {
+  const t = 'src/__tests__/a.test.js', v = "import { describe, it, expect, vi } from 'vitest'"
+  const nodeImport = "import { test } from 'node:test'", harnessImport = "import { test } from '../scripts/workflow-harness.mjs'"
+  for (const [path, source, kind] of [[t, v, 'vitest'], [t, "import { it } from \"vitest\"", 'vitest'],
+    [t, "const { it } = require('vitest')", 'vitest'], [t, "const v = await import('vitest')", 'vitest'],
+    [t, "const { it } = await import ('vitest')", 'vitest'], [t, "const { it } = require  (\n  'vitest')", 'vitest'],
+    [t, "reimport ('vitest')", null], [t, "mod.import ('vitest')", null], [t, "ctx.require('vitest')", null],
+    // node:test or the harness decides: such a file runs under node exactly as before vitest support (a harness test
+    // that writes a vitest fixture as a string stays a harness test). A vitest file mis-read this way finds no
+    // declaration event under node and escalates.
+    [t, v + '\n' + nodeImport, 'node'], ['tests/a.test.mjs', v + '\n' + harnessImport, 'harness'],
+    ['tests/a.test.mjs', v + '\n' + nodeImport + '\n' + harnessImport, 'mixed'],
+    // Lookalikes are not vitest: a config import, a scoped or suffixed package, a comment-free string.
+    [t, "import { defineConfig } from 'vitest/config'", null], [t, "import x from '@vitest/expect'", null],
+    [t, "import x from 'vitest-mock'", null], [t, "const s = 'vitest'", null]]) assert.equal(testKind(path, source), kind, source)
+})
+
+await test('every PandaStack test file that mentions vitest keeps its node:test or harness kind', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url)) // a filesystem path: a space stays a space, never %20
+  const files = ['acceptance/ci-optimizer/co-01-discover.test.mjs', 'tests/dev-host-accept-cite.test.mjs', 'tests/dev-host-accept-files.test.mjs',
+    'tests/dev-host-accept-run.test.mjs', 'tests/dev-host-accept-vitest.test.mjs', 'tests/dev-native-accept.test.mjs']
+  for (const f of files) {
+    const source = readFileSync(join(root, f), 'utf8')
+    assert.ok(/['"]vitest['"]/.test(source), f + ' still mentions vitest')
+    assert.ok(['node', 'harness', 'mixed'].includes(testKind(f, source)), f + ': ' + testKind(f, source))
+  }
 })
 
 await test('isTestFile accepts the js test shapes of node --test, jest, vitest, mocha, jasmine and playwright', () => {
@@ -274,7 +312,7 @@ await test('harnessStatus reads exact harness lines with fail over skip over pas
 
 await test('confirm judges node:test citations that pass, fail, skip or are todo', () => {
   ok(n2, [N(res(0, [pass(2)]))])
-  ok(n2 + ' tests/n.test.mjs:3', [N(res(0, [pass(2)]))]) // assertion line 3 matches nothing and is ignored
+  escalates('HOST_ACCEPT_CITE_DECLARATION', n2 + ' tests/n.test.mjs:3', [N(res(0, [pass(2)]))]) // assertion line 3: no report
   ok(n2 + ' ' + n5, [N(res(0, [pass(2), pass(5)]))], 2)
   rework(n5, n5, [N(res(1, [fail(5)]))])
   escalates('HOST_ACCEPT_SKIPPED', 'tests/n.test.mjs:6', [N(res(0, [ev(N_ABS, 6, 'pass', true)]))]) // F5
@@ -286,18 +324,92 @@ await test('confirm does not fail a file for F3 todo or F4 skip events', () => {
   ok(n2, [N(res(0, [pass(2), ev(N_ABS, 7, 'fail', false, true), ev(N_ABS, 8, 'fail', true)]))]) // F3, F4
 })
 
+await test('confirm judges a vitest file by its events alone; not collected, no result or a missing line never passes', () => {
+  const V_ABS = '/abs/repo/server/src/__tests__/v.test.js', v2 = 'server/src/__tests__/v.test.js:2'
+  const V = result => ({ path: 'server/src/__tests__/v.test.js', abs: V_ABS, kind: 'vitest', result, source: ["import { it, test } from 'vitest'",
+    "test('p', () => {})", "it('q', () => {})"].join('\n') })
+  const vev = (line, type, skip = false, todo = false) => ev(V_ABS, line, type, skip, todo)
+  ok(v2, [V(res(0, [vev(2, 'pass'), vev(3, 'pass')]))])
+  rework(v2, v2, [V(res(1, [vev(2, 'fail')]))])
+  rework(v2, 'server/src/__tests__/v.test.js', [V(res(1, [vev(2, 'pass'), vev(3, 'fail')]))]) // another test failed
+  escalates('HOST_ACCEPT_SKIPPED', v2, [V(res(0, [vev(2, 'pass', true)]))])
+  escalates('HOST_ACCEPT_SKIPPED', v2, [V(res(0, [vev(2, 'pass', false, true)]))])
+  escalates('HOST_ACCEPT_NOT_COLLECTED', v2, [V({ ...res(1, null), error: 'HOST_ACCEPT_NOT_COLLECTED' })])
+  escalates('HOST_ACCEPT_NO_RESULT', v2, [V({ ...res(1, null), error: 'HOST_ACCEPT_NO_RESULT' })])
+  escalates('HOST_ACCEPT_NO_RESULT', v2, [V(res(0, null))]) // events missing: never read as an empty pass
+  escalates('HOST_ACCEPT_NO_RESULT', v2, [V({ path: V_ABS, code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })])
+  // No event at the cited line: unmatched, never the harness-name fallback even when stdout looks like a harness pass.
+  escalates('HOST_ACCEPT_CITE_DECLARATION', v2, [V(res(0, [vev(3, 'pass')], null, "  ok   p"))])
+  // NOT_COLLECTED is only a vitest result; on a node file it is an unreadable result.
+  escalates('HOST_ACCEPT_NO_RESULT', n2, [N({ ...res(1, null), error: 'HOST_ACCEPT_NOT_COLLECTED' })])
+})
+
+await test('confirm: every cited test-file line needs its own runner report; a pass elsewhere never covers it', () => {
+  const V_ABS = '/abs/repo/server/src/__tests__/v.test.js', v3 = 'server/src/__tests__/v.test.js:3'
+  const V = result => ({ path: 'server/src/__tests__/v.test.js', abs: V_ABS, kind: 'vitest', result, source: ["import { it } from 'vitest'",
+    "it('p', () => {})", '  expect(1).toBe(1)'].join('\n') })
+  // A vitest file collected and passing, cited only at a line with no event, beside a passing node declaration.
+  escalates('HOST_ACCEPT_CITE_DECLARATION', n2 + ' ' + v3, [N(res(0, [pass(2)])), V(res(0, [ev(V_ABS, 2, 'pass')]))])
+  // The same for every kind: a node file cited only at an assertion line, a harness file at a non-literal line.
+  escalates('HOST_ACCEPT_CITE_DECLARATION', h2 + ' tests/n.test.mjs:3', [N(res(0, [pass(2)])), H(H_RUNS.pass)])
+  escalates('HOST_ACCEPT_CITE_DECLARATION', n2 + ' tests/h.test.mjs:3', [N(res(0, [pass(2)])), H(H_RUNS.pass)])
+  // Even when the confirmed file fails: an unconfirmable citation escalates rather than starting a rework.
+  escalates('HOST_ACCEPT_CITE_DECLARATION', n5 + ' ' + v3, [N(res(1, [fail(5)])), V(res(0, [ev(V_ABS, 2, 'pass')]))])
+  // Declarations confirmed in both files; an assertion line beside them still escalates.
+  ok(n2 + ' server/src/__tests__/v.test.js:2', [N(res(0, [pass(2)])), V(res(0, [ev(V_ABS, 2, 'pass')]))], 2)
+  escalates('HOST_ACCEPT_CITE_DECLARATION', n2 + ' server/src/__tests__/v.test.js:2 ' + v3, [N(res(0, [pass(2)])), V(res(0, [ev(V_ABS, 2, 'pass')]))])
+})
+
+await test('confirm: a cited line counts only when the runner reported a test there, for every form the runners report', () => {
+  // Fixtures copied from real runs (node:test reporter events, vitest 5.1.1 JSON locations): `at` lists the lines each
+  // runner reported a test at. A cited line with no report escalates, whatever the source says it is.
+  const NODE = { abs: '/abs/repo/tests/r.test.mjs', path: 'tests/r.test.mjs', kind: 'node', source: [
+    "import { test, suite, describe, it } from 'node:test'", "import { test as nt } from 'node:test'", // 1-2
+    "test('plain', () => {})", 'test(', "  'split name',", '  () => {})', // 3-6
+    "test('outer', async t => {", "  await t.test('sub', () => {})", '  assert.ok(true)', '})', // 7-10
+    "nt('alias', () => {})", "describe('d', () => {", "  it('in d', () => {})", '})', // 11-14
+    "suite('s', () => { test('in s', () => {}) })", "test('loop', async t => {", // 15-16
+    "  for (const n of [1, 2]) await t.test('n' + n, () => {})", '})'].join('\n'), // 17-18
+    at: [3, 4, 7, 8, 8, 11, 12, 13, 15, 15, 16, 17, 17] }
+  const VITEST = { abs: '/abs/repo/server/src/__tests__/r.test.js', path: 'server/src/__tests__/r.test.js', kind: 'vitest', source: [
+    "import { it as vt, test, describe, expect } from 'vitest'", "vt('alias', () => {})", // 1-2
+    'test.each([', '  [1],', '  [2],', "])('row %i', n => {", '  expect(n).toBeTruthy()', '})', // 3-8
+    "describe('outer', () => {", "  describe('inner', () => {", "    test('deep', () => {})", '  })', '})', // 9-13
+    "describe.each([1])('d %i', () => {", "  test('in each', () => {})", '})'].join('\n'), // 14-16
+    at: [2, 6, 6, 11, 15] }
+  for (const f of [NODE, VITEST]) {
+    const served = [{ ...f, result: res(0, f.at.map(L => ev(f.abs, L, 'pass'))) }]
+    const lines = f.source.split('\n').length
+    for (let L = 1; L <= lines; L++) {
+      if (f.at.includes(L)) ok(f.path + ':' + L, served)
+      else escalates('HOST_ACCEPT_CITE_DECLARATION', f.path + ':' + L, served) // describe, each's first line, a body line
+    }
+  }
+})
+
+await test('confirm: an assertion line cited beside its passing test escalates, telling the auditor to cite the declaration', () => {
+  // n:3 is `assert.equal(1, 1)` inside the passing test at n:2. Only the runner's own report counts, so the assertion is
+  // never credited, and the code says what to cite instead.
+  escalates('HOST_ACCEPT_CITE_DECLARATION', n2 + ' tests/n.test.mjs:3', [N(res(0, [pass(2)]))])
+  escalates('HOST_ACCEPT_CITE_DECLARATION', h2 + ' tests/h.test.mjs:3', [H(H_RUNS.pass)])
+  ok(n2, [N(res(0, [pass(2)]))]) // the declaration alone
+})
+
+await test('confirm never confirms a declaration from whole-file counts', () => {
+  // h:5 is a harness test with a template name: no literal name to find in its output, and counts cannot say it ran.
+  const one = { ...HF, source: ["import { test } from '../scripts/workflow-harness.mjs'", 'await test(`t ${x}`, () => {})'].join('\n') }
+  for (const [entry, e] of [[HF, h5], [one, h2]]) {
+    for (const counts of [cnt(1, 0, 0), cnt(2, 0, 0), cnt(1, 0, 1), cnt(0, 0, 0)]) {
+      escalates('HOST_ACCEPT_CITE_DECLARATION', e, [{ ...entry, result: res(0, null, counts) }])
+    }
+  }
+})
+
 await test('confirm judges harness name citations that pass, fail, skip or miss', () => {
   ok(h2, [H(H_RUNS.pass)])
   rework(h2, h2, [H(H_RUNS.fail)])
   escalates('HOST_ACCEPT_SKIPPED', h2, [H(H_RUNS.skip)])
-  escalates('HOST_ACCEPT_UNMATCHED', h2, [H(H_RUNS.other)])
-})
-
-await test('confirm falls back to whole-file counts for template declarations', () => {
-  ok(h5, [H(res(0, null, cnt(2, 0, 0)))])
-  rework(h5, h5, [H(res(1, null, cnt(1, 1, 0)))])
-  escalates('HOST_ACCEPT_SKIPPED', h5, [H(res(0, null, cnt(1, 0, 1)))])
-  escalates('HOST_ACCEPT_UNMATCHED', h5, [H(res(0, null, cnt(0, 0, 0)))])
+  escalates('HOST_ACCEPT_CITE_DECLARATION', h2, [H(H_RUNS.other)])
 })
 
 await test('confirm matches mixed files by event and downgrades on exit code', () => {
@@ -309,7 +421,7 @@ await test('confirm escalates unmatched citations and missing results', () => {
   for (const [e, served] of [[n2, [N(res(0, null))]], // F1
     [n2, [N(res(0, [ev('file://' + N_ABS, 2, 'pass')]))]], // F2
     ['tests/n.test.mjs:3', [N(res(1, [fail(5)]))]], [n2, [N(res(0, [{ type: 'pass', line: 2, nesting: 0, skip: false, todo: false }]))]] // F2
-  ]) escalates('HOST_ACCEPT_UNMATCHED', e, served)
+  ]) escalates('HOST_ACCEPT_CITE_DECLARATION', e, served)
   const noCounts = H(res(0, null, null, "  ok   SECRET it's"))
   for (const [e, served] of [[n2, [NF]], [n2, [N(res(null, [pass(2)]))]], [h2, [noCounts]], [n5 + ' ' + h2, [N(res(1, [fail(5)])), noCounts]]]) escalates('HOST_ACCEPT_NO_RESULT', e, served)
 })
@@ -317,11 +429,13 @@ await test('confirm escalates unmatched citations and missing results', () => {
 await test('confirm matches only the exact cited declaration line, never the nearest earlier one', () => {
   // v2 rule: the auditor cites the declaration line in host mode. An assertion line (n:3, h:3) is not a test.
   const n3 = 'tests/n.test.mjs:3', h3 = 'tests/h.test.mjs:3'
-  for (const served of [[N(res(0, [pass(2)]))], [N(res(1, [fail(2)]))]]) escalates('HOST_ACCEPT_UNMATCHED', n3, served)
-  escalates('HOST_ACCEPT_UNMATCHED', h3, [H(H_RUNS.pass)])
-  ok('tests/n.test.mjs:4 ' + n2, [N(res(0, [pass(2)]))]) // beside a matched declaration it is ignored
+  for (const served of [[N(res(0, [pass(2)]))], [N(res(1, [fail(2)]))]]) escalates('HOST_ACCEPT_CITE_DECLARATION', n3, served)
+  escalates('HOST_ACCEPT_CITE_DECLARATION', h3, [H(H_RUNS.pass)])
+  // Beside a matched declaration, any other cited line (n:4 is `})`, n:3 an assertion) escalates.
+  escalates('HOST_ACCEPT_CITE_DECLARATION', 'tests/n.test.mjs:4 ' + n2, [N(res(0, [pass(2)]))])
+  escalates('HOST_ACCEPT_CITE_DECLARATION', n3 + ' ' + n2, [N(res(0, [pass(2)]))])
   for (const e of ['tests/n.test.mjs:1', 'tests/n.test.mjs:9', 'tests/h.test.mjs:1', 'tests/h.test.mjs:6']) {
-    escalates('HOST_ACCEPT_UNMATCHED', e, [N(res(0, [pass(2)])), H(H_RUNS.pass)])
+    escalates('HOST_ACCEPT_CITE_DECLARATION', e, [N(res(0, [pass(2)])), H(H_RUNS.pass)])
   }
 })
 
@@ -338,7 +452,7 @@ await test('confirm passes through criteria it cannot judge', () => {
 await test('confirm aggregates outcomes without echoing or mutating its input', () => {
   const [c5, c3, c6] = [5, 3, 6].map(L => C('tests/n.test.mjs:' + L))
   const out = confirm([c5, c3, c6], [N(res(1, [fail(5), ev(N_ABS, 6, 'pass', true)]))]) // F5 at line 6
-  assert.deepEqual([out.outcome, out.code], ['escalate', 'HOST_ACCEPT_UNMATCHED'])
+  assert.deepEqual([out.outcome, out.code], ['escalate', 'HOST_ACCEPT_CITE_DECLARATION'])
   assert.deepEqual(out.criteria[0], unmet(c5.evidence, n5))
   assert.equal(out.criteria[1], c3)
   assert.deepEqual(out.criteria[2], unmet(c6.evidence, 'tests/n.test.mjs'))

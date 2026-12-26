@@ -65,6 +65,8 @@ rmSync(join(MAIN, 'tests/dir.test.mjs')); mkdirSync(join(MAIN, 'tests/dir.test.m
 const gitRefused = { message: /^Host acceptance refused/, code: 'HOST_ACCEPT_GIT' }
 // A script marks that it ran beside itself: "$0" expands once, so a '$' in the checkout path stays literal.
 const MARK = '#!/bin/sh\ntouch "$0.ran"\n'
+// git runs a configured program (core.fsmonitor, remote.*.uploadpack) through the shell: quote its path.
+const shellQuoted = path => "'" + path.replaceAll("'", "'\\''") + "'"
 
 await test('tracked, untracked and mixed test files are served with exact fields in first-citation order, once each', async () => {
   const entry = (path, kind, source) => ({ path, abs: join(MAIN, path), kind, source })
@@ -89,7 +91,7 @@ await test('a 1 MiB test file is served and an empty paths list returns nothing'
 await test('a repository core.fsmonitor program never runs', async () => {
   const repo = repoWith({ 'tests/n.test.mjs': NODE }), hook = join(BOX, 'fsmonitor.sh'), marker = hook + '.ran'
   writeFileSync(hook, MARK, { mode: 0o755 })
-  git(repo, 'config', 'core.fsmonitor', hook)
+  git(repo, 'config', 'core.fsmonitor', shellQuoted(hook))
   spawnSync('git', ['-C', repo, '--literal-pathspecs', 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
     '--', 'tests/n.test.mjs'], { env: noGitEnv(), stdio: 'ignore' })
   assert.equal(existsSync(marker), true, 'positive control: the fsmonitor program runs without the override')
@@ -225,7 +227,7 @@ await test('a partial clone is refused before ls-files, so its configured fetch 
   const clone = join(mkdtempSync(join(BOX, 'partial-')), 'clone'), pack = join(BOX, 'upload-pack.sh'), marker = pack + '.ran'
   git(BOX, 'clone', '-q', '--filter=blob:none', '--sparse', pathToFileURL(origin).href, clone)
   writeFileSync(pack, MARK + 'exec git-upload-pack "$@"\n', { mode: 0o755 })
-  git(clone, 'config', 'remote.origin.uploadpack', pack); put(clone, { 'sub/u.test.mjs': NODE })
+  git(clone, 'config', 'remote.origin.uploadpack', shellQuoted(pack)); put(clone, { 'sub/u.test.mjs': NODE })
   await assert.rejects(candidates({ repo: clone, paths: ['sub/u.test.mjs'] }), gitRefused)
   await assert.rejects(listFiles({ repo: clone, paths: ['sub/u.test.mjs'] }), gitRefused)
   assert.equal(existsSync(marker), false)
@@ -277,7 +279,7 @@ await test('a blobless clone with every ignore file present is read, and its fet
   const clone = join(mkdtempSync(join(BOX, 'blobless-')), 'clone'), pack = join(BOX, 'upload-pack-full.sh'), marker = pack + '.ran'
   git(BOX, 'clone', '-q', '--filter=blob:none', pathToFileURL(origin).href, clone)
   writeFileSync(pack, MARK + 'exec git-upload-pack "$@"\n', { mode: 0o755 })
-  git(clone, 'config', 'remote.origin.uploadpack', pack); put(clone, { 'sub/u.test.mjs': NODE, 'sub/ign.test.mjs': NODE })
+  git(clone, 'config', 'remote.origin.uploadpack', shellQuoted(pack)); put(clone, { 'sub/u.test.mjs': NODE, 'sub/ign.test.mjs': NODE })
   assert.deepEqual(await listFiles({ repo: clone, paths: ['sub/u.test.mjs', 'sub/ign.test.mjs'] }), ['sub/u.test.mjs'])
   assert.deepEqual((await candidates({ repo: clone, paths: ['sub/u.test.mjs'] })).map(e => e.path), ['sub/u.test.mjs'])
   assert.equal(existsSync(marker), false)
@@ -297,6 +299,28 @@ await test('inherited GIT_DIR and GIT_WORK_TREE do not change the result and are
   assert.equal(expected.length, 2)
   assert.deepEqual(got, expected)
   assert.deepEqual({ GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE }, saved)
+})
+
+await test('a vitest file is served with its own package runner; no runner refuses NO_RUNNER; with node:test it is a node file', async () => {
+  const VITEST = "import { it } from 'vitest'\nit('v', () => {})\n"
+  const runner = { 'server/node_modules/vitest/package.json': '{"name":"vitest","version":"5.1.1"}',
+    'server/node_modules/vitest/vitest.mjs': '\n' }
+  const repo = repoWith({ '.gitignore': 'node_modules\n', 'server/package.json': '{"scripts":{"test":"vitest run"}}',
+    'server/src/__tests__/a.test.js': VITEST, 'server/src/__tests__/both.test.js': VITEST + NODE, 'tests/n.test.mjs': NODE }, runner)
+  const served = await candidates({ repo, paths: ['server/src/__tests__/a.test.js', 'server/src/__tests__/both.test.js', 'tests/n.test.mjs'] })
+  assert.deepEqual(served, [
+    { path: 'server/src/__tests__/a.test.js', abs: join(repo, 'server/src/__tests__/a.test.js'), kind: 'vitest', source: VITEST,
+      vitest: { dir: join(repo, 'server'), entry: join(repo, 'server/node_modules/vitest/vitest.mjs') } },
+    { path: 'server/src/__tests__/both.test.js', abs: join(repo, 'server/src/__tests__/both.test.js'), kind: 'node', source: VITEST + NODE },
+    { path: 'tests/n.test.mjs', abs: join(repo, 'tests/n.test.mjs'), kind: 'node', source: NODE }])
+  // No install: the whole discovery refuses, naming the file, so the person knows to install dependencies.
+  const bare = repoWith({ 'server/package.json': '{"scripts":{"test":"vitest run"}}', 'server/src/__tests__/a.test.js': VITEST })
+  await assert.rejects(candidates({ repo: bare, paths: ['server/src/__tests__/a.test.js'] }),
+    { code: 'HOST_ACCEPT_NO_RUNNER', message: /server\/src\/__tests__\/a\.test\.js/ })
+  // A node_modules linked to another checkout's (the shared-install layout) refuses the same way.
+  const shared = repoWith({ 'server/package.json': '{"scripts":{"test":"vitest run"}}', 'server/src/__tests__/a.test.js': VITEST })
+  symlinkSync(join(repo, 'server/node_modules'), join(shared, 'server/node_modules'))
+  await assert.rejects(candidates({ repo: shared, paths: ['server/src/__tests__/a.test.js'] }), { code: 'HOST_ACCEPT_NO_RUNNER' })
 })
 
 await test('a directory that is not its own git top level or a failing git refuses with HOST_ACCEPT_GIT', async () => {
