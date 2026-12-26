@@ -149,19 +149,28 @@ function requiredChecksOf(gh, base, policy) {
   throw new Error(`cannot read the required checks of ${base}: ${r.error}`)
 }
 
-// gh pr checks exits non-zero while checks are pending or failing, but still prints them; output that is not
-// a JSON list counts as no checks, so every required check is then missing (fails closed).
+// gh pr checks exits non-zero while checks are pending or failing, but still prints them. With no check run at all it
+// prints nothing and says only "no checks reported": that is an empty list, so every required check is missing.
+// Anything else (a timeout, output that is not a JSON list) is a fact not read: throw.
+const NO_CHECKS = /^no checks reported on the '.*' branch$/
 function checksOf(gh, pr) {
   const r = gh(['pr', 'checks', String(pr), '--json', 'name,bucket'])
-  try { const list = JSON.parse(r.stdout); return Array.isArray(list) ? list.map(c => ({ name: String(c?.name), bucket: String(c?.bucket) })) : [] } catch { return [] }
+  let list = null
+  try { list = JSON.parse(r.stdout) } catch { list = null }
+  if (Array.isArray(list)) return list.map(c => ({ name: String(c?.name), bucket: String(c?.bucket) }))
+  if (!r.ok && r.stdout.trim() === '' && NO_CHECKS.test(r.error)) return []
+  throw new Error(`cannot read the checks of PR ${pr}: ${r.ok ? 'gh printed no JSON list' : r.error}`)
 }
 
 // reviewStatus's answer as the facts' hunt: head is the commit the status was computed for (target), so a
 // hunt carried to the head by an exemption the gate accepts counts, and an unhunted head is null.
+// open lists the hunt's open findings by id; a hunted status without a readable list gives null, which is not
+// shaped as facts, so every rule refuses it.
 export function huntFact(status) {
   const hunted = status?.hunted === true
+  const open = !hunted ? [] : Array.isArray(status.open) && status.open.every(id => typeof id === 'string') ? status.open : null
   return { hunted, docsOnly: status?.docsOnly === true, head: hunted && typeof status.target === 'string' ? status.target : null,
-    disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null }
+    disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null, open }
 }
 
 // { facts, policyResult } for PR number pr of the work tree at repo (absolute, its root). Throws when a fact

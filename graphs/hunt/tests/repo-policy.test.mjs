@@ -33,6 +33,8 @@ await test('an absent or version-only policy gives the documented defaults (AC1)
 await test('every allowed policy key is honoured and lists follow the built-ins (AC2)', () => {
   const policyText = P({ autoMerge: false, productionBranches: ['main', 'release'], requiredChecks: ['test'], protected: ['docs/', 'infra'], guarded: ['deploy/'], hashPins: [], mergeMethod: 'squash', carryOver: false })
   assert.deepEqual(policyOf({ policyText }), { autoMerge: false, productionBranches: ['main', 'release'], requiredChecks: ['test'], mergeMethod: 'squash', carryOver: false, guarded: [...GUARDED, 'deploy/'], protected: [...PROTECTED, 'docs/', 'infra'] })
+  // The switch's third setting (automerge-switch S1): exactly the string "all".
+  for (const autoMerge of [true, false, 'all']) assert.equal(policyOf({ policyText: P({ autoMerge }) }).autoMerge, autoMerge, J(autoMerge))
   assert.equal(policyOf({ policyText: P({ mergeMethod: null }) }).mergeMethod, null)
 })
 await test('invalid policy text and mistyped inputs fail closed (AC3)', () => {
@@ -43,6 +45,7 @@ await test('invalid policy text and mistyped inputs fail closed (AC3)', () => {
     ['number root', { policyText: '0' }], ['array root', { policyText: '[]' }], ['no version', { policyText: '{}' }],
     ['version 2', { policyText: J({ version: 2 }) }], ['string version', { policyText: J({ version: '1' }) }],
     ['unknown key', { policyText: P({ extra: 1 }) }], ['string autoMerge', { policyText: P({ autoMerge: 'yes' }) }],
+    ...['All', 'ALL', ' all', '', 1, null, ['all']].map(v => [`autoMerge ${J(v)}`, { policyText: P({ autoMerge: v }) }]),
     ...[[1], null, 0, {}, [['main']]].map(v => [`productionBranches ${J(v)}`, { policyText: P({ productionBranches: v }) }]),
     ['requiredChecks [2]', { policyText: P({ requiredChecks: [2] }) }],
     ...[['../x'], ['a/../b'], ['/etc'], [''], ['./x'], ['.'], ['a//b'], ['src/*.js'], ['a?b']].map(v => [`protected ${J(v)}`, { policyText: P({ protected: v }) }]),

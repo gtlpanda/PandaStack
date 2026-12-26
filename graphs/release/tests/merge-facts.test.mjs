@@ -163,7 +163,8 @@ await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)'
     [['base'], { 'repo view': J({ defaultBranchRef: { name: 'dev' } }) }],
     [['checks'], { api: { status: 1, out: J({ message: 'Branch not protected', status: '404' }) } }],
     [['checks'], { 'pr checks': { status: 8, out: J([{ name: 'test', bucket: 'pending' }]) } }],
-    [['checks'], { 'pr checks': { status: 1, out: 'no checks reported' } }],
+    // gh 2.89.0 with no check run (measured 2026-12-26): exit 1, nothing on stdout, this line on stderr.
+    [['checks'], { 'pr checks': { status: 1, out: '', error: "no checks reported on the 'pr' branch" } }],
   ]) {
     const { code, verdict, said } = check(answers)
     assert.equal(code, 3, `${J(answers)}: ${said}`); assert.deepEqual(rules(verdict), want, J(answers))
@@ -206,9 +207,11 @@ await test('a fact that cannot be read is exit 1 with the reason, never a verdic
   const gone = check(); assert.equal(gone.code, 1); assert.match(gone.said, /origin\/dev is not fetched/)
 }))
 await test('the hunt fact maps reviewStatus: the target counts, an unhunted head is null (P5b)', () => {
-  assert.deepEqual(huntFact({ hunted: true, docsOnly: false, head: 'a'.repeat(40), target: 'b'.repeat(40), disposition: 'pass' }), { hunted: true, docsOnly: false, head: 'b'.repeat(40), disposition: 'pass' })
-  assert.deepEqual(huntFact({ hunted: false, docsOnly: true, head: 'a'.repeat(40) }), { hunted: false, docsOnly: true, head: null, disposition: null })
-  for (const bad of [undefined, null, {}, { hunted: 'yes' }]) assert.deepEqual(huntFact(bad), { hunted: false, docsOnly: false, head: null, disposition: null })
+  assert.deepEqual(huntFact({ hunted: true, docsOnly: false, head: 'a'.repeat(40), target: 'b'.repeat(40), disposition: 'pass', open: ['F1'] }), { hunted: true, docsOnly: false, head: 'b'.repeat(40), disposition: 'pass', open: ['F1'] })
+  assert.deepEqual(huntFact({ hunted: false, docsOnly: true, head: 'a'.repeat(40) }), { hunted: false, docsOnly: true, head: null, disposition: null, open: [] })
+  for (const bad of [undefined, null, {}, { hunted: 'yes' }]) assert.deepEqual(huntFact(bad), { hunted: false, docsOnly: false, head: null, disposition: null, open: [] })
+  // A hunt whose open findings cannot be read is not shaped as facts, so every rule that reads them refuses (S1).
+  for (const open of [undefined, null, 'F1', [5]]) assert.equal(huntFact({ hunted: true, docsOnly: false, target: 'b'.repeat(40), disposition: 'pass', open }).open, null, JSON.stringify(open))
 })
 await test('bad usage is exit 2, also when run as a program (P5b)', () => {
   for (const argv of [[], ['check'], ['check', '--repo', '/x'], ['check', '--repo', '/x', '--pr', '0'], ['check', '--repo', '/x', '--pr', '7', '--pr', '8'], ['merge', '--repo', '/x', '--pr', '7']])
@@ -233,6 +236,16 @@ await test('a commit or PR that changes instructions needs a hunt and an approve
     assert.deepEqual(rules(verdict), ['hunt', 'trace'])
   }, { change: { 'graphs/dev/agents/planner.md': 'plan everything\n' } })
 })
+
+await test('a check lookup that cannot be read is an unread fact; gh reporting no checks is an empty list (am-s1 F3)', () => prFixture(({ check }) => {
+  for (const answer of [{ status: 1, out: '', error: 'context deadline exceeded' }, { status: 0, out: 'not json' }, { status: 8, out: '{"a":1}', error: '' }, { status: 1, out: 'partial', error: "no checks reported on the 'pr' branch" }, { status: 1, out: '', error: "no checks reported on the 'pr' branch; and more" }]) {
+    const { code, verdict } = check({ 'pr checks': answer })
+    assert.deepEqual([code, verdict], [1, null], J(answer))
+  }
+  const none = check({ 'pr checks': { status: 1, out: '', error: "no checks reported on the 'pr' branch" } })
+  assert.deepEqual([none.code, none.verdict.facts.checks, rules(none.verdict)], [3, [], ['checks']])
+  assert.equal(check({ 'pr checks': { status: 8, out: J([{ name: 'test', bucket: 'pending' }]), error: '' } }).verdict.facts.checks[0].bucket, 'pending', 'pending checks exit 8 and still print')
+}))
 
 // ---------- P5d: one definition of an agent instruction (instruction-paths.mjs) ----------
 // A finished /bughunt at head with disposition pass, hunted from mergeBase (as gate.test.mjs writes one).
