@@ -109,6 +109,14 @@ const construction = [
     withWorkspace(checkInstalledEntry)
   }],
   ['fixture live case accounting', async () => {
+    // A timed-out registration can settle before its callback finishes cleanup.
+    const registered = [], pending = [], hold = Promise.withResolvers()
+    try {
+      await assert.rejects(runCases([['first', () => hold.promise], ['next', () => {}]], (name, fn) => {
+        registered.push(name); pending.push(fn({}))
+      }), /still active/)
+      assert.deepEqual(registered, ['first'])
+    } finally { hold.resolve(); await Promise.all(pending) }
     for (const runner of ['test-workflow.mjs', 'workflow-file-runner.mjs']) {
       const entry = fileURLToPath(new URL('../../../scripts/' + runner, import.meta.url))
       const output = runChild(process.execPath, ['--input-type=module', '--eval', caseProgram, '--', entry], { env: {} })

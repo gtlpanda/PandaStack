@@ -28,11 +28,16 @@ export async function runCases(cases, register, { offline = false } = {}) {
   register ??= ['test-workflow.mjs', 'workflow-file-runner.mjs'].some(name => entry === join(checkout, 'scripts', name)) ? workflowCase : nodeTest
   const names = cases.map(([name]) => name), invoked = []
   assert.ok(names.length && new Set(names).size === names.length, 'Invalid selected fixture cases')
-  for (const [name, run] of cases) await register(name, async t => {
-    invoked.push(name)
-    t.skip = t.todo = () => assert.fail('Fixture case cannot be skipped')
-    await run(t)
-  })
+  for (const [name, run] of cases) {
+    let active = false
+    await register(name, async t => {
+      invoked.push(name)
+      t.skip = t.todo = () => assert.fail('Fixture case cannot be skipped')
+      active = true
+      try { await run(t) } finally { active = false }
+    })
+    assert.ok(!active, 'Fixture callback still active after registration settled')
+  }
   // Native Node filters omit callbacks. Live runs and workflow gates still require every case.
   if (!offline || register !== nodeTest) assert.deepEqual(invoked, names, 'Incomplete fixture case results')
 }
@@ -115,7 +120,14 @@ export async function liveCase(name, diagnostic) {
 function observeEvidence(state, run, snapshots, {
   readRecord = readEvidenceRecord, noLinks = noSymlinks, stat = fs.lstatSync, ref = reference, readText = read
 } = {}) {
-  const startedAt = Date.now(), result = run(), record = readRecord(state, 'F1'), runs = record?.runs, invalid = 'Fixture evidence log rejected'
+  // Both evidence calls synchronously export Git trees using the ambient environment.
+  const startedAt = Date.now(), caller = process.env
+  let result
+  try {
+    process.env = { ...sandboxEnv(caller), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1' }
+    result = run()
+  } finally { process.env = caller }
+  const record = readRecord(state, 'F1'), runs = record?.runs, invalid = 'Fixture evidence log rejected'
   assert.ok(Array.isArray(runs) && runs.length === 2, invalid)
   const captures = new Set(snapshots.flatMap(({ record }) => record.runs.map(({ log }) => dirname(log.path))))
   const paths = ['head', 'merge-base'].map((arm, i) => {
@@ -385,6 +397,19 @@ export function checkGitParent() {
   } finally { realpath.mock.restore() }
 }
 export function checkObserver() {
+  const original = process.env
+  try {
+    process.env = { ...original, GIT_DIR: '/foreign', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.autocrlf', GIT_CONFIG_VALUE_0: 'true' }
+    const caller = process.env
+    assert.throws(() => observeEvidence('', () => {
+      assert.equal(process.env.GIT_DIR, undefined)
+      assert.equal(process.env.GIT_CONFIG_GLOBAL, '/dev/null')
+      assert.equal(process.env.GIT_CONFIG_NOSYSTEM, '1')
+      assert.equal(process.env.GIT_CONFIG_COUNT, undefined)
+      throw Error('controlled export failure')
+    }, []), /controlled export failure/)
+    assert.equal(process.env, caller)
+  } finally { process.env = original }
   const record = { runs: ['head', 'merge-base'].map((arm, i) => ({ kind: 'repro', arm, marker: !i,
     log: { path: 'evidence/logs/run-X' + i + '/' + arm + '.out', complete: true, bytes: 16, sha256: 'a'.repeat(64) } })) }
   const events = [], snapshots = [], result = {}, state = '/fixture-state'
