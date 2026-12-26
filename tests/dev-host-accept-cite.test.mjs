@@ -379,6 +379,66 @@ await test('confirm: every cited declaration needs its own result; a pass beside
   escalates('HOST_ACCEPT_UNMATCHED', h2 + ' ' + h5, [H(H_RUNS.pass)])
 })
 
+await test('confirm: every declaration form needs its own result; an unmatched line rides only as an assertion in a test that ran', () => {
+  const ABS = '/abs/repo/tests/w.test.mjs', at = L => 'tests/w.test.mjs:' + L
+  const src = ["import { test as nt, describe, it } from 'node:test'", // 1
+    "test('p', () => {", '  assert.equal(1, 1)', '})', // 2-4
+    "test('outer', async t => {", "  await t.test('sub', () => {})", '})', // 5-7
+    "nt('alias', () => {})", "describe('d', () => {})", "suite('s', () => {})", "bench('b', () => {})", // 8-11
+    "check('wrapped', () => {})", "const { test: dt } = require('node:test')", "dt(name, () => {})", // 12-14
+    "if (process.env.X) test('gated', () => {", '  assert.ok(gated())', '  expect(gated()).toBe(1)', '})', // 15-18
+    '  const r = run()', '  assert.match(s, /x/.test(s) ? /a/ : /b/)', "  expect('lit').toBe('lit')", // 19-21
+    "  assert.equal(cmd, 'go test ./...', 'it. describe(')", '  expect(RE.test(s)).toBe(true)', // 22-23
+    '  expect(x).toBeNull() // the table does not honour it ...', // 24
+    '  await t.test(c.name, () => assert.ok(1))', '  check(`w ${n}`, () => assert.ok(1))', // 25-26
+    "import tt from 'node:test'", "test('ran', () => {})", 'tt(name, () => {', '  assert.ok(inTt())', '})', // 27-31
+    "test('ran2', () => {})", 'dt(name, () => assert.ok(1))'].join('\n') // 32-33
+  const W = (...lines) => [{ path: 'tests/w.test.mjs', abs: ABS, kind: 'node', source: src,
+    result: res(0, lines.map(L => ev(ABS, L, 'pass'))) }]
+  ok(at(2) + ' ' + at(3), W(2)) // the control: a declaration and an assertion in it
+  // Each declaration form, cited unrun beside a passing declaration: escalates; and when it ran, counts.
+  for (const L of [5, 6, 8, 9, 10, 11, 12, 14, 15]) {
+    escalates('HOST_ACCEPT_UNMATCHED', at(2) + ' ' + at(L), W(2))
+    ok(at(2) + ' ' + at(L), W(2, L), 2)
+  }
+  // An assertion line is judged as the test enclosing it: inside a test that never ran it escalates, whichever way
+  // the assertion is spelt; inside one that ran it rides.
+  for (const L of [16, 17]) {
+    escalates('HOST_ACCEPT_UNMATCHED', at(2) + ' ' + at(L), W(2))
+    ok(at(2) + ' ' + at(L), W(2, 15))
+  }
+  // An unmatched line that reads as no assertion, or also as a declaration, never rides.
+  for (const L of [19, 25, 26]) escalates('HOST_ACCEPT_UNMATCHED', at(2) + ' ' + at(L), W(2, 15))
+  // Aliases (a default node:test import, a destructured registrar) open tests even with a non-literal name: an
+  // assertion inside one, or a one-line one, is judged by it, never by the test that ran just above it.
+  for (const L of [29, 30, 33]) escalates('HOST_ACCEPT_UNMATCHED', at(2) + ' ' + at(L), W(2, 28, 32))
+  ok(at(2) + ' ' + at(30), W(2, 28, 29, 32))
+  // Registrar words in strings or a comment, a regex's test( and an expect with a literal are assertions: they ride.
+  for (const L of [20, 21, 22, 23, 24]) ok(at(2) + ' ' + at(L), W(2, 15))
+  // The enclosing test's failure or skip decides the assertion line.
+  const fails = W(2), skips = W(2)
+  fails[0].result.events.push(ev(ABS, 15, 'fail')); skips[0].result.events.push(ev(ABS, 15, 'pass', true))
+  rework(at(2) + ' ' + at(16), at(16), fails)
+  escalates('HOST_ACCEPT_SKIPPED', at(2) + ' ' + at(16), skips)
+})
+
+await test('confirm: whole-file counts confirm a template-named harness declaration only when it is provably the one test', () => {
+  const one = { ...HF, source: ["import { test } from '../scripts/workflow-harness.mjs'", 'await test(`t ${x}`, () => {', '  assert.ok(true)', '})'].join('\n') }
+  const O = result => ({ ...one, result }), o2 = 'tests/h.test.mjs:2'
+  ok(o2, [O(res(0, null, cnt(1, 0, 0)))])
+  ok(o2 + ' tests/h.test.mjs:3', [O(res(0, null, cnt(1, 0, 0)))])
+  // Anything but exactly one test that passed escalates: none, two, a failure, a skip.
+  for (const [code, counts] of [[0, cnt(0, 0, 0)], [0, cnt(2, 0, 0)], [1, cnt(0, 1, 0)], [1, cnt(1, 1, 0)], [0, cnt(0, 0, 1)], [0, cnt(1, 0, 1)]]) {
+    escalates('HOST_ACCEPT_UNMATCHED', o2, [O(res(code, null, counts))])
+  }
+  // A second declaration of any widened form in the file: the count cannot say which test ran.
+  for (const extra of ["await test('lit', () => {})", "check('w', () => {})", "if (X) it('i', () => {})", "await t.test('s', () => {})"]) {
+    escalates('HOST_ACCEPT_UNMATCHED', o2, [{ ...one, source: one.source + '\n' + extra, result: res(0, null, cnt(1, 0, 0)) }])
+  }
+  // Only a harness or mixed result carries counts; a node file never falls back to them.
+  escalates('HOST_ACCEPT_UNMATCHED', o2, [{ ...one, kind: 'node', result: res(0, [], cnt(1, 0, 0)) }])
+})
+
 await test('confirm judges harness name citations that pass, fail, skip or miss', () => {
   ok(h2, [H(H_RUNS.pass)])
   rework(h2, h2, [H(H_RUNS.fail)])
@@ -386,9 +446,9 @@ await test('confirm judges harness name citations that pass, fail, skip or miss'
   escalates('HOST_ACCEPT_UNMATCHED', h2, [H(H_RUNS.other)])
 })
 
-await test('confirm never confirms a declaration from whole-file counts: a template-named harness test is unmatched', () => {
-  // Counts say the file's tests passed, never that this declaration ran: it may be registered only under a flag.
-  for (const counts of [cnt(2, 0, 0), cnt(1, 1, 0), cnt(1, 0, 1), cnt(0, 0, 0)]) {
+await test('confirm never confirms one of several declarations from whole-file counts', () => {
+  // HF declares two tests, so counts cannot say that the template-named one ran.
+  for (const counts of [cnt(2, 0, 0), cnt(1, 0, 0), cnt(1, 1, 0), cnt(1, 0, 1), cnt(0, 0, 0)]) {
     escalates('HOST_ACCEPT_UNMATCHED', h5, [H(res(counts.fail > 0 ? 1 : 0, null, counts))])
   }
 })
@@ -412,7 +472,9 @@ await test('confirm matches only the exact cited declaration line, never the nea
   const n3 = 'tests/n.test.mjs:3', h3 = 'tests/h.test.mjs:3'
   for (const served of [[N(res(0, [pass(2)]))], [N(res(1, [fail(2)]))]]) escalates('HOST_ACCEPT_UNMATCHED', n3, served)
   escalates('HOST_ACCEPT_UNMATCHED', h3, [H(H_RUNS.pass)])
-  ok('tests/n.test.mjs:4 ' + n2, [N(res(0, [pass(2)]))]) // beside a matched declaration it is ignored
+  // Beside a matched declaration, a cited line that is no assertion (n:4 is `})`) escalates; an assertion line rides.
+  escalates('HOST_ACCEPT_UNMATCHED', 'tests/n.test.mjs:4 ' + n2, [N(res(0, [pass(2)]))])
+  ok(n3 + ' ' + n2, [N(res(0, [pass(2)]))])
   for (const e of ['tests/n.test.mjs:1', 'tests/n.test.mjs:9', 'tests/h.test.mjs:1', 'tests/h.test.mjs:6']) {
     escalates('HOST_ACCEPT_UNMATCHED', e, [N(res(0, [pass(2)])), H(H_RUNS.pass)])
   }

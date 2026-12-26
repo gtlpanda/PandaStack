@@ -34,9 +34,11 @@ exactly `{"acceptance":"host"}`. Then:
   them after you answer; your sandbox cannot.
 - For each `MET` proven by such a test, cite it as a repo-relative `path:L`,
   where `L` is the line that declares the test (its `test(` or
-  `await test(` line; in a vitest file, its `it(` or `test(` line).
-  Assertion lines may follow, each in the same file as a cited
-  declaration: every test file you cite needs its own declaration line.
+  `await test(` line; in a vitest file, its `it(` or `test(` line, and for
+  a multi-line `it.each([...])('name', ...)` the line with `('name'`).
+  Assertion lines (`assert` or `expect`) may follow, each in the same file
+  as a cited declaration: every test file you cite needs its own
+  declaration line.
 - The host counts a `.js`, `.mjs` or `.cjs` file as a test file when its
   name, without the extension, ends in `.`, `-` or `_` followed by `test`,
   `spec`, `e2e`, `acceptance` or `cases`; starts with `test` or `spec`
@@ -62,9 +64,12 @@ exactly `{"acceptance":"host"}`. Then:
   mark it `UNMET` and say that the host cannot run it.
 - The host downgrades a cited test that fails to `UNMET`, and escalates a
   `MET` whose cited test it cannot match or run. Every declaration line you
-  cite must report its own result: one registered only under a condition the
-  host does not set, or a harness test whose name is not a plain string,
-  escalates even when another cited test passes.
+  cite must report its own result, and every other line you cite must be an
+  assertion inside a test that reported one. A declaration registered only
+  under a condition the host does not set, an assertion in such a test, any
+  other cited line, or a harness test whose name is not a plain string
+  (unless it is its file's only test) escalates, even when another cited
+  test passes.
 - A host pass means only that the checkout's own test process reported the
   test as passing. Code that process runs (the test's imports, including
   ignored `node_modules`, and a package's vitest) could fake it, so read the
