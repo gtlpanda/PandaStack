@@ -5554,3 +5554,21 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests:** 9 in `graphs/hunt/tests/bughunt-flow.test.mjs`: both legs end to end to `pass`, a fill lens with no
   result, an all-null fill, 14 refused fills (nothing written), 13 malformed argument sets, an unrouted assigned lens,
   all lenses assigned, a fill over the hunter cap, and ledger checks for `provider` and `assignedTo`.
+
+## 123. Split hunt, part b: `bughuntLensProviders` on the Codex CLI (2026-12-25)
+
+- **What changed:** `lens-providers.mjs` reads `autobuild.json` `"bughuntLensProviders": {"security": "claude"}`,
+  validated before intake, so a malformed value stops the hunt before any work. Only a discover hunt leaves lenses
+  assigned (a fill is a discover run); `native-cli.mjs` propose/fix and autobuild's repair hunt run every lens and log
+  that they ignore the key. `native-cli.mjs` passes the assigned lenses to the graph (with `provider: 'codex'` on every
+  native run) and, after a finished hunt, prints `HUNT: awaiting <lenses> on claude ...` with the key, head and
+  merge-base, and the `/bughunt --fill` command (part c adds it). `findings.mjs` exports `fillableProblem` and
+  `filledBefore`: a lens a fill already sent to a provider at a head, in a saved fill run or in `fill-attempts.jsonl`
+  (written by part c before a fill runs), is never sent there again, and the awaiting line stops offering it. An empty
+  ledger now says no hunt is saved under that key. The Codex runner never launches Claude.
+- **Bugs caught in review:** a Codex rerun at the same head, or a fill that stopped unsaved, would have let a refused
+  lens go back to Claude; autobuild had its own copy of the discover-only rule without validation.
+- **Tests:** `graphs/hunt/tests/lens-providers.test.mjs` (6: configuration, malformed values, discover-only assignment,
+  the awaiting line, a lens already sent not offered again, nothing awaiting); a native test: a configured Codex hunt
+  dispatches no security hunter even when that hunter would refuse, and review-status reads `manual_review`; graph
+  tests: saveRun refuses a fill of a lens a saved fill run already sent, and names an empty ledger.

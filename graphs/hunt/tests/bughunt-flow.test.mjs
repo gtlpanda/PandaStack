@@ -359,7 +359,7 @@ await test('split: a fill lens the fill run did not complete stays not_covered, 
   assert.deepEqual(rows(silent)[3], ['errors', 'not_covered', null, null], 'a lens the fill recorded nothing for is not credited to any provider')
   assert.deepEqual(disposition(filled).because, ['errors not covered'])
   const again = await go({ hunter: huntersBy({ errors: HUNT('errors') }) }, ARGS({ provider: 'claude', only: ['errors'], intake, prior: filled.findings }))
-  assert.throws(() => saveRun(filled, intake, again.result, AT), /errors is not assigned to claude/)
+  assert.throws(() => saveRun(filled, intake, again.result, AT), /errors was already sent to claude by a fill at this head/)
 })
 await test('split: a fill whose every hunter returns nothing escalates; the ledger keeps its assigned row and cannot be filled again', async () => {
   const { ledger } = await codexLeg()
@@ -378,7 +378,9 @@ await test('split: a fill is refused without writing when the ledger it fills do
   const moved = INTAKE(['logic'], { target: { ...INTAKE().target, mergeBase: 'f'.repeat(40) } })
   const before = JSON.stringify(ledger)
   for (const [l, intake, res, why] of [
-    [emptyLedger('pr-7'), INTAKE(), result, /the hunt it fills did not finish/],
+    [emptyLedger('pr-7'), INTAKE(), result, /no hunt is saved under pr-7/],
+    [{ ...ledger, status: 'escalate' }, INTAKE(), result, /the hunt it fills did not finish/],
+    [{ ...ledger, runs: [...ledger.runs, { head: ledger.target.head, status: 'escalate', fill: { lenses: ['security'], provider: 'claude' } }] }, INTAKE(), result, /security was already sent to claude by a fill at this head/],
     [ledger, other, { ...result, head: 'e'.repeat(40) }, /another head/],
     [ledger, moved, result, /another merge-base/],
     [ledger, INTAKE(), { ...result, fill: { lenses: ['logic'], provider: 'claude' }, coverage: [{ ...result.coverage[0], lens: 'logic' }] }, /logic is not assigned to claude/],

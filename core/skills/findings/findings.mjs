@@ -193,7 +193,7 @@ function transition(f, field, to, why) {
 // ---- end shared ----
 
 export {
-  SEVERITIES, BLOCKING, LENSES, CONFIDENCE_FLOOR, UNREPRODUCED_CAP, REPRODUCED_CONFIDENCE, MOVES,
+  SEVERITIES, BLOCKING, LENSES, PROVIDERS, CONFIDENCE_FLOOR, UNREPRODUCED_CAP, REPRODUCED_CONFIDENCE, MOVES,
   candidateProblems, sameFinding, mergeFindings, transition, touchedByChange, WROTE_THESE_LINES,
 }
 
@@ -408,21 +408,39 @@ export function missingEvidence(finding, readAt) {
 // closes a finding: the PR still has the bug until the fix is merged into it.
 const OPEN = f => !f.stale && f.verification_status !== 'refuted' && f.verification_status !== 'preexisting'
 
-// A fill run hunts lenses an earlier finished hunt at the same head and merge-base left assigned to this provider.
-// Anything else is refused before the ledger is touched. Returns the reason, or null.
-function fillProblem(ledger, intake, result, fill) {
+// The first of `lenses` a fill already sent to `provider` at `head`: in a saved fill run, or in `attempts`, the fills
+// intake.mjs graph-input recorded as started (a fill that stopped before it was saved). Null when none was.
+export function filledBefore(ledger, head, provider, lenses, attempts = []) {
+  const fills = [...(ledger.runs || []).map(r => r && r.fill && { head: r.head, ...r.fill }), ...attempts].filter(Boolean)
+  return lenses.find(lens => fills.some(f => f.head === head && f.provider === provider && Array.isArray(f.lenses) && f.lenses.includes(lens))) || null
+}
+
+// A fill run hunts lenses an earlier finished hunt at the same head and merge-base left assigned to this provider, and
+// that no fill has sent to this provider at this head before: a lens is never sent to a provider twice.
+// Anything else is refused before the ledger is touched. Returns the reason, or null. intake.mjs graph-input asks the
+// same question before a fill run starts; saveRun asks it again with the run's result.
+export function fillableProblem(ledger, intake, fill, attempts = []) {
+  if (!(ledger.runs || []).length) return `no hunt is saved under ${ledger.key}; fill from the checkout and target the hunt ran on`
   if (!fill || typeof fill !== 'object' || !Array.isArray(fill.lenses) || !fill.lenses.length || !fill.lenses.every(l => LENSES.includes(l))
     || new Set(fill.lenses).size !== fill.lenses.length || !PROVIDERS.includes(fill.provider)) {
     return `fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`
   }
   const t = ledger.target
   if (ledger.status !== 'done' || !t) return 'the hunt it fills did not finish'
-  if (t.head !== intake.target.head || result.head !== intake.target.head) return 'the hunt it fills is at another head'
+  if (t.head !== intake.target.head) return 'the hunt it fills is at another head'
   if (t.mergeBase !== intake.target.mergeBase) return 'the hunt it fills is from another merge-base'
+  const sent = filledBefore(ledger, t.head, fill.provider, fill.lenses, attempts)
+  if (sent) return `${sent} was already sent to ${fill.provider} by a fill at this head; it is never sent there again (a new hunt is the owner's decision)`
   for (const lens of fill.lenses) {
     const row = (ledger.coverage || []).find(c => c.lens === lens)
     if (!row || row.status !== 'not_covered' || row.assignedTo !== fill.provider) return `${lens} is not assigned to ${fill.provider} in the hunt it fills`
   }
+  return null
+}
+function fillProblem(ledger, intake, result, fill) {
+  const unfillable = fillableProblem(ledger, intake, fill)
+  if (unfillable) return unfillable
+  if (result.head !== intake.target.head) return 'the hunt it fills is at another head'
   const rows = Array.isArray(result.coverage) ? result.coverage : []
   const stray = rows.find(c => !fill.lenses.includes(c && c.lens))
   if (stray) return `the fill run reported coverage for a lens it did not fill (${stray && stray.lens})`

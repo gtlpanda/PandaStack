@@ -327,7 +327,7 @@ export async function runNativeHunt(options) {
 /** Run a prepared intake/fix worktree. Never launches Claude, pushes, or lands.
  * The caller retains the existing landHunt checks and full project test gate.
  */
-async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode = 'fix', fixBranch, config,
+async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode = 'fix', fixBranch, config, elsewhere = {},
   log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, lockToken }, publication) {
   const { intakeFile, intakeBefore, intake } = prepared ?? readIntake(stateDir);
   const ledgerFile = join(stateDir, 'ledger.json');
@@ -476,7 +476,9 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
     .replace('const INJECTED_INPUT = null', () => `const INJECTED_INPUT = JSON.parse(${JSON.stringify(JSON.stringify(input))})`);
   const graph = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', body);
   // leadAlone: the hunter for the lens Codex is most likely to decline runs before the others are admitted.
-  const args = { repo, tree, configDir, stateDir, mode, fixBranch, leadAlone: true };
+  // elsewhere: lenses assigned to another provider by configuration before the hunt (lens-providers.mjs).
+  const args = { repo, tree, configDir, stateDir, mode, fixBranch, leadAlone: true, provider: 'codex',
+    ...(Object.keys(elsewhere).length ? { elsewhere } : {}) };
   let result = await graph(agent, parallel, pipeline, name => log(`hunt phase: ${name}`), log, args, null);
   const protectedChanged = gitControlChanges(cfg, control).length || git(cfg, ['rev-parse', 'HEAD']).output.trim() !== beforeHead
     || git({ ...cfg, root: tree }, ['status', '--porcelain']).output !== beforeTree

@@ -18,6 +18,7 @@ import { statePath } from "./config.mjs";
 import { runGate, frozenChanges, gitControlChanges, gitControlDigest, reuseLines } from "./gate.mjs";
 import { runNativeHunt, withNativeRepoLock } from "../../../hunt/skills/bughunt/native-runner.mjs";
 import { reviewStatus } from "../../../hunt/skills/bughunt/review-status.mjs";
+import { huntAssignments } from "../../../hunt/skills/bughunt/lens-providers.mjs";
 import { buildEnv, git, quote } from "./proc.mjs";
 
 /** Exit code when the bug hunt needs a human: findings left open, or the hunt could not run or land. */
@@ -173,6 +174,11 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
   const logFile = path.join(config.root, config.logsDir, `${runId}-bughunt.jsonl`);
   const prompt = bughuntPrompt({ repo, stateDir: prep.stateDir, configDir: CONFIG_DIR, branch: prep.branch, label: "an autobuild run", scope: `the branch ${target}` });
   log(`bug hunt: /bughunt --fix over ${target} against ${base} (backend ${config.backend}; state ${prep.stateDir})`);
+  // A repair hunt runs every lens (lens-providers.mjs); a bad value is reported, not acted on.
+  try {
+    const { note } = huntAssignments(config.bughuntLensProviders, config.backend, "fix");
+    if (note) log(`bug hunt: ${note}`);
+  } catch (error) { log(`bug hunt: ${error.message}; this repair hunt ignores it and runs every lens on ${config.backend}`); }
   const control = gitControlDigest(config);
   let nativeResult;
   const code = config.backend === "codex"

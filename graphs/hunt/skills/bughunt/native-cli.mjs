@@ -10,6 +10,7 @@ import { prepareHunt } from './land.mjs';
 import { loadConfig, codexProjectlessConfig } from '../../../autobuild/tool/lib/config.mjs';
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs';
 import { disposition } from '../../../../core/skills/findings/findings.mjs';
+import { huntAssignments, awaitingFill, readFillAttempts } from './lens-providers.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export async function main(argv) {
@@ -25,6 +26,9 @@ export async function main(argv) {
   if (!['discover', 'propose', 'fix'].includes(mode)) throw new Error('mode must be discover, propose or fix');
   const config = existsSync(join(repo, 'autobuild.json')) ? loadConfig(repo, process.env, { backend: 'codex' }) : codexProjectlessConfig(repo, process.env);
   if (opts['codex-bin']) config.codexBin = opts['codex-bin'];
+  // Checked before intake, so a malformed assignment stops the hunt before any work.
+  const { elsewhere, note } = huntAssignments(config.bughuntLensProviders, 'codex', mode);
+  if (note) console.log(`note: ${note}`);
   const base = opts.base || config.bughuntBase || defaultBase(repo);
   let stateDir, fixBranch;
   if (mode === 'discover') {
@@ -47,10 +51,11 @@ export async function main(argv) {
   const stop = () => { stopping = true; };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
   try {
-    const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, lockToken, log: console.log, stopped: () => stopping });
+    const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, elsewhere, lockToken, log: console.log, stopped: () => stopping });
     if (result.outcome?.kind === 'provider_refusal' || result.refusalCode === 'REFUSAL_STATE_INVALID')
       console.error('HUNT_REFUSAL_STOP: Inspect retained refusal evidence in the hunt log. Do not retry.');
     if (result.ledger) console.log(`HUNT: ${result.ledger.status === 'done' && result.code === 0 ? disposition(result.ledger).disposition : 'incomplete'}; ledger=${join(stateDir, 'ledger.json')}`);
+    if (result.code === 0) for (const line of awaitingFill(result.ledger, readFillAttempts(stateDir))) console.log(line);
     return result.code || (disposition(result.ledger).disposition === 'pass' ? 0 : 12);
   } finally { process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop); }
   });
