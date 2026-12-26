@@ -163,6 +163,35 @@ await test('journal tools never run a git executable that lives in the checkout'
   } finally { rmSync(outside, { recursive: true, force: true }) }
 }))
 
+await test('both journal tools pass git as argv0 to a resolved PATH shim', () => fixture(({ dir }) => {
+  const cwd = join(dir, '..', '..'), outside = mkdtempSync(join(realpathSync(tmpdir()), 'review-shim-'))
+  try {
+    const git = execFileSync('/usr/bin/which', ['git'], { encoding: 'utf8', env }).trim()
+    const dispatch = join(outside, 'dispatch.cjs'), setup = join(outside, 'setup.cjs')
+    // Node preserves the OS argv0 as process.argv0. Preload a dispatcher before it loads a script.
+    writeFileSync(dispatch, `
+      const { spawnSync } = require('node:child_process')
+      if (process.argv0 !== 'git' && !process.argv0.endsWith('/git')) process.exit(1)
+      const git = spawnSync(${JSON.stringify(git)}, ['rev-parse', ...process.argv.slice(2)], { stdio: 'inherit' })
+      process.exit(git.status ?? 1)
+    `)
+    writeFileSync(setup, 'process.env.NODE_OPTIONS = ' + JSON.stringify('--require ' + JSON.stringify(dispatch)))
+    symlinkSync(process.execPath, join(outside, 'git'))
+    const results = [
+      ['review-burden', ['register', id(901), task, attempt, 'dev', 'codex']],
+      ['review-burden-report', []],
+    ].map(([tool, args]) => {
+      const result = spawnSync(process.execPath, ['--require', setup, script(tool), ...args],
+        { cwd, env: { ...env, PATH: outside }, encoding: 'utf8' })
+      assert.ifError(result.error)
+      return [result.status, result.stderr, result.stdout]
+    })
+    assert.deepEqual(results.map(([status, stderr]) => [status, stderr]), [[0, ''], [0, '']])
+    assert.equal(JSON.parse(results[0][2]).status, 'created')
+    assert.equal(JSON.parse(results[1][2]).tasks[0].taskId, task)
+  } finally { rmSync(outside, { recursive: true, force: true }) }
+}))
+
 await test('loading the writer file runs it, unless the loader asked for the library only', () => fixture(({ dir }) => {
   const cwd = join(dir, '..', '..'), url = JSON.stringify(pathToFileURL(script('review-burden')).href)
   const load = before => spawnSync(process.execPath, ['--input-type=module', '-e',

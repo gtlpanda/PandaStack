@@ -72,7 +72,7 @@ function journalPath() {
     // Chosen on first use, after the checks that need no Git have had their say.
     git ??= trustedGit(env.PATH ?? '/usr/bin:/bin', root)
     const result = spawnSync(git, ['rev-parse', arg], {
-      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+      argv0: 'git', env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 3000, maxBuffer: 8192, killSignal: 'SIGKILL',
     })
     if (result.status !== 0 || !result.stdout?.endsWith('\n')) fail('GIT_UNAVAILABLE')
