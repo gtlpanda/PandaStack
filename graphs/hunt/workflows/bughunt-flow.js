@@ -1,7 +1,7 @@
 export const meta = {
   name: 'bughunt-flow',
   description: 'PR bug discovery and repair graph: impact map, specialist hunters chosen by the change, a blind skeptic per finding, a referee for the contested ones, a reproduction test run by evidence.mjs, then (propose, fix) a root-cause repair proven by evidence.mjs and, in fix mode, an independent fix verifier',
-  whenToUse: 'Run by /bughunt after intake.mjs, from a run script that carries {intake, prior} (workflow-state run-script.mjs, seam INJECTED_INPUT). args: {repo, tree, configDir, stateDir (all absolute), mode: "discover" | "propose" | "fix", fixBranch?, approve?: [F<n>], maxHunters?, maxFindings?, maxRepros?, maxRepairAttempts?, evidenceTimeoutMs?}',
+  whenToUse: 'Run by /bughunt after intake.mjs, from a run script that carries {intake, prior} (workflow-state run-script.mjs, seam INJECTED_INPUT). args: {repo, tree, configDir, stateDir (all absolute), mode: "discover" | "propose" | "fix", fixBranch?, approve?: [F<n>], maxHunters?, leadAlone?, maxFindings?, maxRepros?, maxRepairAttempts?, evidenceTimeoutMs?}',
   phases: [
     { title: 'Impact', detail: 'impact-mapper maps callers, contracts, tests, protections, and which lenses apply', model: 'opus' },
     { title: 'Hunt', detail: 'one hunter per routed lens, in parallel; findings merged and deduplicated in code', model: 'opus' },
@@ -68,6 +68,10 @@ const LENS_TOKENS = {
 }
 // Lenses run in this order, and a cap drops from the end.
 const LENS_ORDER = ['logic', 'regression', 'security', 'contract', 'errors', 'concurrency']
+// The lens a provider is most likely to decline. With args.leadAlone (the native Codex runner
+// sets it), its hunter runs alone before the others start, so a decline stops the hunt after
+// one hunter instead of a full parallel batch. Routing and coverage order stay LENS_ORDER.
+const LEAD_LENS = 'security'
 const DEFAULT_MAX_HUNTERS = 6
 const DEFAULT_MAX_FINDINGS = 25
 const DEFAULT_MAX_REPROS = 8
@@ -345,6 +349,7 @@ const ACCEPTANCE_FILE = IN && IN.acceptance && typeof IN.acceptance === 'object'
 const PRIOR = Array.isArray(A.prior) ? A.prior : []
 const posInt = (v, d) => (Number.isInteger(v) && v > 0 ? v : d)
 const MAX_HUNTERS = Math.min(posInt(A.maxHunters, DEFAULT_MAX_HUNTERS), LENS_ORDER.length)
+const LEAD_ALONE = A.leadAlone === true
 const MAX_FINDINGS = posInt(A.maxFindings, DEFAULT_MAX_FINDINGS)
 const MAX_REPROS = posInt(A.maxRepros, DEFAULT_MAX_REPROS)
 const EVIDENCE_TIMEOUT = Number.isInteger(A.evidenceTimeoutMs) && A.evidenceTimeoutMs > 0 ? A.evidenceTimeoutMs : null
@@ -654,7 +659,11 @@ if (!lenses.length) {
 
 // ----- hunt -----
 phase('Hunt')
-const hunts = await parallel(lenses.map(lens => () => runNode('hunt', `hunt: ${lens}`, huntPrompt(lens), HUNT_SCHEMA)))
+const huntLens = lens => runNode('hunt', `hunt: ${lens}`, huntPrompt(lens), HUNT_SCHEMA)
+const lead = LEAD_ALONE && lenses.includes(LEAD_LENS) ? LEAD_LENS : null
+const leadHunt = lead ? await huntLens(lead) : null
+const otherHunts = await parallel(lenses.filter(lens => lens !== lead).map(lens => () => huntLens(lens)))
+const hunts = lenses.map(lens => (lens === lead ? leadHunt : otherHunts.shift()))
 if (hunts.every(h => !h)) {
   const error = firstRecordedError('hunt')
   return finish('escalate', error
