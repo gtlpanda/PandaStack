@@ -304,8 +304,9 @@ const isPersonApproval = (held, { pr, head, base }) => held !== null && held.by 
 
 // Saves the approval for one exact head. Only for the head and base the last `ready` stage reported.
 // A person's approval is { pr, head, base }; the policy's adds by: 'policy' and is saved only when eligible.
-// An approval is replaced only by one at least as strong: a policy approve keeps a person's approval of the
-// same head (and judges nothing), so `land` still merges it.
+// A policy approve first removes any approval held (P7b2 hunt F1): /release-pr asks the policy before the person
+// (step 4), so a held approval is from an earlier reading, and Claude's session keeps its approval file across
+// readings. Refused, it leaves none, so the person is asked again and `land` finds nothing to merge.
 function approve(top, dir, args) {
   const ledger = readState(dir, FILES.ledger)
   if (ledger === null || ledger.stage !== 'ready' || ledger.status !== 'ready-to-merge' || ledger.pr !== args.pr) {
@@ -314,12 +315,11 @@ function approve(top, dir, args) {
   if (ledger.head !== args.head || ledger.base !== args.base) throw refuse('HEAD_MISMATCH', 2)
   if (readState(dir, FILES.attempt) !== null) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
   if (args.policy === true) {
-    const kept = { approved: true, head: args.head, by: 'person', kept: true }
-    if (isPersonApproval(heldApproval(dir), args)) return kept
+    removeState(dir, FILES.approval)
     const { url } = judge(top, defaultGh(top), args)
-    // Judging takes seconds of gh calls: a person who approved meanwhile keeps the approval. (Read again just
-    // before the write; there is no lock, so an approval in the last instant before the rename still loses.)
-    if (isPersonApproval(heldApproval(dir), args)) return kept
+    // Judging takes seconds of gh calls: a person approval saved meanwhile is newer, and is kept. (No lock: one saved
+    // in the last instant before the rename still loses.)
+    if (isPersonApproval(heldApproval(dir), args)) return { approved: true, head: args.head, by: 'person', kept: true }
     writeState(dir, FILES.approval, { pr: args.pr, head: args.head, base: args.base, by: 'policy', url, readySha: sha256(JSON.stringify(ledger)) })
     return { approved: true, head: args.head, by: 'policy' }
   }
@@ -407,13 +407,35 @@ function policyMerge(top, dir, args) {
   return settle(top, dir, gh, attempt, merge.ok && !/was already merged/.test(merge.error))
 }
 
-// After a policy attempt: never a second merge, and never a record (rule 2). A merge already confirmed is returned as
-// saved, without asking GitHub again; otherwise the PR is read back by its url. A person's attempt refuses.
+// After a policy attempt: never a second merge, and never a record (rule 2). A merge already confirmed (merge.json) is
+// returned without asking GitHub again, its land ledger rebuilt if it was never written; otherwise the PR is read back
+// by its url. A person's attempt refuses.
 function rerun(top, dir, gh, attempted, pr) {
   if (attempted.by !== 'policy' || attempted.pr !== pr || typeof attempted.head !== 'string' || !FULL_OID.test(attempted.head) ||
     !isPrUrl(attempted.url, pr)) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
-  if (readState(dir, FILES.merged) !== null) return { status: 'merged', file: FILES.ledger, stateDir: dir, recorded: false }
-  return settle(top, dir, gh, attempted, false)
+  const merged = readState(dir, FILES.merged)
+  if (typeof merged?.mergeSha !== 'string' || !FULL_OID.test(merged.mergeSha)) return settle(top, dir, gh, attempted, false)
+  // settle writes merge.json before the land ledger. If that write failed, the ledger is still the ready reading:
+  // rebuild the land ledger from merge.json. A later stage's ledger (verify) is never overwritten.
+  const ledger = readState(dir, FILES.ledger)
+  if (ledger === null || ledger.stage === 'ready') {
+    const rebuilt = landLedger(attempted, Array.isArray(merged.targets) ? merged.targets : [])
+    markMerged(rebuilt, merged.mergeSha, false, 'merged; ledger rebuilt from merge.json by a rerun')
+    rebuilt.warnings.push('rebuilt by a rerun: whether this merge was recorded is in pandastack/policy-merges.jsonl')
+    writeState(dir, FILES.ledger, rebuilt)
+  }
+  return { status: 'merged', file: FILES.ledger, stateDir: dir, recorded: false }
+}
+
+// The land ledger of a policy attempt, before its outcome is known. settle and a rerun build it the same way.
+function landLedger(attempt, targets) {
+  return { stage: 'land', status: 'escalate', reason: '', pr: attempt.pr, head: attempt.head, base: attempt.base, merge: null, targets, warnings: [] }
+}
+
+// Marks a land ledger as merged at mergeSha.
+function markMerged(ledger, mergeSha, byThisAttempt, detail) {
+  Object.assign(ledger, { status: 'merged', reason: `merged as ${mergeSha}`,
+    merge: { outcome: 'MERGED', merge_sha: mergeSha, by_this_attempt: byThisAttempt, detail } })
 }
 
 // Reads the PR back by its url and saves the outcome. MERGED at the attempted url, head and base is `merged`
@@ -424,13 +446,11 @@ function settle(top, dir, gh, attempt, own) {
   const pr = readPr(gh, attempt.url, 'state,url,mergeCommit,mergedAt,headRefOid,baseRefName')
   const mergeSha = pr?.mergeCommit?.oid
   const targets = Array.isArray(attempt.targets) ? attempt.targets : []
-  const ledger = { stage: 'land', status: 'escalate', reason: '', pr: attempt.pr, head: attempt.head, base: attempt.base,
-    merge: null, targets, warnings: [] }
+  const ledger = landLedger(attempt, targets)
   let recorded = false
   const ours = pr?.state === 'MERGED' && pr.url === attempt.url && pr.headRefOid === attempt.head
   if (ours && pr.baseRefName === attempt.base && typeof mergeSha === 'string' && FULL_OID.test(mergeSha)) {
-    Object.assign(ledger, { status: 'merged', reason: `merged as ${mergeSha}`, merge: { outcome: 'MERGED', merge_sha: mergeSha,
-      by_this_attempt: own, detail: own ? 'merged by the merge policy' : 'merged, but not confirmed as this policy merge' } })
+    markMerged(ledger, mergeSha, own, own ? 'merged by the merge policy' : 'merged, but not confirmed as this policy merge')
     // The record first: a state write that fails after it leaves the record kept and a rerun that never writes one.
     if (own) {
       recorded = appendRecord(top, { v: 1, url: attempt.url, pr: attempt.pr, base: attempt.base, head: attempt.head, readySha: attempt.readySha,

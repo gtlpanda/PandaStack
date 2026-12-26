@@ -4,7 +4,7 @@
 // the merge marker writes the record, once, and only when its own read-back shows its merge; a rerun never records.
 // Run by scripts/test-workflow.mjs. Fixture: release-native-fixture.mjs (a real temp repo, a fake gh that logs its calls).
 import assert from 'node:assert/strict'
-import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { fixture, J, MERGE_SHA, MERGED_AT, PR_URL, LOOK, READBACK, readySha } from './release-native-fixture.mjs'
@@ -151,6 +151,31 @@ await test('F6: a rerun after a confirmed merge returns it untouched, whatever G
   assert.equal(again.exit, 0, again.error)
   assert.deepEqual(JSON.parse(again.stdout), { status: 'merged', file: 'ledger.json', stateDir, recorded: false })
   assert.deepEqual([read('ledger.json'), read('merge.json'), calls().length], [ledger, merged, before])
+}))
+
+await test('a rerun whose merged ledger was never written rebuilds it from merge.json; a later ledger is never touched (P7b2 hunt F2)', () => fixture(({ head, cli, calls, read, stateDir, targets }) => {
+  policyApproval(stateDir, head, read)
+  const ready = read('ledger.json')
+  assert.equal(cli('policy-merge', {}).exit, 0)
+  const land = read('ledger.json')
+  const before = calls().length
+  for (const left of [ready, null]) { // the land ledger write after merge.json failed (exit 3)
+    if (left === null) rmSync(join(stateDir, 'ledger.json'))
+    else writeFileSync(join(stateDir, 'ledger.json'), J(left))
+    const again = cli('policy-merge', {})
+    assert.deepEqual(JSON.parse(again.stdout), { status: 'merged', file: 'ledger.json', stateDir, recorded: false })
+    const ledger = read('ledger.json')
+    assert.deepEqual([ledger.merge.by_this_attempt, ledger.warnings.length], [false, 1])
+    const shape = l => ({ ...l, merge: { ...l.merge, by_this_attempt: null, detail: null }, warnings: [] })
+    assert.deepEqual(shape(ledger), shape(land), 'the same land ledger as the merging run wrote, but for who merged')
+    assert.deepEqual([ledger.merge.merge_sha, ledger.targets], [MERGE_SHA, targets])
+  }
+  // verify wrote its own ledger after the merge: a rerun returns merged and leaves it.
+  const verified = J({ stage: 'verify', status: 'done', pr: 7, head, base: 'dev' })
+  writeFileSync(join(stateDir, 'ledger.json'), verified)
+  assert.equal(JSON.parse(cli('policy-merge', {}).stdout).status, 'merged')
+  assert.equal(readFileSync(join(stateDir, 'ledger.json'), 'utf8'), verified)
+  assert.equal(calls().length, before, 'no gh call')
 }))
 
 await test('F5: a merge whose first read-back failed is never recorded by a rerun, however many (P7b1b hunt F5)', () => fixture(({ head, cli, records, read, merges, stateDir }) => {
