@@ -5584,3 +5584,13 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   before intake); 1 in `native-runner.test.mjs`: security assigned to
   Claude is never dispatched on Codex, so a Codex refusal of it cannot happen, and review-status says why the head
   waits.
+
+## 125. Split hunt, part d: `/bughunt --fill` runs the assigned lenses on Claude in a state dir of its own (2026-12-25)
+
+- **What changed:** `graph-input <dir> --fill <lenses> --provider claude` admits a fill only for a hunt finished at
+  the intake's head and merge-base, all lenses assigned to that provider, none saved or started there. It records the
+  fill first (markers in `<common>/bughunt/fill-attempts`, shared by every key), then writes `<dir>/fills/<head>-
+  <provider>/`, where the fill's repros, evidence and ledger stay: its ids (F1 again) never touch the first leg's.
+- **Bug caught in review:** `graph-input .` hid the record from the next fill; the dir must be `<...>/bughunt/<key>`.
+- **Tests:** 8 in `lens-providers.test.mjs`; one end to end (runner, re-intake, `--fill`, run-script, graph, save,
+  recheck): `pass` from both ledgers, the Codex one byte-identical.

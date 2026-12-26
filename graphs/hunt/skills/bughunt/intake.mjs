@@ -9,8 +9,8 @@
 // Writes <git common dir>/bughunt/<key>/intake.json and the worktree
 // <git common dir>/bughunt/<key>/tree, prints the intake path, then
 // INTAKE: OK|FAIL. Exit 0 ok, 1 fail, 2 usage.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, realpathSync, mkdtempSync, openSync, readSync, closeSync } from 'node:fs'
-import { join, posix } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, realpathSync, mkdtempSync, openSync, readSync, closeSync } from 'node:fs'
+import { basename, dirname, join, posix } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -20,6 +20,7 @@ import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs'
 import { featuresWithoutPasses } from '../../../autobuild/tool/lib/features.mjs'
 import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evidence-paths.mjs'
 import { readLedger } from '../../../../core/skills/findings/findings.mjs'
+import { fillableProblem, fillLedgerPath, readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
 import { assertIntakeAdmission } from './review-status.mjs'
 import { isolation } from './evidence.mjs'
 
@@ -368,18 +369,48 @@ export function intake(opts, at) {
   return { path, doc }
 }
 
-const USAGE = 'usage: intake.mjs <repo> [--pr <n> | --branch <name> | --range <base>..<head>] [--base <ref>] [--skip <glob>]... | intake.mjs graph-input <state dir>'
+const USAGE = 'usage: intake.mjs <repo> [--pr <n> | --branch <name> | --range <base>..<head>] [--base <ref>] [--skip <glob>]... | intake.mjs graph-input <state dir> [--fill <lens>[,<lens>...] --provider <codex|claude>]'
+
+// graph-input's optional fill: both flags or neither, each once. Returns {lenses, provider}, null, or undefined (bad usage).
+function fillFlags(rest) {
+  const flags = {}
+  for (let i = 0; i < rest.length; i += 2) {
+    if (!['--fill', '--provider'].includes(rest[i]) || rest[i] in flags || typeof rest[i + 1] !== 'string' || rest[i + 1].startsWith('--')) return undefined
+    flags[rest[i]] = rest[i + 1]
+  }
+  if (('--fill' in flags) !== ('--provider' in flags)) return undefined
+  return '--fill' in flags ? { lenses: flags['--fill'].split(','), provider: flags['--provider'] } : null
+}
 
 function main(argv) {
-  if (argv[0] === 'graph-input' && argv.length === 2) {
+  if (argv[0] === 'graph-input' && argv.length >= 2) {
+    const fill = fillFlags(argv.slice(2))
+    if (fill === undefined) { console.error(USAGE); return 2 }
     try {
-      const dir = argv[1]
+      // A fill's record sits beside the hunt's state dir, shared by every key: it runs only from <...>/bughunt/<key>.
+      const dir = fill ? realpathSync(argv[1]) : argv[1]
       const intake = JSON.parse(readFileSync(join(dir, 'intake.json'), 'utf8'))
+      if (fill && (basename(dirname(dir)) !== 'bughunt' || basename(dir) !== intake.key)) {
+        throw new Error(`a fill run cannot start: ${dir} is not the hunt's state dir <git common dir>/bughunt/${intake.key}`)
+      }
       if (intake.repo) assertIntakeAdmission(intake.repo, intake.target, intake.at, intake.target?.skipped?.operatorGlobs)
-      const { findings } = readLedger(join(dir, 'ledger.json'), intake.key)
-      const path = join(dir, 'input.json')
-      writeFileSync(path, JSON.stringify(huntGraphInput(intake, findings), null, 2) + '\n')
+      const ledger = readLedger(join(dir, 'ledger.json'), intake.key)
+      // A fill starts only when the saved hunt admits it, recorded first: the exclusive record also refuses a race.
+      const unfillable = fill && fillableProblem(ledger, intake, fill, dir, readFillAttempts(dir))
+      if (unfillable) throw new Error(`a fill run cannot start: ${unfillable}`)
+      if (fill) {
+        try { recordFillAttempt(dir, { head: intake.target.head, provider: fill.provider, lenses: fill.lenses, key: intake.key, at: new Date().toISOString() }) }
+        catch (e) { throw new Error(`a fill run cannot start: ${e.message}`) }
+      }
+      // A fill's own state dir keeps its repros, evidence and ledger (ids restart at F1); no earlier findings.
+      const out = fill ? dirname(fillLedgerPath(dir, intake.target.head, fill.provider)) : dir
+      if (fill) { mkdirSync(out, { recursive: true }); copyFileSync(join(dir, 'intake.json'), join(out, 'intake.json')) }
+      const input = fill ? { ...huntGraphInput(intake, []), only: fill.lenses, provider: fill.provider, priorImpact: ledger.impact ?? null }
+        : huntGraphInput(intake, ledger.findings)
+      const path = join(out, 'input.json')
+      writeFileSync(path, JSON.stringify(input, null, 2) + '\n')
       console.log(`GRAPH INPUT: OK ${path}`)
+      if (fill) console.log(`FILL STATE: ${out}`)
       return 0
     } catch (e) {
       console.error(`GRAPH INPUT: FAIL ${e.message}`)
