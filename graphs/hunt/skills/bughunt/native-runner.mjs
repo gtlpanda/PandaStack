@@ -279,6 +279,12 @@ export function considerNativeHuntCleanup(options, owner, result, expectedReport
 }
 
 function readIntake(stateDir) {
+  const intakeFile = join(stateDir, 'intake.json'), intakeBefore = readFileSync(intakeFile, 'utf8');
+  return { intakeFile, intakeBefore, intake: JSON.parse(intakeBefore) };
+}
+
+// Only a retained receipt requires a bounded scope read before the state lock.
+function readScopedIntake(stateDir) {
   const bytes = readNativeArtifact(stateDir, 'intake.json', 8 * 1024 * 1024);
   const intakeBefore = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   return { intakeFile: join(stateDir, 'intake.json'), intakeBefore, intake: JSON.parse(intakeBefore) };
@@ -289,14 +295,13 @@ export async function runNativeHunt(options) {
   const owner = ownerFor(options.repo, options.lockToken);
   let prepared;
   const resolveTarget = () => {
-    prepared = readIntake(options.stateDir);
+    prepared = readScopedIntake(options.stateDir);
     return intakeTarget(prepared.intake);
   };
   try {
     if (!owner) return await withNativeRepoLock(options.repo, lockToken => runNativeHunt({ ...options, lockToken }), resolveTarget);
     const resolvedAt = assertScopedAdmission(options.repo, dirname(owner.lock), resolveTarget);
-    prepared ??= readIntake(options.stateDir);
-    assertFreshStart(resolvedAt, prepared.intake.at, prepared.intake.target?.skipped?.operatorGlobs);
+    if (prepared) assertFreshStart(resolvedAt, prepared.intake.at, prepared.intake.target?.skipped?.operatorGlobs);
     options = { ...options, prepared };
   } catch (e) { if (!['HUNT_LOCKED', 'NATIVE_HUNT_REFUSED', 'REFUSAL_STATE_INVALID'].includes(e.code)) throw e; options.log?.(e.message); return { code: 12, ledger: null, ...(e.outcome ? { outcome: e.outcome } : e.code === 'REFUSAL_STATE_INVALID' ? { refusalCode: e.code } : {}) }; }
   const lock = join(options.stateDir, 'native.lock');
@@ -324,7 +329,7 @@ export async function runNativeHunt(options) {
  */
 async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode = 'fix', fixBranch, config,
   log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, lockToken }, publication) {
-  const { intakeFile, intakeBefore, intake } = prepared;
+  const { intakeFile, intakeBefore, intake } = prepared ?? readIntake(stateDir);
   const ledgerFile = join(stateDir, 'ledger.json');
   const prior = readLedger(ledgerFile, intake.key);
   const ledgerBefore = existsSync(ledgerFile) ? readFileSync(ledgerFile, 'utf8') : null;

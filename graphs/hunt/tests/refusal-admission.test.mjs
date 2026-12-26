@@ -531,3 +531,27 @@ await test('host adoption retains each independent incident and repeats only its
   assert.equal(f.status(f.a).refusalFile, f.file);
   assert.deepEqual(paths(f.status(f.b)), [f.extra(records[1].digest), null, null]);
 }));
+
+await test('without receipts intake errors stay ordinary and the scope size limit does not apply', () => fixture(async f => {
+  const stateDir = join(f.repo, 'prepared'), file = join(stateDir, 'intake.json'), logs = [];
+  mkdir(stateDir);
+  const run = () => runNativeHunt({ repo: f.repo, stateDir, processRunner: assert.fail, log: m => logs.push(m) });
+  await assert.rejects(run(), { code: 'ENOENT', path: file });
+  write(file, '{');
+  await assert.rejects(run(), SyntaxError);
+  write(file, JSON.stringify({ key: 'fixture', target: target(f.a), padding: 'x'.repeat(8 * 1024 * 1024) }));
+  // Stop at the next ordinary host read, without dispatching any work.
+  write(join(stateDir, 'ledger.json'), '{');
+  await assert.rejects(run(), /ledger\.json is not valid JSON/);
+  assert.deepEqual(logs, []);
+  native.publishNativeRefusal(f.seed());
+  assert.equal((await run()).refusalCode, invalid.code);
+}));
+
+await test('autobuild logs the retained evidence location for each receipt type', async () => {
+  const { refusalLog } = await import('../../autobuild/tool/lib/bughunt.mjs');
+  const extra = refusalLog({ refusalSha256: 'a'.repeat(64), refusalFile: '/fixture/extra.json', statusFile: null, reportFile: null });
+  assert.match(extra, /provider_refusal.*receipt=\/fixture\/extra\.json/);
+  assert.doesNotMatch(extra, /status=|report=|null/);
+  assert.match(refusalLog({ statusFile: 'status.json', reportFile: 'partial.md' }), /status=status\.json; report=partial\.md/);
+});
