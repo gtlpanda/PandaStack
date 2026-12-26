@@ -1,0 +1,85 @@
+// release-native-fixture.mjs - the shared fixture of the release CLI's merge-policy tests (release-native-policy and
+// release-native-policy-merge). A real temp repo whose origin is github.com/o/r, and a fake gh on PATH that logs
+// every call, with whether the merge marker existed at that moment.
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync, chmodSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
+import { spawnSync } from 'node:child_process'
+import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
+
+const CLI = fileURLToPath(new URL('../skills/release-pr/release-native.mjs', import.meta.url))
+const ENV = { ...gitEnv(), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+export const J = JSON.stringify
+export const PR_URL = 'https://github.com/o/r/pull/7'
+export const MERGE_SHA = 'c'.repeat(40)
+
+// PR 7 (branch pr into dev; main, the default branch, is production) changes only docs/guide.md, so it is eligible
+// when gh answers as `replies` says. The last `ready` stage reported this head and base, and one deploy target.
+// After `pr merge`, gh reports the PR MERGED at the head as MERGE_SHA.
+export function fixture(work) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'release-native-policy-')))
+  const repo = join(root, 'repo'), bin = join(root, 'bin'), log = join(root, 'gh.log')
+  mkdirSync(repo); mkdirSync(bin)
+  const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, env: ENV, encoding: 'utf8' }); assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim() }
+  const commit = files => {
+    for (const [p, text] of Object.entries(files)) { mkdirSync(dirname(join(repo, p)), { recursive: true }); writeFileSync(join(repo, p), text) }
+    git('add', '-A'); git('commit', '-q', '-m', 'change'); return git('rev-parse', 'HEAD')
+  }
+  try {
+    git('init', '-q', '-b', 'main')
+    git('remote', 'add', 'origin', 'https://github.com/o/r.git')
+    const base = commit({ 'CLAUDE.md': '# P\n\n## Deploy Configuration\nmerge_method: squash\n' })
+    git('update-ref', 'refs/remotes/origin/dev', base)
+    git('update-ref', 'refs/remotes/origin/main', base)
+    git('switch', '-qc', 'pr')
+    const head = commit({ 'docs/guide.md': 'g\n' })
+    const stateDir = join(repo, '.git', 'harness-release', '7')
+    const marker = join(stateDir, 'merge-attempt.json')
+    mkdirSync(stateDir, { recursive: true })
+    const targets = [{ name: 'web', evidence: 'deploy.yml', health: 'https://example.test/health' }]
+    writeFileSync(join(stateDir, 'ledger.json'), J({ stage: 'ready', status: 'ready-to-merge', pr: 7, head, base: 'dev', targets }))
+    const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, ...more })
+    const replies = {
+      'pr view 7 --json number': view(),
+      'pr view 7 --json headRefOid': J({ headRefOid: head }),
+      'pr view 7 --json state': J({ state: 'MERGED', mergeCommit: { oid: MERGE_SHA }, headRefOid: head }),
+      'pr merge': '',
+      'repo view': J({ defaultBranchRef: { name: 'main' } }),
+      api: J({ contexts: ['test'], checks: [] }),
+      'pr checks': J([{ name: 'test', bucket: 'pass' }]),
+    }
+    // cli(verb, args, answers, env): runs the CLI with a fake gh that knows `answers` on top of the replies (null: gh
+    // fails), with env added to its environment.
+    const cli = (verb, args, answers = {}, env = {}) => {
+      writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\nconst fs = require('node:fs')\nconst all = ${J({ ...replies, ...answers })}\n` +
+        `const argv = process.argv.slice(2), line = argv.join(' ')\n` +
+        `fs.appendFileSync(${J(log)}, JSON.stringify({ argv, marker: fs.existsSync(${J(marker)}) }) + '\\n')\n` +
+        // FAKE_GH_WRITE {on, file, text}: a gh call starting with `on` writes text to file first (something else
+        // changing state while gh runs).
+        `const hook = process.env.FAKE_GH_WRITE ? JSON.parse(process.env.FAKE_GH_WRITE) : null\n` +
+        `if (hook && line.startsWith(hook.on)) fs.writeFileSync(hook.file, hook.text)\n` +
+        `const key = Object.keys(all).find(k => line.startsWith(k))\nif (key === undefined || all[key] === null) { process.stderr.write('no answer for ' + line); process.exit(1) }\n` +
+        `process.stdout.write(all[key])\n`)
+      chmodSync(join(bin, 'gh'), 0o755)
+      const file = join(root, 'args.json')
+      writeFileSync(file, J({ repo, pr: 7, ...args }))
+      const r = spawnSync(process.execPath, [CLI, verb, '--args-file', file], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_REPO: '', ...env } })
+      return { exit: r.status, stdout: r.stdout, error: r.stderr ? JSON.parse(r.stderr).error : null }
+    }
+    const read = name => (existsSync(join(stateDir, name)) ? JSON.parse(readFileSync(join(stateDir, name), 'utf8')) : null)
+    const approval = () => read('approval.json')
+    // Every gh call so far: { argv, marker }. merges() is the `gh pr merge` calls only.
+    const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [])
+    const merges = () => calls().filter(c => c.argv[0] === 'pr' && c.argv[1] === 'merge')
+    const records = () => {
+      const file = join(repo, '.git', 'pandastack', 'policy-merges.jsonl')
+      return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []
+    }
+    // Another checkout, with another origin: what an inherited GIT_DIR (a hook's) would point at.
+    const other = join(root, 'other')
+    mkdirSync(other); spawnSync('git', ['init', '-q', other], { env: ENV }); spawnSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/x/y.git'], { env: ENV })
+    work({ root, other, repo, git, head, base, cli, approval, read, calls, merges, records, stateDir, marker, targets, view })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}

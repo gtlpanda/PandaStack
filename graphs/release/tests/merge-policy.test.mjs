@@ -10,7 +10,7 @@ const PLAN = 'd'.repeat(64)
 // One eligible PR: base main (not a production branch), hunted at its head, required check green, a protected
 // CLAUDE.md change covered by an approved plan traced from its only commit.
 const FACTS = Object.freeze({
-  pr: { state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: H('a'), headRefOidAfter: H('a'), baseRefName: 'main', baseRefOid: H('b') },
+  pr: { state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: H('a'), headRefOidAfter: H('a'), baseRefName: 'main', baseRefOid: H('b'), inCheckout: true },
   localBaseOid: H('b'),
   hunt: { hunted: true, docsOnly: false, head: H('a'), disposition: 'pass' },
   requiredChecks: { source: 'branch-protection', names: ['test'] },
@@ -40,7 +40,7 @@ const problem = (fn, input, want, why) => {
 
 // Every documented facts field: it must be present (own) and of its type.
 const FIELDS = [
-  ['pr'], ['pr', 'state'], ['pr', 'isDraft'], ['pr', 'mergeStateStatus'], ['pr', 'headRefOid'], ['pr', 'headRefOidAfter'], ['pr', 'baseRefName'], ['pr', 'baseRefOid'],
+  ['pr'], ['pr', 'state'], ['pr', 'isDraft'], ['pr', 'mergeStateStatus'], ['pr', 'headRefOid'], ['pr', 'headRefOidAfter'], ['pr', 'baseRefName'], ['pr', 'baseRefOid'], ['pr', 'inCheckout'],
   ['localBaseOid'], ['hunt'], ['hunt', 'hunted'], ['hunt', 'docsOnly'], ['hunt', 'head'], ['hunt', 'disposition'],
   ['requiredChecks'], ['requiredChecks', 'source'], ['requiredChecks', 'names'], ['requiredChecks', 'names', 0],
   ['checks'], ['checks', 0], ['checks', 0, 'name'], ['checks', 0, 'bucket'],
@@ -105,7 +105,12 @@ function fails(want, facts, policy = POLICY, why = JSON.stringify(want)) {
   assert.deepEqual(v.reasons.map(r => r.rule), want, `${why}: ${JSON.stringify(v.reasons)}`)
   for (const r of v.reasons) assert.ok(typeof r.message === 'string' && r.message.length > 0, `${why}: every reason has a message`)
 }
-const passes = (facts, policy = POLICY, why = 'eligible') => { const v = ruleIds(facts, policy); assert.deepEqual(v, { eligible: true, reasons: [] }, why) }
+// Eligible, with no reasons and the merge method the PR will be merged with.
+const passes = (facts, policy = POLICY, why = 'eligible') => {
+  const v = ruleIds(facts, policy)
+  assert.deepEqual([v.eligible, v.reasons], [true, []], why)
+  assert.ok(['merge', 'squash'].includes(v.method), `${why}: method ${v.method}`)
+}
 // No protected file, so a trace row fails only 'trace' (a protected file needs a traced plan too).
 const PLAIN = edit(FACTS, ['files'], [{ path: 'src/a.js', class: null }])
 const commit = (c, more = {}) => ({ sha: H(c), merge: false, docsOnly: false, plans: [PLAN], ...more })
@@ -120,6 +125,7 @@ await test('the baseline is eligible, and the accepted variants stay eligible (P
 })
 await test('each failing fact fails exactly its own rule (P4b)', () => {
   const rows = [
+    ['repo', [['pr', 'inCheckout'], false]],
     ...['BEHIND', 'BLOCKED', 'DIRTY', 'UNSTABLE', 'UNKNOWN', 'DRAFT', 'whatever'].map(v => ['state', [['pr', 'mergeStateStatus'], v]]),
     ['state', [['pr', 'isDraft'], true]], ['state', [['pr', 'state'], 'CLOSED']], ['state', [['pr', 'state'], 'MERGED']],
     ['head', [['pr', 'headRefOidAfter'], H('e')]],
@@ -180,9 +186,9 @@ await test('the policy: off, unusable, and which sub-checks it gates (P4b)', () 
   passes(edit(FACTS, ['deployMergeMethod'], 'squash'), POLICY, 'deploy squash')
 })
 await test('every failing rule is reported, in rule order; malformed facts give only facts (P4b)', () => {
-  fails(['state', 'head', 'base', 'hunt', 'checks', 'files', 'method'], change(FACTS,
+  fails(['repo', 'state', 'head', 'base', 'hunt', 'checks', 'files', 'method'], change(FACTS,
     [['deployMergeMethod'], null], [['files', 0, 'class'], 'guarded'], [['checks', 0, 'bucket'], 'fail'], [['hunt', 'disposition'], 'fail'],
-    [['localBaseOid'], H('e')], [['pr', 'headRefOidAfter'], H('e')], [['pr', 'isDraft'], true]), POLICY, 'seven at once')
+    [['localBaseOid'], H('e')], [['pr', 'headRefOidAfter'], H('e')], [['pr', 'isDraft'], true], [['pr', 'inCheckout'], false]), POLICY, 'eight at once')
   for (const facts of [undefined, null, [], 'x', edit(FACTS, ['pr', 'headRefOid'], 'nope')]) {
     fails(['facts'], facts, POLICY, `facts ${JSON.stringify(facts)}`)
     fails(['policy', 'facts'], facts, { ok: false, error: 'x' }, `facts ${JSON.stringify(facts)} with a bad policy`)
@@ -205,4 +211,17 @@ await test('a policy result that throws when read again is a policy reason, neve
     assert.deepEqual(v.reasons.map(r => r.rule), ['policy'], label)
     assert.match(v.reasons[0].message, /could not be read: read twice/, label)
   }
+})
+
+// P7b: the CLI merges with the method the verdict names, so evaluate says which; never one for a PR it refuses.
+await test('evaluate names the merge method of an eligible PR, and none for a refused one (P7b)', () => {
+  const method = (facts, policy) => evaluate(facts, policy).method
+  assert.equal(method(FACTS, POLICY), 'merge', 'the deploy method')
+  assert.equal(method(edit(FACTS, ['deployMergeMethod'], 'squash'), POLICY), 'squash')
+  assert.equal(method(edit(FACTS, ['deployMergeMethod'], null), edit(POLICY, ['policy', 'mergeMethod'], 'squash')), 'squash', 'the policy stands in')
+  assert.equal(method(FACTS, edit(POLICY, ['policy', 'mergeMethod'], 'squash')), 'squash', 'the policy overrides the deploy method')
+  assert.equal(method(edit(FACTS, ['pr', 'isDraft'], true), POLICY), null, 'refused: no method')
+  assert.equal(method(edit(FACTS, ['deployMergeMethod'], 'rebase'), POLICY), null, 'an unusable method is no method')
+  for (const facts of [undefined, null, edit(FACTS, ['pr'], DELETE)]) assert.equal(method(facts, POLICY), null, String(facts))
+  assert.equal(method(FACTS, { ok: false, error: 'x' }), null)
 })

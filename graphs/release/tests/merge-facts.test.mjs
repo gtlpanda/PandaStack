@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy } from '../../hunt/skills/bughunt/repo-policy.mjs'
+import { nativeCommonDirectory } from '../../hunt/skills/bughunt/native-status.mjs'
 import { requestApproval, approvePlan } from '../../hunt/skills/bughunt/plan-approval.mjs'
 import { localBaseOid, gitFacts, planApprovals, deployMergeMethod, huntFact, checkMain } from '../skills/release-pr/merge-facts.mjs'
 
@@ -113,13 +114,14 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
   fixture(({ repo, git, commit }) => {
     const policy = requiredChecks ? { '.pandastack/merge-policy.json': J({ version: 1, requiredChecks }) } : {}
     const base = commit({ 'CLAUDE.md': '# P\n\n## Deploy Configuration\nmerge_method: squash\n', ...policy })
+    git('remote', 'add', 'origin', 'https://github.com/o/r.git')
     git('update-ref', 'refs/remotes/origin/dev', base)
     git('switch', '-qc', 'pr')
     // change: one commit's files, or a list of them, one commit each; head is the last.
     const shas = [].concat(change ?? (docs ? { 'docs/guide.md': 'g\n' } : { 'src/a.js': 'a\n' })).map(files => commit(files))
     const head = shas[shas.length - 1]
     const replies = {
-      'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base }),
+      'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
       api: J({ contexts: ['test'], checks: [{ context: 'test' }] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
@@ -138,6 +140,7 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
   })
 }
 const J = JSON.stringify
+const PR_URL = 'https://github.com/o/r/pull/7'
 const rules = v => v.reasons.map(r => r.rule)
 
 await test('a docs-only PR into a non-production base, green and unmoved, is eligible: exit 0 with the facts (P5b)', () => prFixture(({ head, base, check }) => {
@@ -148,9 +151,13 @@ await test('a docs-only PR into a non-production base, green and unmoved, is eli
   assert.equal(verdict.facts.deployMergeMethod, 'squash'); assert.equal(verdict.facts.hunt.docsOnly, true)
 }))
 await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)', () => prFixture(({ head, base, check }) => {
-  const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, ...more })
+  const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, ...more })
   for (const [want, answers] of [
     [['head'], { 'pr view 7 --json headRefOid': J({ headRefOid: 'e'.repeat(40) }) }],
+    // P7b: gh answered for another repository (GH_REPO, gh's default repo), for another PR, or did not say which.
+    [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }) }],
+    [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/r/pull/8' }) }],
+    [['repo'], { 'pr view 7 --json number': view({ url: undefined }) }],
     [['state'], { 'pr view 7 --json number': view({ mergeStateStatus: 'BLOCKED' }) }],
     [['base'], { 'pr view 7 --json number': view({ baseRefOid: 'e'.repeat(40) }) }],
     [['base'], { 'repo view': J({ defaultBranchRef: { name: 'dev' } }) }],
@@ -264,3 +271,22 @@ await test('a hunt does not carry past a later commit that changes instructions 
     assert.deepEqual([hunt.hunted, hunt.head], [true, shas[1]], 'a plain docs commit after the hunt still carries it')
   }, { change: [{ 'src/a.js': 'a\n' }, { 'docs/guide.md': 'g\n' }] })
 })
+
+await test("the facts are this checkout's, whatever GIT_* the caller inherited (P7b1a hunt F1)", () => prFixture(({ repo, check }) => {
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'merge-facts-other-')))
+  spawnSync('git', ['init', '-q', other]); spawnSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/x/y.git'])
+  const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE }
+  try {
+    for (const env of [{ GIT_DIR: join(other, '.git') }, { GIT_DIR: join(other, '.git'), GIT_WORK_TREE: other }]) {
+      Object.assign(process.env, env)
+      const { code, verdict, said } = check()
+      assert.equal(code, 0, `${J(env)}: ${said}${J(verdict?.reasons)}`)
+      // The hunt ledgers are this checkout's too (a docs-only PR reads none, so ask directly).
+      assert.equal(nativeCommonDirectory(repo), realpathSync(join(repo, '.git')), J(env))
+      delete process.env.GIT_DIR; delete process.env.GIT_WORK_TREE
+    }
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+    rmSync(other, { recursive: true, force: true })
+  }
+}))
