@@ -5534,3 +5534,23 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   tests in `graphs/hunt/test-native/native-runner.test.mjs`: a scripted security refusal now dispatches no other
   hunter (before the change: logic, regression, security and contract), and a clean run hunts security first and
   passes. Workflow pin for `bughunt-flow.js` re-pinned in `spec/offering-capabilities.json`.
+
+## 122. Split hunt, part a: a lens assigned to another provider by configuration, filled into the same ledger (2026-12-25)
+
+- **What changed:** `bughunt-flow.js` takes `provider`, `elsewhere` ({lens: provider}) and `only` ([lens]). A routed
+  lens assigned elsewhere gets no hunter; its coverage row is `not_covered` with `assignedTo`, so `disposition` stays
+  `manual_review` ("security not covered (assigned to claude)"). A fill run (`only`) hunts just those lenses with no
+  impact mapper; the hunters get the earlier ledger's impact paths. `saveRun` saves a fill only onto a finished ledger
+  at the same head and merge-base whose rows for those lenses are assigned to the fill's provider. It replaces those
+  rows and keeps target, routing, impact, acceptance and the other rows. A lens the fill did not cover stays
+  `not_covered`, unassigned, so it is never filled twice. Every hunted row names its provider; the report shows both.
+  A split hunt never counts as #189's `run.full`. No host passes these arguments yet (part b wires native-cli and
+  the Claude skill).
+- **Bugs caught in review:** a `fill` of `false`, `0` or `''` would have been saved as an ordinary run; any value
+  other than undefined or null is now checked. An independent review found a fill past the hunter cap would record an
+  unhunted lens as hunted by claude; a fill over the cap now escalates before any agent runs, and saveRun keeps rows as
+  the graph stamped them and refuses a row stamped by another provider. Kept fail-closed by design: a fill that stops
+  leaves the ledger escalated (hidden from review-status, as for any stopped run) and cannot be filled again.
+- **Tests:** 9 in `graphs/hunt/tests/bughunt-flow.test.mjs`: both legs end to end to `pass`, a fill lens with no
+  result, an all-null fill, 14 refused fills (nothing written), 13 malformed argument sets, an unrouted assigned lens,
+  all lenses assigned, a fill over the hunter cap, and ledger checks for `provider` and `assignedTo`.
