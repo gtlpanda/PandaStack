@@ -189,3 +189,20 @@ await test('every failing rule is reported, in rule order; malformed facts give 
   }
   assert.match(evaluate(edit(FACTS, ['pr', 'headRefOid'], 'nope'), POLICY).reasons[0].message, /pr\.headRefOid/)
 })
+
+// P4 hunt LOW: evaluate read the policy again after policyProblem had checked it, outside any try.
+await test('a policy result that throws when read again is a policy reason, never a throw (P6, P4 hunt LOW)', () => {
+  // target with key as a getter that answers value once and throws after (a spread would copy the value instead).
+  const once = (target, key, value) => {
+    let reads = 0
+    return Object.defineProperty(target, key, { enumerable: true, get() { reads += 1; if (reads > 1) throw new Error('read twice'); return value } })
+  }
+  const throwingPolicy = once({ ok: true }, 'policy', POLICY.policy)
+  const throwingAutoMerge = { ok: true, policy: once({ ...POLICY.policy }, 'autoMerge', true) }
+  for (const [label, policyResult] of [['policy', throwingPolicy], ['autoMerge', throwingAutoMerge]]) {
+    const v = ruleIds(PLAIN, policyResult)
+    assert.equal(v.eligible, false, label)
+    assert.deepEqual(v.reasons.map(r => r.rule), ['policy'], label)
+    assert.match(v.reasons[0].message, /could not be read: read twice/, label)
+  }
+})

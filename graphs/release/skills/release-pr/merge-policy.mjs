@@ -132,10 +132,19 @@ function rules(facts, policy) {
 // in rule order. Malformed facts stop at 'facts' (after any 'policy' reason): no other rule can judge them.
 export function evaluate(facts, policyResult) {
   const reasons = []
-  const policyWhy = policyProblem(policyResult)
-  const policy = policyWhy === null ? policyResult.policy : null
-  if (policyWhy !== null) reasons.push({ rule: 'policy', message: policyWhy })
-  else if (!policy.autoMerge) reasons.push({ rule: 'policy', message: 'auto-merge is turned off in .pandastack/merge-policy.json' })
+  // Every read of the policy is inside the try: a result that throws when read again is a reason, never a throw.
+  let policy = null
+  try {
+    const policyWhy = policyProblem(policyResult)
+    if (policyWhy !== null) reasons.push({ rule: 'policy', message: policyWhy })
+    else {
+      policy = policyResult.policy
+      if (!policy.autoMerge) reasons.push({ rule: 'policy', message: 'auto-merge is turned off in .pandastack/merge-policy.json' })
+    }
+  } catch (e) {
+    policy = null
+    reasons.push({ rule: 'policy', message: `the policy result could not be read: ${errorOf(e)}` })
+  }
   const factsWhy = factsProblem(facts)
   if (factsWhy !== null) reasons.push({ rule: 'facts', message: factsWhy })
   else {
