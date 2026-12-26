@@ -104,13 +104,14 @@ test("a record whose dirty flag is missing is never current", () => {
   assert.deepEqual(s.local.fast, { ok: true, at: "x", current: false, staleReason: "uncommitted-changes" });
 });
 
-test("attempts with equal startedAt fall back to the history's own order (runId, then attempt, descending)", () => {
+test("a retry with equal startedAt supersedes its run by attempt number; a failure without startedAt is never proved older", () => {
   const same = "2026-11-22T10:00:00Z";
   const s = validationStatus({ head: HEAD, dirty: false, validation: null, attempts: [attempt(HEAD, { runId: 5, attempt: 1, conclusion: "failure" }), attempt(HEAD, { runId: 5, attempt: 2, conclusion: "success", startedAt: same })] });
   assert.equal(s.ci.attempt, 2);
   assert.equal(s.advice, "none");
   const nullStart = validationStatus({ head: HEAD, dirty: false, validation: null, attempts: [attempt(HEAD, { runId: 9, startedAt: null, conclusion: "failure" }), attempt(HEAD, { runId: 1, conclusion: "success" })] });
-  assert.equal(nullStart.ci.runId, 1, "an attempt without startedAt sorts after one with it");
+  assert.equal(nullStart.ci.runId, 9, "no start time proves run 1 later, so run 9's failure stands");
+  assert.equal(nullStart.advice, "fix-failure");
 });
 
 // ---------- ci across workflows: a current failure outranks success elsewhere ----------
@@ -176,15 +177,20 @@ test("with several failing workflows ci is the newest current failure, whatever 
   for (const attempts of [[a, b, c], [c, b, a], [b, c, a]]) expectCi(statusOf(attempts), b, "fix-failure", "two failures, a newer success");
 });
 
-test("a newer attempt of the same workflow clears its failure, by retry or new run, tied times included", () => {
+test("a newer attempt clears a failure only by proof: same run and higher attempt, or same path and later run start", () => {
   const other = wf("opt.yml", 1, "success", at(9));
-  for (const startedAt of [at(11), at(10)]) {
+  for (const startedAt of [at(11), at(10), at(9), null]) {
     const fail = wf("req.yml", 5, "failure", at(10));
-    const retry = wf("req.yml", 5, "success", startedAt, { attempt: 2 });
-    expectCi(statusOf([fail, other, retry]), retry, "none", `same-run retry at ${startedAt}`);
-    const rerun = wf("req.yml", 6, "success", startedAt);
-    expectCi(statusOf([rerun, other, fail]), rerun, "none", `new run at ${startedAt}`);
+    const retry = wf("req.yml", 5, "success", startedAt, { attempt: 2, workflowPath: null, workflow: null });
+    // Both remaining attempts passed; newestFirst shows the dated one when the retry has no startedAt.
+    expectCi(statusOf([fail, other, retry]), startedAt === null ? other : retry, "none", `same-run retry at ${startedAt}`);
   }
+  const fail = wf("req.yml", 5, "failure", at(10));
+  const rerun = wf("req.yml", 6, "success", at(11), { workflow: "renamed" });
+  expectCi(statusOf([rerun, other, fail]), rerun, "none", "a later run of the same path");
+  const first = wf("req.yml", 6, "failure", at(11));
+  const nullRetry = wf("req.yml", 6, "failure", null, { attempt: 2 });
+  expectCi(statusOf([wf("req.yml", 5, "success", at(10)), first, nullRetry]), nullRetry, "fix-failure", "a run's start is its first attempt's, so a later run's retry without startedAt still outranks an older run");
 });
 
 test("a successful retry of one failing workflow leaves the other workflow's failure", () => {
@@ -194,56 +200,40 @@ test("a successful retry of one failing workflow leaves the other workflow's fai
   expectCi(statusOf([wf("a.yml", 3, "success", at(12)), b, a]), b, "fix-failure", "a rerun");
 });
 
-test("workflow identity: path first, then a nonempty name, then the run; each kind keyed apart", () => {
-  const cases = [
-    ["distinct paths sharing a name", wf("a.yml", 1, "failure", at(10), { workflow: "ci" }), wf("b.yml", 2, "success", at(11), { workflow: "ci" }), "fix-failure"],
-    ["a renamed workflow keeping its path", wf("a.yml", 1, "failure", at(10), { workflow: "old" }), wf("a.yml", 2, "success", at(11), { workflow: "new" }), "none"],
-    ["no paths, distinct names", wf(null, 1, "failure", at(10), { workflow: "req" }), wf("", 2, "success", at(11), { workflow: "opt" }), "fix-failure"],
-    ["no paths, the same name", wf(null, 1, "failure", at(10), { workflow: "req" }), wf("", 2, "success", at(11), { workflow: "req" }), "none"],
-    ["anonymous runs", wf(null, 1, "failure", at(10), { workflow: "" }), wf(null, 2, "success", at(11), { workflow: null }), "fix-failure"],
-    ["an anonymous run's retry", wf(null, 1, "failure", at(10), { workflow: null }), wf(null, 1, "success", at(11), { workflow: null, attempt: 2 }), "none"],
-    ["a path equal to another attempt's name", wf("x", 1, "failure", at(10)), wf(null, 2, "success", at(11), { workflow: "x" }), "fix-failure"],
-    ["a name equal to another attempt's run id", wf(null, 1, "failure", at(10), { workflow: "2" }), wf(null, 2, "success", at(11), { workflow: null }), "fix-failure"],
+test("without a full proof the failure stands: each field missing, malformed, tied or cross-provider", () => {
+  const sameRun = () => [wf("p.yml", 42, "failure", at(10)), wf("p.yml", 42, "success", at(11), { attempt: 2 })];
+  const nextRun = () => [wf("p.yml", 41, "failure", at(10)), wf("p.yml", 42, "success", at(11))];
+  expectCi(statusOf(sameRun()), sameRun()[1], "none", "proof: same run, higher attempt");
+  expectCi(statusOf(nextRun()), nextRun()[1], "none", "proof: same path, later run");
+  const bad = { missing: null, empty: "", number: 3, object: {} };
+  const doubts = [
+    ...Object.entries(bad).map(([k, v]) => [`provider ${k}`, { provider: v }, "both"]),
+    ["another provider", { provider: "gitlab" }, "both"],
+    ...Object.entries({ missing: null, text: "42", zero: 0, negative: -1, fraction: 41.5 }).map(([k, v]) => [`runId ${k}`, { runId: v }, "both"]),
+    ...Object.entries({ missing: null, text: "2", zero: 0, negative: -2, fraction: 1.5, tied: 1 }).map(([k, v]) => [`attempt ${k}`, { attempt: v }, "sameRun"]),
+    ["another path in the same run", { workflowPath: "q.yml" }, "sameRun"],
+    ...Object.entries({ ...bad, other: "q.yml" }).map(([k, v]) => [`workflowPath ${k}`, { workflowPath: v }, "nextRun"]),
+    ...Object.entries({ missing: null, malformed: "yesterday", number: 5, tied: at(10), earlier: at(9) }).map(([k, v]) => [`startedAt ${k}`, { startedAt: v }, "nextRun"]),
   ];
-  for (const [label, older, newer, advice] of cases) {
-    expectCi(statusOf([newer, older]), advice === "none" ? newer : older, advice, label);
-  }
-});
-
-test("attempts of one run share its identity: a retry missing path or name still supersedes its failure, and the reverse", () => {
-  const gaps = [{ workflowPath: null }, { workflowPath: "" }, { workflow: null }, { workflow: "" }, { workflowPath: null, workflow: null }, { workflowPath: "", workflow: "" }];
-  for (const gap of gaps) {
-    for (const onRetry of [true, false]) {
-      const label = `${JSON.stringify(gap)} on the ${onRetry ? "retry" : "first attempt"}`;
-      const first = wf(".github/workflows/test.yml", 42, "failure", at(10), { workflow: "test", ...(onRetry ? {} : gap) });
-      const retry = wf(".github/workflows/test.yml", 42, "success", at(11), { workflow: "test", attempt: 2, ...(onRetry ? gap : {}) });
-      expectCi(statusOf([first, retry]), retry, "none", `${label}: success clears`);
-      const okFirst = { ...first, conclusion: "success" };
-      const failRetry = { ...retry, conclusion: "failure" };
-      expectCi(statusOf([failRetry, okFirst]), failRetry, "fix-failure", `${label}: failed retry is not hidden`);
-      const other = wf("opt.yml", 7, "failure", at(9));
-      expectCi(statusOf([first, retry, other]), other, "fix-failure", `${label}: another workflow's failure stays`);
+  for (const [label, change, where] of doubts) {
+    for (const shape of where === "both" ? [sameRun, nextRun] : where === "sameRun" ? [sameRun] : [nextRun]) {
+      for (const side of [0, 1]) {
+        if (side === 0 && /^(attempt|startedAt) (tied|earlier)$/.test(label)) continue;
+        const pair = shape();
+        pair[side] = { ...pair[side], ...change };
+        const s = statusOf(pair);
+        assert.equal(s.ci?.conclusion, "failure", `${label} on the ${side ? "success" : "failure"} (${shape.name}): the failure stands`);
+        assert.equal(s.advice, "fix-failure", `${label} on the ${side ? "success" : "failure"} (${shape.name}): advice`);
+      }
     }
   }
-});
-
-test("within a run the highest attempt number is the latest, whatever its startedAt", () => {
-  for (const startedAt of [null, at(9), at(10)]) {
-    const first = wf("req.yml", 42, "failure", at(10));
-    const retry = wf("req.yml", 42, "success", startedAt, { attempt: 2, workflowPath: null });
-    expectCi(statusOf([first, retry]), retry, "none", `retry started at ${startedAt}`);
-  }
-  const unnumbered = wf("req.yml", 42, "success", at(11), { attempt: null });
-  const first = wf("req.yml", 42, "failure", at(10));
-  expectCi(statusOf([unnumbered, first]), first, "fix-failure", "an attempt without a number never outranks a numbered one");
-});
-
-test("an attempt without a run id is its own run: it shares a path or name, never an absent identity", () => {
-  const anon = (conclusion, startedAt) => wf(null, null, conclusion, startedAt, { workflow: null });
-  const fail = anon("failure", at(10));
-  expectCi(statusOf([anon("success", at(11)), fail]), fail, "fix-failure", "two anonymous attempts without run ids");
-  const named = wf("req.yml", null, "success", at(11));
-  expectCi(statusOf([wf("req.yml", null, "failure", at(10)), named]), named, "none", "no run ids, the same path");
+  const unproved = [
+    ["a retry run's first attempt without startedAt", [wf("p.yml", 41, "failure", at(10)), wf("p.yml", 42, "failure", null), wf("p.yml", 42, "success", at(12), { attempt: 2 })]],
+    ["distinct paths sharing a name", [wf("a.yml", 1, "failure", at(10), { workflow: "ci" }), wf("b.yml", 2, "success", at(11), { workflow: "ci" })]],
+    ["no paths, the same name", [wf(null, 1, "failure", at(10), { workflow: "req" }), wf(null, 2, "success", at(11), { workflow: "req" })]],
+    ["no run ids, the same path", [wf("p.yml", null, "failure", at(10)), wf("p.yml", null, "success", at(11))]],
+  ];
+  for (const [label, attempts] of unproved) assert.equal(statusOf(attempts).advice, "fix-failure", label);
 });
 
 test("attempts for other heads never mask or clear a failure at HEAD", () => {

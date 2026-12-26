@@ -26,69 +26,65 @@ function localEntry(record, head, dirty) {
 /** Conclusions that never block on their own: GitHub counts a skipped or neutral check as passing. */
 const PASSING = new Set(["success", "skipped", "neutral"]);
 
-/** The attempt number when it is an integer, else -1: an unnumbered attempt never outranks a numbered one. */
-const attemptRank = (attempt) => (Number.isInteger(attempt.attempt) ? attempt.attempt : -1);
+const isText = (value) => typeof value === "string" && value !== "";
+const isCount = (value) => Number.isInteger(value) && value > 0;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
-/** Within one run: the highest attempt number first (times can be missing or skewed), then newestFirst. */
-const latestAttemptFirst = (x, y) => attemptRank(y) - attemptRank(x) || newestFirst(x, y);
-
-/** The first nonempty string `field` among `attempts`, or null. */
-const firstNonEmpty = (attempts, field) => attempts.map((a) => a[field]).find((v) => typeof v === "string" && v !== "") ?? null;
-
-/** The runs of `attempts` (attempts sharing an integer runId), each latest attempt first; without a runId an attempt is its own run. */
-function runsOf(attempts) {
-  const byRunId = new Map();
-  const runs = [];
-  for (const attempt of attempts) {
-    if (!Number.isInteger(attempt.runId)) {
-      runs.push([attempt]);
-      continue;
-    }
-    if (!byRunId.has(attempt.runId)) {
-      byRunId.set(attempt.runId, []);
-      runs.push(byRunId.get(attempt.runId));
-    }
-    byRunId.get(attempt.runId).push(attempt);
-  }
-  return runs.map((run) => run.sort(latestAttemptFirst));
+/** startedAt in epoch milliseconds when it is a valid ISO date-time, else null. */
+function startOf(attempt) {
+  if (typeof attempt.startedAt !== "string" || !ISO_TIME.test(attempt.startedAt)) return null;
+  const ms = Date.parse(attempt.startedAt);
+  return Number.isFinite(ms) ? ms : null;
 }
 
+/** The run identity, provider and runId, when both are valid; else null (an attempt that proves nothing). */
+const runOf = (attempt) => (isText(attempt.provider) && isCount(attempt.runId) ? JSON.stringify([attempt.provider, attempt.runId]) : null);
+
 /**
- * A run's workflow identity, shared by all its attempts: the first nonempty path among them (latest
- * first), else the first nonempty name, else its runId; each kind keyed apart. A run with none of
- * these is a workflow of its own (a fresh Symbol), so it never supersedes or hides another.
+ * Each run's start: the valid startedAt of its lowest-numbered attempt, else null (unknown). Two
+ * lowest-numbered attempts that disagree leave it unknown.
  */
-function workflowKey(run) {
-  const path = firstNonEmpty(run, "workflowPath");
-  if (path !== null) return `path:${path}`;
-  const name = firstNonEmpty(run, "workflow");
-  if (name !== null) return `name:${name}`;
-  return Number.isInteger(run[0].runId) ? `run:${run[0].runId}` : Symbol("unidentified run");
-}
-
-/** The latest attempt of each workflow whose headSha is `head`, newest first (newestFirst order). */
-function latestPerWorkflow(attempts, head) {
-  const runs = runsOf(attempts.filter((attempt) => attempt?.headSha === head)).sort((x, y) => newestFirst(x[0], y[0]));
-  const seen = new Set();
-  const latest = [];
-  for (const run of runs) {
-    const key = workflowKey(run);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    latest.push(run[0]);
+function runStarts(attempts) {
+  const first = new Map();
+  for (const attempt of attempts) {
+    const run = runOf(attempt);
+    if (run === null || !isCount(attempt.attempt)) continue;
+    const seen = first.get(run);
+    if (!seen || attempt.attempt < seen.attempt) first.set(run, { attempt: attempt.attempt, start: startOf(attempt) });
+    else if (attempt.attempt === seen.attempt && startOf(attempt) !== seen.start) seen.start = null;
   }
-  return latest;
+  return new Map([...first].map(([run, { start }]) => [run, start]));
 }
 
 /**
- * Among the latest attempt of each workflow for `head`: the newest failure, else the newest that did
- * not pass, else the newest; projected to the contract's fields, or null when there is none. A newer
- * attempt of one workflow supersedes its older ones, never another workflow's.
+ * Whether `later` provably supersedes `earlier`: the same valid provider and either the same run with
+ * a strictly higher valid attempt (and no conflicting path), or another run of the same nonempty
+ * workflowPath with a strictly later known run start. Anything missing, malformed or tied proves nothing.
+ */
+function supersedes(later, earlier, starts) {
+  const laterRun = runOf(later);
+  const earlierRun = runOf(earlier);
+  if (laterRun === null || earlierRun === null || later.provider !== earlier.provider) return false;
+  if (laterRun === earlierRun) {
+    const conflict = isText(later.workflowPath) && isText(earlier.workflowPath) && later.workflowPath !== earlier.workflowPath;
+    return !conflict && isCount(later.attempt) && isCount(earlier.attempt) && later.attempt > earlier.attempt;
+  }
+  const laterStart = starts.get(laterRun) ?? null;
+  const earlierStart = starts.get(earlierRun) ?? null;
+  return isText(later.workflowPath) && later.workflowPath === earlier.workflowPath && laterStart !== null && earlierStart !== null && laterStart > earlierStart;
+}
+
+/**
+ * Among the attempts for `head` that no other one provably supersedes: the newest failure, else the
+ * newest that did not pass, else the newest; projected to the contract's fields, or null when there
+ * is none. Success is reported only when every non-passing attempt has been proved superseded.
  */
 function ciResult(attempts, head) {
   if (typeof head !== "string") return null;
-  const latest = latestPerWorkflow(attempts, head);
-  const chosen = latest.find((a) => a.conclusion === "failure") ?? latest.find((a) => !PASSING.has(a.conclusion)) ?? latest[0];
+  const atHead = attempts.filter((attempt) => attempt?.headSha === head);
+  const starts = runStarts(atHead);
+  const current = atHead.filter((earlier) => !atHead.some((later) => supersedes(later, earlier, starts))).sort(newestFirst);
+  const chosen = current.find((a) => a.conclusion === "failure") ?? current.find((a) => !PASSING.has(a.conclusion)) ?? current[0];
   if (!chosen) return null;
   const { workflow, conclusion, runId, attempt, startedAt } = chosen;
   return { workflow, conclusion, runId, attempt, startedAt };
