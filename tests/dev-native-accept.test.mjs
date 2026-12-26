@@ -70,7 +70,7 @@ await test('AC4: a citation of a body line matches no declaration and escalates 
   put(c, 'tests/greet.test.mjs', PASSING)
   audited(c, 'tests/greet.test.mjs:3')
   const report = assertReport(c, await run(c, NEW), 'escalate')
-  assert.equal(row(c, report).completion.code, 'HOST_ACCEPT_UNMATCHED')
+  assert.equal(row(c, report).completion.code, 'HOST_ACCEPT_CITE_DECLARATION')
   assert.equal(count(c, 'acceptance-auditor'), 1)
   assert.equal(count(c, 'implementer'), 1)
 })

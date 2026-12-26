@@ -232,58 +232,8 @@ export function harnessStatus(stdout, name) {
   return null
 }
 
-// F3: what a cited line of a test file is. Broad on purpose: a line wrongly read as a declaration only escalates, and a
-// line rides as an assertion only when it reads as one and as no declaration, so a form missed here escalates too.
-const REGISTRARS = ['test', 'it', 'describe', 'suite', 'bench']
-// A string literal on one line, and a trailing comment: their words are no call (`'go test ./...'`, `// honour it ...`).
-const STRING_RE = /'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\\n]|\\.)*`/g
-const code = text => text.replace(STRING_RE, '""').replace(/\/\/.*$/, '')
-// A registrar called as a method: with a literal name (t.test('sub', ..)), or starting a statement (a subtest in a
-// loop: await t.test(c.name, ..)). A regex's test(s) in an assertion is neither.
-const METHOD_RE = new RegExp(String.raw`\.(?:${REGISTRARS.join('|')})\s*\(\s*['"\x60]|^\s*(?:await\s+)?[\w$]+\.(?:${REGISTRARS.join('|')})\s*\(`)
-// A line starting with a call whose first argument is a string literal, as a test's name is: a wrapper (check('x', ..)),
-// unless the callee is an assertion (expect('a').toBe('a')).
-const NAMED_CALL_RE = /^\s*(?:await\s+)?([\w$.]+)(?:\([^()\n]*\))*\s*\(\s*['"`]/
-const ASSERTION_RE = /(?<![\w$])(?:assert|expect)(?![\w$])/
-// A registrar bound to another name, by any module: `import { test as nt }`, `const { test: nt } = ..`, `import nt from 'node:test'`.
-const BINDINGS_RE = /\{([^{}]*)\}\s*(?:from\b|=)/g
-const ALIAS_RE = new RegExp(String.raw`^\s*(?:type\s+)?(?:${REGISTRARS.join('|')})\s*(?:as|:)\s*([\w$]+)\s*$`)
-const NODE_DEFAULT_RE = /\bimport\s+([\w$]+)\s*(?:,[^;]*?)?from\s*(['"])node:test\2/
-
-// The F3 reading of one test file's source: opens(L) when a registrar or its alias is called or chained on line L
-// outside its strings (test(, it.each([..])(, nt() or called as a method (METHOD_RE); declares(L) also for a wrapper's
-// named call; asserts(L) when L reads as an assertion outside its strings and declares nothing.
-function testLines(source) {
-  const lines = typeof source === 'string' ? source.split('\n') : []
-  const names = [...REGISTRARS]
-  for (const m of lines.join('\n').matchAll(BINDINGS_RE)) for (const spec of m[1].split(',')) names.push(ALIAS_RE.exec(spec)?.[1])
-  names.push(NODE_DEFAULT_RE.exec(lines.join('\n'))?.[1])
-  const escaped = names.filter(n => n !== undefined).map(n => n.replace(/\$/g, '\\$'))
-  const registrar = new RegExp(String.raw`(?<![\w$.])(?:${escaped.join('|')})\s*[.(]`)
-  const text = L => lines[L - 1] ?? ''
-  const named = L => { const m = NAMED_CALL_RE.exec(text(L)); return m !== null && !ASSERTION_RE.test(m[1]) }
-  const opens = L => registrar.test(code(text(L))) || METHOD_RE.test(text(L)), declares = L => opens(L) || named(L)
-  return { count: lines.length, text, opens, declares, asserts: L => ASSERTION_RE.test(code(text(L))) && !declares(L) }
-}
-
-// The test enclosing line L: the nearest line above it that a registrar opens, or 0. Wrapper calls are not counted
-// here (any setup call with a string argument would look like one), so a test only a wrapper declares encloses nothing.
-function enclosingTest(shape, L) {
-  for (let i = L - 1; i >= 1; i--) if (shape.opens(i)) return i
-  return 0
-}
-
-// Whole-file counts confirm a declaration only when it is provably the one test: the only declaration of any form in
-// the file, and the run reports exactly one test, passed.
-function onlyTest(shape, line, c) {
-  if (c === null || !shape.declares(line) || c.pass !== 1 || c.fail !== 0 || c.skipped !== 0) return false
-  let n = 0
-  for (let L = 1; L <= shape.count; L++) if (shape.declares(L)) n++
-  return n === 1
-}
-
 const isObj = x => x !== null && typeof x === 'object'
-const usesCounts = kind => kind === 'harness' || kind === 'mixed'
+const harnessKind = kind => kind === 'harness' || kind === 'mixed'
 const failing = e => e.type === 'fail' && !e.skip && !e.todo // F3 todo and F4 skip failures do not fail
 
 // One served file's usable result, or null (NO_RESULT). F1: events null means no events.
@@ -291,30 +241,30 @@ const failing = e => e.type === 'fail' && !e.skip && !e.todo // F3 todo and F4 s
 // own code. A vitest result must carry its events: missing events are never read as an empty pass.
 function readResult({ kind, result: r }) {
   if (isObj(r) && kind === 'vitest' && r.error === 'HOST_ACCEPT_NOT_COLLECTED') return { error: r.error }
-  if (!isObj(r) || r.error !== undefined || !Number.isInteger(r.code) || (usesCounts(kind) && !isObj(r.counts))) return null
+  if (!isObj(r) || r.error !== undefined || !Number.isInteger(r.code) || (harnessKind(kind) && !isObj(r.counts))) return null
   if (kind === 'vitest' && !Array.isArray(r.events)) return null
   const events = Array.isArray(r.events) ? r.events.filter(isObj) : [], counts = isObj(r.counts) ? r.counts : null
   return { events, counts, stdout: r.stdout, failed: r.code !== 0 || events.some(failing) || counts?.fail > 0 }
 }
 
-// One citation at its exact line: null when nothing matches, else { failed, skipped }. Never the nearest earlier
-// declaration: in host mode the auditor cites the declaration line, and a guess can credit the wrong test.
-// (a) reporter events at the line in this exact file (F2: a plain absolute path); (b) the harness line for a
-// literal name, no fallback; (c) for a harness or mixed file, whole-file counts, only when onlyTest proves the
-// declaration is the one test that ran.
-function judge(entry, file, line, shape) {
+// One citation at its exact line: null when nothing matches, else { failed, skipped }. Only what the runner itself
+// reported at that line counts, never the source: (a) reporter events at the line in this exact file (F2: a plain
+// absolute path), which node:test and vitest report at a test's declaration line; (b) for a harness or mixed file, the
+// literal name declared on that line, found in the harness output. Never the nearest earlier declaration, an assertion
+// line or whole-file counts: none of them says that a test ran.
+function judge(entry, file, line) {
   const ev = file.events.filter(e => e.line === line && e.file === entry.abs)
   if (ev.length > 0) return { failed: ev.some(failing), skipped: ev.some(e => e.skip || e.todo) }
-  if (entry.kind === 'vitest') return null // only vitest's own per-test results count, never a name or count fallback
-  const name = harnessName(shape.text(line))
-  if (name !== null) {
-    const st = harnessStatus(file.stdout, name)
-    return st === null ? null : { failed: st === 'fail', skipped: st === 'skip' }
-  }
-  return usesCounts(entry.kind) && onlyTest(shape, line, file.counts) ? { failed: false, skipped: false } : null
+  if (!harnessKind(entry.kind)) return null
+  const text = typeof entry.source === 'string' ? entry.source.split('\n')[line - 1] : undefined
+  const name = harnessName(text), st = name === null ? null : harnessStatus(file.stdout, name)
+  return st === null ? null : { failed: st === 'fail', skipped: st === 'skip' }
 }
 
 // The verdict for one MET criterion: { c } kept or changed, { c, code } escalated, { c, rework } downgraded.
+// Every cited line of a served test file needs its own runner report (judge); one without escalates
+// HOST_ACCEPT_CITE_DECLARATION, which tells the auditor to cite the test's declaration line, even when another cited
+// test passed, and even when the file failed (an unconfirmable citation never starts a rework).
 function verdict(c, byPath, names) {
   const cites = citations(c.evidence, names).filter(x => byPath.has(x.path))
   if (cites.length === 0) return { c }
@@ -323,29 +273,13 @@ function verdict(c, byPath, names) {
   if ([...files.values()].includes(null)) return { c, code: 'HOST_ACCEPT_NO_RESULT' }
   const uncollected = [...files.values()].find(f => f.error !== undefined)
   if (uncollected) return { c, code: uncollected.error }
-  const shapes = new Map([...files.keys()].map(path => [path, testLines(byPath.get(path).source)]))
-  const at = (x, line) => judge(byPath.get(x.path), files.get(x.path), line, shapes.get(x.path))
-  const judged = cites.map(x => ({ ...x, j: at(x, x.line) }))
-  const matched = judged.filter(x => x.j !== null)
-  // F3: every other cited line must be an assertion, judged as the test enclosing it. A cited declaration with no result
-  // (registered only under a flag the host never sets), a line that reads as no assertion, or one in a test with no
-  // result is unmatched: a passing citation beside it never covers it.
-  const riders = []
-  for (const x of judged.filter(y => y.j === null)) {
-    const shape = shapes.get(x.path), test = shape.asserts(x.line) ? enclosingTest(shape, x.line) : 0
-    const j = test > 0 ? at(x, test) : null
-    if (j === null) return { c, code: 'HOST_ACCEPT_UNMATCHED' }
-    riders.push({ ...x, j })
-  }
-  // Every cited test file needs its own matched declaration; its other cited lines are assertion lines. A match in one
-  // file never covers another file whose citations all miss.
-  const confirmed = new Set(matched.map(x => x.path))
-  if ([...files.keys()].some(path => !confirmed.has(path))) return { c, code: 'HOST_ACCEPT_UNMATCHED' }
-  const hit = [...matched, ...riders].find(x => x.j.failed)
+  const judged = cites.map(x => ({ ...x, j: judge(byPath.get(x.path), files.get(x.path), x.line) }))
+  if (judged.some(x => x.j === null)) return { c, code: 'HOST_ACCEPT_CITE_DECLARATION' }
+  const hit = judged.find(x => x.j.failed)
   const where = hit ? hit.path + ':' + hit.line : [...files].find(([, f]) => f.failed)?.[0]
   if (where !== undefined) return { c: { ...c, status: 'UNMET', evidence: c.evidence + ' | host: UNMET, ' + where + ' failed on the host' }, rework: true }
-  if ([...matched, ...riders].some(x => x.j.skipped)) return { c, code: 'HOST_ACCEPT_SKIPPED' }
-  return { c: { ...c, evidence: c.evidence + ' | host: ' + matched.length + ' cited test(s) passed on the host' } }
+  if (judged.some(x => x.j.skipped)) return { c, code: 'HOST_ACCEPT_SKIPPED' }
+  return { c: { ...c, evidence: c.evidence + ' | host: ' + judged.length + ' cited test(s) passed on the host' } }
 }
 
 // confirm(criteria, served, listed) -> { criteria, outcome: 'ok'|'rework'|'escalate', code }. A served entry is
