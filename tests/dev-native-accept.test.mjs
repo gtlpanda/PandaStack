@@ -70,7 +70,7 @@ await test('AC4: a citation of a body line matches no declaration and escalates 
   put(c, 'tests/greet.test.mjs', PASSING)
   audited(c, 'tests/greet.test.mjs:3')
   const report = assertReport(c, await run(c, NEW), 'escalate')
-  assert.equal(row(c, report).completion.code, 'HOST_ACCEPT_UNMATCHED')
+  assert.equal(row(c, report).completion.code, 'HOST_ACCEPT_CITE_DECLARATION')
   assert.equal(count(c, 'acceptance-auditor'), 1)
   assert.equal(count(c, 'implementer'), 1)
 })
@@ -101,12 +101,58 @@ await test('AC9: a .spec name and a __tests__ directory count as test files: ser
   const ran = assertReport(served, await run(served, NEW), 'done')
   assert.ok(evidenceOf(served).endsWith(SUFFIX), evidenceOf(served))
   assert.ok(evidenceDirs(served, ran).length > 0, 'the host ran the .spec file')
+  // A vitest file with no package runner (no package.json, no install) refuses NO_RUNNER before any test runs.
   const refused = makeCase()
   put(refused, 'src/__tests__/greet.mjs', PASSING.replace("'node:test'", "'vitest'"))
   audited(refused, 'src/__tests__/greet.mjs:2')
   const report = assertReport(refused, await run(refused, NEW), 'escalate')
-  assert.equal(row(refused, report).completion.code, 'HOST_ACCEPT_UNMATCHED')
+  const accept = row(refused, report)
+  assert.equal(accept.completion.code, 'HOST_ACCEPT_NO_RUNNER')
+  assert.match(readFileSync(join(runDirOf(refused, report), 'accept-' + accept.callId + '-refused.txt'), 'utf8'),
+    /src\/__tests__\/greet\.mjs: no package\.json/)
   assert.deepEqual(evidenceDirs(refused, report), [])
+})
+
+// A package with a fake vitest 5: it writes the report the test file's own name asks for, as the real one does.
+const VITEST_TEST = "import { it } from 'vitest'\nit('greets', () => {})\n"
+function vitestCase(report) {
+  const c = makeCase()
+  put(c, '.gitignore', 'node_modules\n')
+  put(c, 'server/package.json', '{"scripts":{"test":"vitest run"}}')
+  put(c, 'server/node_modules/vitest/package.json', '{"name":"vitest","version":"5.1.1"}')
+  put(c, 'server/node_modules/vitest/vitest.mjs', ["import { writeFileSync } from 'node:fs'",
+    'const args = process.argv.slice(2), abs = args[args.length - 1]',
+    "const out = args.find(a => a.startsWith('--outputFile=')).slice('--outputFile='.length)",
+    'const files = ' + JSON.stringify(report) + '.map(f => ({ ...f, name: abs }))',
+    'const rows = files.flatMap(f => f.assertionResults), n = s => rows.filter(a => s.includes(a.status)).length',
+    'writeFileSync(out, JSON.stringify({ numTotalTests: rows.length, numPassedTests: n(["passed"]), numFailedTests: n(["failed"]),' +
+      ' numPendingTests: n(["skipped", "pending"]), numTodoTests: n(["todo"]), testResults: files }))',
+    "process.exit(files.length === 1 && files[0].assertionResults.every(a => a.status === 'passed') ? 0 : 1)"].join('\n') + '\n')
+  put(c, 'server/src/greet.test.js', VITEST_TEST)
+  audited(c, 'server/src/greet.test.js:2')
+  return c
+}
+const at2 = status => [{ status, assertionResults: [{ status, location: { line: 2, column: 1 }, ancestorTitles: [] }] }]
+
+await test('AC17: a cited vitest test passing under the package vitest keeps its MET; a failure downgrades it', async () => {
+  const c = vitestCase(at2('passed'))
+  const report = assertReport(c, await run(c, NEW), 'done')
+  assert.ok(evidenceOf(c).endsWith(SUFFIX), evidenceOf(c))
+  assert.ok(evidenceDirs(c, report).length > 0, 'the host ran the cited vitest file')
+  const failing = vitestCase(at2('failed'))
+  assertReport(failing, await run(failing, NEW), 'escalate')
+  assert.deepEqual(ledgerOf(failing).history.find(h => h.node === 'accept').unmet, ['AC1'])
+  assert.equal(count(failing, 'implementer'), 2)
+})
+
+await test('AC18: a vitest file not collected, or with no per-test result, escalates and is never passed', async () => {
+  for (const [report, code] of [[[], 'HOST_ACCEPT_NOT_COLLECTED'], [[{ status: 'failed', assertionResults: [] }], 'HOST_ACCEPT_NO_RESULT']]) {
+    const c = vitestCase(report)
+    const r = assertReport(c, await run(c, NEW), 'escalate')
+    assert.equal(row(c, r).completion.code, code)
+    assert.equal(count(c, 'implementer'), 1, code)
+    assert.ok(evidenceDirs(c, r).length > 0, code)
+  }
 })
 
 await test('AC10: a .js directory or basename inside a cited path and an acronym before Test are one served test', async () => {
