@@ -9,7 +9,8 @@ import { test as workflowTest } from '../../../scripts/workflow-harness.mjs';
 import { emptyLedger, writeLedger } from '../../../core/skills/findings/findings.mjs';
 import * as review from '../skills/bughunt/review-status.mjs';
 import * as native from '../skills/bughunt/native-status.mjs';
-import { withNativeRepoLock, runNativeHunt } from '../skills/bughunt/native-runner.mjs';
+import { intake } from '../skills/bughunt/intake.mjs';
+import { adoptNativeHuntRefusal, withNativeRepoLock, runNativeHunt } from '../skills/bughunt/native-runner.mjs';
 import { gateDecision } from '../skills/bughunt/gate.mjs';
 const { readFileSync: read, writeFileSync: write, mkdirSync: mkdir, realpathSync: real } = fs;
 const test = import.meta.main ? nodeTest : workflowTest;
@@ -19,14 +20,14 @@ const target = head => ({ kind: 'branch', label: 'fixture', base: 'main', head }
 const paths = s => [s?.refusalFile, s?.statusFile, s?.reportFile];
 const blocked = (s, kind = 'provider_refusal') => assert.deepEqual([s.blocked, s.kind, s.hunted, s.retryable], [true, kind, false, false]);
 function noRedirects() { for (const key of ['GIT_DIR', 'GIT_COMMON_DIR']) assert.equal(Object.hasOwn(process.env, key), false); }
-async function fixture(work) {
+async function fixture(work, format = 'sha1') {
   const env = process.env, restores = []; let repo;
   process.env = { PATH: env.PATH, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' };
   try {
     noRedirects(); repo = fs.mkdtempSync(join(real(tmpdir()), 'refusal-admission-'));
     const git = (...args) => cp.execFileSync('git', ['-C', repo, '-c', 'core.hooksPath=/dev/null',
       '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8' }).trim();
-    git('init', '-q', '-b', 'main'); const common = join(real(repo), '.git');
+    git('init', '-q', '-b', 'main', '--object-format=' + format); const common = join(real(repo), '.git');
     assert.deepEqual([native.nativeCommonDirectory(repo), real(common)], [common, common]);
     function commit(file, ...parents) {
       if (parents.length) git('read-tree', parents.at(-1)); write(join(repo, file), file); git('add', file);
@@ -128,7 +129,9 @@ await test('scoped preflight and both repository lock boundaries use the request
     e => e.code === 'NATIVE_HUNT_REFUSED' && e.outcome.refusalFile === expected() && held.test(e.message) === hold);
   native.publishNativeRefusal(first); const lockForB = () => withNativeRepoLock(f.repo, unexpected, resolve);
   f.stub(fs, 'mkdirSync', (create, path, ...args) => { if (path === f.lock) attempts++; return create(path, ...args); });
-  await deny(withNativeRepoLock(f.repo, unexpected), () => f.file); await deny(lockForB(), () => f.file, true);
+  await deny(withNativeRepoLock(f.repo, unexpected), () => f.file); assert.equal(attempts, 0);
+  assert.equal(await withNativeRepoLock(f.repo, () => 'allowed', resolve), 'allowed');
+  assert.equal(attempts, 1); attempts = 0;
   assert.deepEqual([preflight(null, [], unexpected), preflight(f.repo, list(), resolve)], [null, null]);
   assert.throws(() => preflight(f.repo, list(), () => target(missing)), invalid);
   digest = publish(); const selected = () => f.extra(digest); assert.deepEqual(preflight(f.repo, list(), resolve), { ...list()[1], index: 1 });
@@ -143,7 +146,7 @@ await test('scoped preflight and both repository lock boundaries use the request
   await deny(withNativeRepoLock(f.repo, unexpected), selected);
   await deny(lockForB(), selected); assert.ok(digest); assert.equal(attempts, 2);
 }));
-await test('direct admission rejects intake scope before preparation or dispatch', fixtureCases(['tokenless', 'live', 'no file', 'invalid JSON', 'missing', 'malformed', 'held'], async (f, mode) => {
+await test('direct admission rejects intake scope before preparation or dispatch', fixtureCases(['tokenless', 'live', 'no file', 'invalid JSON', 'missing', 'malformed'], async (f, mode) => {
   const first = f.seed(), second = f.seed('additional', target(f.b)), stateDir = join(f.repo, 'intake'), logs = [];
   let attempts = 0, calls = 0; mkdir(stateDir);
   const selected = mode === 'malformed' ? { head: f.b } : mode === 'missing' ? undefined : target(f.b);
@@ -155,17 +158,14 @@ await test('direct admission rejects intake scope before preparation or dispatch
     const result = await runNativeHunt({ repo: f.repo, stateDir, lockToken, log: m => logs.push(m),
       processRunner: () => { calls++; assert.fail('unexpected process dispatch'); } });
     assert.deepEqual([result.code, result.ledger, attempts, calls], [12, null, 0, 0]);
-    if (extra || mode === 'held') {
+    if (extra) {
       assert.deepEqual([result.outcome?.kind, result.outcome?.retryable, paths(result.outcome)],
-        ['provider_refusal', false, artifactPaths(extra ? f.extra(extra.digest) : f.file, extra ? second : first)]);
-      if (!extra) assert.match(logs.join('\n'), held);
-      else {
-        assert.equal(result.outcome.refusalSha256, extra.digest);
-        assert.ok(logs.join('\n').includes(f.extra(extra.digest)));
-        assert.doesNotMatch(logs.join('\n'), /report=|status=|partial report|inspect saved status/i);
-      }
+        ['provider_refusal', false, artifactPaths(f.extra(extra.digest), second)]);
+      assert.equal(result.outcome.refusalSha256, extra.digest);
+      assert.ok(logs.join('\n').includes(f.extra(extra.digest)));
+      assert.doesNotMatch(logs.join('\n'), /report=|status=|partial report|inspect saved status/i);
     } else assert.match(logs.join('\n'), /refusal state is invalid|Cannot determine refusal scope/i); };
-  if (['live', 'held'].includes(mode)) await withNativeRepoLock(f.repo, run); else await run();
+  if (mode === 'live') await withNativeRepoLock(f.repo, run); else await run();
 }));
 await test('review exemptions precede refusals and create reports the blocked origin tip', () => fixture(f => {
   native.publishNativeRefusal(f.seed()); write(join(f.repo, 'autobuild.json'), '{"deliveryMode":"pr-first"}'); const decide = flags => gateDecision('gh pr create --head topic ' + flags, f.repo);
@@ -386,3 +386,172 @@ await test('autobuild status distinguishes a resolved stop from passing coverage
   f.git('update-ref', 'refs/heads/main', f.b);
   assert.equal(huntStatus(config).disposition, 'pass');
 }));
+
+async function resolvedFixture(f, rewritten = false) {
+  const { resolveIncident } = await import('./owner-terminal.mjs');
+  const { saveRun } = await import('../../../core/skills/findings/findings.mjs');
+  const pr = { kind: 'pr', pr: 7, label: 'PR #7', url };
+  const head = rewritten ? f.b : f.a, mergeBase = f.git('rev-parse', 'origin/main');
+  const t = { ...target(head), mergeBase, ...(rewritten ? pr : {}) };
+  native.publishNativeRefusal(f.seed());
+  const digest = rewritten ? native.publishAdditionalNativeRefusal(f.seed('rewrite', { ...t, head: f.a })).digest
+    : native.readRefusalInventoryAtCommon(f.common)[0].digest;
+  const decision = resolveIncident(f.repo, digest, 'Reviewed fixture');
+  const key = 'ordinary', file = join(f.common, 'bughunt', key, 'ledger.json');
+  const at = new Date(Date.parse(decision.at) + 1).toISOString();
+  const input = { key, target: t, at, files: [], lenses: { routed: ['logic'] } };
+  const result = { status: 'done', head, startedAt: at, findings: [], history: [{ node: 'impact' }, { node: 'hunt', lens: 'logic' }],
+    routing: { lenses: ['logic'], skipped: [] }, coverage: [{ lens: 'logic', status: 'covered' }] };
+  function save(patch = {}, intake = input) {
+    const ledger = saveRun(emptyLedger(key), intake, { ...result, ...patch }, at);
+    writeLedger(file, ledger); return ledger;
+  }
+  return { save, head, input, result, decision, file, mergeBase };
+}
+
+for (const format of ['sha1', 'sha256']) await test('ordinary exact full review after decision in ' + format, () => fixture(async f => {
+  const { head, save, input, decision, file } = await resolvedFixture(f);
+  const denied = () => blocked(f.status(head), 'resolved_with_limitation');
+  for (const startedAt of [undefined, 'invalid', decision.at, '2020-01-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z']) {
+    save({ startedAt }, { ...input, at: startedAt }); denied();
+  }
+  for (const patch of [{ startedAt: decision.at }, { head: f.b }, { status: 'escalate' }, { budgetStop: 'Verify' },
+    { incremental: true }, { incomplete: true }, { history: [] }, { coverage: [] }, { coverage: [{ lens: 'logic', status: 'partial' }] }]) {
+    save(patch); denied();
+  }
+  save({}, { ...input, target: { ...input.target, skipped: { operatorGlobs: ['*.txt'] } } }); denied();
+  const done = save();
+  assert.equal(f.status(head).disposition, 'pass');
+  assert.equal(f.status(head).reviewRequired, false);
+  blocked(f.status(f.merge), 'resolved_with_limitation');
+  done.target = { ...done.target, head: f.b }; writeLedger(file, done); denied();
+  const zero = { history: [{ node: 'impact' }], coverage: [], routing: { lenses: [], skipped: [] } };
+  save(zero); denied();
+  save(zero, { ...input, lenses: { routed: [] } });
+  assert.equal(f.status(head).hunted, true);
+  f.stub(fs, 'readdirSync', (list, path, ...args) => {
+    if (path === join(f.common, 'bughunt')) throw new Error('listing unavailable');
+    return list(path, ...args);
+  });
+  denied();
+}, format));
+
+await test('release and gate recognize the same rewritten PR without extending its review by branch', () => fixture(async f => {
+  const { collectFacts } = await import('../../release/skills/release-pr/merge-facts.mjs');
+  const { save, head, mergeBase } = await resolvedFixture(f, true);
+  save();
+  const facts = prUrl => collectFacts({ repo: f.repo, pr: 7, gh: args => {
+    const view = { number: 7, headRefOid: head, baseRefName: 'main', baseRefOid: mergeBase, url: prUrl };
+    const reply = args[0] === 'repo' ? { defaultBranchRef: { name: 'main' } } : args[0] === 'api' ? {} : args[1] === 'checks' ? [] : view;
+    return { ok: true, stdout: JSON.stringify(reply) };
+  } }).facts.hunt;
+  assert.equal(f.status(head, { pr: 7, prUrl: url }).hunted, true);
+  assert.equal(facts(url).hunted, true);
+  assert.equal(facts(url.replace('acme', 'other')).hunted, false);
+  f.git('read-tree', head); write(join(f.repo, 'README.md'), 'change'); f.git('add', 'README.md');
+  const child = f.git('commit-tree', f.git('write-tree'), '-p', head, '-m', 'docs');
+  assert.equal(f.status(child).hunted, false);
+  blocked(f.status(child, { pr: 7, prUrl: url }), 'resolved_with_limitation');
+}));
+
+await test('ordinary graph reports intake time and incomplete stages', async () => {
+  const { load, run } = await import('../../../scripts/workflow-harness.mjs');
+  const { fn } = load(join(import.meta.dirname, '../workflows/bughunt-flow.js'));
+  const intake = { at: new Date().toISOString(), target: { ...target(missing), mergeBase: 'a'.repeat(40) }, files: [], lenses: { routed: ['logic'] } };
+  for (const impact of [null, { callers: [], protections: [], lenses: [] }]) {
+    const { result } = await run(fn, { 'impact-mapper': [impact],
+      hunter: [{ lens_token: 'logic-q4m7', findings: [], coverage: [{ status: 'clean', area: 'fixture' }] }] },
+    { intake, prior: [], mode: 'discover', repo: '/fixture', tree: '/fixture', configDir: '/fixture', stateDir: '/fixture' });
+    assert.equal(result.startedAt, intake.at);
+    assert.equal(Boolean(result.incomplete), !impact);
+  }
+});
+
+await test('intake guards both hosts and native dispatch rechecks the intake start time', () => fixture(async f => {
+  const { resolveIncident } = await import('./owner-terminal.mjs');
+  const repo = f.repo, prepare = (branch, at = new Date().toISOString()) => intake({ repo, branch, base: 'origin/main' }, at).doc;
+  const stale = prepare('main');
+  native.publishNativeRefusal(f.seed());
+  assert.throws(() => prepare('main'), { code: 'NATIVE_HUNT_REFUSED' });
+  const sibling = prepare('topic');
+  assert.equal(sibling.target.head, f.b);
+  const first = native.readRefusalInventoryAtCommon(f.common)[0].digest;
+  const decision = resolveIncident(repo, first, 'Owner reviewed fixture');
+  assert.throws(() => prepare('main', decision.at), invalid);
+  const fresh = prepare('main', new Date(Date.parse(decision.at) + 1).toISOString());
+  assert.equal(fresh.stateDir, stale.stateDir);
+  assert.throws(() => intake({ repo, branch: 'main', base: 'origin/main', skip: ['*.txt'] }, fresh.at), invalid);
+  const graph = () => cp.spawnSync(process.execPath, [join(import.meta.dirname, '../skills/bughunt/intake.mjs'),
+    'graph-input', fresh.stateDir], { encoding: 'utf8' });
+  assert.equal(graph().status, 0);
+  write(join(fresh.stateDir, 'intake.json'), JSON.stringify(stale));
+  assert.notEqual(graph().status, 0);
+  assert.equal(review.automationBlock(repo, f.a).reviewRequired, true);
+  assert.equal(review.automationBlock(repo, f.b), null);
+  f.stub(fs, 'mkdirSync', (create, path, ...args) => {
+    if (path.endsWith('/native.lock')) throw Object.assign(new Error('fixture stop'), { code: 'EEXIST' });
+    return create(path, ...args);
+  });
+  for (const doc of [sibling, stale, fresh, { ...fresh, at: 'bad' },
+    { ...fresh, target: { ...fresh.target, skipped: { operatorGlobs: ['*.js'] } } }]) {
+    const stateDir = doc.stateDir;
+    write(join(stateDir, 'intake.json'), JSON.stringify(doc));
+    const run = async lockToken => {
+      const logs = [], result = await runNativeHunt({ repo, stateDir, lockToken, processRunner: assert.fail, log: m => logs.push(m) });
+      assert.equal(result.code, 12);
+      assert.equal(result.outcome, undefined);
+      if (doc === sibling || doc === fresh) assert.match(logs.join(' '), /native.lock/);
+      else assert.equal(result.refusalCode, invalid.code);
+    };
+    await run(); await withNativeRepoLock(repo, run);
+  }
+  write(join(f.common, 'native-resolutions', first + '.json'), '{}');
+  await assert.rejects(withNativeRepoLock(repo, assert.fail, () => target(f.b)), invalid);
+}));
+
+await test('host adoption retains each independent incident and repeats only its own record', () => fixture(async f => {
+  for (const head of [f.a, f.b]) {
+    const { repo, common } = f, { runDir, leaf } = f.seed(head, target(head));
+    const stateDir = join(common, 'bughunt/fixture'), tree = join(stateDir, 'tree'); mkdir(tree, { recursive: true });
+    const intakeFile = join(stateDir, 'intake.json'), resultFile = join(runDir, 'result.json'), protocol = join(runDir, leaf.id + '.jsonl');
+    write(intakeFile, JSON.stringify({ version: 1, repo, stateDir, tree, key: 'fixture', target: target(head) }));
+    write(resultFile, JSON.stringify({ status: 'escalate', reason: 'saved fixture', mode: 'discover', head, findings: [],
+      added: [], merged: [], dropped: [], coverage: [], routing: null, impact: null, history: [] }));
+    write(protocol, JSON.stringify({ type: 'turn.failed', error: { message: 'This content was flagged for possible cybersecurity risk.' } }) + '\n');
+    const hash = path => native.nativeArtifactHash(read(path));
+    const expected = { intakeSha256: hash(intakeFile), protocolSha256: hash(protocol), resultSha256: hash(resultFile) };
+    await withNativeRepoLock(repo, lockToken => {
+      const adopt = () => adoptNativeHuntRefusal({ repo, intakeFile, runDir, leaf, expected, lockToken });
+      const saved = adopt(); assert.equal(saved.target.head, head); assert.deepEqual(adopt(), saved);
+    }, () => target(head));
+    blocked(f.status(head));
+  }
+  const records = native.readRefusalInventoryAtCommon(f.common);
+  assert.deepEqual(records.map(r => r.refusal.target.head), [f.a, f.b]);
+  assert.equal(f.status(f.a).refusalFile, f.file);
+  assert.deepEqual(paths(f.status(f.b)), [f.extra(records[1].digest), null, null]);
+}));
+
+await test('without receipts intake errors stay ordinary and the scope size limit does not apply', () => fixture(async f => {
+  const stateDir = join(f.repo, 'prepared'), file = join(stateDir, 'intake.json'), logs = [];
+  mkdir(stateDir);
+  const run = () => runNativeHunt({ repo: f.repo, stateDir, processRunner: assert.fail, log: m => logs.push(m) });
+  await assert.rejects(run(), { code: 'ENOENT', path: file });
+  write(file, '{');
+  await assert.rejects(run(), SyntaxError);
+  write(file, JSON.stringify({ key: 'fixture', target: target(f.a), padding: 'x'.repeat(8 * 1024 * 1024) }));
+  // Stop at the next ordinary host read, without dispatching any work.
+  write(join(stateDir, 'ledger.json'), '{');
+  await assert.rejects(run(), /ledger\.json is not valid JSON/);
+  assert.deepEqual(logs, []);
+  native.publishNativeRefusal(f.seed());
+  assert.equal((await run()).refusalCode, invalid.code);
+}));
+
+await test('autobuild logs the retained evidence location for each receipt type', async () => {
+  const { refusalLog } = await import('../../autobuild/tool/lib/bughunt.mjs');
+  const extra = refusalLog({ refusalSha256: 'a'.repeat(64), refusalFile: '/fixture/extra.json', statusFile: null, reportFile: null });
+  assert.match(extra, /provider_refusal.*receipt=\/fixture\/extra\.json/);
+  assert.doesNotMatch(extra, /status=|report=|null/);
+  assert.match(refusalLog({ statusFile: 'status.json', reportFile: 'partial.md' }), /status=status\.json; report=partial\.md/);
+});

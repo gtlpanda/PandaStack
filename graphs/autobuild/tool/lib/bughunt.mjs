@@ -23,6 +23,12 @@ import { buildEnv, git, quote } from "./proc.mjs";
 /** Exit code when the bug hunt needs a human: findings left open, or the hunt could not run or land. */
 export const HUNT_EXIT = 12;
 
+export function refusalLog(outcome) {
+  const location = outcome.refusalSha256 ? `receipt=${outcome.refusalFile}`
+    : `status=${outcome.statusFile}; report=${outcome.reportFile}`;
+  return `bug hunt: provider_refusal/nonretryable; Provider declined this work; automatic retry is blocked. ${location}. Separately selected ordinary builds/static review remain independent work.`;
+}
+
 const HUNT_HOOKS = path.resolve(import.meta.dirname, "..", "..", "..", "build", "skills", "build-app", "driver", "hooks");
 const CLI = path.resolve(import.meta.dirname, "cli.mjs");
 const CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME || "", ".claude");
@@ -189,7 +195,7 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
     return HUNT_EXIT;
   }
   if (nativeResult?.outcome?.kind === 'provider_refusal') {
-    log(`bug hunt: provider_refusal/nonretryable; Provider declined this work; automatic retry is blocked. status=${nativeResult.outcome.statusFile}; report=${nativeResult.outcome.reportFile}. Separately selected ordinary builds/static review remain independent work.`);
+    log(refusalLog(nativeResult.outcome));
     return HUNT_EXIT;
   }
   if (stopped()) {
