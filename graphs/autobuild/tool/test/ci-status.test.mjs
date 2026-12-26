@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CLI } from "../test-fixtures/project.mjs";
@@ -113,6 +113,124 @@ test("attempts with equal startedAt fall back to the history's own order (runId,
   assert.equal(nullStart.ci.runId, 1, "an attempt without startedAt sorts after one with it");
 });
 
+// ---------- ci across workflows: a current failure outranks success elsewhere ----------
+
+const at = (hour) => `2026-11-22T${String(hour).padStart(2, "0")}:00:00Z`;
+/** One attempt for HEAD of the workflow at `workflowPath` (name: the path without .yml). */
+const wf = (workflowPath, runId, conclusion, startedAt, over = {}) =>
+  attempt(HEAD, { workflow: workflowPath?.replace(/\.yml$/, "") ?? null, workflowPath, runId, conclusion, startedAt, ...over });
+const statusOf = (attempts, over = {}) => validationStatus({ head: HEAD, dirty: false, validation: null, attempts, ...over });
+/** Asserts ci is the attempt `want` (by runId and attempt) and the advice; `label` names the case. */
+function expectCi(s, want, advice, label) {
+  assert.deepEqual([s.ci?.runId, s.ci?.attempt, s.ci?.conclusion], [want.runId, want.attempt, want.conclusion], `${label}: ci`);
+  assert.equal(s.advice, advice, `${label}: advice`);
+}
+
+test("a required failure outranks an optional success in every order, tie and null startedAt", () => {
+  const times = [[at(10), at(11)], [at(11), at(10)], [at(10), at(10)], [null, at(10)], [at(10), null], [null, null]];
+  for (const [failAt, okAt] of times) {
+    for (const [failRun, okRun] of [[1, 2], [2, 1]]) {
+      const fail = wf("req.yml", failRun, "failure", failAt);
+      const ok = wf("opt.yml", okRun, "success", okAt);
+      for (const attempts of [[fail, ok], [ok, fail]]) {
+        const before = JSON.stringify(attempts);
+        expectCi(statusOf(attempts), fail, "fix-failure", `failure at ${failAt} run ${failRun}, success at ${okAt} run ${okRun}, ${attempts[0] === fail ? "failure" : "success"} listed first`);
+        assert.equal(JSON.stringify(attempts), before, "the attempts are not mutated or reordered");
+      }
+    }
+  }
+});
+
+test("a required run that did not pass (timed out, never started, cancelled, pending) outranks an optional success", () => {
+  for (const conclusion of ["timed_out", "startup_failure", "cancelled", "action_required", "stale", null]) {
+    for (const [reqAt, okAt] of [[at(10), at(11)], [at(10), at(10)], [null, at(10)]]) {
+      const req = wf("req.yml", 1, conclusion, reqAt);
+      const ok = wf("opt.yml", 2, "success", okAt);
+      for (const attempts of [[req, ok], [ok, req]]) {
+        const s = statusOf(attempts);
+        expectCi(s, req, "run-fast", `${conclusion} at ${reqAt}, success at ${okAt}`);
+      }
+    }
+  }
+  const failure = wf("a.yml", 1, "failure", at(10));
+  expectCi(statusOf([wf("b.yml", 2, "timed_out", at(11)), failure]), failure, "fix-failure", "a failure outranks a newer timeout");
+  const timedOut = wf("a.yml", 1, "timed_out", at(10));
+  expectCi(statusOf([wf("a.yml", 1, "success", at(11), { attempt: 2 }), timedOut]), wf("a.yml", 1, "success", at(11), { attempt: 2 }), "none", "a successful retry clears its own timeout");
+});
+
+test("skipped and neutral never block: they do not outrank a success, as GitHub counts them as passing", () => {
+  for (const conclusion of ["skipped", "neutral"]) {
+    const ok = wf("opt.yml", 2, "success", at(11));
+    expectCi(statusOf([wf("req.yml", 1, conclusion, at(10)), ok]), ok, "none", `an older ${conclusion}`);
+    const newest = wf("req.yml", 3, conclusion, at(12));
+    expectCi(statusOf([ok, newest]), newest, "run-fast", `a newer ${conclusion} is the newest result, which is not a success`);
+    const timedOut = wf("b.yml", 4, "timed_out", at(9));
+    expectCi(statusOf([newest, ok, timedOut]), timedOut, "run-fast", `a timeout outranks a newer ${conclusion}`);
+  }
+});
+
+test("with several failing workflows ci is the newest current failure, whatever succeeded later", () => {
+  const a = wf("a.yml", 1, "failure", at(10));
+  const b = wf("b.yml", 2, "failure", at(11));
+  const c = wf("c.yml", 3, "success", at(12));
+  for (const attempts of [[a, b, c], [c, b, a], [b, c, a]]) expectCi(statusOf(attempts), b, "fix-failure", "two failures, a newer success");
+});
+
+test("a newer attempt of the same workflow clears its failure, by retry or new run, tied times included", () => {
+  const other = wf("opt.yml", 1, "success", at(9));
+  for (const startedAt of [at(11), at(10)]) {
+    const fail = wf("req.yml", 5, "failure", at(10));
+    const retry = wf("req.yml", 5, "success", startedAt, { attempt: 2 });
+    expectCi(statusOf([fail, other, retry]), retry, "none", `same-run retry at ${startedAt}`);
+    const rerun = wf("req.yml", 6, "success", startedAt);
+    expectCi(statusOf([rerun, other, fail]), rerun, "none", `new run at ${startedAt}`);
+  }
+});
+
+test("a successful retry of one failing workflow leaves the other workflow's failure", () => {
+  const a = wf("a.yml", 1, "failure", at(10));
+  const b = wf("b.yml", 2, "failure", at(11));
+  expectCi(statusOf([a, b, wf("b.yml", 2, "success", at(12), { attempt: 2 })]), a, "fix-failure", "b retried");
+  expectCi(statusOf([wf("a.yml", 3, "success", at(12)), b, a]), b, "fix-failure", "a rerun");
+});
+
+test("workflow identity: path first, then a nonempty name, then the run; each kind keyed apart", () => {
+  const cases = [
+    ["distinct paths sharing a name", wf("a.yml", 1, "failure", at(10), { workflow: "ci" }), wf("b.yml", 2, "success", at(11), { workflow: "ci" }), "fix-failure"],
+    ["a renamed workflow keeping its path", wf("a.yml", 1, "failure", at(10), { workflow: "old" }), wf("a.yml", 2, "success", at(11), { workflow: "new" }), "none"],
+    ["no paths, distinct names", wf(null, 1, "failure", at(10), { workflow: "req" }), wf("", 2, "success", at(11), { workflow: "opt" }), "fix-failure"],
+    ["no paths, the same name", wf(null, 1, "failure", at(10), { workflow: "req" }), wf("", 2, "success", at(11), { workflow: "req" }), "none"],
+    ["anonymous runs", wf(null, 1, "failure", at(10), { workflow: "" }), wf(null, 2, "success", at(11), { workflow: null }), "fix-failure"],
+    ["an anonymous run's retry", wf(null, 1, "failure", at(10), { workflow: null }), wf(null, 1, "success", at(11), { workflow: null, attempt: 2 }), "none"],
+    ["a path equal to another attempt's name", wf("x", 1, "failure", at(10)), wf(null, 2, "success", at(11), { workflow: "x" }), "fix-failure"],
+    ["a name equal to another attempt's run id", wf(null, 1, "failure", at(10), { workflow: "2" }), wf(null, 2, "success", at(11), { workflow: null }), "fix-failure"],
+  ];
+  for (const [label, older, newer, advice] of cases) {
+    expectCi(statusOf([newer, older]), advice === "none" ? newer : older, advice, label);
+  }
+});
+
+test("attempts for other heads never mask or clear a failure at HEAD", () => {
+  const OTHER = "b".repeat(40);
+  const fail = wf("req.yml", 1, "failure", at(10));
+  expectCi(statusOf([fail, attempt(OTHER, { runId: 2, workflowPath: "req.yml", conclusion: "success", startedAt: at(11) })]), fail, "fix-failure", "a success for the same workflow on another SHA");
+  const ok = wf("opt.yml", 2, "success", at(10));
+  expectCi(statusOf([ok, attempt(OTHER, { runId: 3, workflowPath: "req.yml", conclusion: "failure", startedAt: at(11) })]), ok, "none", "a failure on another SHA");
+  const none = statusOf([fail], { head: null });
+  assert.equal(none.ci, null);
+  assert.deepEqual(none.notes, ["NO_CI_RESULT_FOR_HEAD"]);
+  assert.deepEqual(statusOf([]).notes, ["NO_CI_RESULT_FOR_HEAD", "NO_HISTORY"]);
+});
+
+test("local precedence and stale handling are unchanged by the per-workflow ci rule", () => {
+  const rec = (tier, ok, head = HEAD) => ({ head, dirty: false, tier, ok, at: "x" });
+  const greenCi = [wf("req.yml", 1, "success", at(10)), wf("opt.yml", 2, "success", at(11))];
+  assert.equal(statusOf(greenCi, { validation: { fast: rec("fast", false), full: null } }).advice, "fix-failure", "a current local failure");
+  assert.equal(statusOf(greenCi, { validation: { fast: rec("fast", false, "c".repeat(40)), full: null } }).advice, "none", "a stale local failure");
+  const mixed = [wf("req.yml", 1, "failure", at(10)), wf("opt.yml", 2, "success", at(11))];
+  assert.equal(statusOf(mixed, { validation: { fast: null, full: rec("full", true) } }).advice, "fix-failure", "a passing full run does not hide a CI failure");
+});
+
 // ---------- CLI ----------
 
 test("status in a repository without commits exits 0 and prints HEAD no commit", (t) => {
@@ -144,6 +262,25 @@ test("an unnamed or multi-line workflow name and a null conclusion keep the huma
   const pending = ci(repo, home, "status");
   assert.equal(lines(pending.stdout)[3], "ci: unknown (test, run 7 attempt 1)");
   assert.equal(lines(pending.stdout)[4], "advice: run-fast", "a null conclusion proves nothing");
+});
+
+test("a stored two-workflow history reports the required failure in human and JSON output", (t) => {
+  const home = tempDir(t, "ci-status-home-");
+  const repo = repoWith(t, { "README.md": "x\n" });
+  const head = git(repo, "rev-parse", "HEAD");
+  const attempts = [
+    attempt(head, { runId: 2, workflow: "opt", workflowPath: "opt.yml", conclusion: "success", startedAt: "2026-11-22T11:00:00Z" }),
+    attempt(head, { runId: 1, workflow: "req", workflowPath: "req.yml", conclusion: "failure", startedAt: "2026-11-22T10:00:00Z" }),
+  ];
+  const dir = seedState(repo, home, "history", { schemaVersion: 1, source: null, attempts });
+  const stored = readFileSync(path.join(dir, "history.json"), "utf8");
+  const human = lines(ci(repo, home, "status").stdout);
+  assert.equal(human[3], "ci: failure (req, run 1 attempt 1)");
+  assert.equal(human[4], "advice: fix-failure");
+  const doc = JSON.parse(ci(repo, home, "status", "--json").stdout);
+  assert.deepEqual(doc.ci, { workflow: "req", conclusion: "failure", runId: 1, attempt: 1, startedAt: "2026-11-22T10:00:00Z" });
+  assert.equal(doc.advice, "fix-failure");
+  assert.equal(readFileSync(path.join(dir, "history.json"), "utf8"), stored, "status does not rewrite the history");
 });
 
 test("a recorded at with a newline stays on one line", (t) => {
