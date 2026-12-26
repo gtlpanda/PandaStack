@@ -175,8 +175,9 @@ and `runId`. Use the exact journal IDs for a match. Each row may also include
 `costUsd`, `independentlyVerified` (boolean) and `plannedApprovals`
 (nonnegative integer). Omitted and null facts are reported as missing. Duplicate
 rows for the same task and attempt must agree. The report includes attempts
-with missing journal events or missing run evidence, and counts their missing
-fields.
+with missing journal events or missing run evidence. The summaries count
+absent journals, missing timer starts and stops, and missing review closes
+individually alongside the missing run fields.
 
 The output provides per-run summaries and one summary across the input. For
 each scope, outcome counts and observed approvals are reported separately

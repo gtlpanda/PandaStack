@@ -21,8 +21,9 @@ const unknown = Object.fromEntries(Object.keys(factFields).map(field => [field, 
 const identity = ({ taskId, attemptId }) => taskId + ':' + attemptId
 
 function readRunFacts() {
+  const stdin = readFileSync(0, 'utf8')
   let input
-  try { input = JSON.parse(readFileSync(0, 'utf8')) } catch { invalid() }
+  try { input = JSON.parse(stdin) } catch { invalid() }
   if (!object(input) || Object.keys(input).length !== 1 || !Array.isArray(input.attempts)) invalid()
   const facts = new Map()
   for (const row of input.attempts) {
@@ -80,7 +81,9 @@ function summarizeRun(attempts) {
   const review = summarizeReview(tasks)
   const missing = Object.fromEntries(['runId', ...Object.keys(factFields)].map(field =>
     [field, attempts.filter(row => row[field] === null).length]))
-  missing.journal = attempts.filter(row => row.missing.includes('journal')).length
+  for (const field of ['journal', 'timer', 'stop', 'close']) {
+    missing[field] = attempts.filter(row => row.missing.includes(field)).length
+  }
   if (missing.journal === attempts.length) review.observedCorrections = null
   const outcomes = Object.fromEntries(Array.from(groupBy(attempts, 'outcome'), ([key, rows]) => [key, rows.length]))
   const knownTotal = (field, integer) => {

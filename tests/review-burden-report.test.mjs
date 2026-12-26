@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync,
+import { chmodSync, closeSync, existsSync, mkdtempSync, mkdirSync, openSync, readdirSync, readFileSync,
   realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -213,6 +213,33 @@ const runFacts = (taskId, attemptId, runId, changes = {}) => ({
 })
 const asInput = attempts => JSON.stringify({ attempts })
 
+await test('run summaries count each kind of missing journal evidence', () => fixture(({ event, report }) => {
+  event(0, 'register', task, attempt, 'dev', 'codex')
+  event(1, 'register', otherTask, otherAttempt, 'dev', 'codex')
+  event(2, 'start', otherTask, otherAttempt)
+  const { runs: [first, second], acrossRuns } = report(asInput([
+    runFacts(task, attempt, 'first'), runFacts(otherTask, otherAttempt, 'second'),
+    runFacts(thirdTask, thirdAttempt, 'second'),
+  ]))
+  const journalCounts = ({ missing: { journal, timer, stop, close } }) => ({ journal, timer, stop, close })
+  assert.deepEqual(journalCounts(first), { journal: 0, timer: 1, stop: 0, close: 1 })
+  assert.deepEqual(journalCounts(second), { journal: 1, timer: 0, stop: 1, close: 1 })
+  assert.deepEqual(journalCounts(acrossRuns), { journal: 1, timer: 1, stop: 1, close: 2 })
+}))
+
+await test('unreadable run evidence stdin reports an I/O error', () => fixture(({ dir }) => {
+  const cwd = join(dir, '..', '..')
+  const fd = openSync(join(cwd, 'write-only'), 'w')
+  try {
+    const result = spawnSync(process.execPath, [script('review-burden-report'), '--runs'],
+      { cwd, env, encoding: 'utf8', stdio: [fd, 'pipe', 'pipe'] })
+    assert.ifError(result.error)
+    assert.deepEqual([result.status, result.stdout, result.stderr], [1, '', 'IO_ERROR\n'])
+  } finally {
+    closeSync(fd)
+  }
+}))
+
 await test('run reports count retries, planned approvals and one active sample per task', () => fixture(({ event, report }) => {
   for (const [taskId, attemptId, start, minutes] of [
     [task, attempt, 0, 1], [task, retry, 10, 5], [otherTask, otherAttempt, 20, 12],
@@ -242,7 +269,7 @@ await test('run reports count retries, planned approvals and one active sample p
     outcomes: { failed: 1, finished: 3 }, durationMs: 400, observedCostUsd: 6,
     verifiedCompletions: 1, costPerVerifiedCompletionUsd: 6, observedPlannedApprovals: 3,
     missing: { runId: 0, outcome: 0, durationMs: 0, costUsd: 0, independentlyVerified: 0, plannedApprovals: 0,
-      journal: 0 },
+      journal: 0, timer: 0, stop: 0, close: 0 },
   })
 }))
 
@@ -263,7 +290,7 @@ await test('unknown spend and missing run or journal evidence remain visible', (
   assert.equal(free.costPerVerifiedCompletionUsd, 0)
   assert.equal(acrossRuns.costPerVerifiedCompletionUsd, null)
   assert.deepEqual(acrossRuns.missing, { runId: 1, outcome: 2, durationMs: 2, costUsd: 2,
-    independentlyVerified: 1, plannedApprovals: 2, journal: 2 })
+    independentlyVerified: 1, plannedApprovals: 2, journal: 2, timer: 1, stop: 0, close: 1 })
   assert.deepEqual(attempts.find(row => row.attemptId === attempt).missing, ['timer', 'close'])
   assert.deepEqual(attempts.find(row => row.attemptId === otherAttempt).missing, ['journal'])
   assert.equal(acrossRuns.medianActiveReviewMinutes, null)
