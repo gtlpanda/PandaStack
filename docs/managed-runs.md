@@ -149,8 +149,12 @@ and authority over verification gates are outside the journal's scope.
 
 From the recorded worktree, run
 `node /absolute/path/to/PandaStack/scripts/review-burden-report.mjs`.
-Both tools run the first `git` on `PATH` that is a regular executable file outside the checkout,
-by its real path, and stop with `GIT_UNAVAILABLE` if there is none. A failed write to stdout is `IO_ERROR`, status 1.
+Both tools check absolute `PATH` entries in order and skip relative or empty entries.
+They run the first literal entry plus `/git` whose target resolves to an executable
+regular file outside the checkout. The tools stop with `GIT_UNAVAILABLE` if there
+is none. Anyone who can replace a file in an outside PATH directory between the
+check and the launch already controls the user's `PATH` and is outside this threat
+model. A failed write to stdout is `IO_ERROR`, status 1.
 The command prints local JSON and leaves the journal untouched. An unrecorded
 worktree reports `journalPresent: false`.
 
@@ -160,6 +164,36 @@ intervals is excluded. Each task contributes one sample, summed across its
 attempts, when every attempt has a complete timer and close. Attempts list any
 missing timer, stop or close. The median includes the timed task count and is
 `null` when there are no complete samples.
+
+### Include local run evidence
+
+Pass `--runs` and pipe a local JSON file into the command.
+
+```sh
+node /absolute/path/to/PandaStack/scripts/review-burden-report.mjs --runs < run-evidence.json
+```
+
+The file contains an `attempts` array. Each row requires `taskId`, `attemptId`
+and `runId`. Use the exact journal IDs for a match. Each row may also include
+`outcome` (a short identifier such as `finished` or `failed`), `durationMs`,
+`costUsd`, `independentlyVerified` (boolean) and `plannedApprovals`
+(nonnegative integer). Omitted and null facts are reported as missing. Repeated
+JSON keys within an object cause `INVALID_INPUT`, with no report emitted. Duplicate
+rows for the same task and attempt must agree. The report includes attempts
+with missing journal events or missing run evidence. The summaries count
+absent journals, missing timer starts and stops, and missing review closes
+individually alongside the missing run fields.
+
+The output provides per-run summaries and one summary across the input. For
+each scope, outcome counts and observed approvals are reported separately
+from corrections. The duration total requires duration evidence for every
+attempt. Spend includes failed attempts and retries. Cost per completion
+requires known spend and verification status for every attempt, plus at least
+one independently verified task. Observed spend is available when only some
+attempts have cost evidence. A task counts once as a verified completion in
+each summary, even if it has multiple independently verified attempts. The
+input supplies verification status explicitly. Closing a journal attempt
+records the review and its correction count.
 
 ## Opt-in managed decision waiting
 

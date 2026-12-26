@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync,
+import { chmodSync, closeSync, existsSync, mkdtempSync, mkdirSync, openSync, readdirSync, readFileSync,
   realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -33,7 +33,7 @@ function fixture(work) {
     return intent
   }
   const report = input => {
-    const result = run('review-burden-report', [], input)
+    const result = run('review-burden-report', input === undefined ? [] : ['--runs'], input)
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stderr, '')
     return JSON.parse(result.stdout)
@@ -163,6 +163,49 @@ await test('journal tools never run a git executable that lives in the checkout'
   } finally { rmSync(outside, { recursive: true, force: true }) }
 }))
 
+function checkGitLauncher(launcher) {
+  return fixture(({ dir }) => {
+    const cwd = join(dir, '..', '..'), outside = mkdtempSync(join(realpathSync(tmpdir()), 'review-shim-'))
+    try {
+      const git = execFileSync('/usr/bin/which', ['git'], { encoding: 'utf8', env }).trim()
+      const dispatch = join(outside, 'dispatch.cjs'), setup = join(outside, 'setup.cjs')
+      symlinkSync(git, join(outside, 'git.real'))
+      // Node preserves the OS argv0 as process.argv0. Preload a dispatcher before it loads a script.
+      writeFileSync(dispatch, `
+        const { spawnSync } = require('node:child_process')
+        ${launcher}
+        const git = spawnSync(require('node:fs').realpathSync(bundledGit),
+          ['rev-parse', ...process.argv.slice(2)], { stdio: 'inherit' })
+        process.exit(git.status ?? 1)
+      `)
+      writeFileSync(setup, 'process.env.NODE_OPTIONS = ' + JSON.stringify('--require ' + JSON.stringify(dispatch)))
+      symlinkSync(process.execPath, join(outside, 'git'))
+      const results = [
+        ['review-burden', ['register', id(901), task, attempt, 'dev', 'codex']],
+        ['review-burden-report', []],
+      ].map(([tool, args]) => {
+        const result = spawnSync(process.execPath, ['--require', setup, script(tool), ...args],
+          { cwd, env: { ...env, PATH: outside }, encoding: 'utf8' })
+        assert.ifError(result.error)
+        return [result.status, result.stderr, result.stdout]
+      })
+      assert.deepEqual(results.map(([status, stderr]) => [status, stderr]), [[0, ''], [0, '']])
+      assert.equal(JSON.parse(results[0][2]).status, 'created')
+      assert.equal(JSON.parse(results[1][2]).tasks[0].taskId, task)
+    } finally { rmSync(outside, { recursive: true, force: true }) }
+  })
+}
+
+await test('both journal tools support a PATH shim that dispatches by name', () => checkGitLauncher(`
+  if (process.argv0 !== 'git' && !process.argv0.endsWith('/git')) process.exit(1)
+  const bundledGit = require('node:path').join(__dirname, 'git.real')
+`))
+
+await test('both journal tools support a launcher that finds Git beside argv0', () => checkGitLauncher(`
+  const { dirname, resolve } = require('node:path')
+  const bundledGit = resolve(dirname(process.argv0), 'git.real')
+`))
+
 await test('loading the writer file runs it, unless the loader asked for the library only', () => fixture(({ dir }) => {
   const cwd = join(dir, '..', '..'), url = JSON.stringify(pathToFileURL(script('review-burden')).href)
   const load = before => spawnSync(process.execPath, ['--input-type=module', '-e',
@@ -204,6 +247,134 @@ await test('a closed stdout is one IO_ERROR line and status 1, for both tools', 
     const shell = spawnSync('/bin/sh', ['-c', line], { cwd, encoding: 'utf8', env: { ...env, NODE: process.execPath, TOOL: script(tool), OUT: out } })
     assert.deepEqual([shell.error, shell.status], [undefined, 0], tool + ' launch')
     assert.deepEqual([readFileSync(out, 'utf8'), readFileSync(out + '.err', 'utf8')], ['1\n', 'IO_ERROR\n'], tool)
+  }
+}))
+
+const runFacts = (taskId, attemptId, runId, changes = {}) => ({
+  taskId, attemptId, runId, outcome: 'finished', durationMs: 100, costUsd: 0,
+  independentlyVerified: false, plannedApprovals: 0, ...changes,
+})
+const asInput = attempts => JSON.stringify({ attempts })
+
+await test('run evidence rejects repeated JSON keys before emitting a report', () => fixture(({ run }) => {
+  const row = JSON.stringify(runFacts(task, attempt, 'local'))
+  const inputs = [
+    '{"attempts":[' + row + '],"attempts":[]}',
+    '{"attempts":[' + row.replace('"costUsd":0', '"costUsd":1,"costUsd":0') + ']}',
+    '{"attempts":[' + row.replace('"costUsd":0', String.raw`"costUsd":0,"cost\u0055sd":0`) + ']}',
+  ]
+  const results = inputs.map(input => {
+    const result = run('review-burden-report', ['--runs'], input)
+    assert.ifError(result.error)
+    return [result.status, result.stdout, result.stderr]
+  })
+  assert.deepEqual(results, inputs.map(() => [2, '', 'INVALID_INPUT\n']))
+}))
+
+await test('run summaries count each kind of missing journal evidence', () => fixture(({ event, report }) => {
+  event(0, 'register', task, attempt, 'dev', 'codex')
+  event(1, 'register', otherTask, otherAttempt, 'dev', 'codex')
+  event(2, 'start', otherTask, otherAttempt)
+  const { runs: [first, second], acrossRuns } = report(asInput([
+    runFacts(task, attempt, 'first'), runFacts(otherTask, otherAttempt, 'second'),
+    runFacts(thirdTask, thirdAttempt, 'second'),
+  ]))
+  const journalCounts = ({ missing: { journal, timer, stop, close } }) => ({ journal, timer, stop, close })
+  assert.deepEqual(journalCounts(first), { journal: 0, timer: 1, stop: 0, close: 1 })
+  assert.deepEqual(journalCounts(second), { journal: 1, timer: 0, stop: 1, close: 1 })
+  assert.deepEqual(journalCounts(acrossRuns), { journal: 1, timer: 1, stop: 1, close: 2 })
+}))
+
+await test('unreadable run evidence stdin reports an I/O error', () => fixture(({ dir }) => {
+  const cwd = join(dir, '..', '..')
+  const fd = openSync(join(cwd, 'write-only'), 'w')
+  try {
+    const result = spawnSync(process.execPath, [script('review-burden-report'), '--runs'],
+      { cwd, env, encoding: 'utf8', stdio: [fd, 'pipe', 'pipe'] })
+    assert.ifError(result.error)
+    assert.deepEqual([result.status, result.stdout, result.stderr], [1, '', 'IO_ERROR\n'])
+  } finally {
+    closeSync(fd)
+  }
+}))
+
+await test('run reports count retries, planned approvals and one active sample per task', () => fixture(({ event, report }) => {
+  for (const [taskId, attemptId, start, minutes] of [
+    [task, attempt, 0, 1], [task, retry, 10, 5], [otherTask, otherAttempt, 20, 12],
+    [thirdTask, thirdAttempt, 40, 2],
+  ]) {
+    event(start, 'register', taskId, attemptId, 'dev', 'codex')
+    event(start, 'start', taskId, attemptId)
+    event(start + minutes, 'stop', taskId, attemptId)
+    if (attemptId === attempt) event(start + minutes, 'correct', taskId, attemptId, 'tests')
+    event(start + minutes, 'close', taskId, attemptId, attemptId === attempt ? 1 : 0)
+  }
+  const failed = runFacts(task, attempt, 'first', { outcome: 'failed', costUsd: 2, plannedApprovals: 3 })
+  const result = report(asInput([
+    failed, runFacts(task, retry, 'second', { costUsd: 4, independentlyVerified: true }),
+    runFacts(otherTask, otherAttempt, 'second'), runFacts(thirdTask, thirdAttempt, 'second'), failed,
+  ]))
+  const [first, second] = result.runs
+  assert.equal(first.runId, 'first')
+  assert.deepEqual(first.outcomes, { failed: 1 })
+  assert.equal(first.costPerVerifiedCompletionUsd, null)
+  assert.equal(second.runId, 'second')
+  assert.equal(second.costPerVerifiedCompletionUsd, 4)
+  assert.equal(second.medianActiveReviewMinutes, 5)
+  assert.equal(result.attempts.length, 4)
+  assert.deepEqual(result.acrossRuns, {
+    observedCorrections: 1, medianActiveReviewMinutes: 6, timedTasks: 3, tasks: 3, attempts: 4,
+    outcomes: { failed: 1, finished: 3 }, durationMs: 400, observedCostUsd: 6,
+    verifiedCompletions: 1, costPerVerifiedCompletionUsd: 6, observedPlannedApprovals: 3,
+    missing: { runId: 0, outcome: 0, durationMs: 0, costUsd: 0, independentlyVerified: 0, plannedApprovals: 0,
+      journal: 0, timer: 0, stop: 0, close: 0 },
+  })
+}))
+
+await test('unknown spend and missing run or journal evidence remain visible', () => fixture(({ event, report }) => {
+  event(0, 'register', task, attempt, 'dev', 'codex')
+  const input = asInput([
+    { taskId: otherTask, attemptId: otherAttempt, runId: 'unknown', independentlyVerified: true },
+    runFacts(thirdTask, thirdAttempt, 'free', { independentlyVerified: true }),
+  ])
+  const { runs: [unknown, free], acrossRuns, attempts } = report(input)
+  assert.equal(unknown.observedCostUsd, null)
+  assert.equal(unknown.costPerVerifiedCompletionUsd, null)
+  assert.equal(unknown.verifiedCompletions, 1)
+  assert.equal(unknown.durationMs, null)
+  assert.deepEqual(unknown.outcomes, {})
+  assert.equal(unknown.observedPlannedApprovals, null)
+  assert.equal(free.observedCostUsd, 0)
+  assert.equal(free.costPerVerifiedCompletionUsd, 0)
+  assert.equal(acrossRuns.costPerVerifiedCompletionUsd, null)
+  assert.deepEqual(acrossRuns.missing, { runId: 1, outcome: 2, durationMs: 2, costUsd: 2,
+    independentlyVerified: 1, plannedApprovals: 2, journal: 2, timer: 1, stop: 0, close: 1 })
+  assert.deepEqual(attempts.find(row => row.attemptId === attempt).missing, ['timer', 'close'])
+  assert.deepEqual(attempts.find(row => row.attemptId === otherAttempt).missing, ['journal'])
+  assert.equal(acrossRuns.medianActiveReviewMinutes, null)
+}))
+
+await test('cost per completion uses distinct verified tasks and requires verification coverage', () => fixture(({ report }) => {
+  const first = runFacts(task, attempt, 'one', { costUsd: 1, independentlyVerified: true })
+  const second = runFacts(task, retry, 'two', { costUsd: 2, independentlyVerified: true })
+  const complete = report(asInput([first, second])).acrossRuns
+  assert.equal(complete.verifiedCompletions, 1)
+  assert.equal(complete.costPerVerifiedCompletionUsd, 3)
+  const incomplete = report(asInput([first, { ...second, independentlyVerified: null }])).acrossRuns
+  assert.equal(incomplete.verifiedCompletions, 1)
+  assert.equal(incomplete.observedCostUsd, 3)
+  assert.equal(incomplete.costPerVerifiedCompletionUsd, null)
+}))
+
+await test('run evidence rejects malformed and conflicting records before emitting a report', () => fixture(({ run }) => {
+  const facts = runFacts(task, attempt, 'local')
+  for (const input of ['not JSON', asInput([{ ...facts, durationMs: -1 }]),
+    asInput([{ ...facts, runId: '../outside' }]), asInput([{ ...facts, plannedApprovals: 0.5 }]),
+    asInput([{ ...facts, extra: true }]), asInput([facts, { ...facts, costUsd: 1 }])]) {
+    const result = run('review-burden-report', ['--runs'], input)
+    assert.equal(result.status, 2)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr, 'INVALID_INPUT\n')
   }
 }))
 

@@ -48,20 +48,22 @@ function checkDirectories(path) {
         ((info.mode & 0o022) && (!(info.mode & 0o1000) || index === parts.length - 1))) fail('UNSAFE_STORAGE')
   }
 }
-// Git must not come from the checkout it is asked about. The tools choose the file themselves and run
-// it by its real path: the first PATH entry that is absolute and whose git resolves, as a regular
-// executable file, outside the checkout. A relative or empty entry means the working directory.
+// Choose the first absolute PATH entry whose literal /git resolves to a regular executable
+// outside the checkout. Skip relative and empty entries. Launch the literal path so dispatchers
+// and launchers get the same argv[0] a shell gives them. The check covers checkout-controlled
+// Git files. Someone who can replace an outside PATH entry between check and launch already
+// controls the user's PATH and is outside this threat model.
 function trustedGit(path, root) {
-  const within = file => file === root || file.startsWith(root + '/')
+  const within = file => file === root || file.startsWith(root === '/' ? root : root + '/')
   for (const entry of path.split(delimiter)) {
     if (!isAbsolute(entry)) continue
-    let file
+    const literal = entry + '/git'
     try {
       // The literal entry, resolved by the filesystem: a '..' after a symlink is followed in order.
-      file = realpathSync.native(entry + '/git')
+      const file = realpathSync.native(literal)
       accessSync(file, constants.X_OK)
+      if (statSync(file).isFile() && !within(file)) return literal
     } catch { continue }
-    if (statSync(file).isFile() && !within(file)) return file
   }
   fail('GIT_UNAVAILABLE')
 }
