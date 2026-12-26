@@ -138,21 +138,15 @@ await test('the file count must be 1 to 20 inclusive, checked before any spawn o
   await refuses(() => call(many(20), { deadlineMs: Date.now() + 500 }), pastDeadline, false)
 })
 
-// A fake package vitest: records its argv, cwd and env keys, then writes the list or report each file name asks for.
-// list behaves as vitest 5.1.1 does (probed): [{ file }] per collected file, [] and exit 0 when none is collected.
+// A fake package vitest: records its argv, cwd and env keys, then writes the report each file name asks for.
 const PKG = join(REPO, 'pkg'), FAKE = join(PKG, 'node_modules/vitest/vitest.mjs'), CALLS = join(BOX, 'vitest-calls.jsonl')
 mkdirSync(join(PKG, 'node_modules/vitest'), { recursive: true })
 writeFileSync(join(PKG, 'package.json'), '{"scripts":{"test":"vitest run"}}')
 writeFileSync(FAKE, [
   "import { appendFileSync, writeFileSync } from 'node:fs'",
   'const args = process.argv.slice(2), abs = args[args.length - 1], name = abs.split("/").pop()',
-  'appendFileSync(' + JSON.stringify(CALLS) + ', JSON.stringify({ args, cwd: process.cwd(), env: process.env }) + "\\n")',
-  "if (args[0] === 'list') {",
-  "  const listed = { none: [], extra: [abs, abs + 'x'], twice: [abs, abs], other: [abs + 'x'] }[name.split('.')[0]] ?? [abs]",
-  "  writeFileSync(args.find(a => a.startsWith('--json=')).slice('--json='.length), JSON.stringify(listed.map(file => ({ file }))))",
-  "  process.exit(name === 'listexit.test.js' ? 1 : 0)", // an exact list from a failed vitest is still no list
-  '}',
   "const out = args.find(a => a.startsWith('--outputFile=')).slice('--outputFile='.length)",
+  'appendFileSync(' + JSON.stringify(CALLS) + ', JSON.stringify({ args, cwd: process.cwd(), env: process.env }) + "\\n")',
   "if (name === 'exit2.test.js') process.exit(2)",
   "if (name === 'noreport.test.js') process.exit(1)",
   "const status = name === 'fail.test.js' ? 'failed' : 'passed'",
@@ -161,11 +155,10 @@ writeFileSync(FAKE, [
   'writeFileSync(out, JSON.stringify({ numTotalTests: rows.length, numPassedTests: n(["passed"]), numFailedTests: n(["failed"]),' +
     ' numPendingTests: n(["skipped", "pending"]), numTodoTests: n(["todo"]), testResults: files }))',
   "process.exit(status === 'failed' || files.length === 0 ? 1 : 0)"].join('\n') + '\n')
-for (const name of ['pass', 'fail', 'none', 'noreport', 'exit2', 'extra', 'twice', 'other', 'listexit']) writeFileSync(join(PKG, name + '.test.js'), "import { it } from 'vitest'\n")
+for (const name of ['pass', 'fail', 'none', 'noreport', 'exit2']) writeFileSync(join(PKG, name + '.test.js'), "import { it } from 'vitest'\n")
 const VIT = { dir: PKG, entry: FAKE }
 const vEntry = name => ({ path: 'pkg/' + name + '.test.js', harness: false, vitest: VIT })
-const calls = () => readFileSync(CALLS, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-const lastCall = () => calls().pop()
+const lastCall = () => JSON.parse(readFileSync(CALLS, 'utf8').trim().split('\n').pop())
 
 await test('a vitest file runs the package vitest in the package dir with the fixed argv and the 4-key env', async () => {
   const abs = join(PKG, 'pass.test.js')
@@ -180,30 +173,14 @@ await test('a vitest file runs the package vitest in the package dir with the fi
   // macOS adds __CF_USER_TEXT_ENCODING to every process it starts; the host passes exactly the other four.
   assert.deepEqual(Object.keys(env).filter(k => k !== '__CF_USER_TEXT_ENCODING').sort(), ['HOME', 'PATH', 'TMPDIR', 'npm_config_update_notifier'])
   assert.ok(env.HOME !== env.TMPDIR && !env.HOME.startsWith(REPO) && !env.TMPDIR.startsWith(REPO), JSON.stringify(env))
-  // Before the run, the same filter and config flags list what vitest collects, in the same dir and env.
-  const list = calls().at(-2)
-  assert.deepEqual(list.args, ['list', '--filesOnly', '--json=' + out.replace(/0\.json$/, '0.list.json'), '--no-cache', '--no-fsModuleCache',
-    '--configLoader', 'runner', abs])
-  assert.equal(list.cwd, PKG)
-  assert.deepEqual(Object.keys(list.env).sort(), Object.keys(env).sort())
 })
 
 await test('a vitest failure, no collected file, no report or another exit code is never a pass', async () => {
   const [fail, none, noreport, exit2] = await only(['fail', 'none', 'noreport', 'exit2'].map(vEntry))
   assert.deepEqual(fail, { path: 'pkg/fail.test.js', code: 1, events: [event('fail', join(PKG, 'fail.test.js'), 2, 1)], counts: null, stdout: '' })
-  assert.deepEqual(none, { path: 'pkg/none.test.js', code: 0, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_NOT_COLLECTED' })
+  assert.deepEqual(none, { path: 'pkg/none.test.js', code: 1, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_NOT_COLLECTED' })
   assert.deepEqual(noreport, { path: 'pkg/noreport.test.js', code: 1, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_NO_RESULT' })
   assert.deepEqual(exit2, { path: 'pkg/exit2.test.js', code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })
-})
-
-await test('a vitest file runs only when vitest collects exactly it: any other list refuses and nothing is run', async () => {
-  writeFileSync(CALLS, '')
-  const results = await only(['extra', 'twice', 'other', 'listexit', 'none'].map(vEntry))
-  assert.deepEqual(results.map(r => [r.path, r.code, r.events, r.error]), [['pkg/extra.test.js', 0, null, 'HOST_ACCEPT_NOT_EXACT'],
-    ['pkg/twice.test.js', 0, null, 'HOST_ACCEPT_NOT_EXACT'], ['pkg/other.test.js', 0, null, 'HOST_ACCEPT_NOT_EXACT'],
-    ['pkg/listexit.test.js', 1, null, 'HOST_ACCEPT_NO_RESULT'], ['pkg/none.test.js', 0, null, 'HOST_ACCEPT_NOT_COLLECTED']])
-  // vitest was only ever asked to list: no test file, cited or not, was run.
-  assert.deepEqual(calls().map(c => c.args[0]), ['list', 'list', 'list', 'list', 'list'])
 })
 
 await test('a vitest runner outside the repo, an entry not under its package, or harness with vitest refuses before spawn', async () => {

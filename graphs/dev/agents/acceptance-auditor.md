@@ -57,18 +57,20 @@ exactly `{"acceptance":"host"}`. Then:
   `package.json` above it must have the test script `vitest run`, and
   vitest 5 must be installed in that package's `node_modules`. A vitest file
   without that runner, or one vitest's default config does not collect,
-  escalates. So does one whose package has a vitest or vite config git
-  ignores, or one vitest would collect with another file (vitest selects by
-  path, so `a.test.js` also selects `a.test.jsx`): the host runs only the
-  cited file.
+  escalates.
 - If the only test proving a criterion is a JS file outside these shapes,
   mark it `UNMET` and say that the host cannot run it.
 - The host downgrades a cited test that fails to `UNMET`, and escalates a
-  `MET` whose cited test it cannot match or run.
+  `MET` whose cited test it cannot match or run. Every declaration line you
+  cite must report its own result: one registered only under a condition the
+  host does not set, or a harness test whose name is not a plain string,
+  escalates even when another cited test passes.
 - A host pass means only that the checkout's own test process reported the
   test as passing. Code that process runs (the test's imports, including
   ignored `node_modules`, and a package's vitest) could fake it, so read the
   code a cited test imports and the assertions it makes, not only its result.
+  Vitest runs with the package's own config, so it may also run other test
+  files and any config, project or setup file, as host verification does.
 - Run tests in other languages as in step 2, TypeScript included (`.ts`,
   `.tsx`, `.mts`, `.cts`): the host runs only JavaScript.
 

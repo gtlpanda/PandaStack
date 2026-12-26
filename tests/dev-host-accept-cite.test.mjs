@@ -78,7 +78,11 @@ await test('testKind classifies node, harness, mixed and neither', () => {
     // Whitespace (a space, a tab, a newline) between import or require and its parenthesis is the same call.
     [t, "const { test } = await import ('node:test')", 'node'], [t, 'const { test } = require\t("node:test")', 'node'],
     [t, "await import\n('../scripts/workflow-harness.mjs')", 'harness'], [t, "require ( '../scripts/workflow-harness.mjs' )", 'harness'],
-    [t, "importx('node:test')", null], [t, "my_require ('node:test')", null]]) assert.equal(testKind(path, source), kind, source)
+    [t, "importx('node:test')", null], [t, "my_require ('node:test')", null],
+    // A method or property named require or import is not an import, with or without the space.
+    [t, nodeImport + "\nfixture.require ('../scripts/workflow-harness.mjs')", 'node'], [t, nodeImport + "\nfixture.require('../scripts/workflow-harness.mjs')", 'node'],
+    [t, "loader.import('node:test')", null], [t, "$require('node:test')", null], [t, "x = require('node:test')", 'node'],
+    [t, "(require('node:test'))", 'node'], [t, "!import('../scripts/workflow-harness.mjs')", 'harness']]) assert.equal(testKind(path, source), kind, source)
 })
 
 await test('testKind is vitest only for a file importing neither node:test nor the harness', () => {
@@ -87,7 +91,7 @@ await test('testKind is vitest only for a file importing neither node:test nor t
   for (const [path, source, kind] of [[t, v, 'vitest'], [t, "import { it } from \"vitest\"", 'vitest'],
     [t, "const { it } = require('vitest')", 'vitest'], [t, "const v = await import('vitest')", 'vitest'],
     [t, "const { it } = await import ('vitest')", 'vitest'], [t, "const { it } = require  (\n  'vitest')", 'vitest'],
-    [t, "reimport ('vitest')", null],
+    [t, "reimport ('vitest')", null], [t, "mod.import ('vitest')", null], [t, "ctx.require('vitest')", null],
     // node:test or the harness decides: such a file runs under node exactly as before vitest support (a harness test
     // that writes a vitest fixture as a string stays a harness test). A vitest file mis-read this way finds no
     // declaration event under node and escalates.
@@ -331,9 +335,6 @@ await test('confirm judges a vitest file by its events alone; not collected, no 
   escalates('HOST_ACCEPT_SKIPPED', v2, [V(res(0, [vev(2, 'pass', true)]))])
   escalates('HOST_ACCEPT_SKIPPED', v2, [V(res(0, [vev(2, 'pass', false, true)]))])
   escalates('HOST_ACCEPT_NOT_COLLECTED', v2, [V({ ...res(1, null), error: 'HOST_ACCEPT_NOT_COLLECTED' })])
-  // vitest would have collected more than the cited file, so nothing ran: its own code, never a pass.
-  escalates('HOST_ACCEPT_NOT_EXACT', v2, [V({ ...res(0, null), error: 'HOST_ACCEPT_NOT_EXACT' })])
-  escalates('HOST_ACCEPT_NOT_EXACT', v2, [V({ ...res(0, [vev(2, 'pass')]), error: 'HOST_ACCEPT_NOT_EXACT' })])
   escalates('HOST_ACCEPT_NO_RESULT', v2, [V({ ...res(1, null), error: 'HOST_ACCEPT_NO_RESULT' })])
   escalates('HOST_ACCEPT_NO_RESULT', v2, [V(res(0, null))]) // events missing: never read as an empty pass
   escalates('HOST_ACCEPT_NO_RESULT', v2, [V({ path: V_ABS, code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })])
@@ -341,7 +342,6 @@ await test('confirm judges a vitest file by its events alone; not collected, no 
   escalates('HOST_ACCEPT_UNMATCHED', v2, [V(res(0, [vev(3, 'pass')], null, "  ok   p"))])
   // NOT_COLLECTED is only a vitest result; on a node file it is an unreadable result.
   escalates('HOST_ACCEPT_NO_RESULT', n2, [N({ ...res(1, null), error: 'HOST_ACCEPT_NOT_COLLECTED' })])
-  escalates('HOST_ACCEPT_NO_RESULT', n2, [N({ ...res(0, [ev(N_ABS, 2, 'pass')]), error: 'HOST_ACCEPT_NOT_EXACT' })])
 })
 
 await test('confirm: every cited test file needs its own matched declaration; a pass elsewhere never covers it', () => {
@@ -359,6 +359,26 @@ await test('confirm: every cited test file needs its own matched declaration; a 
   ok(n2 + ' tests/n.test.mjs:3 ' + 'server/src/__tests__/v.test.js:2 ' + v3, [N(res(0, [pass(2)])), V(res(0, [ev(V_ABS, 2, 'pass')]))], 2)
 })
 
+await test('confirm: every cited declaration needs its own result; a pass beside it never covers one that did not run', () => {
+  // A declaration registered only under a flag the host child never sets has no event. Node and vitest alike.
+  const flagged = (kind, path, abs, head) => ({ path, abs, kind, source: [head, "test('always', () => {", '  assert.equal(1, 1)', '})',
+    "if (process.env.INTEGRATION) test('flagged', () => {})", "INTEGRATION && it('also', () => {})", "it.each([1, 2])('e %i', n => {})",
+    'test.skipIf(!process.env.X)(\'gated\', () => {})', "  await test('h', () => {})"].join('\n') })
+  const V_ABS = '/abs/repo/server/src/__tests__/f.test.js'
+  for (const [entry, abs] of [[flagged('node', 'tests/f.test.mjs', '/abs/repo/tests/f.test.mjs', "import { test } from 'node:test'"), '/abs/repo/tests/f.test.mjs'],
+    [flagged('vitest', 'server/src/__tests__/f.test.js', V_ABS, "import { test, it } from 'vitest'"), V_ABS]]) {
+    const at = L => entry.path + ':' + L, served = events => [{ ...entry, result: res(0, events.map(L => ev(abs, L, 'pass'))) }]
+    // The control: the passing declaration and its assertion line.
+    ok(at(2) + ' ' + at(3), served([2]))
+    for (const L of [5, 6, 7, 8, 9]) {
+      escalates('HOST_ACCEPT_UNMATCHED', at(2) + ' ' + at(L), served([2])) // cited, never ran
+      ok(at(2) + ' ' + at(L), served([2, L]), 2) // cited and ran
+    }
+  }
+  // A harness declaration with a non-literal name cannot be confirmed, so citing it beside a confirmed one escalates.
+  escalates('HOST_ACCEPT_UNMATCHED', h2 + ' ' + h5, [H(H_RUNS.pass)])
+})
+
 await test('confirm judges harness name citations that pass, fail, skip or miss', () => {
   ok(h2, [H(H_RUNS.pass)])
   rework(h2, h2, [H(H_RUNS.fail)])
@@ -366,11 +386,11 @@ await test('confirm judges harness name citations that pass, fail, skip or miss'
   escalates('HOST_ACCEPT_UNMATCHED', h2, [H(H_RUNS.other)])
 })
 
-await test('confirm falls back to whole-file counts for template declarations', () => {
-  ok(h5, [H(res(0, null, cnt(2, 0, 0)))])
-  rework(h5, h5, [H(res(1, null, cnt(1, 1, 0)))])
-  escalates('HOST_ACCEPT_SKIPPED', h5, [H(res(0, null, cnt(1, 0, 1)))])
-  escalates('HOST_ACCEPT_UNMATCHED', h5, [H(res(0, null, cnt(0, 0, 0)))])
+await test('confirm never confirms a declaration from whole-file counts: a template-named harness test is unmatched', () => {
+  // Counts say the file's tests passed, never that this declaration ran: it may be registered only under a flag.
+  for (const counts of [cnt(2, 0, 0), cnt(1, 1, 0), cnt(1, 0, 1), cnt(0, 0, 0)]) {
+    escalates('HOST_ACCEPT_UNMATCHED', h5, [H(res(counts.fail > 0 ? 1 : 0, null, counts))])
+  }
 })
 
 await test('confirm matches mixed files by event and downgrades on exit code', () => {

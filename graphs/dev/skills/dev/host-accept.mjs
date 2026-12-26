@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, relative } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { digest, launch, outsideTempRoots, readNoLinks, scratchParent, toolPath, withScratch } from './host-verify.mjs'
 
@@ -51,9 +51,8 @@ const vitestRunner = (repo, v) => v !== null && typeof v === 'object' && typeof 
   (v.dir === repo || v.dir.startsWith(repo + '/')) && v.entry === join(v.dir, 'node_modules/vitest/vitest.mjs')
 
 // files: [{ path, harness, vitest? }]. With vitest ({ dir, entry } from candidates) the file runs under the package's
-// own vitest in that dir, and only when vitest's list of what it would collect is exactly that file; otherwise nothing
-// runs and the result carries the list's error (HOST_ACCEPT_NOT_EXACT, HOST_ACCEPT_NOT_COLLECTED, HOST_ACCEPT_NO_RESULT).
-// A run whose report holds no per-test result for exactly that file carries HOST_ACCEPT_NOT_COLLECTED or _NO_RESULT.
+// own vitest in that dir; its result carries error HOST_ACCEPT_NOT_COLLECTED or HOST_ACCEPT_NO_RESULT when vitest's
+// report holds no per-test result for exactly that file.
 export async function runAcceptance({ root, repo, runDir, files, signal, deadlineMs }) {
   const deadline = Math.min(Date.now() + 600000, deadlineMs - 1000)
   signal?.throwIfAborted()
@@ -77,32 +76,20 @@ export async function runAcceptance({ root, repo, runDir, files, signal, deadlin
       // A fresh 0700 HOME and TMPDIR per file. The env never inherits the parent's variables.
       const HOME = mkdtempSync(join(scratch, 'home-')), TMPDIR = mkdtempSync(join(scratch, 'tmp-'))
       const abs = join(repo, path), dest = join(evidence, n + (runner ? '.json' : '.jsonl'))
-      const child = async argv => {
-        try {
-          return await launch(argv, { cwd: runner ? runner.dir : repo, env: { PATH, HOME, TMPDIR, npm_config_update_notifier: 'false' },
-            deadline, signal, fd3: harness === true })
-        } catch (error) {
-          // Only the child's own exit code or output overflow becomes a record. Every other rejection propagates:
-          // abort, deadline, a host spawn or stream error, an uncertain cleanup, a refusal before spawn.
-          if (error?.reason !== 'exit' && error?.reason !== 'overflow') throw error
-          results.push({ path, code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })
-          return null
-        }
-      }
-      if (runner) {
-        const listDest = join(evidence, n + '.list.json')
-        const listed = await child(vitest.vitestListArgv({ entry: runner.entry, abs, dest: listDest }))
-        if (listed === null) continue
-        const error = listed.code === 0 ? vitest.vitestListed({ dest: listDest, abs }) : 'HOST_ACCEPT_NO_RESULT'
-        if (error !== null) {
-          results.push({ path, code: listed.code, events: null, counts: null, stdout: listed.stdout, error })
-          continue
-        }
-      }
-      const out = await child(runner ? vitest.vitestArgv({ entry: runner.entry, abs, dest })
+      const argv = runner ? vitest.vitestArgv({ entry: runner.entry, abs, dest })
         : [process.execPath, '--test-reporter=' + reporterURL, '--test-reporter-destination=' + dest, runnerPath, repo, abs]
-          .concat(harness === true ? ['harness'] : []))
-      if (out === null) continue
+          .concat(harness === true ? ['harness'] : [])
+      let out
+      try {
+        out = await launch(argv, { cwd: runner ? runner.dir : repo, env: { PATH, HOME, TMPDIR, npm_config_update_notifier: 'false' },
+          deadline, signal, fd3: harness === true })
+      } catch (error) {
+        // Only the child's own exit code or output overflow becomes a record. Every other rejection propagates:
+        // abort, deadline, a host spawn or stream error, an uncertain cleanup, a refusal before spawn.
+        if (error?.reason !== 'exit' && error?.reason !== 'overflow') throw error
+        results.push({ path, code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })
+        continue
+      }
       if (runner) {
         const { events, error } = vitest.vitestEvents({ dest, abs })
         results.push({ path, code: out.code, events, counts: null, stdout: out.stdout, ...(error === null ? {} : { error }) })
@@ -198,13 +185,8 @@ export async function candidates({ repo, paths }) {
     try { bytes = readNoLinks(abs, 1048576) } catch (error) { throw refused('HOST_ACCEPT_READ', path + ': ' + (error?.code ?? 'read failed')) }
     const source = bytes === null ? null : bytes.toString('utf8'), kind = source === null ? null : testKind(path, source)
     if (kind === 'vitest') {
-      // No trusted runner throws HOST_ACCEPT_NO_RUNNER, naming the file: the whole discovery refuses. So does a config
-      // vitest would load (and run as code) that git does not list: an ignored file no person sees.
-      const { vitestConfig, vitestPackage } = await import('./host-accept-vitest.mjs'), { dir, entry } = vitestPackage({ repo, path })
-      const config = vitestConfig({ dir, path }), rel = config === null ? null : relative(repo, config)
-      if (rel !== null && !(await listFiles({ repo, paths: [rel] })).includes(rel)) {
-        throw refused('HOST_ACCEPT_NO_RUNNER', path + ': ' + rel + ' is not listed by git, and vitest would run it')
-      }
+      // No trusted runner throws HOST_ACCEPT_NO_RUNNER, naming the file: the whole discovery refuses.
+      const { vitestPackage } = await import('./host-accept-vitest.mjs'), { dir, entry } = vitestPackage({ repo, path })
       served.push({ path, abs, kind, source, vitest: { dir, entry } })
     } else if (kind !== null) served.push({ path, abs, kind, source })
     if (served.length > MAX_FILES) throw refused('HOST_ACCEPT_TOO_MANY') // stop reading at the first file over
