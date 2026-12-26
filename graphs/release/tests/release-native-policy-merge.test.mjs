@@ -1,0 +1,269 @@
+// release-native-policy-merge.test.mjs - `release-native.mjs policy-merge` (merge-policy P7b): the release CLI merges a
+// policy approval itself, with no leaf. Rule 1 (P7b1c): it acts only on the tuple the approval was made for (the PR's
+// url, number, head, base and the ready reading), read again just before the merge. Rule 2: only the run that claimed
+// the merge marker writes the record, once, and only when its own read-back shows its merge; a rerun never records.
+// Run by scripts/test-workflow.mjs. Fixture: release-native-fixture.mjs (a real temp repo, a fake gh that logs its calls).
+import assert from 'node:assert/strict'
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { test } from '../../../scripts/workflow-harness.mjs'
+import { fixture, J, MERGE_SHA, MERGED_AT, PR_URL, LOOK, READBACK, readySha } from './release-native-fixture.mjs'
+
+// A policy approval bound to the ready reading now in the state directory.
+const policyApproval = (stateDir, head, read, more = {}) => writeFileSync(join(stateDir, 'approval.json'),
+  J({ pr: 7, head, base: 'dev', by: 'policy', url: PR_URL, readySha: readySha(read('ledger.json')), ...more }))
+// The read-back, by url and (as before P7b1c) by number.
+const readback = json => ({ [READBACK]: json, 'pr view 7 --json state': json })
+const mergedAs = (head, more = {}) => J({ state: 'MERGED', url: PR_URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev', ...more })
+const SHA256 = /^[0-9a-f]{64}$/
+const ISO = s => typeof s === 'string' && new Date(s).toISOString() === s
+
+await test('policy-merge merges a policy approval at its head, by url, with one fixed gh call, then records it (P7b)', () => fixture(({ head, cli, read, merges, records, stateDir, targets }) => {
+  assert.equal(cli('approve', { head, base: 'dev', policy: true }).exit, 0)
+  const bound = readySha(read('ledger.json'))
+  const r = cli('policy-merge', {})
+  assert.equal(r.exit, 0, r.error)
+  assert.deepEqual(JSON.parse(r.stdout), { status: 'merged', file: 'ledger.json', stateDir, recorded: true })
+  const [merge, ...more] = merges()
+  assert.equal(more.length, 0, 'one merge call')
+  const body = `Merged by the PandaStack merge policy at ${head}.\n\nPandaStack-Merged-By: policy/v1\nPandaStack-Policy-Head: ${head}\n`
+  assert.deepEqual(merge.argv, ['pr', 'merge', PR_URL, '--match-head-commit', head, '--squash', '--body', body], 'the url, the method the policy judged, never --admin or --auto')
+  assert.equal(merge.marker, true, 'the marker was claimed before gh merged')
+  const ledger = read('ledger.json')
+  assert.deepEqual([ledger.stage, ledger.status, ledger.pr, ledger.head, ledger.base], ['land', 'merged', 7, head, 'dev'])
+  assert.deepEqual(ledger.merge, { outcome: 'MERGED', merge_sha: MERGE_SHA, by_this_attempt: true, detail: 'merged by the merge policy' })
+  assert.deepEqual(read('merge.json'), { mergeSha: MERGE_SHA, targets }, 'verify runs as after land')
+  const [record, ...others] = records()
+  assert.equal(others.length, 0)
+  assert.deepEqual(Object.keys(record), ['v', 'url', 'pr', 'base', 'head', 'readySha', 'mergeSha', 'method', 'checkedAt', 'mergedAt', 'factsSha256'])
+  assert.deepEqual([record.v, record.url, record.pr, record.base, record.head, record.readySha, record.mergeSha, record.method, record.mergedAt],
+    [1, PR_URL, 7, 'dev', head, bound, MERGE_SHA, 'squash', MERGED_AT])
+  assert.ok(ISO(record.checkedAt) && SHA256.test(record.factsSha256), J(record))
+  assert.deepEqual(ledger.warnings, [])
+}))
+
+await test('policy-merge refuses before the marker and any merge: no approval, a person approval, a reading not ready (P7b)', () => fixture(({ head, cli, approval, merges, read, stateDir }) => {
+  assert.deepEqual([cli('policy-merge', {}).exit, cli('policy-merge', {}).error], [2, 'NO_APPROVAL'])
+  writeFileSync(join(stateDir, 'approval.json'), J({ pr: 7, head, base: 'dev' }))
+  assert.deepEqual([cli('policy-merge', {}).exit, cli('policy-merge', {}).error], [2, 'NOT_POLICY_APPROVAL'])
+  policyApproval(stateDir, head, read, { pr: 8 })
+  assert.equal(cli('policy-merge', {}).error, 'NO_APPROVAL', 'an approval of another PR')
+  const ready = read('ledger.json')
+  for (const ledger of [{ ...ready, stage: 'land' }, { ...ready, status: 'waiting' }, { ...ready, pr: 8 }]) {
+    writeFileSync(join(stateDir, 'ledger.json'), J(ledger))
+    policyApproval(stateDir, head, read)
+    assert.deepEqual([cli('policy-merge', {}).exit, cli('policy-merge', {}).error], [2, 'NOT_READY'], J(ledger))
+  }
+  rmSync(join(stateDir, 'ledger.json'))
+  assert.equal(cli('policy-merge', {}).error, 'NOT_READY', 'no ledger')
+  assert.deepEqual([merges(), read('merge-attempt.json'), approval().by], [[], null, 'policy'])
+}))
+
+await test('policy-merge acts only on the tuple the approval was made for: any other is BINDING_CHANGED, nothing deleted (P7b1c rule 1)', () => fixture(({ head, cli, approval, calls, merges, read, stateDir }) => {
+  const ready = read('ledger.json')
+  for (const [ledger, more] of [[{ ...ready, head: 'e'.repeat(40) }, {}], [{ ...ready, base: 'main' }, {}], [{ ...ready, targets: [] }, {}],
+    [ready, { url: 'https://github.com/o/r/pull/8' }], [ready, { url: undefined }], [ready, { readySha: undefined }], [ready, { head: 'e'.repeat(40) }]]) {
+    writeFileSync(join(stateDir, 'ledger.json'), J(ready))
+    policyApproval(stateDir, head, read, more)
+    writeFileSync(join(stateDir, 'ledger.json'), J(ledger))
+    assert.deepEqual([cli('policy-merge', {}).exit, cli('policy-merge', {}).error], [2, 'BINDING_CHANGED'], J([ledger, more]))
+    assert.ok(approval(), 'kept')
+  }
+  assert.deepEqual(calls(), [], 'refused before asking GitHub anything')
+  // The same number in another repository: only the judgment, which matched the PR to this checkout, can tell.
+  writeFileSync(join(stateDir, 'ledger.json'), J(ready))
+  policyApproval(stateDir, head, read, { url: 'https://github.com/x/y/pull/7' })
+  assert.deepEqual([cli('policy-merge', {}).exit, cli('policy-merge', {}).error], [2, 'BINDING_CHANGED'])
+  assert.deepEqual([merges(), read('merge-attempt.json')], [[], null])
+}))
+
+await test('policy-merge judges again: unreadable facts (exit 3) or a refusal (exit 2) delete nothing, no marker, no merge (P7b, P7b1c)', () => fixture(({ git, head, cli, approval, merges, read, stateDir, view }) => {
+  for (const [answers, error, exit] of [
+    [{ 'pr view 7 --json number': null }, 'POLICY_UNREADABLE', 3],
+    [{ api: null }, 'POLICY_UNREADABLE', 3],
+    [{ 'pr view 7 --json number': view({ headRefOid: 'f'.repeat(40) }) }, 'POLICY_UNREADABLE', 3], // a head not in this clone
+    [{ 'pr checks': J([{ name: 'test', bucket: 'fail' }]) }, 'NOT_ELIGIBLE', 2],
+    [{ 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }) }, 'NOT_ELIGIBLE', 2],
+    [{ 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) }, 'NOT_ELIGIBLE', 2],
+    [{ 'pr view 7 --json number': view({ baseRefName: 'main' }) }, 'HEAD_MISMATCH', 2],
+  ]) {
+    policyApproval(stateDir, head, read)
+    const r = cli('policy-merge', {}, answers)
+    assert.deepEqual([r.exit, r.error, r.stdout], [exit, error, ''], J(answers))
+    assert.equal(approval()?.by, 'policy', `${J(answers)}: kept`)
+    assert.deepEqual([merges(), read('merge-attempt.json')], [[], null], J(answers))
+  }
+  git('update-ref', '-d', 'refs/remotes/origin/dev')
+  assert.deepEqual([cli('policy-merge', {}).error, merges(), read('merge-attempt.json')], ['POLICY_UNREADABLE', [], null], 'an unfetched base')
+}))
+
+await test('F1: a base changed just before the merge refuses it; a merge read back on another base escalates loudly, no record (P7b1b hunt F1)', () => fixture(({ head, cli, approval, merges, records, read, stateDir, view }) => {
+  policyApproval(stateDir, head, read)
+  const retargeted = cli('policy-merge', {}, { [LOOK]: view({ baseRefName: 'main' }) })
+  assert.deepEqual([retargeted.exit, retargeted.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'])
+  // Retargeted between the last look and the merge: GitHub merged into main. Nothing is recorded, verify cannot run,
+  // and the reason names where the merge landed.
+  const landed = cli('policy-merge', {}, readback(mergedAs(head, { baseRefName: 'main' })))
+  assert.equal(JSON.parse(landed.stdout).status, 'escalate')
+  assert.match(read('ledger.json').reason, /^the merge landed on main, not dev, the approved base: a person must act on main now/)
+  assert.deepEqual([records(), read('merge.json')], [[], null])
+}))
+
+await test('F3: a new ready reading during the judgment refuses the merge (P7b1b hunt F3)', () => fixture(({ head, cli, merges, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  const newer = J({ ...read('ledger.json'), targets: [{ name: 'api', evidence: 'api.yml', health: 'https://example.test/api' }] })
+  const r = cli('policy-merge', {}, {}, { FAKE_GH_WRITE: J({ on: 'pr checks', file: join(stateDir, 'ledger.json'), text: newer }) })
+  assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json')], [2, 'BINDING_CHANGED', [], null])
+}))
+
+await test('F3: an approval replaced during the judgment, even one valid for the reading, refuses the merge (P7b1b hunt F3)', () => fixture(({ head, cli, merges, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  const other = J({ pr: 7, head, base: 'dev', by: 'policy', url: 'https://github.com/x/y/pull/7', readySha: readySha(read('ledger.json')) })
+  const r = cli('policy-merge', {}, {}, { FAKE_GH_WRITE: J({ on: 'pr checks', file: join(stateDir, 'approval.json'), text: other }) })
+  assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json')], [2, 'BINDING_CHANGED', [], null])
+}))
+
+await test('F4: a refusal keeps a person approval saved during the judgment (P7b1b hunt F4)', () => fixture(({ head, cli, approval, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  const person = { pr: 7, head, base: 'dev' }
+  const r = cli('policy-merge', {}, { 'pr checks': J([{ name: 'test', bucket: 'fail' }]) },
+    { FAKE_GH_WRITE: J({ on: 'pr checks', file: join(stateDir, 'approval.json'), text: J(person) }) })
+  assert.deepEqual([r.exit, r.error], [2, 'NOT_ELIGIBLE'])
+  assert.deepEqual(approval(), person)
+}))
+
+await test('policy-merge merges at most once; a person attempt refuses it (P7b)', () => fixture(({ head, cli, approval, merges, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  assert.equal(cli('policy-merge', {}).exit, 0)
+  assert.equal(JSON.parse(cli('policy-merge', {}).stdout).status, 'merged')
+  assert.equal(merges().length, 1, 'no second merge')
+  writeFileSync(join(stateDir, 'merge-attempt.json'), J({ pr: 7, head, base: 'dev', at: new Date().toISOString() }))
+  assert.deepEqual([cli('policy-merge', {}).exit, cli('policy-merge', {}).error], [2, 'MERGE_ALREADY_ATTEMPTED'])
+  assert.equal(merges().length, 1)
+  assert.ok(approval())
+}))
+
+await test('F6: a rerun after a confirmed merge returns it untouched, whatever GitHub answers now (P7b1b hunt F6)', () => fixture(({ head, cli, calls, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  assert.equal(cli('policy-merge', {}).exit, 0)
+  const [ledger, merged, before] = [read('ledger.json'), read('merge.json'), calls().length]
+  const again = cli('policy-merge', {}, readback(null))
+  assert.equal(again.exit, 0, again.error)
+  assert.deepEqual(JSON.parse(again.stdout), { status: 'merged', file: 'ledger.json', stateDir, recorded: false })
+  assert.deepEqual([read('ledger.json'), read('merge.json'), calls().length], [ledger, merged, before])
+}))
+
+await test('F5: a merge whose first read-back failed is never recorded by a rerun, however many (P7b1b hunt F5)', () => fixture(({ head, cli, records, read, merges, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  const first = cli('policy-merge', {}, readback(null))
+  assert.deepEqual(JSON.parse(first.stdout), { status: 'escalate', file: 'ledger.json', stateDir, recorded: false })
+  assert.match(read('ledger.json').reason, /^the pull request could not be read back; /)
+  for (let run = 0; run < 2; run++) {
+    assert.deepEqual(JSON.parse(cli('policy-merge', {}).stdout), { status: 'merged', file: 'ledger.json', stateDir, recorded: false }, `run ${run}`)
+    assert.equal(read('ledger.json').merge.by_this_attempt, false)
+    assert.ok(read('ledger.json').warnings.some(w => /^not recorded/.test(w)))
+  }
+  assert.deepEqual([records(), merges().length], [[], 1])
+}))
+
+await test('F7: a rerun reads back the bound PR by its url, never a bare number gh could resolve elsewhere (P7b1b hunt F7)', () => fixture(({ head, cli, calls, records, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  cli('policy-merge', {}, readback(null))
+  const mirror = J({ state: 'MERGED', mergeCommit: { oid: 'd'.repeat(40) }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev' })
+  const r = cli('policy-merge', {}, { 'pr view 7 --json state': mirror, [READBACK]: null }, { GH_REPO: 'mirror/r' })
+  assert.equal(JSON.parse(r.stdout).status, 'escalate')
+  assert.deepEqual([records(), read('merge.json')], [[], null])
+  const views = calls().filter(c => c.argv[0] === 'pr' && c.argv[1] === 'view' && c.marker)
+  assert.ok(views.length >= 2 && views.every(c => c.argv[2] === PR_URL), J(views.map(c => c.argv[2])))
+}))
+
+await test('F8: a queued merge (read back OPEN) is never credited to the policy, even once a later merge lands (P7b1b hunt F8)', () => fixture(({ head, cli, records, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  const queued = cli('policy-merge', {}, readback(J({ state: 'OPEN', url: PR_URL, mergeCommit: null, headRefOid: head, baseRefName: 'dev' })))
+  assert.equal(JSON.parse(queued.stdout).status, 'escalate')
+  assert.match(read('ledger.json').reason, /^gh reported a merge, but the pull request is OPEN; /)
+  const later = cli('policy-merge', {})
+  assert.deepEqual(JSON.parse(later.stdout), { status: 'merged', file: 'ledger.json', stateDir, recorded: false })
+  assert.deepEqual([read('ledger.json').merge.by_this_attempt, records()], [false, []])
+}))
+
+await test('a failed gh merge escalates with no record and is never retried (P7b)', () => fixture(({ head, cli, merges, records, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  const r = cli('policy-merge', {}, { 'pr merge': null, ...readback(J({ state: 'OPEN', url: PR_URL, mergeCommit: null, headRefOid: head, baseRefName: 'dev' })) })
+  assert.deepEqual(JSON.parse(r.stdout), { status: 'escalate', file: 'ledger.json', stateDir, recorded: false })
+  assert.match(read('ledger.json').reason, /^gh pr merge did not merge; the merge may or may not have happened: read the pull request before anything else$/)
+  assert.deepEqual([read('merge.json'), records(), merges().length], [null, [], 1])
+}))
+
+// gh 2.89.0 exits 0 without merging when its own reading finds the PR merged (someone merged it after the judgment).
+await test("gh finding the PR already merged is a merge, but not the policy's: no record (P7b, audit B)", () => fixture(({ head, cli, records, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  const r = cli('policy-merge', {}, { 'pr merge': { err: '! Pull request o/r#7 was already merged\n' } })
+  assert.deepEqual(JSON.parse(r.stdout), { status: 'merged', file: 'ledger.json', stateDir, recorded: false })
+  assert.deepEqual([read('ledger.json').merge.by_this_attempt, records()], [false, []])
+}))
+
+await test('gh failing while GitHub reports the PR merged at the head, in the same run: merged, unrecorded, said (P7b, audit C)', () => fixture(({ head, cli, records, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  const r = cli('policy-merge', {}, { 'pr merge': { err: 'timed out', status: 1 } })
+  assert.deepEqual(JSON.parse(r.stdout), { status: 'merged', file: 'ledger.json', stateDir, recorded: false })
+  assert.deepEqual([read('ledger.json').merge.by_this_attempt, records()], [false, []])
+  assert.ok(read('ledger.json').warnings.some(w => /^not recorded/.test(w)))
+}))
+
+await test('a read-back that is not this merge escalates with no record: no merge commit, another head, another url (P7b)', () => fixture(({ head, cli, records, read, stateDir }) => {
+  const ready = read('ledger.json')
+  for (const [json, why] of [
+    [mergedAs(head, { mergeCommit: null }), 'GitHub gave no merge commit'],
+    [mergedAs(head, { headRefOid: 'e'.repeat(40) }), 'the pull request merged at another head'],
+    [mergedAs(head, { url: 'https://github.com/o/r/pull/8' }), 'gh read back another pull request'],
+  ]) {
+    rmSync(join(stateDir, 'merge-attempt.json'), { force: true })
+    writeFileSync(join(stateDir, 'ledger.json'), J(ready))
+    policyApproval(stateDir, head, read)
+    assert.equal(JSON.parse(cli('policy-merge', {}, readback(json)).stdout).status, 'escalate', why)
+    assert.equal(read('ledger.json').reason.split('; ')[0], why)
+    assert.deepEqual([records(), read('merge.json')], [[], null], why)
+  }
+}))
+
+await test('a policy marker that is not well formed is a merge attempt the policy cannot read back (P7b)', () => fixture(({ head, cli, merges, stateDir }) => {
+  for (const marker of [{ by: 'policy', pr: 7, head: [head], url: PR_URL }, { by: 'policy', pr: 8, head, url: PR_URL },
+    { by: 'policy', pr: 7, head: head.slice(0, 12), url: PR_URL }, { by: 'policy', pr: 7, head, base: 'dev' }]) {
+    writeFileSync(join(stateDir, 'merge-attempt.json'), J(marker))
+    assert.deepEqual([cli('policy-merge', {}).exit, cli('policy-merge', {}).error], [2, 'MERGE_ALREADY_ATTEMPTED'], J(marker))
+  }
+  assert.deepEqual(merges(), [])
+}))
+
+await test('policy-merge merges with --merge when that is the method the policy judged (P7b)', () => fixture(({ head, cli, merges, records, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  assert.equal(cli('policy-merge', {}).exit, 0)
+  assert.equal(merges()[0].argv[5], '--merge')
+  assert.equal(records()[0].method, 'merge')
+}, { method: 'merge' }))
+
+await test('a record that cannot be appended after the merge is reported, never thrown (P7b)', () => fixture(({ repo, head, cli, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  writeFileSync(join(repo, '.git', 'pandastack'), 'not a directory\n')
+  const r = cli('policy-merge', {})
+  assert.equal(r.exit, 0, r.error)
+  assert.deepEqual(JSON.parse(r.stdout), { status: 'merged', file: 'ledger.json', stateDir, recorded: false })
+  assert.ok(read('ledger.json').warnings.some(w => /merge record/.test(w)), J(read('ledger.json').warnings))
+  assert.equal(read('merge.json').mergeSha, MERGE_SHA)
+}))
+
+await test('policy-merge takes exactly repo and pr (P7b)', () => fixture(({ root, cli, merges }) => {
+  for (const args of [{ head: 'a'.repeat(40) }, { policy: true }, { installationRoot: root }]) {
+    assert.deepEqual([cli('policy-merge', args).exit, cli('policy-merge', args).error], [1, 'INVALID_ARGS'], J(args))
+  }
+  assert.deepEqual(merges(), [])
+}))
+
+await test('policy-merge merges, records and keeps its state in this checkout, whatever GIT_* it inherited (P7b, P7b1a hunt F1)', () => fixture(({ other, head, cli, records, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  const r = cli('policy-merge', {}, {}, { GIT_DIR: join(other, '.git'), GIT_COMMON_DIR: join(other, '.git') })
+  assert.equal(r.exit, 0, r.error)
+  assert.deepEqual([JSON.parse(r.stdout).status, records().length, read('merge.json').mergeSha], ['merged', 1, MERGE_SHA])
+  assert.equal(existsSync(join(other, '.git', 'pandastack')), false, 'nothing written in the other checkout')
+}))
