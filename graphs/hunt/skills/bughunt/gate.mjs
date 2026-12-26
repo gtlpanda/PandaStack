@@ -119,6 +119,16 @@ function prIdentity(value, number) {
   const m = /^(https:\/\/[A-Za-z0-9.:-]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(value)
   return m && (!number || m[2] === String(number)) ? repository(m[1]) : null
 }
+// The commit base points at on GitHub now, read from the branch, or null when it cannot be read: gh(args) returns
+// { ok, stdout }, and slug is 'owner/repo' (or gh's '{owner}/{repo}'). Never gh pr view's baseRefOid: that is the base
+// as of the PR's last push, and stays there while the branch moves on (am-carry r3 F5). The gate, merge-facts and the
+// auto-merge verb read the base this one way.
+export function liveBaseTip(gh, slug, base) {
+  const r = gh(['api', `repos/${slug}/branches/${encodeURIComponent(base)}`, '--jq', '.commit.sha'])
+  const out = r.ok && typeof r.stdout === 'string' ? r.stdout : ''
+  return /^[0-9a-f]{40}\n?$/.test(out) ? out.slice(0, 40) : null
+}
+
 export function checkoutPrMatches(dir, url, number) {
   const here = originIdentity(dir)
   return Boolean(here && prIdentity(url, number) === here)
@@ -222,11 +232,12 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   const target = positional[0]
   if (target !== undefined && unexpanded(target)) return deny(`cannot tell which PR \`${target}\` is.`, LITERAL)
   const repo = flag(flags, '-R', '--repo')
-  const viewArgs = ['pr', 'view', ...(target ? [target] : []), ...(repo ? ['--repo', repo] : []), '--json', 'number,headRefOid,headRefName,baseRefName,url']
+  const viewArgs = ['pr', 'view', ...(target ? [target] : []), ...(repo ? ['--repo', repo] : []), '--json', 'number,headRefOid,headRefName,baseRefName,baseRefOid,url']
   const env = { ...process.env }
   if (ghHost) env.GH_HOST = ghHost; else delete env.GH_HOST
   if (ghRepo) env.GH_REPO = ghRepo; else delete env.GH_REPO
-  const r = spawnSync(ghBin, viewArgs, { cwd: dir, env, encoding: 'utf8', timeout: 10_000 })
+  const gh = args => { const run = spawnSync(ghBin, args, { cwd: dir, env, encoding: 'utf8', timeout: 10_000 }); return { ok: run.status === 0, status: run.status, stdout: run.stdout || '' } }
+  const r = gh(viewArgs)
   let pr = null
   if (r.status === 0) { try { pr = JSON.parse(r.stdout) } catch { pr = null } }
   const pinned = flag(flags, '--match-head-commit')
@@ -241,12 +252,23 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   if (!commitOf(dir, head)) {
     return deny(`${label}'s head ${String(head).slice(0, 12)} is not in this clone.`, `Fetch it (\`git fetch origin pull/${pr ? pr.number : '<n>'}/head\`), then retry.`)
   }
-  const s = reviewStatus(dir, head, { base: `origin/${pr.baseRefName}`, pr: pr.number, prUrl: pr.url })
+  // A hunt carries across a merge of the base only when origin/<base> is the branch's tip on GitHub now: a stale ref
+  // could hold a policy the remote base has since changed. A tip that cannot be read means no carry (am-carry r3 F5).
+  // Read only when a merge after the hunt needs it.
+  let current = null
+  const carry = () => {
+    const slug = /^https:\/\/[^/]+\/([\w.-]+\/[\w.-]+)\/pull\/[1-9]\d*\/?$/.exec(typeof pr.url === 'string' ? pr.url : '')?.[1]
+    const tip = slug ? liveBaseTip(gh, slug, pr.baseRefName) : null
+    current = tip !== null && commitOf(dir, `refs/remotes/origin/${pr.baseRefName}`) === tip
+    return current
+  }
+  const s = reviewStatus(dir, head, { base: `origin/${pr.baseRefName}`, pr: pr.number, prUrl: pr.url, carry })
   if (s.blocked) return `review gate: ${s.reason}`
   if (s.docsOnly) return null
   if (s.baseMissing) return deny(`${s.reason}, so the gate cannot tell what ${label} contains.`, `Fetch it (\`git fetch origin ${pr.baseRefName}\`), then retry.`)
   const hunt = pr ? `/bughunt ${pr.number}` : '/bughunt'
-  if (!s.hunted) return deny(`no finished /bughunt covers ${label} at ${String(head).slice(0, 12)}.`, `Run \`${hunt}\`, fix what it finds, then merge.`)
+  const fetch = current !== false ? '' : ` A hunt carries across a merge of the base only against the current base: \`git fetch origin ${pr.baseRefName}\`, then retry.`
+  if (!s.hunted) return deny(`no finished /bughunt covers ${label} at ${String(head).slice(0, 12)}.`, `Run \`${hunt}\`, fix what it finds, then merge.${fetch}`)
   if (s.disposition !== 'pass') {
     return deny(`the /bughunt of ${label} (at ${s.head.slice(0, 12)}) is ${s.disposition}${s.because.length ? `: ${s.because.join(', ')}` : ''}.`, `Fix those (\`${hunt} --fix\` repairs reproduced bugs), re-run the hunt, then merge; a manual_review result needs a person.`)
   }

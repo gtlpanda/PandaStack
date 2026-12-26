@@ -217,6 +217,7 @@ export function ledgerProblems(l) {
   if (typeof l.key !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(l.key)) p.push(`key must be a slug, got ${JSON.stringify(l.key)}`)
   if (!Array.isArray(l.findings)) return [...p, 'findings must be a list']
   if (!Array.isArray(l.runs)) p.push('runs must be a list')
+  if (l.cappedHeads !== undefined && (!Array.isArray(l.cappedHeads) || !l.cappedHeads.every(h => typeof h === 'string'))) p.push('cappedHeads must be a list of commits')
   if (l.fill !== undefined && !(l.fill && typeof l.fill === 'object' && Array.isArray(l.fill.lenses) && l.fill.lenses.length
     && l.fill.lenses.every(x => LENSES.includes(x)) && new Set(l.fill.lenses).size === l.fill.lenses.length && PROVIDERS.includes(l.fill.provider))) {
     p.push(`fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
@@ -345,6 +346,9 @@ export function saveRun(ledger, intake, result, at, started = null) {
       && lenses.every(lens => next.coverage.some(c => c.lens === lens)
         && result.history.some(h => h.node === 'hunt' && h.lens === lens && !h.discarded))
   }
+  // cappedHeads: every head a finished run capped, once each. Never cleared: run rows expire after MAX_RUNS, a later
+  // run at the head may skip the lens that lost findings, and a PR can come back to an earlier head (am-carry r3 F2).
+  if (finished && run.capped && !(ledger.cappedHeads || []).includes(run.head)) next.cappedHeads = [...(ledger.cappedHeads || []), run.head]
   next.runs = [...(ledger.runs || []), run].slice(-MAX_RUNS)
   return next
 }
@@ -429,9 +433,10 @@ export function missingEvidence(finding, readAt) {
 export const OPEN = f => !f.stale && f.verification_status !== 'refuted' && f.verification_status !== 'preexisting'
 
 // Whether the findings list saved for head may be short of what the hunt found: a finished run at head dropped findings
-// over its cap. A later run at the same head clears nothing, because it may not hunt the lens that lost them (its
+// over its cap (the ledger's cappedHeads, or a run row). A later run at the same head clears nothing, because it may not hunt the lens that lost them (its
 // routing can be narrower). A run that did not finish saved no findings. A capped marker of any value but false counts.
 export function findingsCapped(ledger, head) {
+  if (Array.isArray(ledger?.cappedHeads) && ledger.cappedHeads.includes(head)) return true
   const runs = Array.isArray(ledger?.runs) ? ledger.runs : []
   return runs.some(r => r !== null && typeof r === 'object' && r.status === 'done' && r.head === head && r.capped !== undefined && r.capped !== false)
 }

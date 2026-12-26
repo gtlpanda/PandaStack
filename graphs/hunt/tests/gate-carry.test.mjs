@@ -1,0 +1,148 @@
+// gate-carry.test.mjs - the merge hook (gate.mjs) and a hunt carried across a merge of the base (review-status'
+// mergeCarry). The hook carries a hunt only when origin/<base> is the base branch's tip on GitHub now (liveBaseTip),
+// never gh pr view's baseRefOid, which is the base as of the PR's last push: a stale or unknown tip means no carry
+// (am-carry r3 F5). A head whose findings were capped stays capped for good, whatever runs follow (r3 F2), and a capped
+// hunt is never a pass, carried or not (r3 F4). Run by scripts/test-workflow.mjs. Every fixture is a real temp repo
+// with a fake gh.
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, chmodSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { tmpdir } from 'node:os'
+import { spawnSync } from 'node:child_process'
+import { test } from '../../../scripts/workflow-harness.mjs'
+import { gitEnv } from '../skills/bughunt/git-env.mjs'
+import { gateDecision } from '../skills/bughunt/gate.mjs'
+import { reviewStatus } from '../skills/bughunt/review-status.mjs'
+import { emptyLedger, findingsCapped, ledgerProblems, readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
+import { archiveLedger } from '../skills/bughunt/land.mjs'
+import { existsSync, readFileSync } from 'node:fs'
+
+const ENV = { ...gitEnv(), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+const J = JSON.stringify
+const POLICY = '.pandastack/merge-policy.json'
+const REFUTED = head => ({
+  finding_id: 'F1', title: 'bug', description: 'd', file_path: 'a.js', line_range: [1, 1], bug_category: 'logic', severity: 'HIGH', confidence: 90,
+  expected_behavior: 'e', actual_behavior: 'a', failure_scenario: { trigger: 't', path: 'p', observable: 'o' }, evidence: [{ file: 'a.js', line: 1, quote: 'q' }],
+  verification_status: 'refuted', fix_status: 'none', head, history: [], test_results: [],
+})
+
+// PR 7 (feat into main): a.js changed, hunted at H; main then moves (c.js) and is merged into feat, giving the head M.
+// origin/main is main's tip. ledger(extra) rewrites the hunt's ledger. decide(view, live) answers gh pr view with view
+// and the branch read (liveBaseTip) with live: a sha, or null for a failed read; by default both name main's tip.
+function fixture(work) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'gate-carry-')))
+  const repo = join(root, 'repo')
+  mkdirSync(repo)
+  const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, env: ENV, encoding: 'utf8' }); assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim() }
+  const commit = files => {
+    for (const [p, text] of Object.entries(files)) { mkdirSync(dirname(join(repo, p)), { recursive: true }); writeFileSync(join(repo, p), text) }
+    git('add', '-A'); git('commit', '-q', '-m', 'change'); return git('rev-parse', 'HEAD')
+  }
+  try {
+    git('init', '-q', '-b', 'main')
+    const base = commit({ 'a.js': 'a\n', [POLICY]: J({ version: 1, carryOver: true }) })
+    git('switch', '-qc', 'feat')
+    const head = commit({ 'a.js': 'changed\n' })
+    git('switch', '-q', 'main'); const tip = commit({ 'c.js': 'c\n' }); git('switch', '-q', 'feat')
+    git('merge', '-q', '--no-edit', 'main'); const merged = git('rev-parse', 'HEAD')
+    git('update-ref', 'refs/remotes/origin/main', tip)
+    const ledger = (extra = {}) => {
+      const dir = join(repo, '.git', 'bughunt', 'pr-7')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'ledger.json'), J({ version: 1, key: 'pr-7', target: { kind: 'pr', pr: 7, head, mergeBase: base, url: 'https://github.com/o/r/pull/7' },
+        findings: [], coverage: [], routing: null, status: 'done', reason: null, runs: [{ at: '2026-12-25T00:00:00Z', mode: 'discover', head, status: 'done' }], ...extra }))
+    }
+    ledger()
+    const decide = (view = {}, live = tip) => {
+      const gh = join(root, 'gh')
+      const answer = J({ number: 7, headRefOid: merged, headRefName: 'feat', baseRefName: 'main', baseRefOid: tip, url: 'https://github.com/o/r/pull/7', ...view })
+      writeFileSync(gh, `#!/usr/bin/env node\nconst line = process.argv.slice(2).join(' ')\nif (line.startsWith('pr view')) { process.stdout.write(${J(answer)}); process.exit(0) }\n` +
+        `if (line === 'api repos/o/r/branches/main --jq .commit.sha' && ${J(live)} !== null) { process.stdout.write(${J(live)} + '\\n'); process.exit(0) }\n` +
+        `process.stderr.write('no answer for ' + line); process.exit(1)\n`)
+      chmodSync(gh, 0o755)
+      return gateDecision(`gh pr merge 7 --merge --match-head-commit ${merged}`, repo, { env: { ...process.env, PANDASTACK_REVIEW_GATE: '', GH_REPO: '', PANDASTACK_GATE_GH: gh } })
+    }
+    work({ repo, git, commit, base, head, tip, merged, ledger, decide })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+await test('the merge hook carries a hunt across a merge of the base when origin/<base> is GitHub\'s base tip', () => fixture(({ repo, merged, decide }) => {
+  assert.equal(decide(), null, 'carried: the merge applies exactly the PR\'s changes')
+  // reviewStatus' carry option is a function; any other value, the old boolean true included, turns carry off.
+  const carried = carry => reviewStatus(repo, merged, { base: 'main', ...(carry === undefined ? {} : { carry }) }).hunted
+  assert.deepEqual([undefined, () => true, () => false, () => 'yes', true, 1, null].map(carried), [true, true, false, false, false, false, false])
+}))
+
+await test('the merge hook carries only against the base branch\'s live tip, never gh\'s baseRefOid (am-carry r3 F5)', () => fixture(({ git, commit, tip, decide }) => {
+  // The remote base moved on and turned carry off. gh pr view still names the old tip (the base at the PR's last push),
+  // and so does this clone's origin/main: only the branch read sees the new tip.
+  git('switch', '-q', 'main'); const newer = commit({ [POLICY]: J({ version: 1, carryOver: false }) }); git('switch', '-q', 'feat')
+  assert.equal(git('rev-parse', 'refs/remotes/origin/main'), tip)
+  const stale = decide({ baseRefOid: tip }, newer)
+  assert.match(String(stale), /no finished \/bughunt covers PR #7/, 'origin/main and baseRefOid agree, but the branch has moved: no carry')
+  assert.match(String(stale), /git fetch origin main/, 'the denial says to fetch the base')
+  assert.match(String(decide({}, 'f'.repeat(40))), /no finished \/bughunt covers PR #7/, 'a live tip this clone does not hold')
+  assert.match(String(decide({}, null)), /no finished \/bughunt covers PR #7/, 'the branch could not be read')
+  assert.match(String(decide({}, 'not a sha')), /no finished \/bughunt covers PR #7/, 'the branch read gave no commit')
+  // Once fetched, the current base's policy decides: carryOver false, so no carry, whatever baseRefOid says.
+  git('update-ref', 'refs/remotes/origin/main', newer)
+  assert.match(String(decide({ baseRefOid: newer }, newer)), /no finished \/bughunt covers PR #7/, 'the current base turned carry off')
+}))
+
+await test('a hunt that dropped findings over its cap is never a pass, at its own head or carried (am-carry r3 F4)', () => fixture(({ repo, head, merged, ledger, decide }) => {
+  // Only the ledger's list says so: the capped run row has expired (r3 F2, read through reviewStatus).
+  ledger({ findings: [REFUTED(head)], cappedHeads: [head] })
+  for (const sha of [head, merged]) {
+    const s = reviewStatus(repo, sha, { base: 'main' })
+    assert.deepEqual([s.hunted, s.disposition, s.open], [true, 'manual_review', null], sha === head ? 'at H' : 'carried to M')
+    assert.ok(s.because.some(b => /cap/.test(b)), J(s.because))
+  }
+  assert.match(String(decide()), /manual_review/, 'the merge hook needs a person')
+}))
+
+await test('a head whose findings were capped stays capped, whatever runs follow (am-carry r3 F2)', () => {
+  const [A, B] = ['a'.repeat(40), 'b'.repeat(40)]
+  const at = head => ({ key: 'pr-7', target: { head, label: 'x' } })
+  const done = (l, head, extra = {}, n = 1) => { for (let i = 0; i < n; i += 1) l = saveRun(l, at(head), { status: 'done', findings: [], ...extra }, `t${i}`); return l }
+  let l = done(emptyLedger('pr-7'), A, { capped: true })
+  assert.deepEqual(l.cappedHeads, [A])
+  l = done(l, A, {}, 25)
+  assert.equal(l.runs.some(r => r.capped), false, 'the capped run row has expired')
+  assert.equal(findingsCapped(l, A), true, 'still capped at A')
+  l = saveRun(l, at(A), { status: 'escalate', findings: [] }, 'te')
+  assert.equal(findingsCapped(l, A), true, 'an unfinished run changes nothing')
+  // Another head, finished clean or capped, clears nothing: the PR can come back to A.
+  l = done(done(l, B), A, {}, 25)
+  assert.equal(findingsCapped(l, A), true, 'back at A after B')
+  assert.equal(findingsCapped(l, B), false)
+  l = done(l, B, { capped: true })
+  assert.deepEqual(l.cappedHeads, [A, B], 'one entry per head, in order')
+  l = done(l, B, { capped: true }, 25)
+  assert.deepEqual(l.cappedHeads, [A, B], 'no duplicates')
+  assert.equal(findingsCapped(l, A) && findingsCapped(l, B), true)
+  assert.equal(findingsCapped({ runs: [], cappedHeads: [A] }, A), true)
+  // A list that is not a list of commits makes the ledger unsound: it is never read as "not capped".
+  for (const bad of [A, [A, 7], null, {}]) assert.ok(ledgerProblems({ ...emptyLedger('k'), cappedHeads: bad }).some(p => /cappedHeads/.test(p)), J(bad))
+  assert.deepEqual(ledgerProblems({ ...emptyLedger('k'), cappedHeads: [A] }), [])
+})
+
+await test('a new hunt in the same state directory keeps the heads the earlier ledger capped (am-carry r3 F2)', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gate-carry-archive-')))
+  const A = 'a'.repeat(40)
+  try {
+    const ledgerFile = join(dir, 'ledger.json')
+    writeLedger(ledgerFile, saveRun(emptyLedger('pr-7'), { key: 'pr-7', target: { head: A, label: 'x' } }, { status: 'done', findings: [], capped: true }, 't0'))
+    archiveLedger(dir, 's1', 'pr-7')
+    assert.ok(existsSync(join(dir, 'ledger-s1.json')), 'the old ledger is set aside')
+    const fresh = readLedger(ledgerFile, 'pr-7')
+    assert.deepEqual([fresh.runs, fresh.findings, fresh.cappedHeads], [[], [], [A]])
+    assert.equal(findingsCapped(saveRun(fresh, { key: 'pr-7', target: { head: A, label: 'x' } }, { status: 'done', findings: [] }, 't1'), A), true, 'a clean new hunt at A')
+    // Nothing capped: no new file. No old ledger: nothing happens. An unsound one is set aside as it was.
+    writeLedger(ledgerFile, emptyLedger('pr-7')); archiveLedger(dir, 's2', 'pr-7')
+    assert.equal(existsSync(ledgerFile), false)
+    archiveLedger(dir, 's3', 'pr-7')
+    assert.equal(existsSync(join(dir, 'ledger-s3.json')), false)
+    writeFileSync(ledgerFile, '{'); archiveLedger(dir, 's4', 'pr-7')
+    assert.equal(readFileSync(join(dir, 'ledger-s4.json'), 'utf8'), '{'); assert.equal(existsSync(ledgerFile), false)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

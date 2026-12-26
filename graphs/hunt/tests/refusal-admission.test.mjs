@@ -451,6 +451,7 @@ await test('release and gate recognize the same rewritten PR without extending i
   save();
   const facts = prUrl => collectFacts({ repo: f.repo, pr: 7, gh: args => {
     const view = { number: 7, headRefOid: head, baseRefName: 'main', baseRefOid: mergeBase, url: prUrl };
+    if (args.join(' ') === 'api repos/{owner}/{repo}/branches/main --jq .commit.sha') return { ok: true, stdout: `${mergeBase}\n` };
     const reply = args[0] === 'repo' ? { defaultBranchRef: { name: 'main' } } : args[0] === 'api' ? {} : args[1] === 'checks' ? [] : view;
     return { ok: true, stdout: JSON.stringify(reply) };
   } }).facts.hunt;

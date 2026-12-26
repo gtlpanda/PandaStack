@@ -57,6 +57,8 @@ export function fixture(work, { method = 'squash' } = {}) {
       'pr view 7 --json state': J({ state: 'MERGED', mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev' }),
       'pr merge': '',
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
+      'api repos/{owner}/{repo}/branches/dev --jq .commit.sha': `${base}\n`, // liveBaseTip: origin/dev and origin/main are base
+      'api repos/{owner}/{repo}/branches/main --jq .commit.sha': `${base}\n`,
       api: J({ contexts: ['test'], checks: [] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
     }

@@ -14,7 +14,7 @@ import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
-import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, disposition, emptyLedger, writeLedger } from '../../../../core/skills/findings/findings.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -31,6 +31,17 @@ const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 //   {error: 'intake-json', detail}          intake wrote no readable intake.json
 //   {error: 'worktree', branch}             git refused the fix worktree
 //   {stateDir, key, branch, fixDir, head}   ready for the session
+// Sets an earlier hunt's ledger aside as ledger-<stamp>.json. The heads it capped go into a new ledger: a head whose
+// findings were capped stays capped for every later hunt (am-carry r3 F2). An unsound ledger is set aside as it is.
+export function archiveLedger(stateDir, stamp, key) {
+  const file = join(stateDir, 'ledger.json')
+  if (!existsSync(file)) return
+  let cappedHeads = []
+  try { cappedHeads = readLedger(file, key).cappedHeads || [] } catch { cappedHeads = [] }
+  renameSync(file, join(stateDir, `ledger-${stamp}.json`))
+  if (cappedHeads.length) writeLedger(file, { ...emptyLedger(key), cappedHeads })
+}
+
 export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
   const intake = run(process.execPath, [INTAKE, repo, '--branch', target, '--base', base], { cwd: repo })
   const last = intake.out.trim().split('\n').pop() || ''
@@ -55,7 +66,7 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
     }
     git(repo, ['branch', '-q', '-D', branch])
   }
-  if (existsSync(join(stateDir, 'ledger.json'))) renameSync(join(stateDir, 'ledger.json'), join(stateDir, `ledger-${stamp}.json`))
+  archiveLedger(stateDir, stamp, key)
   if (!git(repo, [...SAFE, 'worktree', 'add', '-q', '-b', branch, fixDir, head]).ok) return { error: 'worktree', branch }
   return { stateDir, key, branch, fixDir, head }
 }

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy, classifyPath, readRepoPolicy } from '../../../hunt/skills/bughunt/repo-policy.mjs'
 import { readApprovedPlan } from '../../../hunt/skills/bughunt/plan-approval.mjs'
-import { checkoutPrMatches } from '../../../hunt/skills/bughunt/gate.mjs'
+import { checkoutPrMatches, liveBaseTip } from '../../../hunt/skills/bughunt/gate.mjs'
 import { mergesFromBase, reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
 import { isPlainDoc } from '../../../hunt/skills/bughunt/instruction-paths.mjs'
 import { evaluate } from './merge-policy.mjs'
@@ -185,6 +185,10 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   if (typeof view?.headRefOid !== 'string' || !OID.test(view.headRefOid)) throw new Error('gh pr view gave no 40-hex head commit')
   const defaultBranch = ghJson(gh, ['repo', 'view', '--json', 'defaultBranchRef'])?.defaultBranchRef?.name
   if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('gh repo view gave no default branch')
+  // The base is the branch's tip on GitHub now; view.baseRefOid is only the base at the PR's last push (am-carry r3 F5).
+  // The base rule refuses a local origin/<base> that is not that tip, so the policy is never read at an old commit.
+  const baseTip = liveBaseTip(gh, '{owner}/{repo}', view.baseRefName)
+  if (baseTip === null) throw new Error(`cannot read the tip of ${view.baseRefName} on GitHub`)
   const localBase = localBaseOid(repo, view.baseRefName)
   if (localBase === null) throw new Error(`origin/${view.baseRefName} is not fetched: run git fetch origin ${view.baseRefName}`)
   if (!safeGit(repo, ['cat-file', '-e', `${view.headRefOid}^{commit}`]).ok) throw new Error(`the PR head ${view.headRefOid} is not in this clone: run git fetch origin pull/${view.number}/head`)
@@ -195,7 +199,7 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   const { files, commits } = gitFacts(repo, { baseOid: localBase, headOid: view.headRefOid, policy: classifyWith })
   const inCheckout = typeof view.url === 'string' && checkoutPrMatches(repo, view.url, view.number)
   const facts = {
-    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: view.baseRefOid, inCheckout },
+    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: baseTip, inCheckout },
     localBaseOid: localBase,
     hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc, prUrl: inCheckout ? view.url : null })),
     requiredChecks: requiredChecksOf(gh, view.baseRefName, policy),

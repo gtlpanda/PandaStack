@@ -154,9 +154,10 @@ function exemptBecause(repo, sha, ledger, cache, isDoc, carry) {
 // carryOver from the merge policy at baseSha, read once and only if a merge commit asks: through readRepoPolicy, at the
 // work tree's root, so every caller of reviewStatus honours it. Unreadable or invalid: false. defaultBranch only
 // fills productionBranches' default, which carry does not read.
-function carryOverAt(repo, baseSha) {
+function carryOverAt(repo, baseSha, allowed) {
   let on
   return () => {
+    if (on === undefined && allowed() !== true) on = false
     if (on === undefined) {
       // Untrimmed: a checkout path may end in a space. git prints the root and one newline.
       const top = safeGit(resolve(repo), ['rev-parse', '--show-toplevel'])
@@ -348,7 +349,9 @@ function freshFullRun(ledger, sha, block) {
 
 // {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}. isDoc decides what counts as docs
 // (docs-only changes, and commits after a hunt that keep it): the gate's isDocPath, or the merge policy's isPlainDoc.
-export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null, isDoc = isDocPath } = {}) {
+// carry: a function called at most once, and only when a merge after the hunt needs carry-over; anything but true
+// turns carry-over off for this call (the merge hook: origin/<base> is not the base branch's tip on GitHub now).
+export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null, isDoc = isDocPath, carry: carryAllowed = () => true } = {}) {
   if (pr !== null) {
     if (typeof pr === 'string' && /^[1-9][0-9]*$/.test(pr)) pr = parseInt(pr, 10)
     if (!Number.isSafeInteger(pr) || pr <= 0) return { hunted: false, docsOnly: false, blocked: true,
@@ -382,7 +385,8 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   if (base && !mergeBase) return { hunted: false, docsOnly: false, head: sha, baseMissing: true,
     reason: 'cannot establish a unique merge base from local history' }
   const cache = new Map()
-  const carry = baseSha === null ? null : { base: baseSha, on: carryOverAt(repo, baseSha) }
+  const allowed = typeof carryAllowed === 'function' ? carryAllowed : () => false
+  const carry = baseSha === null ? null : { base: baseSha, on: carryOverAt(repo, baseSha, allowed) }
   const covering = []
   let candidates
   try { candidates = ledgers(common) }
@@ -419,8 +423,10 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     if (legs.problem) d = { disposition: d.disposition === 'pass' ? 'manual_review' : d.disposition, because: [...d.because, legs.problem] }
     // open: the open findings by id, or null when the list is not known in full: a fill missing or unreadable, the
     // last run unfinished, a routed lens not covered (uncoveredLenses, the rule disposition uses), or either leg's last
-    // finished run at this head dropped findings over its cap (findingsCapped).
+    // finished run at this head dropped findings over its cap (findingsCapped). A capped list is never a pass: the
+    // dropped findings were never verified (am-carry r3 F4).
     const capped = legs.truncated || findingsCapped(read, h)
+    if (capped) d = { disposition: d.disposition === 'pass' ? 'manual_review' : d.disposition, because: [...d.because, 'findings over the cap were dropped at this head'] }
     const complete = !legs.problem && !capped && read.status === 'done' && uncoveredLenses(read).length === 0
     const open = complete ? findings.filter(OPEN).map(f => f.finding_id) : null
     covering.push({ key, ledger, head: h, exempt, d, open, fills: legs.fills || [] })

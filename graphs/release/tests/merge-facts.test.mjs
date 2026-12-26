@@ -123,6 +123,7 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
     const replies = {
       'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
+      [TIP]: `${base}\n`, // before api: the branch read is matched first
       api: J({ contexts: ['test'], checks: [{ context: 'test' }] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
       'pr view 7 --json headRefOid': J({ headRefOid: head }),
@@ -141,6 +142,7 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
 }
 const J = JSON.stringify
 const PR_URL = 'https://github.com/o/r/pull/7'
+const TIP = 'api repos/{owner}/{repo}/branches/dev --jq .commit.sha' // liveBaseTip: the base branch's tip on GitHub now
 const rules = v => v.reasons.map(r => r.rule)
 
 await test('a docs-only PR into a non-production base, green and unmoved, is eligible: exit 0 with the facts (P5b)', () => prFixture(({ head, base, check }) => {
@@ -159,7 +161,7 @@ await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)'
     [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/r/pull/8' }) }],
     [['repo'], { 'pr view 7 --json number': view({ url: undefined }) }],
     [['state'], { 'pr view 7 --json number': view({ mergeStateStatus: 'BLOCKED' }) }],
-    [['base'], { 'pr view 7 --json number': view({ baseRefOid: 'e'.repeat(40) }) }],
+    [['base'], { [TIP]: `${'e'.repeat(40)}\n` }],
     [['base'], { 'repo view': J({ defaultBranchRef: { name: 'dev' } }) }],
     [['checks'], { api: { status: 1, out: J({ message: 'Branch not protected', status: '404' }) } }],
     [['checks'], { 'pr checks': { status: 8, out: J([{ name: 'test', bucket: 'pending' }]) } }],
@@ -205,6 +207,21 @@ await test('a fact that cannot be read is exit 1 with the reason, never a verdic
   }
   git('update-ref', '-d', 'refs/remotes/origin/dev')
   const gone = check(); assert.equal(gone.code, 1); assert.match(gone.said, /origin\/dev is not fetched/)
+}))
+await test('the base is the branch tip on GitHub now, never gh pr view\'s baseRefOid (am-carry r3 F5 family)', () => prFixture(({ git, base, check }) => {
+  // dev is not strict, so a PR whose base moved on is still CLEAN, and gh pr view names the base at its last push.
+  const newer = git('commit-tree', `${base}^{tree}`, '-p', base, '-m', 'dev moves on')
+  const stale = check({ [TIP]: `${newer}\n` })
+  assert.equal(stale.code, 3, stale.said); assert.deepEqual(rules(stale.verdict), ['base'], J(stale.verdict.reasons))
+  assert.equal(stale.verdict.facts.pr.baseRefOid, newer, 'the fact is the live tip')
+  assert.equal(stale.verdict.facts.localBaseOid, base, 'the policy was read at the stale local base, and the base rule refuses it')
+  git('update-ref', 'refs/remotes/origin/dev', newer)
+  const fetched = check({ [TIP]: `${newer}\n` })
+  assert.equal(fetched.code, 0, fetched.said); assert.equal(fetched.verdict.facts.localBaseOid, newer)
+  for (const [answer, why] of [[{ fail: 'HTTP 404' }, 'the read failed'], ['', 'no output'], ['main\n', 'not a commit'], [`${newer}\n${newer}\n`, 'two lines'], [`${newer.toUpperCase()}\n`, 'not lower-case hex']]) {
+    const { code, verdict, said } = check({ [TIP]: answer })
+    assert.equal(code, 1, `${why}: ${said}`); assert.equal(verdict, null); assert.match(said, /tip of dev on GitHub/, why)
+  }
 }))
 await test('the hunt fact maps reviewStatus: the target counts, an unhunted head is null (P5b)', () => {
   assert.deepEqual(huntFact({ hunted: true, docsOnly: false, head: 'a'.repeat(40), target: 'b'.repeat(40), disposition: 'pass', open: ['F1'] }), { hunted: true, docsOnly: false, head: 'b'.repeat(40), disposition: 'pass', open: ['F1'] })

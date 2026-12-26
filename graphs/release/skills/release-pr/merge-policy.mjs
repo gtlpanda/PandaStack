@@ -100,7 +100,7 @@ const short = s => s.slice(0, 12)
 const repoRule = pr => ['repo', [!pr.inCheckout && 'gh answered for a PR that is not this checkout\'s origin repository']]
 const headRule = pr => ['head', [pr.headRefOidAfter !== pr.headRefOid && `the head moved from ${short(pr.headRefOid)} to ${short(pr.headRefOidAfter)} while the facts were read`]]
 const baseRule = (facts, policy) => ['base', [
-  facts.localBaseOid !== facts.pr.baseRefOid && `the local origin/${facts.pr.baseRefName} is not the PR base ${short(facts.pr.baseRefOid)}: fetch origin/${facts.pr.baseRefName}`,
+  facts.localBaseOid !== facts.pr.baseRefOid && `the local origin/${facts.pr.baseRefName} is not its tip on GitHub, ${short(facts.pr.baseRefOid)}: fetch origin/${facts.pr.baseRefName}`,
   policy !== null && policy.productionBranches.includes(facts.pr.baseRefName) && `${facts.pr.baseRefName} is a production branch: a person merges into it`]]
 const methodRule = method => ['method', [!['merge', 'squash'].includes(method) && 'no merge method: set mergeMethod in .pandastack/merge-policy.json or merge_method in CLAUDE.md Deploy Configuration']]
 const openOrDraft = pr => [pr.state !== 'OPEN' && `the PR is ${pr.state}, not OPEN`, pr.isDraft && 'the PR is a draft']
