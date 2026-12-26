@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url'
 import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
 import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
+import { gitEnv } from './git-env.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads.
@@ -48,7 +49,7 @@ export function isDocPath(p) {
 }
 
 function git(repo, args, input) {
-  const r = spawnSync('git', ['-C', repo, ...SAFE_GIT, ...args], { env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+  const r = spawnSync('git', ['-C', repo, ...SAFE_GIT, ...args], { env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' }, // no inherited GIT_*
     encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024, timeout: 15_000 })
   return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() || (r.error ? r.error.message : '') }
 }

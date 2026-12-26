@@ -113,7 +113,8 @@ export function deployMergeMethod(repo, oid) {
 
 // ---------- P5b: the GitHub facts, the hunt, and the check CLI ----------
 
-// gh in the repo's directory, so gh resolves the repository from its remote. Never throws.
+// gh in the repo's directory, so gh resolves the repository from its remote (or GH_REPO, or gh's default repo: the
+// 'repo' rule checks the answer is this checkout's). Never throws.
 function defaultGh(repo) {
   return args => {
     try {
@@ -178,11 +179,11 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   // Without a usable policy the verdict already fails 'policy'; classify with the defaults so every other rule still runs.
   const classifyWith = policy ?? buildPolicy({ policyText: null, baseAutobuildText: null, headAutobuildText: null, manifestTexts: {}, defaultBranch }).policy
   const { files, commits } = gitFacts(repo, { baseOid: localBase, headOid: view.headRefOid, policy: classifyWith })
+  const inCheckout = typeof view.url === 'string' && checkoutPrMatches(repo, view.url, view.number)
   const facts = {
-    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: view.baseRefOid },
+    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: view.baseRefOid, inCheckout },
     localBaseOid: localBase,
-    hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc,
-      prUrl: view.url && checkoutPrMatches(repo, view.url, view.number) ? view.url : null })),
+    hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc, prUrl: inCheckout ? view.url : null })),
     requiredChecks: requiredChecksOf(gh, view.baseRefName, policy),
     checks: checksOf(gh, view.number),
     files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),
