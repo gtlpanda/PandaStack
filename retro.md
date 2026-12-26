@@ -5534,3 +5534,22 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   tests in `graphs/hunt/test-native/native-runner.test.mjs`: a scripted security refusal now dispatches no other
   hunter (before the change: logic, regression, security and contract), and a clean run hunts security first and
   passes. Workflow pin for `bughunt-flow.js` re-pinned in `spec/offering-capabilities.json`.
+
+## 122. Split hunt, part a: a lens assigned to another provider by configuration; each leg keeps its own ledger (2026-12-25)
+
+- **What changed:** `bughunt-flow.js` takes `provider`, `elsewhere` ({lens: provider}) and `only` ([lens]). A routed
+  lens assigned elsewhere gets no hunter and no hunter slot; its coverage row is `not_covered` with `assignedTo`, so
+  `disposition` stays `manual_review`. A fill run (`only`) hunts just those lenses with no impact mapper (the hunters
+  get the first leg's impact paths) and no earlier findings. `saveRun` saves a fill only into a new, empty ledger of
+  its own: it never rewrites the first leg's ledger, so neither leg can drop or settle the other's findings. Reading
+  the two legs together is part b's review-status work. The graph's result carries the merge-base it reviewed, and
+  `saveRun` refuses to record any run against another one. `disposition` counts only a `covered` row as covered (an
+  allowlist; the ledger check rejects any other status). The report lists assigned lenses apart from "Lenses run".
+  A split leg never counts as #186's `run.full`.
+- **Why rebuilt:** the first design merged the fill into the first leg's ledger; a Codex hunt confirmed six findings,
+  four of them that merge passing when it should not. Separate ledgers remove the merge instead of guarding it.
+- **Check before the allowlist:** the coverage enum is `covered | partial | not_covered` (`native-status.mjs`), the
+  graph writes only those three, and the 711 coverage rows in the main checkout's ledgers are 687 `covered` and 24
+  `partial`: no ledger had a status the old denylist let through.
+- **Tests:** 15 in `graphs/hunt/tests/bughunt-flow.test.mjs`, one per hunt finding F1-F6; each of those fails on the
+  first design's commit (cee14ee) and passes here.

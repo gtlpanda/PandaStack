@@ -18,6 +18,8 @@ import { impactRecord, impactRecordProblems } from './impact-paths.mjs'
 const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
 const BLOCKING = ['CRITICAL', 'HIGH']
 const LENSES = ['logic', 'contract', 'concurrency', 'security', 'errors', 'regression']
+// Who can run a lens. A split hunt assigns a lens to one of them by configuration before the hunt.
+const PROVIDERS = ['codex', 'claude']
 const CONFIDENCE_FLOOR = 60   // a candidate below this is dropped before anyone spends a call on it
 const UNREPRODUCED_CAP = 79   // no finding claims more until a test reproduces it
 const REPRODUCED_CONFIDENCE = 90   // a reproduced finding claims at least this
@@ -206,6 +208,8 @@ export function emptyLedger(key) {
 }
 
 // Problems with a ledger, as plain strings; empty means it is sound.
+// A coverage row's status. Only 'covered' counts as covered; any other value, or none, does not.
+const COVERAGE_STATUSES = ['covered', 'partial', 'not_covered']
 export function ledgerProblems(l) {
   if (!l || typeof l !== 'object' || Array.isArray(l)) return ['the ledger is not a JSON object']
   const p = []
@@ -213,7 +217,19 @@ export function ledgerProblems(l) {
   if (typeof l.key !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(l.key)) p.push(`key must be a slug, got ${JSON.stringify(l.key)}`)
   if (!Array.isArray(l.findings)) return [...p, 'findings must be a list']
   if (!Array.isArray(l.runs)) p.push('runs must be a list')
+  if (l.fill !== undefined && !(l.fill && typeof l.fill === 'object' && Array.isArray(l.fill.lenses) && l.fill.lenses.length
+    && l.fill.lenses.every(x => LENSES.includes(x)) && new Set(l.fill.lenses).size === l.fill.lenses.length && PROVIDERS.includes(l.fill.provider))) {
+    p.push(`fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
+  }
   if (!Array.isArray(l.coverage)) p.push('coverage must be a list')
+  else l.coverage.forEach((c, i) => {
+    if (!c || typeof c !== 'object') return void p.push(`coverage[${i}] must be an object`)
+    if (!COVERAGE_STATUSES.includes(c.status)) p.push(`coverage[${i}].status must be one of ${COVERAGE_STATUSES.join(', ')}`)
+    if ('provider' in c && !PROVIDERS.includes(c.provider)) p.push(`coverage[${i}].provider must be one of ${PROVIDERS.join(', ')}`)
+    if (!('assignedTo' in c)) return
+    if (!PROVIDERS.includes(c.assignedTo)) p.push(`coverage[${i}].assignedTo must be one of ${PROVIDERS.join(', ')}`)
+    else if (c.status !== 'not_covered') p.push(`coverage[${i}]: only a not_covered row can be assigned to another provider`)
+  })
   if (l.acceptance !== undefined && l.acceptance !== null) {
     if (!Array.isArray(l.acceptance)) p.push('acceptance must be a list or null')
     else {
@@ -273,18 +289,33 @@ export function writeLedger(path, l) {
 // is appended to `runs`.
 export function saveRun(ledger, intake, result, at, started = null) {
   if (!result || typeof result !== 'object' || !Array.isArray(result.findings)) throw new Error('the run result has no findings list')
+  // The range the graph reviewed must be the range this save records: a result from another merge-base is refused.
+  if (result.mergeBase !== undefined && result.mergeBase !== intake.target.mergeBase) {
+    throw new Error(`the run reviewed ${result.mergeBase}..${result.head}, not the intake's ${intake.target.mergeBase}..${intake.target.head}`)
+  }
+  // A fill (a split hunt's second leg) saves its own new ledger. It never rewrites another hunt's ledger, so no
+  // leg can drop or settle the other's findings; review-status reads the legs together (any value but undefined
+  // or null is a fill claim).
+  const fill = result.fill === undefined || result.fill === null ? null : result.fill
+  if (fill !== null && (ledger.runs || []).length) throw new Error('a fill saves its own ledger; this ledger already holds a run')
+  if (fill !== null && (!fill || typeof fill !== 'object' || !Array.isArray(fill.lenses) || !fill.lenses.length || !fill.lenses.every(x => LENSES.includes(x))
+    || new Set(fill.lenses).size !== fill.lenses.length || !PROVIDERS.includes(fill.provider))) {
+    throw new Error(`a fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
+  }
   const finished = result.status === 'done'
   const next = finished
     ? {
       ...ledger, target: intake.target, findings: result.findings,
       coverage: Array.isArray(result.coverage) ? result.coverage : [], routing: result.routing || null,
-      acceptance: Array.isArray(intake.acceptance?.flips) && intake.acceptance.flips.length
+      // A fill hunts its lenses only; the first leg owns the acceptance runs.
+      acceptance: fill === null && Array.isArray(intake.acceptance?.flips) && intake.acceptance.flips.length
         ? intake.acceptance.flips.map(({ id, test }) => ({ id, test, verdict: null, reason: null })) : null,
       impact: impactRecord(result.impact, intake.target.head, Array.isArray(intake.files) ? intake.files.map(f => f?.path) : []),
     }
     : { ...ledger, target: ledger.target || intake.target }
   next.status = result.status || null
   next.reason = result.reason || null
+  if (fill !== null) next.fill = { lenses: [...fill.lenses], provider: fill.provider }
   if (finished) {
     if (result.reproductionSkipReason) next.reproductionSkipReason = result.reproductionSkipReason
     else delete next.reproductionSkipReason
@@ -295,13 +326,15 @@ export function saveRun(ledger, intake, result, at, started = null) {
     calls: (result.history || []).length,
     duration_s: started && Number.isFinite(Date.parse(started)) && Number.isFinite(Date.parse(at)) ? Math.round((Date.parse(at) - Date.parse(started)) / 1000) : null,
     budget_stop: result.budgetStop || null,
+    ...(fill !== null ? { fill: { lenses: [...fill.lenses], provider: fill.provider } } : {}),
   }
   // Ordinary run metadata. A result copied from another intake cannot move
   // its start time forward just because it was saved later.
   if (finished && typeof intake.at === 'string' && result.startedAt === intake.at) {
     const lenses = next.routing?.lenses, routed = intake.lenses?.routed
     run.startedAt = intake.at
-    run.full = result.head === run.head && !result.incremental && !result.budgetStop && !result.incomplete
+    // A split hunt (a run with an assigned lens, or a fill) is never an ordinary full hunt.
+    run.full = fill === null && !next.coverage.some(c => c.assignedTo) && result.head === run.head && !result.incremental && !result.budgetStop && !result.incomplete
       && !intake.target.skipped?.operatorGlobs?.length
       && Array.isArray(lenses) && Array.isArray(routed) && routed.every(lens => lenses.includes(lens))
       && Array.isArray(result.history) && result.history.some(h => h.node === 'impact') && !result.history.some(h => h.error)
@@ -405,12 +438,12 @@ export function disposition(ledger) {
   const failed = acceptance.filter(a => a.verdict === 'FAIL')
   if (actionable.length || failed.length) return { disposition: 'changes_requested', because: [...actionable.map(f => f.finding_id), ...failed.map(a => `${a.id} acceptance test fails at the head`)] }
   const unsettled = open.filter(f => BLOCKING.includes(f.severity) && ['candidate', 'contested', 'not_reproduced'].includes(f.verification_status))
-  const uncovered = (ledger.coverage || []).filter(c => c.status === 'not_covered' || c.status === 'partial')
+  const uncovered = (ledger.coverage || []).filter(c => !c || c.status !== 'covered')
   const pending = acceptance.filter(a => a.verdict !== 'PASS')
   if (unsettled.length || uncovered.length || pending.length) {
     return { disposition: 'manual_review', because: [
       ...unsettled.map(f => f.finding_id),
-      ...uncovered.map(c => `${c.lens} ${c.status === 'partial' ? 'partly covered' : 'not covered'}`),
+      ...uncovered.map(c => `${c && c.lens} ${c && c.status === 'partial' ? 'partly covered' : 'not covered'}${c && c.assignedTo ? ` (assigned to ${c.assignedTo})` : ''}`),
       ...pending.map(a => `${a.id} acceptance not run: ${a.verdict === 'ERROR' ? a.reason || 'no reason was recorded' : 'no run was recorded'}`),
     ] }
   }
@@ -476,6 +509,9 @@ export function renderReport(ledger, evidence = {}) {
   if (ledger.routing) {
     const r = ledger.routing
     L.push(`Lenses run: ${(r.lenses || []).join(', ') || 'none'}${(r.skipped || []).length ? `; skipped: ${r.skipped.map(s => `${s.lens} (${s.why})`).join(', ')}` : ''}.`)
+    // A split hunt's routed lenses that another provider runs: routed here, never run here.
+    const assigned = r.assigned && typeof r.assigned === 'object' ? Object.entries(r.assigned) : []
+    if (assigned.length) L.push(`Assigned to another provider, not run here: ${assigned.map(([lens, to]) => `${lens} (${to})`).join(', ')}.`)
   }
   const section = (title, list, render) => {
     L.push('', `## ${title} (${list.length})`)
@@ -524,7 +560,7 @@ export function renderReport(ledger, evidence = {}) {
   L.push('', '## Coverage', '')
   if (!(ledger.coverage || []).length) L.push('None recorded.')
   for (const c of ledger.coverage || []) {
-    L.push(`- ${c.lens}: ${c.status}${c.note ? ` (${c.note})` : ''}`)
+    L.push(`- ${c.lens}: ${c.status}${c.provider ? ` by ${c.provider}` : ''}${c.assignedTo ? `, assigned to ${c.assignedTo}` : ''}${c.note ? ` (${c.note})` : ''}`)
     // Areas a hunter read with no bug found, with the question only a run can answer (needs_run). A stored
     // ledger is re-checked here: an entry without text is skipped, and text is kept on one line.
     for (const q of Array.isArray(c.questions) ? c.questions : []) {
