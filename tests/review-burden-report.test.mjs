@@ -124,6 +124,18 @@ await test('journal tools never run a git executable that lives in the checkout'
     symlinkSync(bin, join(outside, 'link'))
     mkdirSync(join(outside, 'tools'))
     symlinkSync(join(bin, 'git'), join(outside, 'tools', 'git'))
+    // A '..' after a symlink is resolved by the filesystem, in order, as the OS would: this entry is
+    // <outside>/real/bin (a working git), never the lexically collapsed <outside>/bin (the fake).
+    mkdirSync(join(outside, 'real', 'bin'), { recursive: true })
+    mkdirSync(join(outside, 'real', 'sdk'))
+    symlinkSync(execFileSync('/usr/bin/which', ['git'], { encoding: 'utf8', env }).trim(), join(outside, 'real', 'bin', 'git'))
+    symlinkSync(join(outside, 'real', 'sdk'), join(outside, 'sdk-link'))
+    mkdirSync(join(outside, 'bin'))
+    writeFileSync(join(outside, 'bin', 'git'), '#!/bin/sh\n: > "' + ran + '"\nexit 1\n', { mode: 0o755 })
+    const dotdot = spawnSync(process.execPath, [script('review-burden-report')],
+      { cwd, encoding: 'utf8', env: { ...env, PATH: join(outside, 'sdk-link') + '/../bin' } })
+    assert.equal(existsSync(ran), false, 'a collapsed .. ran another directory\'s git')
+    assert.equal(dotdot.status, 0, dotdot.stderr)
     event(0, 'register', task, attempt, 'dev', 'codex')
     const paths = { absolute: bin, relative: 'bin', dot: '.' + delimiter + 'bin', empty: '', linked: join(outside, 'link'),
       linkedFile: join(outside, 'tools') }
@@ -149,6 +161,16 @@ await test('journal tools never run a git executable that lives in the checkout'
       { cwd, encoding: 'utf8', env: { ...env, PATH: '' } })
     assert.deepEqual([unsafe.status, unsafe.stdout, unsafe.stderr], [1, '', 'UNSAFE_STORAGE\n'])
   } finally { rmSync(outside, { recursive: true, force: true }) }
+}))
+
+await test('loading the writer file runs it, unless the loader asked for the library only', () => fixture(({ dir }) => {
+  const cwd = join(dir, '..', '..'), url = JSON.stringify(pathToFileURL(script('review-burden')).href)
+  const load = before => spawnSync(process.execPath, ['--input-type=module', '-e',
+    before + "process.argv = [process.execPath, 'writer', '--help']; await import(" + url + ')'], { cwd, encoding: 'utf8', env })
+  const [entry, library] = [load(''), load("globalThis[Symbol.for('pandastack.review-burden.library-only')] = true; ")]
+  assert.equal(entry.status, 0, entry.stderr)
+  assert.match(entry.stdout, /register ACTION/)
+  assert.deepEqual([library.status, library.stdout, library.stderr], [0, '', ''])
 }))
 
 await test('the journal writer runs through a symlink with preserved main symlinks', () => fixture(({ dir }) => {

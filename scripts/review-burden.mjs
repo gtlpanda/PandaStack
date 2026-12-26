@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto'
 import { accessSync, closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync,
   readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
 const source = 'reviewer-attested'
@@ -58,7 +57,8 @@ function trustedGit(path, root) {
     if (!isAbsolute(entry)) continue
     let file
     try {
-      file = realpathSync(join(entry, 'git'))
+      // The literal entry, resolved by the filesystem: a '..' after a symlink is followed in order.
+      file = realpathSync.native(entry + '/git')
       accessSync(file, constants.X_OK)
     } catch { continue }
     if (statSync(file).isFile() && !within(file)) return file
@@ -270,11 +270,7 @@ export function runReviewCli(main) {
   catch (error) { report(error instanceof ReviewError ? error.message : 'IO_ERROR') }
 }
 
-// Node may hand either side as the link or its target (--preserve-symlinks-main), or the entry as a
-// file URL (--entry-url): compare the files.
-const sameFile = (a, b) => {
-  try { return realpathSync(a) === realpathSync(b.startsWith('file:') ? fileURLToPath(b) : b) } catch { return false }
-}
-if (process.argv[1] && sameFile(fileURLToPath(import.meta.url), process.argv[1])) {
-  runReviewCli(main)
-}
+// The writer runs whenever this file is loaded, as it did before the report existed, unless the
+// loader has said it wants the library only. Nothing here guesses how the process was launched.
+export const LIBRARY_ONLY = Symbol.for('pandastack.review-burden.library-only')
+if (!globalThis[LIBRARY_ONLY]) runReviewCli(main)

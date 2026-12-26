@@ -1,4 +1,6 @@
-import { readReviewJournal, ReviewError, runReviewCli } from './review-burden.mjs'
+// Ask for the library only, then load it: a static import would run the writer first.
+globalThis[Symbol.for('pandastack.review-burden.library-only')] = true
+const { readReviewJournal, ReviewError, runReviewCli } = await import('./review-burden.mjs')
 
 function summarizeReview(tasks) {
   const times = tasks.map(task => task.activeReviewMs).filter(ms => ms !== null).sort((a, b) => a - b)
