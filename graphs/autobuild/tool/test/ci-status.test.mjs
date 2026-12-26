@@ -190,7 +190,7 @@ test("a newer attempt clears a failure only by proof: same run and higher attemp
   expectCi(statusOf([rerun, other, fail]), rerun, "none", "a later run of the same path");
   const first = wf("req.yml", 6, "failure", at(11));
   const nullRetry = wf("req.yml", 6, "failure", null, { attempt: 2 });
-  expectCi(statusOf([wf("req.yml", 5, "success", at(10)), first, nullRetry]), nullRetry, "fix-failure", "a run's start is its first attempt's, so a later run's retry without startedAt still outranks an older run");
+  expectCi(statusOf([wf("req.yml", 5, "success", at(10)), first, nullRetry]), nullRetry, "fix-failure", "a later run's retry without startedAt keeps its failure current: an unknown start proves nothing");
 });
 
 test("a successful retry of one failing workflow leaves the other workflow's failure", () => {
@@ -209,11 +209,14 @@ test("without a full proof the failure stands: each field missing, malformed, ti
   const doubts = [
     ...Object.entries(bad).map(([k, v]) => [`provider ${k}`, { provider: v }, "both"]),
     ["another provider", { provider: "gitlab" }, "both"],
-    ...Object.entries({ missing: null, text: "42", zero: 0, negative: -1, fraction: 41.5 }).map(([k, v]) => [`runId ${k}`, { runId: v }, "both"]),
-    ...Object.entries({ missing: null, text: "2", zero: 0, negative: -2, fraction: 1.5, tied: 1 }).map(([k, v]) => [`attempt ${k}`, { attempt: v }, "sameRun"]),
+    ...Object.entries({ missing: null, text: "42", zero: 0, negative: -1, fraction: 41.5, unsafe: 2 ** 53 }).map(([k, v]) => [`runId ${k}`, { runId: v }, "both"]),
+    ...Object.entries({ missing: null, text: "2", zero: 0, negative: -2, fraction: 1.5, unsafe: 2 ** 53, tied: 1 }).map(([k, v]) => [`attempt ${k}`, { attempt: v }, "sameRun"]),
     ["another path in the same run", { workflowPath: "q.yml" }, "sameRun"],
     ...Object.entries({ ...bad, other: "q.yml" }).map(([k, v]) => [`workflowPath ${k}`, { workflowPath: v }, "nextRun"]),
-    ...Object.entries({ missing: null, malformed: "yesterday", number: 5, tied: at(10), earlier: at(9) }).map(([k, v]) => [`startedAt ${k}`, { startedAt: v }, "nextRun"]),
+    ...Object.entries({
+      missing: null, malformed: "yesterday", number: 5, impossible: "2026-02-30T12:00:00Z", offset: "2026-11-22T11:00:00+00:00",
+      fraction: "2026-11-22T11:00:00.000Z", "date only": "2026-11-22", tied: at(10), earlier: at(9),
+    }).map(([k, v]) => [`startedAt ${k}`, { startedAt: v }, "nextRun"]),
   ];
   for (const [label, change, where] of doubts) {
     for (const shape of where === "both" ? [sameRun, nextRun] : where === "sameRun" ? [sameRun] : [nextRun]) {
@@ -232,6 +235,11 @@ test("without a full proof the failure stands: each field missing, malformed, ti
     ["distinct paths sharing a name", [wf("a.yml", 1, "failure", at(10), { workflow: "ci" }), wf("b.yml", 2, "success", at(11), { workflow: "ci" })]],
     ["no paths, the same name", [wf(null, 1, "failure", at(10), { workflow: "req" }), wf(null, 2, "success", at(11), { workflow: "req" })]],
     ["no run ids, the same path", [wf("p.yml", null, "failure", at(10)), wf("p.yml", null, "success", at(11))]],
+    ["run ids past 2^53 that parse equal (rounded import)", [wf("p.yml", 2 ** 53, "failure", at(11)), wf("p.yml", 2 ** 53, "success", at(10), { attempt: 2 })]],
+    ["an impossible date on the later run", [wf("p.yml", 12, "failure", "2026-03-01T12:00:00Z"), wf("p.yml", 11, "success", "2026-02-30T12:00:00Z")]],
+    ["a truncated first attempt: runs overlap", [wf("p.yml", 1, "success", at(11), { attempt: 2 }), wf("p.yml", 2, "failure", at(10)), wf("p.yml", 2, "failure", at(12), { attempt: 2 })]],
+    ["another repository's run between upstream attempts", [wf("p.yml", 1, "failure", at(10)), wf("p.yml", 2, "success", at(11)), wf("p.yml", 1, "failure", at(12), { attempt: 2 })]],
+    ["an earlier run with an attempt of unknown start", [wf("p.yml", 1, "failure", at(10)), wf("p.yml", 1, "failure", null, { attempt: 2 }), wf("p.yml", 2, "success", at(11))]],
   ];
   for (const [label, attempts] of unproved) assert.equal(statusOf(attempts).advice, "fix-failure", label);
 });

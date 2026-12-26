@@ -27,41 +27,40 @@ function localEntry(record, head, dirty) {
 const PASSING = new Set(["success", "skipped", "neutral"]);
 
 const isText = (value) => typeof value === "string" && value !== "";
-const isCount = (value) => Number.isInteger(value) && value > 0;
-const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+const isCount = (value) => Number.isSafeInteger(value) && value > 0;
+const GITHUB_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
-/** startedAt in epoch milliseconds when it is a valid ISO date-time, else null. */
+/** startedAt in epoch milliseconds when it is exactly GitHub's form of a real instant, else null. */
 function startOf(attempt) {
-  if (typeof attempt.startedAt !== "string" || !ISO_TIME.test(attempt.startedAt)) return null;
+  if (typeof attempt.startedAt !== "string" || !GITHUB_TIME.test(attempt.startedAt)) return null;
   const ms = Date.parse(attempt.startedAt);
-  return Number.isFinite(ms) ? ms : null;
+  // Date.parse rolls impossible dates forward (02-30 becomes 03-02); a real one prints back unchanged.
+  return Number.isFinite(ms) && new Date(ms).toISOString() === attempt.startedAt.replace("Z", ".000Z") ? ms : null;
 }
 
 /** The run identity, provider and runId, when both are valid; else null (an attempt that proves nothing). */
 const runOf = (attempt) => (isText(attempt.provider) && isCount(attempt.runId) ? JSON.stringify([attempt.provider, attempt.runId]) : null);
 
-/**
- * Each run's start: the valid startedAt of its lowest-numbered attempt, else null (unknown). Two
- * lowest-numbered attempts that disagree leave it unknown.
- */
-function runStarts(attempts) {
-  const first = new Map();
+/** Each run's `{ first, last }` start over all its attempts, or null when any of them has no valid start. */
+function runSpans(attempts) {
+  const spans = new Map();
   for (const attempt of attempts) {
     const run = runOf(attempt);
-    if (run === null || !isCount(attempt.attempt)) continue;
-    const seen = first.get(run);
-    if (!seen || attempt.attempt < seen.attempt) first.set(run, { attempt: attempt.attempt, start: startOf(attempt) });
-    else if (attempt.attempt === seen.attempt && startOf(attempt) !== seen.start) seen.start = null;
+    if (run === null) continue;
+    const start = startOf(attempt);
+    const span = spans.has(run) ? spans.get(run) : { first: start, last: start };
+    spans.set(run, start === null || span === null ? null : { first: Math.min(span.first, start), last: Math.max(span.last, start) });
   }
-  return new Map([...first].map(([run, { start }]) => [run, start]));
+  return spans;
 }
 
 /**
  * Whether `later` provably supersedes `earlier`: the same valid provider and either the same run with
  * a strictly higher valid attempt (and no conflicting path), or another run of the same nonempty
- * workflowPath with a strictly later known run start. Anything missing, malformed or tied proves nothing.
+ * workflowPath that started after the other ended: every attempt of both runs has a valid start and
+ * the later run's earliest is after the earlier run's latest. Anything missing, malformed or tied proves nothing.
  */
-function supersedes(later, earlier, starts) {
+function supersedes(later, earlier, spans) {
   const laterRun = runOf(later);
   const earlierRun = runOf(earlier);
   if (laterRun === null || earlierRun === null || later.provider !== earlier.provider) return false;
@@ -69,9 +68,9 @@ function supersedes(later, earlier, starts) {
     const conflict = isText(later.workflowPath) && isText(earlier.workflowPath) && later.workflowPath !== earlier.workflowPath;
     return !conflict && isCount(later.attempt) && isCount(earlier.attempt) && later.attempt > earlier.attempt;
   }
-  const laterStart = starts.get(laterRun) ?? null;
-  const earlierStart = starts.get(earlierRun) ?? null;
-  return isText(later.workflowPath) && later.workflowPath === earlier.workflowPath && laterStart !== null && earlierStart !== null && laterStart > earlierStart;
+  const laterSpan = spans.get(laterRun);
+  const earlierSpan = spans.get(earlierRun);
+  return isText(later.workflowPath) && later.workflowPath === earlier.workflowPath && laterSpan != null && earlierSpan != null && laterSpan.first > earlierSpan.last;
 }
 
 /**
@@ -82,8 +81,8 @@ function supersedes(later, earlier, starts) {
 function ciResult(attempts, head) {
   if (typeof head !== "string") return null;
   const atHead = attempts.filter((attempt) => attempt?.headSha === head);
-  const starts = runStarts(atHead);
-  const current = atHead.filter((earlier) => !atHead.some((later) => supersedes(later, earlier, starts))).sort(newestFirst);
+  const spans = runSpans(atHead);
+  const current = atHead.filter((earlier) => !atHead.some((later) => supersedes(later, earlier, spans))).sort(newestFirst);
   const chosen = current.find((a) => a.conclusion === "failure") ?? current.find((a) => !PASSING.has(a.conclusion)) ?? current[0];
   if (!chosen) return null;
   const { workflow, conclusion, runId, attempt, startedAt } = chosen;
