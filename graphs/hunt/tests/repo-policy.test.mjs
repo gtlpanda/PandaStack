@@ -231,7 +231,8 @@ await test("a hook's GIT_DIR or GIT_COMMON_DIR never redirects the read to anoth
 await test('safeGit refuses a repo that is not an absolute path, and its env keeps no inherited GIT_ variable at all', () => {
   for (const repo of ['', '.', 'sub', undefined, 5]) { const r = safeGit(repo, ['rev-parse', 'HEAD']); assert.equal(r.ok, false, J(repo)); assert.match(r.error, /absolute/) }
   const env = withEnv({ GIT_DIR: '/nowhere', GIT_NAMESPACE: 'x', GIT_MADE_UP_LATER: 'y', GIT_EXEC_PATH: '/nowhere' }, gitEnv)
-  assert.deepEqual(Object.keys(env).filter(k => k.startsWith('GIT_')).sort(), ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'])
+  assert.deepEqual(Object.keys(env).filter(k => k.startsWith('GIT_')).sort(), ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_NO_LAZY_FETCH'])
+  assert.equal(env.GIT_NO_LAZY_FETCH, '1', 'a status read never fetches a promised object (am-carry F6)')
   repoFixture(({ repo }) => { const r = safeGit(repo, ['rev-parse', '--verify', 'no-such-ref']); assert.equal(r.ok, false); assert.equal(r.status, 128); assert.ok(r.error.length > 0, 'a git failure carries its own message') })
 })
 await test('an empty or relative repo path is refused, even from inside a repo (hunt F7)', () => repoFixture(({ repo, commit }) => {

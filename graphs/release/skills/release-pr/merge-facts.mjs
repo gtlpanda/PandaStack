@@ -9,7 +9,7 @@ import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy, classifyPath, readRepoPolicy } from '../../../hunt/skills/bughunt/repo-policy.mjs'
 import { readApprovedPlan } from '../../../hunt/skills/bughunt/plan-approval.mjs'
 import { checkoutPrMatches } from '../../../hunt/skills/bughunt/gate.mjs'
-import { reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
+import { mergesFromBase, reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
 import { isPlainDoc } from '../../../hunt/skills/bughunt/instruction-paths.mjs'
 import { evaluate } from './merge-policy.mjs'
 
@@ -42,13 +42,12 @@ function plansOf(repo, sha) {
 }
 
 // A merge commit counts as a merge (and so needs no plan) only when it is a clean merge of the base into the
-// PR: two parents, the second already on the base, and a tree equal to what git's own merge of the two
-// parents writes. Anything else (a conflict resolved by hand, a change made inside the merge, a merge of
+// PR: a merge of the base (review-status' mergesFromBase: two parents, the second already on the base) whose
+// tree equals what git's own merge of the two parents writes. Anything else (a conflict resolved by hand, a change made inside the merge, a merge of
 // another branch, an octopus) is treated as ordinary work that must trace to an approved plan.
 function isCleanBaseMerge(repo, baseOid, sha, parents) {
-  if (parents.length !== 2) return false
+  if (!mergesFromBase(repo, parents, baseOid)) return false
   const [ours, theirs] = parents
-  if (!safeGit(repo, ['merge-base', '--is-ancestor', theirs, baseOid]).ok) return false
   const remerge = safeGit(repo, ['merge-tree', '--write-tree', ours, theirs])
   if (!remerge.ok) return false // exit 1 is a conflict: a person resolved it, so it is not a clean merge
   return remerge.stdout.split('\n')[0] === run(repo, ['rev-parse', `${sha}^{tree}`], `reading the tree of ${sha}`).trim()

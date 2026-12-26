@@ -10,7 +10,9 @@ export function gitEnv() {
   const env = buildEnv()
   for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k]
   // LC_ALL=C: git's messages are never translated; callers classify by exit status, never by text.
-  return { ...env, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
+  // GIT_NO_LAZY_FETCH: in a partial clone a missing object is an error, never a fetch from the promisor remote, so a
+  // status read never touches the network. An explicit `git fetch` is unaffected.
+  return { ...env, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_NO_LAZY_FETCH: '1' }
 }
 
 // The repo's own hooks and fsmonitor never run; replacement refs are ignored; pathspecs are literal.
