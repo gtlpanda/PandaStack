@@ -242,6 +242,16 @@ await test('a check lookup that cannot be read is an unread fact; gh reporting n
     const { code, verdict } = check({ 'pr checks': answer })
     assert.deepEqual([code, verdict], [1, null], J(answer))
   }
+  // am-s1 r3 F2: a row without a readable name or a bucket gh defines is not read, never a pending check.
+  for (const row of [{ name: 'test' }, { name: 'test', bucket: 'queued' }, { name: 'test', bucket: 7 }, { bucket: 'pass' }, { name: '', bucket: 'pass' }, null, 'test']) {
+    const { code, verdict } = check({ 'pr checks': { status: 8, out: J([row]), error: '' } })
+    assert.deepEqual([code, verdict], [1, null], J(row))
+  }
+  // am-s1 r3 F3: git allows U+2028 and U+2029 in a branch name; gh's no-checks line is still recognised.
+  for (const branch of ['a\u2028b', 'a\u2029b']) {
+    const r = check({ 'pr checks': { status: 1, out: '', error: `no checks reported on the '${branch}' branch` } })
+    assert.deepEqual([r.code, r.verdict?.facts.checks], [3, []], J(branch))
+  }
   const none = check({ 'pr checks': { status: 1, out: '', error: "no checks reported on the 'pr' branch" } })
   assert.deepEqual([none.code, none.verdict.facts.checks, rules(none.verdict)], [3, [], ['checks']])
   assert.equal(check({ 'pr checks': { status: 8, out: J([{ name: 'test', bucket: 'pending' }]), error: '' } }).verdict.facts.checks[0].bucket, 'pending', 'pending checks exit 8 and still print')

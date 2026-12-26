@@ -783,6 +783,7 @@ let findings = merged.findings
 let added = merged.added
 if (added.length > MAX_FINDINGS) {
   ledger.incomplete = true
+  ledger.capped = true // saveRun records it: the saved list is not every finding this run made
   const over = new Set(added.slice(MAX_FINDINGS))
   for (const f of findings.filter(x => over.has(x.finding_id))) ledger.dropped.push({ source: f.source_agent, title: f.title, why: `over the ${MAX_FINDINGS}-finding cap` })
   log(`dropped ${over.size} new finding(s) over the ${MAX_FINDINGS}-finding cap (the least severe)`)

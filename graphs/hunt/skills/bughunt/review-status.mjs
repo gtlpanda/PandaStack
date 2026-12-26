@@ -29,7 +29,7 @@ import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome 
 import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
 import { gitEnv } from './git-env.mjs'
-import { readLedger, disposition, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, disposition, findingsCapped, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
 import { fillLedgerPath } from './lens-providers.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads.
@@ -232,7 +232,7 @@ export function assertIntakeAdmission(repo, target, at, skips) {
 // legs (a fill's ids are prefixed with its provider). Nothing is deduplicated, settled or removed across legs, so
 // the worst of them decides. Every fill saved at this head adds its findings, even when a later hunt at the same
 // head no longer assigns its lenses: a re-hunt never carries a fill's findings forward, so it must not drop them.
-// Returns {ledger, fills} or {problem}.
+// Returns {ledger, fills, truncated} or {problem}.
 function withFills(stateDir, key, ledger) {
   const head = ledger.target.head
   const byProvider = new Map()
@@ -241,6 +241,7 @@ function withFills(stateDir, key, ledger) {
   const saved = existsSync(dir) ? readdirSync(dir).filter(name => name.startsWith(`${head}-`)).map(name => name.slice(head.length + 1)) : []
   let coverage = ledger.coverage
   const findings = [...ledger.findings], fills = []
+  let truncated = false // a fill's run dropped findings over its cap
   for (const provider of [...new Set([...byProvider.keys(), ...saved])]) {
     const lenses = byProvider.get(provider) || []
     const what = lenses.length ? `${lenses.join(', ')} assigned to ${provider}` : `the fill on ${provider} at this head`
@@ -256,10 +257,11 @@ function withFills(stateDir, key, ledger) {
       if (problem) return { problem: `${what}: ${problem}` }
       coverage = coverage.map(c => (c && c.assignedTo === provider ? fill.coverage.find(r => r.lens === c.lens) : c))
     }
+    if (findingsCapped(fill, head)) truncated = true
     findings.push(...fill.findings.map(f => ({ ...f, finding_id: `${provider}:${f.finding_id}` })))
     fills.push(relative(dirname(stateDir), path))
   }
-  return { ledger: { ...ledger, coverage, findings }, fills }
+  return { ledger: { ...ledger, coverage, findings }, fills, truncated }
 }
 // Why a fill cannot stand in for the rows assigned to its provider, or null.
 function fillProblem(ledger, fill, provider, lenses) {
@@ -358,8 +360,10 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     let d = disposition({ ...read, findings })
     if (legs.problem) d = { disposition: d.disposition === 'pass' ? 'manual_review' : d.disposition, because: [...d.because, legs.problem] }
     // open: the open findings by id, or null when the list is not known in full: a fill missing or unreadable, the
-    // last run unfinished, or a routed lens not covered (uncoveredLenses, the rule disposition uses).
-    const complete = !legs.problem && read.status === 'done' && uncoveredLenses(read).length === 0
+    // last run unfinished, a routed lens not covered (uncoveredLenses, the rule disposition uses), or either leg's last
+    // finished run at this head dropped findings over its cap (findingsCapped).
+    const capped = legs.truncated || findingsCapped(read, h)
+    const complete = !legs.problem && !capped && read.status === 'done' && uncoveredLenses(read).length === 0
     const open = complete ? findings.filter(OPEN).map(f => f.finding_id) : null
     covering.push({ key, ledger, head: h, exempt, d, open, fills: legs.fills || [] })
   }

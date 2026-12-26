@@ -9,7 +9,7 @@ import { createRequire } from 'node:module'
 const require_ = createRequire(import.meta.url)
 import { test, load, run, agentField, REPO } from '../../../scripts/workflow-harness.mjs'
 import * as intakeHost from '../skills/bughunt/intake.mjs'
-import { disposition, emptyLedger, ledgerProblems, renderReport, saveRun } from '../../../core/skills/findings/findings.mjs'
+import { disposition, emptyLedger, findingsCapped, ledgerProblems, OPEN, renderReport, saveRun } from '../../../core/skills/findings/findings.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const wfFile = join(here, '..', 'workflows', 'bughunt-flow.js')
@@ -313,6 +313,27 @@ async function codexLeg(extra = {}, hunters = { logic: HUNT('logic', [CAND()]), 
 async function claudeFill(ledger, hunters = { security: HUNT('security', [SEC]) }, extra = {}) {
   return go({ hunter: huntersBy(hunters) }, ARGS({ provider: 'claude', only: ['security'], intake: INTAKE_AT, priorImpact: ledger.impact, ...extra }))
 }
+await test('only the finding cap marks a saved run capped: a null impact map or skeptic does not (am-carry F2, F3)', async () => {
+  const save = (result, ledger = emptyLedger('pr-7')) => saveRun(ledger, INTAKE_AT, result, AT)
+  const hunters = (found = []) => huntersBy({ logic: HUNT('logic', found), regression: HUNT('regression'), security: HUNT('security') })
+  const three = [CAND({ title: 'low one', file_path: 'a.js', severity: 'LOW' }), CAND({ title: 'critical one', file_path: 'b.js', severity: 'CRITICAL' }), CAND({ title: 'medium one', file_path: 'c.js', severity: 'MEDIUM' })]
+  const capped = (await go({ 'impact-mapper': [IMPACT()], hunter: hunters(three) }, ARGS({ maxFindings: 2, intake: INTAKE_AT }))).result
+  assert.equal(capped.capped, true, 'cap 2, three new findings')
+  assert.equal(findingsCapped(save(capped), HEAD), true)
+  // F2: the impact mapper returns nothing; the run still finishes and drops no finding. A clean retry decides.
+  const noImpact = (await go({ 'impact-mapper': [null], hunter: hunters() }, ARGS({ intake: INTAKE_AT }))).result
+  assert.equal(noImpact.incomplete, true, 'the flow marks the run incomplete')
+  assert.equal(findingsCapped(save(noImpact), HEAD), false, 'a null impact map drops nothing')
+  const clean = (await go({ 'impact-mapper': [IMPACT()], hunter: hunters() }, ARGS({ intake: INTAKE_AT }))).result
+  assert.equal(findingsCapped(save(clean, save(capped)), HEAD), true, 'a clean retry may skip the lens that lost findings (r2 F3)')
+  assert.equal(findingsCapped(save(capped, save(clean)), HEAD), true, 'a capped run after a clean one')
+  // F3: the skeptic returns nothing and the referee refutes the one finding: the list is known, and empty.
+  const { result } = await go({ 'impact-mapper': [IMPACT()], hunter: hunters([CAND()]), skeptic: [null], advisor: [REFEREE(false)] }, ARGS({ intake: INTAKE_AT }))
+  assert.equal(result.incomplete, true)
+  const refuted = save(result)
+  assert.equal(findingsCapped(refuted, HEAD), false)
+  assert.deepEqual(refuted.findings.filter(OPEN).map(f => f.finding_id), [], 'the referee refuted the only finding')
+})
 await test('split leg 1: the assigned lens gets no hunter and no slot; its row is not_covered, assigned to claude; not a pass', async () => {
   const { result, calls, ledger } = await codexLeg()
   assert.equal(result.status, 'done')

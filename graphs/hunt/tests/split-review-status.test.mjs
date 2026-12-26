@@ -155,9 +155,22 @@ try {
       ['the fill is at another head', leg(), otherHead],
       ['the fill is by another provider', leg(), fill({ fill: { lenses: ['security'], provider: 'codex' } })],
       ['the fill covered its lens only partly', leg(), fill({ coverage: [row('security', { provider: 'claude', status: 'partial' })] })],
+      // am-s1 r3 F1, am-carry F2/F3: the last finished run at the hunted head dropped findings over its cap (saveRun's capped).
+      ['the first leg\'s last finished run dropped findings over its cap', leg({ runs: [{ status: 'done', head }, { status: 'done', head, capped: true }] }), fill()],
+      ['the fill dropped findings over its cap', leg(), fill({ runs: [{ status: 'done', head, capped: true, fill: { lenses: ['security'], provider: 'claude' } }] })],
+      ['a capped marker that is not a boolean still counts', leg({ runs: [{ status: 'done', head, capped: 1 }] }), fill()],
+      ['a capped run, then a clean finished retry (r2 F3)', leg({ runs: [{ status: 'done', head, capped: true }, { status: 'done', head }] }), fill()],
     ]
     for (const [why, first, second] of unknown) assert.equal(hunt(first, second).open, null, why)
     assert.deepEqual(hunt(leg(), fill()).open, [], 'a complete split hunt: the combined list')
+    // am-carry F2/F3: only the cap truncates the saved list. A node that returned nothing (incomplete), a failed attempt
+    // that never finished, or a cap at another head leave the list known.
+    for (const [why, runs] of [['a null node response', [{ status: 'done', head, incomplete: true }]],
+      ['a failed attempt, then a clean retry', [{ status: 'escalate', head, incomplete: true }, { status: 'done', head }]],
+      ['a capped attempt that never finished', [{ status: 'escalate', head, capped: true }, { status: 'done', head }]],
+      ['a capped run at another head', [{ status: 'done', head: 'e'.repeat(40), capped: true }, { status: 'done', head }]]]) {
+      assert.deepEqual(hunt(leg({ runs }), fill()).open, [], why)
+    }
     assert.deepEqual(hunt(leg({ routing: { lenses: ['logic'], skipped: [], reasons: {}, assigned: {} }, coverage: [row('logic', { provider: 'codex' })] })).open, [], 'a complete hunt on one provider')
   })
 } finally {

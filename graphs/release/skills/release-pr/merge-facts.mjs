@@ -152,14 +152,20 @@ function requiredChecksOf(gh, base, policy) {
 // gh pr checks exits non-zero while checks are pending or failing, but still prints them. With no check run at all it
 // prints nothing and says only "no checks reported": that is an empty list, so every required check is missing.
 // Anything else (a timeout, output that is not a JSON list) is a fact not read: throw.
-const NO_CHECKS = /^no checks reported on the '.*' branch$/
+// s: git allows U+2028 and U+2029 in a branch name, and '.' would not match them without it.
+const NO_CHECKS = /^no checks reported on the '.*' branch$/s
+// gh pr checks' buckets. A row without a non-empty name or with any other bucket was not read.
+const BUCKETS = ['pass', 'fail', 'pending', 'skipping', 'cancel']
+const checkRow = c => c !== null && typeof c === 'object' && typeof c.name === 'string' && c.name !== '' && BUCKETS.includes(c.bucket)
 function checksOf(gh, pr) {
   const r = gh(['pr', 'checks', String(pr), '--json', 'name,bucket'])
   let list = null
   try { list = JSON.parse(r.stdout) } catch { list = null }
-  if (Array.isArray(list)) return list.map(c => ({ name: String(c?.name), bucket: String(c?.bucket) }))
+  if (Array.isArray(list) && list.every(checkRow)) return list.map(c => ({ name: c.name, bucket: c.bucket }))
   if (!r.ok && r.stdout.trim() === '' && NO_CHECKS.test(r.error)) return []
-  throw new Error(`cannot read the checks of PR ${pr}: ${r.ok ? 'gh printed no JSON list' : r.error}`)
+  const why = Array.isArray(list) ? `a check row has no name or a bucket gh does not define (${BUCKETS.join(', ')})`
+    : r.ok ? 'gh printed no JSON list' : r.error || `gh exited ${r.status}`
+  throw new Error(`cannot read the checks of PR ${pr}: ${why}`)
 }
 
 // reviewStatus's answer as the facts' hunt: head is the commit the status was computed for (target), so a
