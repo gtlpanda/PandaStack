@@ -19,7 +19,7 @@ import { readHunt } from './land.mjs';
 import { huntGraphInput } from './intake.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { types } from 'node:util';
-import { readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
+import { finishReview, readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../../../..');
@@ -501,6 +501,10 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   completed.runs[completed.runs.length - 1].status = result.status;
   completed.runs[completed.runs.length - 1].reason = result.reason;
   try {
+    if (intake.resolutionReview && result.status === 'done') {
+      publication.report = finishReview(stateDir, completed, intake);
+      return { code: 0, ledger: completed };
+    }
     const report = renderReport(completed, readEvidence(join(stateDir, 'evidence')));
     writeFileSync(join(stateDir, 'report.md'), report);
     // Final atomic publication is LAST: no PR can see done before rechecks/report.

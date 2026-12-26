@@ -44,7 +44,7 @@ import { invocation, reference, verifyManifest, noSymlinks, STEP_LIMIT } from '.
 import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
 import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
-import { readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
+import { pendingReview, readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
 import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
 export const VERDICTS = ['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'ERROR']
@@ -568,6 +568,7 @@ export function recheck(stateDir, opts = {}) {
   const intake = readIntake(stateDir)
   const ledgerFile = join(stateDir, 'ledger.json')
   let ledger = readLedger(ledgerFile, intake.key)
+  const review = pendingReview(ledger, intake)
   const lines = []
   const corrected = []
   let checked = 0
@@ -608,6 +609,10 @@ export function recheck(stateDir, opts = {}) {
     Object.assign(entry, { verdict, reason })
     writeLedger(ledgerFile, ledger)
     lines.push(`RECHECK ACCEPTANCE ${entry.id}: ${verdict} (${reason})`)
+  }
+  if (review) {
+    ledger.runs.at(-1).review.checked = true
+    writeLedger(ledgerFile, ledger)
   }
   for (const c of corrected) lines.push(`RECHECK ${c.finding_id}: corrected ${c.from} -> ${c.to}`)
   lines.push(corrected.length ? `RECHECK: CORRECTED ${corrected.length}` : 'RECHECK: PASS')

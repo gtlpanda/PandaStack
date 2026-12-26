@@ -26,7 +26,7 @@ import { isolation } from './evidence.mjs'
 // never uses an intake field or workflow argument to disable reproduction.
 export function huntGraphInput(intake, prior, probe = isolation) {
   const reproductionSkipReason = probe().pidns === true ? null : 'Required non-root execution isolation is unavailable'
-  return { intake, prior, reproductionSkipReason }
+  return { intake, prior: intake.resolutionReview ? [] : prior, reproductionSkipReason }
 }
 
 export { globRegex }

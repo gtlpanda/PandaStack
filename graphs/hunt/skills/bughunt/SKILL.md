@@ -61,6 +61,11 @@ intake or preparation; another provider may own retained work there. Do not
 remove an unknown lock. Autobuild and the native CLI acquire the shared lock
 before preparation for both providers.
 
+A refusal ends the run. Never retry the refused work or switch providers to repeat it.
+Only the owner may initiate a fresh full review after explicitly resolving every matching
+incident. Start at intake without skips. If preflight cannot establish scope, stop.
+A decision alone gives no review coverage. Do not reuse an old result or restart automatically.
+
 ## 1. Resolve the target
 
 The review gate (`gate.mjs`, a hook) reads the ledger this skill writes. A PR
@@ -183,7 +188,10 @@ PandaStack checkout and restart Claude Code, then stop.
    - When it corrected anything, list each `corrected` line for the human. A
      correction means the graph's runner transcribed a result the rerun did not
      reproduce.
-4. Print the report:
+4. If this intake has `resolutionReview`, only after a successful recheck run
+   `node "$CONFIG/skills/findings/findings.mjs" finish-review "$D"`.
+   This writes the report before marking the review complete. Stop on any error.
+   For ordinary intake, print the report with
    `node "$CONFIG/skills/findings/findings.mjs" report "$D/ledger.json" "$D/evidence"`.
    Show it to the human as it is. Then add, in your own words:
    - the disposition;

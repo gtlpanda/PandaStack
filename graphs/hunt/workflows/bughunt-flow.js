@@ -596,7 +596,7 @@ function gateOf(kind, id, run) {
   return { verdict: m[2], reason: said ? said.slice(`${word} ${id}: `.length) : '', commit: m[4] || null }
 }
 async function runEvidence(f, kind) {
-  const run = await runNode('run', `${kind}: ${f.finding_id}`, runPrompt(f, kind), RUN_SCHEMA)
+  const run = await reviewNode('run', `${kind}: ${f.finding_id}`, runPrompt(f, kind), RUN_SCHEMA)
   const g = gateOf(kind, f.finding_id, run)
   ledger.history.push({ node: 'run', kind, finding: f.finding_id, verdict: g.verdict })
   return g
@@ -615,9 +615,27 @@ if (!MODES.includes(MODE)) return finish('escalate', `mode "${MODE}" is not one 
 if (REPRO_SKIP_REASON) ledger.reproductionSkipReason = REPRO_SKIP_REASON
 log(`${T.label}: ${IN.files.length} changed file(s); ${PRIOR.length} earlier finding(s)`)
 
+// Track empty responses as well as errors without changing the shared node helpers.
+let missingStage = false
+async function reviewNode(...args) {
+  const response = await runNode(...args)
+  if (response == null) missingStage = true
+  return response
+}
+function completeReview(reason) {
+  if (IN?.resolutionReview) {
+    if (missingStage || ledger.budgetStop || ledger.history.some(h => h.error) ||
+      !ledger.coverage.length || ledger.coverage.some(c => c.status !== 'covered')) {
+      return finish('escalate', 'The full review after owner resolution is incomplete')
+    }
+    ledger.reviewId = IN.resolutionReview.id
+  }
+  return finish('done', reason)
+}
+
 // ----- impact -----
 phase('Impact')
-const impact = await runNode('impact', 'impact map', impactPrompt(), IMPACT_SCHEMA)
+const impact = await reviewNode('impact', 'impact map', impactPrompt(), IMPACT_SCHEMA)
 if (impact) {
   ledger.impact = impact
   ledger.history.push({ node: 'impact', callers: impact.callers.length, protections: impact.protections.length })
@@ -649,12 +667,12 @@ if (!lenses.length) {
     return finish('escalate', `${reason}; intake routed no lens, so nothing was hunted`)
   }
   ledger.findings = mergeFindings(PRIOR, [], T.head).findings
-  return finish('done', 'the change has no code or tests for any lens to hunt in')
+  return completeReview('the change has no code or tests for any lens to hunt in')
 }
 
 // ----- hunt -----
 phase('Hunt')
-const hunts = await parallel(lenses.map(lens => () => runNode('hunt', `hunt: ${lens}`, huntPrompt(lens), HUNT_SCHEMA)))
+const hunts = await parallel(lenses.map(lens => () => reviewNode('hunt', `hunt: ${lens}`, huntPrompt(lens), HUNT_SCHEMA)))
 if (hunts.every(h => !h)) {
   const error = firstRecordedError('hunt')
   return finish('escalate', error
@@ -738,7 +756,7 @@ const contested = ledger.findings.filter(f => !f.stale && f.verification_status 
 const dupOf = []   // [finding, skeptic verdict] pairs naming another finding as the same bug
 if (toVerify.length && !overBudget('Verify')) {
   phase('Verify')
-  const verdicts = await parallel(toVerify.map(f => () => runNode('skeptic', `skeptic: ${f.finding_id}`, skepticPrompt(f), SKEPTIC_SCHEMA)))
+  const verdicts = await parallel(toVerify.map(f => () => reviewNode('skeptic', `skeptic: ${f.finding_id}`, skepticPrompt(f), SKEPTIC_SCHEMA)))
   toVerify.forEach((f, i) => {
     const v = verdicts[i]
     if (!v) {
@@ -777,7 +795,7 @@ if (toVerify.length && !overBudget('Verify')) {
 // ----- referee -----
 if (contested.length && !overBudget('Referee')) {
   phase('Referee')
-  const ref = await runNode('referee', `referee: ${contested.length} finding(s)`, refereePrompt(contested), REFEREE_SCHEMA)
+  const ref = await reviewNode('referee', `referee: ${contested.length} finding(s)`, refereePrompt(contested), REFEREE_SCHEMA)
   if (!ref) {
     log(`${nodeFailure('referee')}; ${contested.length} finding(s) stay contested`)
   } else {
@@ -811,8 +829,8 @@ if (toRepro.length && !overBudget('Reproduce')) {
   phase('Reproduce')
   const outcomes = await pipeline(
     toRepro,
-    f => runNode('reproduce', `reproduce: ${f.finding_id}`, reproPrompt(f), REPRO_SCHEMA),
-    (r, f) => (r && r.written ? runNode('run', `run: ${f.finding_id}`, runPrompt(f), RUN_SCHEMA).then(out => ({ r, out, ran: true })) : { r, out: null, ran: false }),
+    f => reviewNode('reproduce', `reproduce: ${f.finding_id}`, reproPrompt(f), REPRO_SCHEMA),
+    (r, f) => (r && r.written ? reviewNode('run', `run: ${f.finding_id}`, runPrompt(f), RUN_SCHEMA).then(out => ({ r, out, ran: true })) : { r, out: null, ran: false }),
   )
   toRepro.forEach((f, i) => {
     const o = outcomes[i]
@@ -878,7 +896,7 @@ async function repairOne(f) {
       const back = await runEvidence(f, 'revert')
       return back.verdict === 'DONE' ? null : `the fix worktree could not be reverted after a rejected attempt (${back.reason}); repair stopped so nothing unchecked is committed`
     }
-    const rep = await runNode('repair', `repair: ${id} #${attempt}`, repairPrompt(f, feedback, attempt), REPAIR_SCHEMA)
+    const rep = await reviewNode('repair', `repair: ${id} #${attempt}`, repairPrompt(f, feedback, attempt), REPAIR_SCHEMA)
     if (!rep) { const stop = await rejectAttempt('the repairer returned nothing'); if (stop) return stop; continue }
     f.root_cause = rep.root_cause
     const checked = await runEvidence(f, 'fix')
@@ -898,7 +916,7 @@ async function repairOne(f) {
       return null
     }
     phase('Verify fix')
-    const v = await runNode('fixverify', `verify fix: ${id} #${attempt}`, fixVerifyPrompt(f), FIXVERIFY_SCHEMA)
+    const v = await reviewNode('fixverify', `verify fix: ${id} #${attempt}`, fixVerifyPrompt(f), FIXVERIFY_SCHEMA)
     if (!v) { const stop = await rejectAttempt('the fix verifier returned nothing, and no repair is accepted unreviewed'); if (stop) return stop; continue }
     const adv = await runEvidence(f, 'adversarial')
     // An accept counts only when the verifier's own checks agree with it.
@@ -929,4 +947,4 @@ const count = st => ledger.findings.filter(f => !f.stale && f.verification_statu
 const fixes = st => ledger.findings.filter(f => !f.stale && f.fix_status === st).length
 const repairNote = (MODE === 'discover' ? '' : `; repair (${MODE}): ${fixes('verified')} verified, ${fixes('proposed')} proposed, ${fixes('unresolved')} unresolved${repairStopped ? `, stopped: ${repairStopped}` : ''}`)
   + (ledger.budgetStop ? `; stopped before ${ledger.budgetStop}: the token budget was nearly spent` : '')
-return finish('done', `${added.length} new finding(s) across ${lenses.length} lens(es): ${count('reproduced')} reproduced, ${count('confirmed')} confirmed without a reproduction, ${count('contested')} contested, ${count('not_reproduced')} not reproduced, ${count('preexisting')} pre-existing, ${count('refuted')} refuted${repairNote}`)
+return completeReview(`${added.length} new finding(s) across ${lenses.length} lens(es): ${count('reproduced')} reproduced, ${count('confirmed')} confirmed without a reproduction, ${count('contested')} contested, ${count('not_reproduced')} not reproduced, ${count('preexisting')} pre-existing, ${count('refuted')} refuted${repairNote}`)

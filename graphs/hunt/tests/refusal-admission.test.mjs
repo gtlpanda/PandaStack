@@ -386,3 +386,78 @@ await test('autobuild status distinguishes a resolved stop from passing coverage
   f.git('update-ref', 'refs/heads/main', f.b);
   assert.equal(huntStatus(config).disposition, 'pass');
 }));
+
+await test('only a fresh, complete, rechecked and reported exact-head review covers a decision', () => fixture(async f => {
+  const { resolveIncident } = await import('./owner-terminal.mjs');
+  const { saveRun } = await import('../../../core/skills/findings/findings.mjs');
+  const { recheck } = await import('../skills/bughunt/evidence.mjs');
+  const key = 'fresh', dir = join(f.common, 'bughunt', key), file = join(dir, 'ledger.json');
+  const base = f.git('rev-parse', 'origin/main'), t = { ...target(f.a), mergeBase: base };
+  const input = { key, repo: f.repo, target: t, files: [], lenses: { routed: ['logic'] } };
+  const start = () => review.freshReview(f.repo, t);
+  native.publishNativeRefusal(f.seed());
+  assert.throws(start, { code: 'NATIVE_HUNT_REFUSED' });
+  resolveIncident(f.repo, native.readRefusalInventoryAtCommon(f.common)[0].digest, 'Reviewed');
+  assert.throws(() => review.freshReview(f.repo, t, ['*.js']));
+  const binding = start(), intake = { ...input, resolutionReview: binding };
+  const result = { status: 'done', reviewId: binding.id, head: f.a, findings: [], impact: {},
+    history: [{ node: 'impact' }, { node: 'hunt', lens: 'logic' }],
+    coverage: [{ lens: 'logic', status: 'covered' }], routing: { lenses: ['logic'] } };
+  const save = patch => saveRun(emptyLedger(key), intake, { ...result, ...patch }, new Date().toISOString());
+  for (const bad of [{ reviewId: start().id }, { reviewId: null }, { head: f.b }, { coverage: [] },
+    { coverage: [{ lens: 'logic', status: 'partial' }] }, { history: [] }, { budgetStop: 'Verify' },
+    { incremental: true }, { routing: { lenses: [] } }]) assert.throws(() => save(bad), /full review/);
+  const pending = save({});
+  assert.notEqual(pending.status, 'done');
+  writeLedger(file, pending);
+  const state = join(dir, 'intake.json');
+  write(state, JSON.stringify(intake));
+  const finish = () => cp.spawnSync(process.execPath, [join(import.meta.dirname, '../../../core/skills/findings/findings.mjs'),
+    'finish-review', dir], { encoding: 'utf8' });
+  assert.notEqual(finish().status, 0);
+  blocked(f.status(f.a), 'resolved_with_limitation');
+  write(state, JSON.stringify({ ...intake, resolutionReview: start() }));
+  assert.throws(() => recheck(dir), /review/);
+  write(state, JSON.stringify(intake));
+  assert.equal(recheck(dir).checked, 0);
+  blocked(f.status(f.a), 'resolved_with_limitation');
+  const reportFile = join(dir, 'report.md');
+  mkdir(reportFile);
+  assert.notEqual(finish().status, 0);
+  blocked(f.status(f.a), 'resolved_with_limitation');
+  fs.rmdirSync(reportFile);
+  const done = finish();
+  assert.equal(done.status, 0, done.stderr);
+  assert.ok(read(join(dir, 'report.md'), 'utf8').length);
+  const status = f.status(f.a);
+  assert.deepEqual([status.hunted, status.kind, status.disposition, status.reviewRequired],
+    [true, 'resolved_with_limitation', 'pass', false]);
+  blocked(f.status(f.merge), 'resolved_with_limitation');
+  const saved = JSON.parse(read(file));
+  for (const edit of [r => { r.review.id = 'not-an-intake-id'; }, r => { r.review.checked = false; }, r => { r.review.reported = false; },
+    r => { r.review.decisions = []; }, r => { r.head = f.merge; }, r => { r.incremental = true; }]) {
+    const copy = structuredClone(saved); edit(copy.runs.at(-1)); writeLedger(file, copy);
+    blocked(f.status(f.a), 'resolved_with_limitation');
+  }
+  writeLedger(file, saved);
+  const next = native.publishAdditionalNativeRefusal(f.seed('next')).digest;
+  resolveIncident(f.repo, next, 'Another decision');
+  blocked(f.status(f.a), 'resolved_with_limitation');
+}));
+
+await test('fresh graph carries the intake ID and cannot finish with a missing impact map', async () => {
+  const { load, run } = await import('../../../scripts/workflow-harness.mjs');
+  const { huntGraphInput } = await import('../skills/bughunt/intake.mjs');
+  const { fn } = load(join(import.meta.dirname, '../workflows/bughunt-flow.js'));
+  const intake = { target: { ...target(missing), mergeBase: 'a'.repeat(40) }, files: [],
+    lenses: { routed: ['logic'] }, resolutionReview: { id: 'fresh' } };
+  const args = huntGraphInput(intake, [{ finding_id: 'old' }], () => ({ pidns: false }));
+  assert.deepEqual(args.prior, []);
+  for (const impact of [null, { callers: [], protections: [], lenses: [] }]) {
+    const { result } = await run(fn, { 'impact-mapper': [impact],
+      hunter: [{ lens_token: 'logic-q4m7', findings: [], coverage: [{ status: 'clean', area: 'fixture' }] }] },
+    { ...args, mode: 'discover', repo: '/fixture', tree: '/fixture', configDir: '/fixture', stateDir: '/fixture' }, { allowLeftover: true });
+    assert.equal(result.status, impact ? 'done' : 'escalate');
+    if (impact) assert.equal(result.reviewId, 'fresh');
+  }
+});

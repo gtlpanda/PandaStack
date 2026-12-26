@@ -296,8 +296,46 @@ export function saveRun(ledger, intake, result, at, started = null) {
     duration_s: started && Number.isFinite(Date.parse(started)) && Number.isFinite(Date.parse(at)) ? Math.round((Date.parse(at) - Date.parse(started)) / 1000) : null,
     budget_stop: result.budgetStop || null,
   }
+  if (finished && intake.resolutionReview) {
+    const binding = intake.resolutionReview, lenses = next.routing?.lenses
+    const complete = !Object.hasOwn(binding, 'checked') && !Object.hasOwn(binding, 'reported')
+      && result.reviewId === binding.id && binding.id && result.head === binding.head
+      && binding.head === run.head && binding.mergeBase === intake.target.mergeBase
+      && !result.incremental && !result.budgetStop && !intake.target.skipped?.operatorGlobs?.length
+      && Array.isArray(lenses) && lenses.length && intake.lenses.routed.every(lens => lenses.includes(lens))
+      && result.history?.some(h => h.node === 'impact') && !result.history.some(h => h.error)
+      && next.coverage.every(c => c.status === 'covered')
+      && lenses.every(lens => next.coverage.some(c => c.lens === lens)
+        && result.history.some(h => h.node === 'hunt' && h.lens === lens && !h.discarded))
+    if (!complete) throw new Error('Missing or incomplete full review after owner resolution')
+    run.review = structuredClone(binding)
+    run.status = next.status = 'pending'
+  }
   next.runs = [...(ledger.runs || []), run].slice(-MAX_RUNS)
   return next
+}
+
+export function pendingReview(ledger, intake) {
+  const row = ledger.runs.at(-1)
+  const binding = intake.resolutionReview
+  if (!binding && !row?.review) return null
+  const { checked, reported, ...saved } = row?.review || {}
+  if (!binding || reported || row?.head !== intake.target.head || ledger.target?.head !== binding.head ||
+    ledger.key !== intake.key || JSON.stringify(saved) !== JSON.stringify(binding))
+    throw new Error('Mismatched full review intake and ledger')
+  return row.review
+}
+
+// Both hosts publish the completed ledger only after the report has been written.
+export function finishReview(dir, ledger, intake) {
+  const review = pendingReview(ledger, intake)
+  if (!review?.checked) throw new Error('Full review requires a successful evidence recheck')
+  ledger.status = ledger.runs.at(-1).status = 'done'
+  const report = renderReport(ledger, readEvidence(join(dir, 'evidence')))
+  writeFileSync(join(dir, 'report.md'), report)
+  review.reported = true
+  writeLedger(join(dir, 'ledger.json'), ledger)
+  return report
 }
 
 // ---------- evidence ----------
@@ -584,6 +622,13 @@ function main(argv) {
       const ledger = readLedger(rest[0], intake.key)
       writeFileSync(rest[2], JSON.stringify({ intake, prior: ledger.findings }, null, 2) + '\n')
       console.log(`FINDINGS: INPUT ${ledger.findings.length} earlier finding(s) -> ${rest[2]}`)
+      return 0
+    }
+    if (cmd === 'finish-review' && rest.length === 1) {
+      const dir = rest[0], intake = readJson(join(dir, 'intake.json'))
+      const ledger = readLedger(join(dir, 'ledger.json'), intake.key)
+      if (ledger.status !== 'pending' || ledger.runs.at(-1)?.status !== 'pending') throw new Error('No pending review')
+      process.stdout.write(finishReview(dir, ledger, intake))
       return 0
     }
     if (cmd === 'report' && (rest.length === 1 || rest.length === 2)) {

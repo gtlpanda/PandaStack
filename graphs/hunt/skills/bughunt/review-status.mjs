@@ -21,6 +21,7 @@
 // prints one JSON object and exits 0; exits 1 on a git error, 2 on bad usage.
 import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
@@ -138,7 +139,7 @@ function reviewBlock(repo, common, resolveTarget) {
     const matches = scopedRefusals(repo, inventory, resolveTarget)
     receipt = matches.find(entry => !entry.decision)
     if (matches.length && !receipt) return {
-      kind: 'resolved_with_limitation', resolvedReceipts: matches.map(entry => entry.digest),
+      kind: 'resolved_with_limitation', decisions: matches.map(e => e.decision.checksum), resolvedReceipts: matches.map(entry => entry.digest),
       blocked: true, retryable: false, reviewRequired: true,
       reason: 'Owner resolution recorded. A new owner-initiated full review is required before coverage can count.',
     }
@@ -202,6 +203,27 @@ export function refusalPresentation({ refusal, digest, index }) {
 
 // {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}. isDoc decides what counts as docs
 // (docs-only changes, and commits after a hunt that keep it): the gate's isDocPath, or the merge policy's isPlainDoc.
+// A checksum binds both the receipt digest and this specific owner decision.
+export function freshReview(repo, target, skips = []) {
+  const state = reviewBlock(repo, nativeCommonDirectory(repo), () => target)
+  if (!state) return null
+  if (!state.reviewRequired) throw Object.assign(new Error(state.reason), {
+    code: state.kind === 'provider_refusal' ? 'NATIVE_HUNT_REFUSED' : 'REFUSAL_STATE_INVALID', outcome: state,
+  })
+  if (skips.length || !target.mergeBase) throw new Error('A full review without skips is required after resolution')
+  return { id: randomUUID(), head: target.head, mergeBase: target.mergeBase, decisions: state.decisions }
+}
+
+function completedReview(ledger, sha, block) {
+  const row = ledger.runs.at(-1), review = row.review
+  return row.head === sha && ledger.target?.head === sha && !row.incremental && !row.budget_stop
+    && review?.head === sha && review.mergeBase === ledger.target.mergeBase && typeof review.id === 'string'
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(review.id)
+    && review.checked === true && review.reported === true
+    && JSON.stringify(review.decisions) === JSON.stringify(block.decisions)
+    && ledger.coverage?.length && ledger.coverage.every(c => c.status === 'covered')
+}
+
 export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null, isDoc = isDocPath } = {}) {
   if (pr !== null) {
     if (typeof pr === 'string' && /^[1-9][0-9]*$/.test(pr)) pr = parseInt(pr, 10)
@@ -229,7 +251,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   const common = nativeCommonDirectory(repo)
   const block = reviewBlock(repo, common, () => pr == null ? { kind: 'branch', label: 'review head', head: sha }
     : { kind: 'pr', label: `PR #${pr}`, pr, url: prUrl, head: sha })
-  if (block) return { hunted: false, docsOnly: false, head: sha, ...block }
+  if (block && (!block.reviewRequired || rangeError || (base && !mergeBase))) return { hunted: false, docsOnly: false, head: sha, ...block }
   if (rangeError) return { hunted: false, docsOnly: false, head: sha, blocked: true, reason: rangeError }
   // A missing or ambiguous range must not turn a based review into a head-only lookup.
   if (base && !mergeBase) return { hunted: false, docsOnly: false, head: sha, baseMissing: true,
@@ -239,6 +261,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   for (const { key, ledger } of ledgers(common)) {
     const h = huntedHead(ledger)
     if (!h || (h !== sha && !isAncestor(repo, h, sha))) continue
+    if (block && !completedReview(ledger, sha, block)) continue
     // The hunt must have looked at everything since the PR's merge-base.
     const from = ledger.target && ledger.target.mergeBase
     if (mergeBase && (!from || !isAncestor(repo, from, mergeBase))) continue
@@ -255,6 +278,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     const d = disposition({ ...ledger, findings: (ledger.findings || []).filter(f => !fixedHere.has(f.finding_id)) })
     covering.push({ key, ledger, head: h, exempt, d })
   }
+  if (!covering.length && block) return { hunted: false, docsOnly: false, head: sha, ...block }
   if (!covering.length) return { hunted: false, docsOnly: false, head: sha, reason: `no finished /bughunt covers ${sha.slice(0, 12)}` }
   const closest = Math.min(...covering.map(c => c.exempt.length))
   const near = covering.filter(c => c.exempt.length === closest)
@@ -262,6 +286,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   const pool = forPr.length ? forPr : near
   const best = pool.reduce((a, b) => ((WORST[b.d.disposition] ?? 1) > (WORST[a.d.disposition] ?? 1) ? b : a))
   return {
+    ...(block ? { kind: block.kind, resolvedReceipts: block.resolvedReceipts, reviewRequired: false } : {}),
     hunted: true, docsOnly: false, key: best.key, head: best.head, target: sha, disposition: best.d.disposition, because: best.d.because,
     exempt: best.exempt.map(e => ({ commit: e.commit, because: e.because })),
   }
