@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync,
-  realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+  realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 
@@ -122,8 +122,11 @@ await test('journal tools never run a git executable that lives in the checkout'
     mkdirSync(bin)
     writeFileSync(join(bin, 'git'), '#!/bin/sh\n: > "' + ran + '"\nexit 1\n', { mode: 0o755 })
     symlinkSync(bin, join(outside, 'link'))
+    mkdirSync(join(outside, 'tools'))
+    symlinkSync(join(bin, 'git'), join(outside, 'tools', 'git'))
     event(0, 'register', task, attempt, 'dev', 'codex')
-    const paths = { absolute: bin, relative: 'bin', dot: '.' + delimiter + 'bin', empty: '', linked: join(outside, 'link') }
+    const paths = { absolute: bin, relative: 'bin', dot: '.' + delimiter + 'bin', empty: '', linked: join(outside, 'link'),
+      linkedFile: join(outside, 'tools') }
     for (const [name, first] of Object.entries(paths)) {
       for (const [tool, args] of [['review-burden-report', []], ['review-burden', ['start', id(900), task, attempt]]]) {
         const result = spawnSync(process.execPath, [script(tool), ...args],
@@ -133,10 +136,18 @@ await test('journal tools never run a git executable that lives in the checkout'
       }
     }
     // Nothing trusted is left: the tool stops, it does not fall back to the checkout.
-    const only = spawnSync(process.execPath, [script('review-burden-report')],
-      { cwd, encoding: 'utf8', env: { ...env, PATH: bin } })
-    assert.equal(existsSync(ran), false)
-    assert.deepEqual([only.status, only.stdout, only.stderr], [1, '', 'GIT_UNAVAILABLE\n'])
+    for (const path of [bin, join(outside, 'tools'), '']) {
+      const only = spawnSync(process.execPath, [script('review-burden-report')],
+        { cwd, encoding: 'utf8', env: { ...env, PATH: path } })
+      assert.equal(existsSync(ran), false)
+      assert.deepEqual([only.status, only.stdout, only.stderr], [1, '', 'GIT_UNAVAILABLE\n'], path)
+    }
+    // A layout the tools refuse without Git keeps its own diagnostic when no Git is usable.
+    renameSync(join(cwd, '.git'), join(outside, 'moved'))
+    symlinkSync(join(outside, 'moved'), join(cwd, '.git'))
+    const unsafe = spawnSync(process.execPath, [script('review-burden'), 'register', id(903), task, attempt, 'dev', 'codex'],
+      { cwd, encoding: 'utf8', env: { ...env, PATH: '' } })
+    assert.deepEqual([unsafe.status, unsafe.stdout, unsafe.stderr], [1, '', 'UNSAFE_STORAGE\n'])
   } finally { rmSync(outside, { recursive: true, force: true }) }
 }))
 
@@ -152,16 +163,24 @@ await test('the journal writer runs through a symlink with preserved main symlin
       assert.match(JSON.parse(result.stdout).status, /^(created|replayed)$/)
     }
     assert.equal(readdirSync(dir).length, 1)
+    if (process.allowedNodeEnvironmentFlags.has('--entry-url')) {
+      const byUrl = spawnSync(process.execPath, ['--entry-url', pathToFileURL(script('review-burden')).href,
+        'register', id(904), otherTask, otherAttempt, 'dev', 'codex'], { cwd, encoding: 'utf8', env })
+      assert.equal(byUrl.status, 0, byUrl.stderr)
+      assert.equal(JSON.parse(byUrl.stdout).status, 'created')
+    }
   } finally { rmSync(outside, { recursive: true, force: true }) }
 }))
 
 await test('a closed stdout is one IO_ERROR line and status 1, for both tools', () => fixture(({ dir, event }) => {
-  const cwd = join(dir, '..', '..'), out = join(cwd, 'status')
+  const cwd = join(dir, '..', '..')
   event(0, 'register', task, attempt, 'dev', 'codex')
   for (const [tool, args] of [['review-burden-report', ''], ['review-burden', ' start ' + id(902) + ' ' + task + ' ' + attempt]]) {
     // The reader exits at once; the tool writes after it has gone.
     const line = '{ sleep 0.4; "$NODE" "$TOOL"' + args + ' 2>"$OUT.err"; echo $? >"$OUT"; } | :'
-    spawnSync('/bin/sh', ['-c', line], { cwd, encoding: 'utf8', env: { ...env, NODE: process.execPath, TOOL: script(tool), OUT: out } })
+    const out = join(cwd, 'status-' + tool)
+    const shell = spawnSync('/bin/sh', ['-c', line], { cwd, encoding: 'utf8', env: { ...env, NODE: process.execPath, TOOL: script(tool), OUT: out } })
+    assert.deepEqual([shell.error, shell.status], [undefined, 0], tool + ' launch')
     assert.deepEqual([readFileSync(out, 'utf8'), readFileSync(out + '.err', 'utf8')], ['1\n', 'IO_ERROR\n'], tool)
   }
 }))

@@ -149,8 +149,8 @@ and authority over verification gates are outside the journal's scope.
 
 From the recorded worktree, run
 `node /absolute/path/to/PandaStack/scripts/review-burden-report.mjs`.
-Both tools ignore `PATH` entries inside the checkout when they look up `git`, and stop with
-`GIT_UNAVAILABLE` if no other entry is left. A failed write to stdout is `IO_ERROR`, status 1.
+Both tools run the first `git` on `PATH` that is a regular executable file outside the checkout,
+by its real path, and stop with `GIT_UNAVAILABLE` if there is none. A failed write to stdout is `IO_ERROR`, status 1.
 The command prints local JSON and leaves the journal untouched. An unrecorded
 worktree reports `journalPresent: false`.
 
