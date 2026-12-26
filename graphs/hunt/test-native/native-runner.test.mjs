@@ -9,6 +9,8 @@ import { prepareHunt } from '../skills/bughunt/land.mjs';
 import { reviewStatus } from '../skills/bughunt/review-status.mjs';
 import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs';
 import { codexRole, readAgentConfig } from '../../../scripts/agent-config.mjs';
+import { load as loadFlow, run as runFlow } from '../../../scripts/workflow-harness.mjs';
+import { awaitingFill, readFillAttempts } from '../skills/bughunt/lens-providers.mjs';
 const tokens = { logic: 'logic-q4m7', contract: 'contract-r8v2', concurrency: 'concurrency-t3x9', security: 'security-w6h1', errors: 'errors-b5n4', regression: 'regression-k2c8' };
 function repoFixture() {
   const repo = mkdtempSync(join(tmpdir(), 'native-hunt-test-'));
@@ -287,5 +289,59 @@ test('a lens assigned to Claude by configuration is never dispatched on Codex an
     const gate = reviewStatus(f.repo, 'HEAD', { base: 'main' });
     assert.deepEqual([gate.hunted, gate.disposition, gate.because], [true, 'manual_review',
       ['security not covered (assigned to claude)', 'security assigned to claude: no fill at this head']]);
+  } finally { f.close(); }
+});
+
+// The split hunt end to end, through the commands SKILL.md section 5 names: the Codex runner with security assigned to
+// Claude, a re-intake of the same branch at the saved merge-base, graph-input --fill, run-script.mjs, the shared graph
+// with a scripted Claude hunter in the fill's own state dir, findings.mjs save and evidence.mjs recheck there.
+// review-status reads both ledgers; neither is rewritten.
+test('a split hunt: Codex leaves security assigned, the Claude fill saves its own ledger, and the gate reads pass', async () => {
+  const f = repoFixture();
+  const HUNT = join(import.meta.dirname, '..', 'skills', 'bughunt');
+  const CORE = join(import.meta.dirname, '..', '..', '..', 'core', 'skills');
+  const node = (...argv) => spawnSync(process.execPath, argv, { cwd: f.repo, encoding: 'utf8' });
+  try {
+    const { processRunner } = securityRouted('answer');
+    const codex = await runNativeHunt({ repo: f.repo, tree: join(f.prep.stateDir, 'tree'), stateDir: f.prep.stateDir, config: f.config, mode: 'discover', processRunner, elsewhere: { security: 'claude' } });
+    assert.equal(codex.code, 0);
+    const ledgerFile = join(f.prep.stateDir, 'ledger.json');
+    const saved = readFileSync(ledgerFile, 'utf8');
+    const { key, target } = JSON.parse(saved);
+    assert.match(awaitingFill(codex.ledger, f.prep.stateDir)[0], new RegExp(`^HUNT: awaiting security on claude .*key=${key} .*/bughunt --fill security --base ${target.mergeBase}$`));
+    assert.equal(reviewStatus(f.repo, 'HEAD', { base: 'main' }).disposition, 'manual_review');
+
+    const intake = node(join(HUNT, 'intake.mjs'), f.repo, '--branch', 'feature/test', '--base', target.mergeBase);
+    assert.match(intake.stdout, new RegExp(`^INTAKE: OK key=${key} `, 'm'), intake.stdout + intake.stderr);
+    assert.equal(intake.stdout.split('\n')[0].trim(), join(f.prep.stateDir, 'intake.json'), 'the fill intakes into the hunt it fills');
+    const input = node(join(HUNT, 'intake.mjs'), 'graph-input', f.prep.stateDir, '--fill', 'security', '--provider', 'claude');
+    assert.match(input.stdout, /^GRAPH INPUT: OK /m, input.stdout + input.stderr);
+    const F = /^FILL STATE: (.+)$/m.exec(input.stdout)[1];
+
+    const hunters = [];
+    const hunter = (prompt, opts) => { hunters.push(opts.label); return { lens_token: tokens.security, coverage: [{ area: 'add', status: 'clean', note: 'scripted' }], findings: [] }; };
+    const runJs = join(F, 'run.js');
+    const script = node(join(CORE, 'workflow-state', 'run-script.mjs'), 'INJECTED_INPUT', join(F, 'input.json'), join(import.meta.dirname, '..', 'workflows', 'bughunt-flow.js'), runJs);
+    assert.match(script.stdout, /^run-script: wrote /, script.stdout + script.stderr);
+    const args = { repo: f.repo, tree: join(f.prep.stateDir, 'tree'), configDir: '/nonexistent', stateDir: F, mode: 'discover' };
+    const { result } = await runFlow(loadFlow(runJs).fn, { hunter: [hunter] }, args);
+    assert.deepEqual(hunters, ['hunt: security']);
+    writeFileSync(join(F, 'result.json'), JSON.stringify(result));
+    const save = node(join(CORE, 'findings', 'findings.mjs'), 'save', join(F, 'ledger.json'), join(F, 'intake.json'), join(F, 'result.json'), '--repo', join(f.prep.stateDir, 'tree'));
+    assert.match(save.stdout, /^FINDINGS: SAVED 0 finding\(s\), disposition pass$/m, save.stdout + save.stderr);
+    assert.match(node(join(HUNT, 'evidence.mjs'), 'recheck', F).stdout, /^RECHECK: PASS/m);
+
+    assert.equal(readFileSync(ledgerFile, 'utf8'), saved, 'the Codex leg\'s ledger is never rewritten');
+    const gate = reviewStatus(f.repo, 'HEAD', { base: 'main' });
+    assert.deepEqual([gate.hunted, gate.disposition, gate.fills], [true, 'pass', [`${key}/fills/${target.head}-claude/ledger.json`]]);
+    const again = node(join(HUNT, 'intake.mjs'), 'graph-input', f.prep.stateDir, '--fill', 'security', '--provider', 'claude');
+    assert.match(again.stderr, /a fill on claude is already saved for this head/, 'a filled lens is never filled again');
+
+    // A Codex rerun at the same head and merge-base assigns security again; the saved fill still covers it, and the
+    // lens is never offered to Claude again.
+    const rerun = await runNativeHunt({ repo: f.repo, tree: join(f.prep.stateDir, 'tree'), stateDir: f.prep.stateDir, config: f.config, mode: 'discover', processRunner, elsewhere: { security: 'claude' } });
+    assert.equal(rerun.ledger.coverage.find(c => c.lens === 'security').assignedTo, 'claude');
+    assert.match(awaitingFill(rerun.ledger, f.prep.stateDir, readFillAttempts(f.prep.stateDir))[0], /^HUNT: security on claude: its fill is saved/);
+    assert.equal(reviewStatus(f.repo, 'HEAD', { base: 'main' }).disposition, 'pass');
   } finally { f.close(); }
 });
