@@ -1,13 +1,14 @@
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync,
-  readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+  readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
 const source = 'reviewer-attested'
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![\s\S])/
-class ReviewError extends Error {}
+export class ReviewError extends Error {}
 const fail = code => { throw new ReviewError(code) }
 const nonnegativeInteger = n => Number.isSafeInteger(n) && n >= 0 && !Object.is(n, -0)
 const enumeration = values => value => values.includes(value) ? value : undefined
@@ -105,7 +106,7 @@ function readEvent(path, sequence) {
   return event
 }
 
-function apply(state, { intent: [verb, , taskId, attemptId, value], atMs }) {
+function apply(state, { intent: [verb, , taskId, attemptId, value, eventBackend], atMs }) {
   let task = state.tasks.get(taskId)
   if (verb === 'register') {
     if (!task) {
@@ -113,7 +114,9 @@ function apply(state, { intent: [verb, , taskId, attemptId, value], atMs }) {
       state.tasks.set(taskId, task)
     }
     if (task.workflow !== value || task.attempts.has(attemptId)) fail('INVALID_STATE')
-    task.attempts.set(attemptId, { corrections: 0, closed: false })
+    task.attempts.set(attemptId, {
+      backend: eventBackend, corrections: 0, closed: false, activeMs: null,
+    })
     return
   }
   const attempt = task?.attempts.get(attemptId)
@@ -126,6 +129,7 @@ function apply(state, { intent: [verb, , taskId, attemptId, value], atMs }) {
       break
     case 'stop':
       if (state.timer?.attempt !== attempt || atMs < state.timer.atMs) fail('INVALID_STATE')
+      attempt.activeMs = (attempt.activeMs ?? 0) + (atMs - state.timer.atMs)
       state.lastStop = atMs
       state.timer = null
       break
@@ -137,6 +141,22 @@ function apply(state, { intent: [verb, , taskId, attemptId, value], atMs }) {
       attempt.closed = true
       break
   }
+}
+
+export function readReviewJournal() {
+  const state = readStore(journalPath())
+  const tasks = Array.from(state.tasks, ([taskId, task]) => {
+    const attempts = Array.from(task.attempts, ([attemptId, attempt]) => {
+      const missing = []
+      if (state.timer?.attempt === attempt) missing.push('stop')
+      else if (attempt.activeMs === null) missing.push('timer')
+      if (!attempt.closed) missing.push('close')
+      return { attemptId, backend: attempt.backend, observedCorrections: attempt.corrections,
+        observedActiveReviewMs: attempt.activeMs, missing }
+    })
+    return { taskId, workflow: task.workflow, attempts }
+  })
+  return { journalPresent: state.exists, tasks }
 }
 
 function readStore(dir) {
@@ -220,9 +240,15 @@ function main(args) {
   }
 }
 
-try { process.stdout.write(main(process.argv.slice(2)) + '\n') }
-catch (error) {
-  const code = error instanceof ReviewError ? error.message : 'IO_ERROR'
-  process.stderr.write(code + '\n')
-  process.exitCode = code === 'INVALID_INPUT' ? 2 : 1
+export function runReviewCli(main) {
+  try { process.stdout.write(main(process.argv.slice(2)) + '\n') }
+  catch (error) {
+    const code = error instanceof ReviewError ? error.message : 'IO_ERROR'
+    process.stderr.write(code + '\n')
+    process.exitCode = code === 'INVALID_INPUT' ? 2 : 1
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
+  runReviewCli(main)
 }

@@ -145,6 +145,20 @@ not been verified.
 Entries are local reviewer attestations. Identity and evidence authentication
 and authority over verification gates are outside the journal's scope.
 
+### Read the review journal
+
+From the recorded worktree, run
+`node /absolute/path/to/PandaStack/scripts/review-burden-report.mjs`.
+The command prints local JSON and leaves the journal untouched. An unrecorded
+worktree reports `journalPresent: false`.
+
+The report counts observed corrections even on open attempts. Active time comes
+from completed start/stop intervals. Time before, between, and after those
+intervals is excluded. Each task contributes one sample, summed across its
+attempts, when every attempt has a complete timer and close. Attempts list any
+missing timer, stop or close. The median includes the timed task count and is
+`null` when there are no complete samples.
+
 ## Opt-in managed decision waiting
 
 Autobuild can wait for explicitly assigned ordinary questions immediately before
