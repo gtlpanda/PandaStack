@@ -87,6 +87,8 @@ blocked and their evidence limitations remain in effect.
 
 ## Hand off a blocked review
 
+The owner can record a decision in an independent terminal with `node scripts/pandastack.mjs refusal resolve ID --reason "review notes"` after checking `refusal list` and `refusal show ID`. Check the repository and digest before typing the displayed challenge. This deters cooperating agents. Terminal automation and same-user file writes remain possible. A decision grants no review coverage.
+
 Run the read-only status check in the checkout that retained the refusal. The
 receipt lives in the common Git directory and applies across branches and
 worktrees. Other clones do not share that directory. A green CI result or an

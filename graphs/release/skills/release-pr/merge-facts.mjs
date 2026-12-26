@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy, classifyPath, readRepoPolicy } from '../../../hunt/skills/bughunt/repo-policy.mjs'
 import { readApprovedPlan } from '../../../hunt/skills/bughunt/plan-approval.mjs'
+import { checkoutPrMatches } from '../../../hunt/skills/bughunt/gate.mjs'
 import { reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
 import { isPlainDoc } from '../../../hunt/skills/bughunt/instruction-paths.mjs'
 import { evaluate } from './merge-policy.mjs'
@@ -126,7 +127,7 @@ function ghJson(gh, args) {
   if (!r.ok) throw new Error(`gh ${args.join(' ')} failed: ${r.error}`)
   try { return JSON.parse(r.stdout) } catch { throw new Error(`gh ${args.join(' ')} printed no JSON`) }
 }
-const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,baseRefOid'
+const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,baseRefOid,url'
 
 // Branch protection's required checks plus the policy's own list: the policy can only add checks. When
 // GitHub says the branch is not protected (404) or cannot be read on this plan or token (403), the policy list
@@ -180,7 +181,8 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   const facts = {
     pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: view.baseRefOid },
     localBaseOid: localBase,
-    hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc })),
+    hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc,
+      prUrl: view.url && checkoutPrMatches(repo, view.url, view.number) ? view.url : null })),
     requiredChecks: requiredChecksOf(gh, view.baseRefName, policy),
     checks: checksOf(gh, view.number),
     files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),

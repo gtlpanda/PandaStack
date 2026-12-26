@@ -12,9 +12,10 @@ import { codexExecArgs, readCodexResult } from '../../../autobuild/tool/lib/code
 // dependency (catalog drift check), and bughunt does not declare native-runtime.
 import { classifyOutcome } from '../../../autobuild/tool/lib/limits.mjs';
 import { nativeTargetPrIdentity } from './refusal-scope.mjs';
-import { readNativeArtifact, readRefusalInventoryAtCommon, nativeCommonDirectory, publishNativeRefusal, publishNativePartialStatus,
+import { refusalInventory } from './refusal-resolution.mjs';
+import { readNativeArtifact, publishAdditionalNativeRefusal, nativeCommonDirectory, publishNativeRefusal, publishNativePartialStatus,
   nativeRefusalOutcome, nativeArtifactReference, readRefusalAtCommon, prepareRefusalAdoption, assertNativeInventoryCapacity, nativeRelativePath, receiptTarget, refusalMessage } from './native-status.mjs';
-import { commitOf, refusalPresentation, scopedRefusalPreflight } from './review-status.mjs';
+import { assertFreshStart, commitOf, refusalPresentation, scopedRefusals } from './review-status.mjs';
 import { readHunt } from './land.mjs';
 import { huntGraphInput } from './intake.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
@@ -158,6 +159,21 @@ function retainRefusalStop(owner) {
   try { writeFileSync(join(owner.lock, 'refusal-persistence-uncertain'), 'Provider refusal persistence is uncertain; inspection required.\n', { mode: 0o600 }); }
   catch { /* The already-owned lock remains the durable stop. */ }
 }
+function publishIncident(options) {
+  if (readRefusalAtCommon(options.common)) {
+    const entry = publishAdditionalNativeRefusal(options);
+    return { ...entry, outcome: refusalPresentation({ ...entry, index: 1 }).outcome };
+  }
+  const refusal = publishNativeRefusal(options);
+  return { refusal, outcome: nativeRefusalOutcome(refusal) };
+}
+
+function intakeTarget(intake) {
+  const target = receiptTarget(intake.target, true);
+  const pr = nativeTargetPrIdentity(target, true);
+  return pr ? { ...target, label: 'PR #' + pr } : target;
+}
+
 // Explicit host composition only. A token never grants override of a refusal.
 export function adoptNativeHuntRefusal(options) {
   const badOwner = () => Object.assign(new Error('A live native repository owner is required.'), { code: 'INVALID_NATIVE_HUNT_OWNER' });
@@ -175,36 +191,37 @@ export function adoptNativeHuntRefusal(options) {
   const evidence = prepareRefusalAdoption({ repo, common, intakeFile, runDir, leaf, expected });
   const signature = JSON.stringify([repo, intakeFile, runDir, leaf.id, leaf.role, leaf.label,
     expected.intakeSha256, expected.protocolSha256, expected.resultSha256]);
-  const previous = readRefusalAtCommon(common);
-  if (previous) {
-    if (owner.adoption !== signature) throw Object.assign(new Error('Adoption binding differs from the live owner record.'), { code: 'REFUSAL_ADOPTION_INVALID' });
-    for (const key of ['run', 'target', 'leaf', 'protocol']) {
-      if (JSON.stringify(previous[key]) !== JSON.stringify(evidence.candidate[key])) throw Object.assign(new Error('A different refusal is already retained.'), { code: 'REFUSAL_ADOPTION_INVALID' });
-    }
-    return previous;
+  if (owner.adoption) {
+    const previous = refusalInventory(common).find(e => !e.decision &&
+      JSON.stringify(e.refusal) === owner.adoption.record);
+    if (!previous || owner.adoption.signature !== signature)
+      throw Object.assign(new Error('Adoption binding differs from the live owner record.'), { code: 'REFUSAL_ADOPTION_INVALID' });
+    return previous.refusal;
   }
-  let refusal;
-  try { refusal = publishNativeRefusal({ common, intake: evidence.intake, runDir, leaf, protocol: evidence.protocol }); }
+  assertScopedAdmission(repo, common, () => intakeTarget(evidence.intake));
+  let entry;
+  try { entry = publishIncident({ common, intake: evidence.intake, runDir, leaf, protocol: evidence.protocol }); }
   catch (error) { retainRefusalStop(owner); throw error; }
-  owner.adoption = signature;
+  const { refusal, digest } = entry;
+  owner.adoption = { signature, record: JSON.stringify(refusal) };
+  if (digest) return refusal;
   try { publishNativePartialStatus(refusal, evidence.leaves, evidence.resultFile, evidence.result); }
   catch { /* Receipt remains authoritative; missing status is explicitly pending. */ }
   return refusal;
 }
 function assertScopedAdmission(repo, common, resolveTarget) {
-  const inventory = readRefusalInventoryAtCommon(common);
-  let match;
-  try { match = scopedRefusalPreflight(repo, inventory, resolveTarget); }
+  let matches;
+  try { matches = scopedRefusals(repo, refusalInventory(common), resolveTarget); }
   catch (error) {
     if (error.code === 'REFUSAL_STATE_INVALID') error.message += ' Retained refusal evidence requires inspection. Do not retry.';
     throw error;
   }
-  if (!inventory.length) return;
-  const { outcome, partial } = refusalPresentation(match ?? inventory[0]);
-  const hold = match ? '' : ' A prior retained receipt prevents native hunt dispatch.';
+  const match = matches.find(e => !e.decision);
+  if (!match) return matches.map(e => e.decision.at).sort().at(-1);
+  const { outcome, partial } = refusalPresentation(match);
   const evidence = outcome.refusalSha256 ? `receipt=${outcome.refusalFile}`
     : `status=${outcome.statusFile}; report=${outcome.reportFile}. Partial report: ${partial?.report.state ?? 'unavailable'}; inspect saved status`;
-  throw Object.assign(new Error(`${refusalMessage} Nonretryable; ${evidence}. A separately reviewed future resolution is required.${hold}`),
+  throw Object.assign(new Error(`${refusalMessage} Nonretryable; ${evidence}. A separately reviewed future resolution is required.`),
     { code: 'NATIVE_HUNT_REFUSED', outcome });
 }
 // Every entrypoint takes this lock BEFORE intake/prepare, which can replace
@@ -266,18 +283,26 @@ function readIntake(stateDir) {
   return { intakeFile, intakeBefore, intake: JSON.parse(intakeBefore) };
 }
 
+// Only a retained receipt requires a bounded scope read before the state lock.
+function readScopedIntake(stateDir) {
+  const bytes = readNativeArtifact(stateDir, 'intake.json', 8 * 1024 * 1024);
+  const intakeBefore = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  return { intakeFile: join(stateDir, 'intake.json'), intakeBefore, intake: JSON.parse(intakeBefore) };
+}
+
 // An active run owns its state directory until all leaf and host checks finish.
 export async function runNativeHunt(options) {
   const owner = ownerFor(options.repo, options.lockToken);
+  let prepared;
   const resolveTarget = () => {
-    const bytes = readNativeArtifact(options.stateDir, 'intake.json', 8 * 1024 * 1024);
-    const target = receiptTarget(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)).target, true);
-    const pr = nativeTargetPrIdentity(target, true);
-    return pr ? { ...target, label: 'PR #' + pr } : target;
+    prepared = readScopedIntake(options.stateDir);
+    return intakeTarget(prepared.intake);
   };
   try {
     if (!owner) return await withNativeRepoLock(options.repo, lockToken => runNativeHunt({ ...options, lockToken }), resolveTarget);
-    assertScopedAdmission(options.repo, dirname(owner.lock), resolveTarget);
+    const resolvedAt = assertScopedAdmission(options.repo, dirname(owner.lock), resolveTarget);
+    if (prepared) assertFreshStart(resolvedAt, prepared.intake.at, prepared.intake.target?.skipped?.operatorGlobs);
+    options = { ...options, prepared };
   } catch (e) { if (!['HUNT_LOCKED', 'NATIVE_HUNT_REFUSED', 'REFUSAL_STATE_INVALID'].includes(e.code)) throw e; options.log?.(e.message); return { code: 12, ledger: null, ...(e.outcome ? { outcome: e.outcome } : e.code === 'REFUSAL_STATE_INVALID' ? { refusalCode: e.code } : {}) }; }
   const lock = join(options.stateDir, 'native.lock');
   try { mkdirSync(lock); }
@@ -294,7 +319,7 @@ export async function runNativeHunt(options) {
     return result;
   } catch (error) {
     if (!owner.refusalOutcome) throw error;
-    options.log?.(`${refusalMessage} provider_refusal/nonretryable; terminal publication unavailable; status=${owner.refusalOutcome.statusFile}; report=${owner.refusalOutcome.reportFile}`);
+    options.log?.(`${refusalMessage} provider_refusal/nonretryable; terminal publication unavailable; receipt=${owner.refusalOutcome.refusalFile}`);
     return { code: 12, ledger: null, outcome: owner.refusalOutcome };
   } finally { if (!owner.retained) rmSync(lock, { recursive: true }); }
 }
@@ -302,9 +327,9 @@ export async function runNativeHunt(options) {
 /** Run a prepared intake/fix worktree. Never launches Claude, pushes, or lands.
  * The caller retains the existing landHunt checks and full project test gate.
  */
-async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', fixBranch, config,
+async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode = 'fix', fixBranch, config,
   log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, lockToken }, publication) {
-  const { intakeFile, intakeBefore, intake } = readIntake(stateDir);
+  const { intakeFile, intakeBefore, intake } = prepared ?? readIntake(stateDir);
   const ledgerFile = join(stateDir, 'ledger.json');
   const prior = readLedger(ledgerFile, intake.key);
   const ledgerBefore = existsSync(ledgerFile) ? readFileSync(ledgerFile, 'utf8') : null;
@@ -333,7 +358,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   let seq = 0, failure = null, refused = false, refusal = null, firstRefusal = null;
   const leaves = [], dispatched = new WeakSet(), terminal = new WeakSet();
   const refresh = (resultFile = null, result = null) => {
-    if (!refusal) return;
+    if (!refusal || owner.refusalOutcome?.refusalSha256) return;
     try {
       const status = publishNativePartialStatus(refusal, leaves, resultFile, result);
       if (status.report.state !== 'current') log('Provider refusal retained; partial prose publication is pending/unavailable.');
@@ -392,13 +417,16 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
       try {
         row.protocol = nativeArtifactReference(common, ran.logFile);
         if (first) {
-          refusal = publishNativeRefusal({ common, intake, runDir,
+          const entry = publishIncident({ common, intake, runDir,
             leaf: firstRefusal.leaf,
             protocol: { ...row.protocol, event: firstRefusal.event, line: firstRefusal.line } });
-          owner.refusalOutcome = nativeRefusalOutcome(refusal);
+          refusal = entry.refusal;
+          owner.refusalOutcome = entry.outcome;
         }
       } catch { if (!refusal) retainRefusalStop(owner); }
-      log(`${refusalMessage} provider_refusal/nonretryable; ${refusal ? `status=${nativeRefusalOutcome(refusal).statusFile}; report=${nativeRefusalOutcome(refusal).reportFile}` : 'receipt persistence uncertain; repository and run locks retained for inspection'}`);
+      const outcome = owner.refusalOutcome;
+      const detail = outcome.refusalSha256 ? `receipt=${outcome.refusalFile}` : `status=${outcome.statusFile}; report=${outcome.reportFile}`;
+      log(`${refusalMessage} provider_refusal/nonretryable; ${refusal ? detail : 'receipt persistence uncertain; repository and run locks retained for inspection'}`);
       refresh();
       return null;
     }

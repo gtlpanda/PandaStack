@@ -296,6 +296,19 @@ export function saveRun(ledger, intake, result, at, started = null) {
     duration_s: started && Number.isFinite(Date.parse(started)) && Number.isFinite(Date.parse(at)) ? Math.round((Date.parse(at) - Date.parse(started)) / 1000) : null,
     budget_stop: result.budgetStop || null,
   }
+  // Ordinary run metadata. A result copied from another intake cannot move
+  // its start time forward just because it was saved later.
+  if (finished && typeof intake.at === 'string' && result.startedAt === intake.at) {
+    const lenses = next.routing?.lenses, routed = intake.lenses?.routed
+    run.startedAt = intake.at
+    run.full = result.head === run.head && !result.incremental && !result.budgetStop && !result.incomplete
+      && !intake.target.skipped?.operatorGlobs?.length
+      && Array.isArray(lenses) && Array.isArray(routed) && routed.every(lens => lenses.includes(lens))
+      && Array.isArray(result.history) && result.history.some(h => h.node === 'impact') && !result.history.some(h => h.error)
+      && next.coverage.length === lenses.length && next.coverage.every(c => c.status === 'covered')
+      && lenses.every(lens => next.coverage.some(c => c.lens === lens)
+        && result.history.some(h => h.node === 'hunt' && h.lens === lens && !h.discarded))
+  }
   next.runs = [...(ledger.runs || []), run].slice(-MAX_RUNS)
   return next
 }

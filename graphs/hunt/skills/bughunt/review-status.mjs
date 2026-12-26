@@ -17,13 +17,14 @@
 // among equals, the one for this PR, else the worst result.
 // A change whose whole diff from its base is documentation needs no hunt.
 //
-//   node review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n>]
+//   node review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n> [--pr-url <url>]]
 // prints one JSON object and exits 0; exits 1 on a git error, 2 on bad usage.
 import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { nativeCommonDirectory, readRefusalInventoryAtCommon, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
+import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
+import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
 
@@ -124,7 +125,7 @@ function ledgers(common) {
 function huntedHead(ledger) {
   const runs = ledger.runs || []
   const last = runs[runs.length - 1]
-  if (!last || last.status !== 'done' || ledger.status !== 'done' || !/^[0-9a-f]{40}$/.test(last.head || '')) return null
+  if (!last || last.status !== 'done' || ledger.status !== 'done' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(last.head || '')) return null
   return last.head
 }
 
@@ -133,8 +134,15 @@ function huntedHead(ledger) {
 function reviewBlock(repo, common, resolveTarget) {
   let inventory, receipt
   try {
-    inventory = readRefusalInventoryAtCommon(common)
-    receipt = scopedRefusalPreflight(repo, inventory, resolveTarget)
+    inventory = refusalInventory(common)
+    const matches = scopedRefusals(repo, inventory, resolveTarget)
+    receipt = matches.find(entry => !entry.decision)
+    if (matches.length && !receipt) return {
+      resolvedAt: matches.map(e => e.decision.at).sort().at(-1),
+      kind: 'resolved_with_limitation', resolvedReceipts: matches.map(entry => entry.digest),
+      blocked: true, retryable: false, reviewRequired: true,
+      reason: 'Owner resolution recorded. A new owner-initiated full review is required before coverage can count.',
+    }
   } catch (e) {
     const reason = inventory ? e.message : 'Unreadable or invalid native hunt receipt.'
     return { blocked: true, retryable: false, kind: 'invalid_refusal_state',
@@ -158,17 +166,21 @@ function reviewBlock(repo, common, resolveTarget) {
 
 const capacityMessage = 'Git object walk exceeded 64 MiB. Scope remains unknown and review is blocked.'
 export function scopedRefusalPreflight(repo, inventory, resolveTarget) {
-  if (!inventory.length) return null
+  return scopedRefusals(repo, inventory, resolveTarget)[0] ?? null
+}
+
+export function scopedRefusals(repo, inventory, resolveTarget) {
+  if (!inventory.length) return []
   let checkingHistory = false
   try {
     const root = realpathSync(mustGit(repo, ['rev-parse', '--show-toplevel'], 'finding checkout root'))
-    const target = resolveTarget(); let match = null
+    const target = resolveTarget(), matches = []
     for (const [index, entry] of inventory.entries()) {
       checkingHistory = true
-      if (refusalScopeDecision(root, entry.refusal, target)) match ??= { ...entry, index }
+      if (refusalScopeDecision(root, entry.refusal, target)) matches.push({ ...entry, index })
       checkingHistory = false
     }
-    return match
+    return matches
   } catch (e) {
     const message = checkingHistory && e instanceof Error && e.message === capacityMessage
       ? capacityMessage : 'Cannot determine refusal scope. Native refusal state is invalid.'
@@ -187,6 +199,38 @@ export function refusalPresentation({ refusal, digest, index }) {
   try { partial = readPartialStatusAtCommon(common) }
   catch { /* A damaged status cannot erase the refusal. */ }
   return { outcome, partial }
+}
+
+export function automationBlock(repo, head) {
+  return reviewBlock(repo, nativeCommonDirectory(repo), () => ({ kind: 'branch', head, label: 'integration' }))
+}
+
+export function assertFreshStart(resolvedAt, at, skips) {
+  if (!resolvedAt) return
+  if (!skips?.length && typeof at === 'string' && Date.parse(at) > Date.parse(resolvedAt)
+      && new Date(at).toISOString() === at) return
+  throw Object.assign(new Error('Inspect retained refusal evidence. A new owner-initiated full intake without skips is required. Do not retry.'),
+    { code: 'REFUSAL_STATE_INVALID' })
+}
+
+export function assertIntakeAdmission(repo, target, at, skips) {
+  const state = reviewBlock(repo, nativeCommonDirectory(repo), () => target)
+  if (!state) return
+  if (state.reviewRequired) return assertFreshStart(state.resolvedAt, at, skips)
+  throw Object.assign(new Error(state.reason), {
+    code: state.kind === 'provider_refusal' ? 'NATIVE_HUNT_REFUSED' : 'REFUSAL_STATE_INVALID', outcome: state,
+  })
+}
+
+function freshFullRun(ledger, sha, block) {
+  const row = ledger.runs.at(-1)
+  const canonical = value => typeof value === 'string' && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString() === value
+  return block.reviewRequired && row.full === true && !row.budget_stop
+    && row.head === sha && ledger.target?.head === sha && ledger.target.mergeBase
+    && !ledger.target.skipped?.operatorGlobs?.length && ledger.coverage?.every(c => c.status === 'covered')
+    && canonical(row.startedAt) && canonical(row.at)
+    && Date.parse(block.resolvedAt) < Date.parse(row.startedAt) && Date.parse(row.startedAt) <= Date.parse(row.at)
 }
 
 // {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}. isDoc decides what counts as docs
@@ -218,16 +262,28 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   const common = nativeCommonDirectory(repo)
   const block = reviewBlock(repo, common, () => pr == null ? { kind: 'branch', label: 'review head', head: sha }
     : { kind: 'pr', label: `PR #${pr}`, pr, url: prUrl, head: sha })
-  if (block) return { hunted: false, docsOnly: false, head: sha, ...block }
+  const denied = () => ({ hunted: false, docsOnly: false, head: sha, ...block })
+  if (block && (!block.reviewRequired || rangeError || (base && !mergeBase))) return denied()
   if (rangeError) return { hunted: false, docsOnly: false, head: sha, blocked: true, reason: rangeError }
   // A missing or ambiguous range must not turn a based review into a head-only lookup.
   if (base && !mergeBase) return { hunted: false, docsOnly: false, head: sha, baseMissing: true,
     reason: 'cannot establish a unique merge base from local history' }
   const cache = new Map()
   const covering = []
-  for (const { key, ledger } of ledgers(common)) {
+  let candidates
+  try { candidates = ledgers(common) }
+  catch (error) { if (block) return denied(); throw error }
+  for (const { key, ledger } of candidates) {
     const h = huntedHead(ledger)
     if (!h || (h !== sha && !isAncestor(repo, h, sha))) continue
+    if (block && !freshFullRun(ledger, sha, block)) continue
+    // A branch lookup loses PR identity after a force-push. Check the
+    // candidate's own PR too, before considering carry-over or a cached pass.
+    const t = ledger.target
+    if (t?.pr && (pr !== Number(t.pr) || !prUrl)) {
+      const own = reviewBlock(repo, common, () => ({ kind: 'pr', label: `PR #${t.pr}`, head: h, url: t.url }))
+      if (own && !freshFullRun(ledger, sha, own)) continue
+    }
     // The hunt must have looked at everything since the PR's merge-base.
     const from = ledger.target && ledger.target.mergeBase
     if (mergeBase && (!from || !isAncestor(repo, from, mergeBase))) continue
@@ -244,6 +300,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     const d = disposition({ ...ledger, findings: (ledger.findings || []).filter(f => !fixedHere.has(f.finding_id)) })
     covering.push({ key, ledger, head: h, exempt, d })
   }
+  if (!covering.length && block) return denied()
   if (!covering.length) return { hunted: false, docsOnly: false, head: sha, reason: `no finished /bughunt covers ${sha.slice(0, 12)}` }
   const closest = Math.min(...covering.map(c => c.exempt.length))
   const near = covering.filter(c => c.exempt.length === closest)
@@ -251,24 +308,32 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   const pool = forPr.length ? forPr : near
   const best = pool.reduce((a, b) => ((WORST[b.d.disposition] ?? 1) > (WORST[a.d.disposition] ?? 1) ? b : a))
   return {
+    ...(block ? { kind: block.kind, resolvedReceipts: block.resolvedReceipts, reviewRequired: false } : {}),
     hunted: true, docsOnly: false, key: best.key, head: best.head, target: sha, disposition: best.d.disposition, because: best.d.because,
     exempt: best.exempt.map(e => ({ commit: e.commit, because: e.because })),
   }
 }
 
-function main(argv) {
+async function main(argv) {
   const [cmd, ...rest] = argv
   const flags = {}
   for (let i = 0; i < rest.length; i += 2) {
-    if (!['--repo', '--head', '--base', '--pr'].includes(rest[i]) || rest[i + 1] === undefined) { flags.bad = true; break }
+    if (!['--repo', '--head', '--base', '--pr', '--pr-url'].includes(rest[i]) || Object.hasOwn(flags, rest[i].slice(2)) || rest[i + 1] === undefined) { flags.bad = true; break }
     flags[rest[i].slice(2)] = rest[i + 1]
   }
   if (cmd !== 'status' || flags.bad || !flags.repo || !flags.head) {
-    console.error('usage: review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n>]')
+    console.error('usage: review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n> [--pr-url <url>]]')
     return 2
   }
   try {
-    console.log(JSON.stringify(reviewStatus(flags.repo, flags.head, { base: flags.base || null, pr: flags.pr ?? null })))
+    if (Object.hasOwn(flags, 'pr-url')) {
+      const { checkoutPrMatches } = await import('./gate.mjs')
+      if (!flags.pr || !checkoutPrMatches(flags.repo, flags['pr-url'], flags.pr)) {
+        console.error('review-status: PR URL must match the checkout origin and PR number')
+        return 2
+      }
+    }
+    console.log(JSON.stringify(reviewStatus(flags.repo, flags.head, { base: flags.base || null, pr: flags.pr ?? null, prUrl: flags['pr-url'] ?? null })))
     return 0
   } catch (e) {
     console.error(`review-status: ${e.message}`)
@@ -277,5 +342,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  process.exitCode = main(process.argv.slice(2))
+  main(process.argv.slice(2)).then(code => { process.exitCode = code })
 }
