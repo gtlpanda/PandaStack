@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs';
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -340,7 +341,11 @@ async function preview(item, roots, options) {
     const activity = options.inspectHuntActivity ?? (await import('../graphs/hunt/skills/bughunt/activity.mjs')).inspectHuntActivity;
     const result = activity(repo, candidate);
     if (result.status !== 'IDLE') return activityReasons.has(result.reason) ? result.reason : unavailable;
-    return (options.platform ?? process.platform) === 'linux' ? 'verified-idle' : 'process-visibility';
+    if ((options.platform ?? process.platform) !== 'linux') return 'process-visibility';
+    unavailable = 'tree-proof-unavailable';
+    const current = tree(repo, item.key);
+    if (current.status !== 'CANDIDATE') return treeReason(current.reason);
+    return isDeepStrictEqual(current, candidate) ? 'verified-idle' : 'candidate-changed';
   } catch { return unavailable; }
 }
 export async function gcMain(args, options = {}) {

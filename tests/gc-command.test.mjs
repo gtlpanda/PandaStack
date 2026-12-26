@@ -506,7 +506,10 @@ await test('preview requires matching Linux proof and IDLE, and masks raw failur
       inspectHuntActivity(...args) { calls.push(args); return activity ?? denied(); } });
     const action = reason === 'verified-idle' ? 'WOULD_REMOVE' : 'KEEP';
     assert.deepEqual(result, { status: 0, err: [], out: [action + ' hunt bytes=256 "' + huntItem.path + '" ' + reason] });
-    assert.deepEqual(calls, tree === candidate ? [['/repo', 'h'], ['/repo', candidate]] : [['/repo', 'h']]);
+    const expectedCalls = [['/repo', 'h']];
+    if (tree === candidate) expectedCalls.push(['/repo', candidate]);
+    if (reason === 'verified-idle') expectedCalls.push(['/repo', 'h']);
+    assert.deepEqual(calls, expectedCalls);
   }
 });
 await test('gc reports all partial and retained rows without probing labels or previewing early', async () => {
@@ -605,7 +608,28 @@ await test('primary and linked selections use only the registered intake owner f
       assert.deepEqual(await report(['--repo', other, ...root], options), expected);
     }
     const eligible = owner === f.repo || owner === other;
-    assert.deepEqual(calls, eligible ? Array(8).fill(owner) : []);
+    assert.deepEqual(calls, eligible ? Array(12).fill(owner) : []);
     assert.equal(expected.out.some(line => line.startsWith('WOULD_REMOVE hunt ')), eligible);
   }
 }));
+
+await test('preview retains a hunt when its proof changes after activity clears', async () => {
+  const candidate = {
+    status: 'CANDIDATE', path: huntItem.path, adminDir: '/common/worktrees/h',
+    head: 'a'.repeat(40), latestRun: { head: 'a'.repeat(40), at: '2026-01-01T00:00:00Z' },
+  };
+  for (const [current, reason] of [
+    [{ status: 'KEEP', reason: 'Checkout registration mismatch' }, 'checkout-registration-mismatch'],
+    [{ ...candidate, adminDir: '/common/worktrees/replacement' }, 'candidate-changed'],
+    [{ ...candidate, latestRun: { ...candidate.latestRun, at: '2026-02-01T00:00:00Z' } }, 'candidate-changed'],
+  ]) {
+    const order = [];
+    const result = await report(['--repo', '/repo'], {
+      inventory: () => sample(huntItem), platform: 'linux', recordedRoot: () => '/repo',
+      inspectHuntTree() { order.push('proof'); return order.length === 1 ? candidate : current; },
+      inspectHuntActivity() { order.push('activity'); return { status: 'IDLE' }; },
+    });
+    assert.deepEqual(result, { status: 0, err: [], out: [`KEEP hunt bytes=256 "${huntItem.path}" ${reason}`] });
+    assert.deepEqual(order, ['proof', 'activity', 'proof']);
+  }
+});

@@ -7,7 +7,7 @@ node scripts/pandastack.mjs gc --repo /absolute/project
 node scripts/pandastack.mjs gc --repo /absolute/project --clones-root /absolute/clones
 ```
 
-Use physical paths without symlinks or dot segments. Omit the trailing slash on the project root. Passing the default clone root `~/autobuild` explicitly, with or without a trailing slash, is equivalent to omitting it. Only direct children are considered. The command is read-only and rejects `--apply`.
+Use physical paths without symlinks or dot segments. Omit the trailing slash on the project root. The default clone root is `~/autobuild`. You can also pass that path explicitly, with or without a trailing slash. Only direct children are considered. The command is read-only and rejects `--apply`.
 
 ## Read the report
 
@@ -19,13 +19,19 @@ KEEP hunt bytes=unknown "/project/.git/bughunt/topic/tree" uncertain registratio
 ```
 
 - `KEEP` covers active work, unknown state and items outside the preview scope. Kits, native runs, linked worktrees and clones always stay. Look for `locked`, `prunable`, `size-missing` or `missing` for a vanished checkout, and `registration-missing` for an unregistered hunt. An incomplete listing can produce `registration-unknown`, `lock-unknown` and `prune-unknown`.
-- `WOULD_REMOVE` is a preview for a measured Linux hunt copy only. Its published ledger, registered detached checkout, local default branch ancestry and clean contents must agree. Activity checks must report idle. Selecting a sibling checkout still checks the hunt against the registered checkout recorded in its intake. No files are removed.
+- `WOULD_REMOVE` is a preview for a measured Linux hunt copy only. Its published ledger, registered detached checkout, local default branch ancestry and clean contents must agree. After activity checks report idle, the command checks that the same hunt still qualifies. Selecting a sibling checkout still checks the hunt against the registered checkout recorded in its intake. No files are removed.
 - `bytes=unknown` means no reliable total was available. A `display-only` label can represent a partial source, admin directory, hunt state or undecodable filename. Never pass it to a command. Byte suffixes distinguish undecodable names.
 - Exit 0 means the report completed, including any retained uncertain items. Exit 1 means invalid arguments. Exit 2 means incomplete inventory or an output failure. Check the exit code even if the output looks complete. Review every `GC_INCOMPLETE` diagnostic on stderr. Incomplete inventory suppresses all previews.
 
-Kit discovery uses Python 3 to read a bounded number of names without checking unrelated files. If the reader is unavailable, the scan reports a gap. Stale checkout pointers, symbolic heads outside local branches, and unrecognized bare layouts such as reftable placeholders produce uncertain rows without a size or cleanup preview.
+Discovery uses Python 3 to read a bounded number of names from ordinary directories without following symlinks. If a read is incomplete, the report shows a diagnostic. An observed worktree registration change invalidates the listed sizes and flags for worktrees and hunts. Stale checkout pointers, symbolic heads outside local branches, and unrecognized bare layouts such as reftable placeholders produce uncertain rows without a size or cleanup preview.
 
 Allocated bytes count each inode once within an item, including the link itself for symlinks. Shared files, overlapping roots and copy-on-write storage make the sum unreliable as a reclaimable-space estimate. Directory metadata is rechecked after each walk. Changes can still escape detection during concurrent writes. Discovery processes up to 8,192 entries per directory and 65,536 per source. Size walks stop above one million entries or depth 128.
+
+### Known conservative results
+
+- Selecting a primary checkout created with `git init --separate-git-dir` can report `checkout-mismatch` and omit repository inventory. The default clone path can report `root-unavailable` when the home directory permits traversal but denies listing, even if the path is supplied explicitly.
+- A hunt stays at `KEEP` when its intake owner is itself a hunt tree or when the selected linked checkout is backed by a bare repository.
+- A waiting process wrapper can still trigger `process-active` if its arguments contain the explicit default clone path.
 
 ## Check before acting
 
