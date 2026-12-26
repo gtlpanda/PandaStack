@@ -61,6 +61,11 @@ intake or preparation; another provider may own retained work there. Do not
 remove an unknown lock. Autobuild and the native CLI acquire the shared lock
 before preparation for both providers.
 
+A provider refusal ends the run. Never retry, rephrase or reroute the refused work.
+Preserve the receipt. Only the owner may initiate a new full hunt on a backend
+of their choice after resolving every matching incident. Start at intake without
+skips, review the exact head, and stop if scope is unknown. Never restart automatically.
+
 Owner resolution grants no coverage. The gate deters cooperating agents only.
 Anyone with ledger write access can fabricate review evidence. Manual save marks
 a run done before recheck and reporting. Replayed saves or concurrent rechecks
