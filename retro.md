@@ -5563,7 +5563,7 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   that they ignore the key. `native-cli.mjs` passes the assigned lenses to the graph (with `provider: 'codex'` on every
   native run) and, after a finished hunt, prints `HUNT: awaiting <lenses> on claude ...` with the key, head and
   merge-base, and the `/bughunt --fill` command (part c adds it). `findings.mjs` exports `fillableProblem` and
-  `filledBefore`: a lens a fill already sent to a provider at a head, in a saved fill run or in `fill-attempts.jsonl`
+  `filledBefore`: a lens a fill already started on a provider at a head, in a saved fill run or in the fill record
   (written by part c before a fill runs), is never sent there again, and the awaiting line stops offering it. An empty
   ledger now says no hunt is saved under that key. The Codex runner never launches Claude.
 - **Bugs caught in review:** a Codex rerun at the same head, or a fill that stopped unsaved, would have let a refused
@@ -5572,3 +5572,29 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   the awaiting line, a lens already sent not offered again, nothing awaiting); a native test: a configured Codex hunt
   dispatches no security hunter even when that hunter would refuse, and review-status reads `manual_review`; graph
   tests: saveRun refuses a fill of a lens a saved fill run already sent, and names an empty ledger.
+
+## 124. Split hunt, part c: `/bughunt --fill` in Claude Code (2026-12-25)
+
+- **What changed:** `intake.mjs graph-input <dir> --fill <lenses> --provider claude` writes the fill input (`only`,
+  `provider`, the ledger's impact record) only when the saved ledger admits that fill (`fillableProblem`), and first
+  records the fill first: one marker per head, provider and lens in `<git common dir>/bughunt/fill-attempts`, created
+  exclusively and shared by every hunt key, so a fill that stops unsaved or never launches still counts as started, a
+  branch rename or detached checkout at the same commit cannot fill the lens again, and two racing fills cannot both
+  start. SKILL.md section 5
+  tells the Claude session how to run it from the Codex line's key, head and merge-base, and on any refusal or stop to
+  report and stop: a new hunt is the owner's decision under the refusal rule.
+- **Bugs caught in review:** section 5 first told a session to start a new full hunt after a refused fill, against the
+  refusal rule. A second review found the first record (a `fill-attempts.jsonl` per key, checked then appended) let a
+  second key at the same head, or a racing second fill, send the lens again. Not closed by code: relaunching an
+  admitted fill's `run.js` after it stopped unsaved (the Workflow cannot read files); SKILL.md forbids it.
+- **Tests:** `graphs/hunt/tests/lens-providers.test.mjs` (+7: graph-input with and without a fill, 12 refused fills that
+  write no input, a started fill never started again and a foreign record file refused, the record shared across keys
+  at one head, an exclusive record, a malformed key stopping native-cli before intake). A native test runs the split hunt
+  end to end through the real commands (Codex runner, re-intake at the saved merge-base, `graph-input --fill`, the graph
+  with a scripted Claude hunter, `findings.mjs save`): one ledger reaches `pass` with rows by codex and claude, a second
+  fill is refused, and still refused after a Codex rerun at the same head. The graph runs from the real `run-script.mjs`
+  copy with only the five SKILL.md args, so the injected fill is what reaches it; dropping the fill from graph-input
+  fails the test.
+- **Cost, by design:** the fill is recorded when graph-input admits it, before anything runs, so a fill that never
+  launches (run-script fails, agents not installed, session closed) still blocks that lens on that provider at that
+  head; the split hunt then needs a new hunt to pass. The refusal says the fill "started", not that it was sent.

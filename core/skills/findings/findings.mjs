@@ -408,8 +408,8 @@ export function missingEvidence(finding, readAt) {
 // closes a finding: the PR still has the bug until the fix is merged into it.
 const OPEN = f => !f.stale && f.verification_status !== 'refuted' && f.verification_status !== 'preexisting'
 
-// The first of `lenses` a fill already sent to `provider` at `head`: in a saved fill run, or in `attempts`, the fills
-// intake.mjs graph-input recorded as started (a fill that stopped before it was saved). Null when none was.
+// The first of `lenses` a fill already started on `provider` at `head`: in a saved fill run, or in `attempts`, the
+// fills intake.mjs graph-input admitted (one that stopped, or never launched, before it was saved). Null when none.
 export function filledBefore(ledger, head, provider, lenses, attempts = []) {
   const fills = [...(ledger.runs || []).map(r => r && r.fill && { head: r.head, ...r.fill }), ...attempts].filter(Boolean)
   return lenses.find(lens => fills.some(f => f.head === head && f.provider === provider && Array.isArray(f.lenses) && f.lenses.includes(lens))) || null
@@ -430,7 +430,7 @@ export function fillableProblem(ledger, intake, fill, attempts = []) {
   if (t.head !== intake.target.head) return 'the hunt it fills is at another head'
   if (t.mergeBase !== intake.target.mergeBase) return 'the hunt it fills is from another merge-base'
   const sent = filledBefore(ledger, t.head, fill.provider, fill.lenses, attempts)
-  if (sent) return `${sent} was already sent to ${fill.provider} by a fill at this head; it is never sent there again (a new hunt is the owner's decision)`
+  if (sent) return `${sent} was already started on ${fill.provider} by a fill at this head; it is never started there again (a new hunt is the owner's decision)`
   for (const lens of fill.lenses) {
     const row = (ledger.coverage || []).find(c => c.lens === lens)
     if (!row || row.status !== 'not_covered' || row.assignedTo !== fill.provider) return `${lens} is not assigned to ${fill.provider} in the hunt it fills`

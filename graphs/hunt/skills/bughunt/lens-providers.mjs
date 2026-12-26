@@ -1,19 +1,39 @@
 // A split hunt's configuration: which provider runs a lens, chosen before the hunt starts
 // (autobuild.json "bughuntLensProviders", e.g. {"security": "claude"}). A lens assigned to another
 // provider is recorded as not covered by this one; it is never re-routed after a failure or refusal.
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, writeSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { LENSES, PROVIDERS, filledBefore } from '../../../../core/skills/findings/findings.mjs';
 
-// Every fill intake.mjs graph-input admitted, one JSON line each, written before the fill runs: a fill that stops before it is
-// saved still keeps its lenses from being sent to that provider again. Append-only; never edited or removed.
-export const FILL_ATTEMPTS = 'fill-attempts.jsonl';
+// Every fill intake.mjs graph-input admitted, recorded before the fill runs, so a fill that stops or never launches
+// still keeps its lens from going to that provider again. One marker file per head, provider and lens, named
+// <head>-<provider>-<lens>, in <git common dir>/bughunt/fill-attempts: shared by every hunt key (a branch, a rename or
+// a detached checkout at the same commit), and created exclusively, so two fills of one lens cannot both start.
+// Never edited or removed.
+export const FILL_ATTEMPTS = 'fill-attempts';
+const MARKER = new RegExp(`^([0-9a-f]{40}|[0-9a-f]{64})-(${PROVIDERS.join('|')})-(${LENSES.join('|')})$`);
+const markerDir = stateDir => join(dirname(stateDir), FILL_ATTEMPTS);
 export function readFillAttempts(stateDir) {
-  const file = join(stateDir, FILL_ATTEMPTS);
-  if (!existsSync(file)) return [];
-  return readFileSync(file, 'utf8').split('\n').filter(line => line.trim()).map((line, i) => {
-    try { return JSON.parse(line); } catch { throw new Error(`${file}:${i + 1} is not JSON; the fill record must not be edited`); }
+  const dir = markerDir(stateDir);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).map(name => {
+    const m = MARKER.exec(name);
+    if (!m) throw new Error(`${join(dir, name)} is not a fill record; the fill record must not be edited`);
+    return { head: m[1], provider: m[2], lenses: [m[3]] };
   });
+}
+// Throws, naming the lens, when a marker already exists: the check and the record are one step.
+export function recordFillAttempt(stateDir, { head, provider, lenses, key, at }) {
+  const dir = markerDir(stateDir);
+  mkdirSync(dir, { recursive: true });
+  for (const lens of lenses) {
+    let fd;
+    try { fd = openSync(join(dir, `${head}-${provider}-${lens}`), 'wx'); } catch (e) {
+      if (e.code === 'EEXIST') throw new Error(`${lens} was already started on ${provider} by a fill at this head; it is never started there again (a new hunt is the owner's decision)`);
+      throw e;
+    }
+    try { writeSync(fd, JSON.stringify({ key, at }) + '\n'); } finally { closeSync(fd); }
+  }
 }
 
 // The lenses `provider` must leave to another provider, as {lens: provider}. Throws on any malformed value.
@@ -37,7 +57,7 @@ export function huntAssignments(value, provider, mode) {
 
 // One line per provider that still has lenses to fill in a finished hunt. It names the hunt's key, head and
 // merge-base: the fill must intake the same checkout to the same key, or graph-input --fill refuses it. A lens a fill
-// already sent to that provider at this head is never offered again.
+// already started on that provider at this head is never offered again.
 export function awaitingFill(ledger, attempts = []) {
   if (!ledger || ledger.status !== 'done') return [];
   const byProvider = new Map();
@@ -50,7 +70,7 @@ export function awaitingFill(ledger, attempts = []) {
       ...(lenses.length ? [`HUNT: awaiting ${lenses.join(',')} on ${to} (assigned by configuration before the hunt); `
         + `key=${ledger.key} head=${head} mergeBase=${mergeBase}; from this checkout, in ${to === 'claude' ? 'Claude Code' : 'Codex'}: `
         + `/bughunt --fill ${lenses.join(',')} --base ${mergeBase}`] : []),
-      ...(sent.length ? [`HUNT: ${sent.join(',')} already went to ${to} by a fill at this head and is not offered again; `
+      ...(sent.length ? [`HUNT: ${sent.join(',')} already started on ${to} by a fill at this head and is not offered again; `
         + `it stays not covered: a new hunt is the owner's decision`] : []),
     ];
   });

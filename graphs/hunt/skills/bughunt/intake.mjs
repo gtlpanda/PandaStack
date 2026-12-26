@@ -19,7 +19,8 @@ import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs'
 import { featuresWithoutPasses } from '../../../autobuild/tool/lib/features.mjs'
 import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evidence-paths.mjs'
-import { readLedger } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, fillableProblem } from '../../../../core/skills/findings/findings.mjs'
+import { readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
 import { assertIntakeAdmission } from './review-status.mjs'
 import { isolation } from './evidence.mjs'
 
@@ -368,17 +369,40 @@ export function intake(opts, at) {
   return { path, doc }
 }
 
-const USAGE = 'usage: intake.mjs <repo> [--pr <n> | --branch <name> | --range <base>..<head>] [--base <ref>] [--skip <glob>]... | intake.mjs graph-input <state dir>'
+const USAGE = 'usage: intake.mjs <repo> [--pr <n> | --branch <name> | --range <base>..<head>] [--base <ref>] [--skip <glob>]... | intake.mjs graph-input <state dir> [--fill <lens>[,<lens>...] --provider <codex|claude>]'
+
+// graph-input's optional fill: both flags or neither, each once. Returns {lenses, provider}, null, or undefined (bad usage).
+function fillFlags(rest) {
+  const flags = {}
+  for (let i = 0; i < rest.length; i += 2) {
+    if (!['--fill', '--provider'].includes(rest[i]) || rest[i] in flags || typeof rest[i + 1] !== 'string' || rest[i + 1].startsWith('--')) return undefined
+    flags[rest[i]] = rest[i + 1]
+  }
+  if (('--fill' in flags) !== ('--provider' in flags)) return undefined
+  return '--fill' in flags ? { lenses: flags['--fill'].split(','), provider: flags['--provider'] } : null
+}
 
 function main(argv) {
-  if (argv[0] === 'graph-input' && argv.length === 2) {
+  if (argv[0] === 'graph-input' && argv.length >= 2) {
+    const fill = fillFlags(argv.slice(2))
+    if (fill === undefined) { console.error(USAGE); return 2 }
     try {
       const dir = argv[1]
       const intake = JSON.parse(readFileSync(join(dir, 'intake.json'), 'utf8'))
       if (intake.repo) assertIntakeAdmission(intake.repo, intake.target, intake.at, intake.target?.skipped?.operatorGlobs)
-      const { findings } = readLedger(join(dir, 'ledger.json'), intake.key)
+      const ledger = readLedger(join(dir, 'ledger.json'), intake.key)
+      // A fill run starts only when the saved ledger admits it (saveRun checks it again with the result).
+      // Recorded before the run starts, so a fill that stops unsaved or never launches still counts as started; the
+      // exclusive record also refuses a second fill of the same lens racing this one.
+      const unfillable = fill && fillableProblem(ledger, intake, fill, readFillAttempts(dir))
+      if (unfillable) throw new Error(`a fill run cannot start: ${unfillable}`)
+      if (fill) {
+        try { recordFillAttempt(dir, { head: intake.target.head, provider: fill.provider, lenses: fill.lenses, key: intake.key, at: new Date().toISOString() }) }
+        catch (e) { throw new Error(`a fill run cannot start: ${e.message}`) }
+      }
+      const input = { ...huntGraphInput(intake, ledger.findings), ...(fill ? { only: fill.lenses, provider: fill.provider, priorImpact: ledger.impact ?? null } : {}) }
       const path = join(dir, 'input.json')
-      writeFileSync(path, JSON.stringify(huntGraphInput(intake, findings), null, 2) + '\n')
+      writeFileSync(path, JSON.stringify(input, null, 2) + '\n')
       console.log(`GRAPH INPUT: OK ${path}`)
       return 0
     } catch (e) {

@@ -52,6 +52,11 @@ printed ledger/report and `review-status.mjs` before publication. Saved Codex CL
 login is used; no Claude dependency or fallback. Model roles come from the
 project's autobuild config when present, otherwise Astra/Sol/Luna defaults.
 Codex supports time bounds and token telemetry rather than Claude USD budgets.
+A lens the project's `autobuild.json` assigns to Claude before the hunt
+(`"bughuntLensProviders": {"security": "claude"}`) is never hunted on Codex: it is
+recorded as not covered, assigned to Claude, and the CLI prints
+`HUNT: awaiting <lens> on claude ...`. The native runner never launches Claude for
+it; a person runs the fill in Claude Code (section 5).
 The Workflow-tool steps below apply only to Claude; all evidence, review and
 publication requirements still apply to both backends.
 
@@ -78,7 +83,8 @@ opens only once a finished hunt covers its head, and it merges only once that
 hunt's disposition is `pass`. Run the hunt, fix what it finds, then open or
 merge.
 
-Usage: `/bughunt [<PR number> | <branch> | <base>..<head>] [--base <ref>] [--skip <glob>]... [--propose | --fix] [--approve F<n>,...] [--draft-pr]`.
+Usage: `/bughunt [<PR number> | <branch> | <base>..<head>] [--base <ref>] [--skip <glob>]... [--propose | --fix] [--approve F<n>,...] [--draft-pr]`,
+or `/bughunt [<target>] --fill <lens>[,<lens>...] --base <merge-base>` (section 5).
 It reviews committed work only.
 
 ```bash
@@ -243,6 +249,38 @@ are the repairs in `$D/fix`, made by `evidence.mjs`. The report, the
 reproduction tests (under `$D/repro/`), and the fix worktree stay local until
 the human decides what to do with them.
 
+## 5. Fill a lens assigned to Claude (`--fill`)
+
+A split hunt runs most lenses on Codex and leaves the lenses `bughuntLensProviders`
+assigns to Claude as not covered. `--fill` hunts only those lenses, on the same
+head, into the same ledger, so the hunt can reach `pass` without a full rerun.
+Fills are discover runs.
+
+1. Take the key, head and merge-base from the Codex CLI's `HUNT: awaiting` line.
+   Check the locks as for any manual hunt. From the same checkout, run intake on
+   the target the Codex hunt used (none for a plain `native-cli.mjs` run) with
+   `--base <merge-base>`. If the `INTAKE: OK` key is not the awaiting line's key,
+   report it and stop.
+2. Prepare the fill instead of section 2's first command:
+   `node "$CONFIG/skills/bughunt/intake.mjs" graph-input "$D" --fill <lenses> --provider claude`.
+   It prints `GRAPH INPUT: OK` only when the ledger has a finished hunt at this
+   head and merge-base whose rows for those lenses are assigned to Claude. On
+   `GRAPH INPUT: FAIL`, report it and stop.
+3. Run only section 2's run-script command (never the plain `graph-input`, which
+   would drop the fill), then sections 3 and 4 with `"mode": "discover"`. The
+   graph hunts only those lenses, with no impact mapper. `findings.mjs save`
+   replaces only their coverage rows and refuses a fill the ledger does not allow.
+
+`graph-input --fill` records each fill before it runs (one marker per head,
+provider and lens in the git directory's `bughunt/fill-attempts`, shared by
+every key), and a lens is never sent to the same provider at the same head
+twice, even by a fill that stopped unsaved or never launched. Never relaunch a
+fill's `run.js`. A lens the fill does not cover stays
+not covered, and a fill that stops leaves the hunt incomplete. On a refusal or
+any stop: report it and stop. A new hunt is the owner's decision under the
+refusal rule above ("A provider refusal ends the run"), after they change `bughuntLensProviders` so the
+refused lens does not go back to that provider.
+
 ## Error recovery
 
 | Failure | Fix |
@@ -256,4 +294,5 @@ the human decides what to do with them.
 | `RECHECK: CORRECTED <n>` | List each `corrected` line for the human: the graph's runner transcribed a result the rerun did not reproduce, and the ledger now holds the rerun's result. |
 | `evidence.mjs recheck` is cut off by the Bash timeout | It writes the ledger after each finding: run the same recheck command again (timeout 600000 ms) before the report. |
 | `$D/fix` or the branch `bughunt/<key>` already exists | An earlier run left them: stop, show their commits (`log --oneline "$HEAD_SHA"..HEAD` in `$D/fix`), and give the human the removal commands from section 1b; never remove them yourself. |
+| `GRAPH INPUT: FAIL a fill run cannot start: <reason>` | The ledger does not allow this fill (another head or merge-base, a lens not assigned to Claude, or the hunt did not finish): stop; never edit the ledger to make it fit. |
 | Codex: `native-cli.mjs` exits nonzero (12: not a pass) | Not a passing review: read the printed ledger and `review-status.mjs status` before any publication. |
