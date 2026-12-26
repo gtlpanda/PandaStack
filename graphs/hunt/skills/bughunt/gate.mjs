@@ -28,12 +28,13 @@ import { fileURLToPath } from 'node:url'
 import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/driver/hooks/guard-rules.mjs'
 import { reviewStatus, commitOf } from './review-status.mjs'
 import { mergeForceProblem, disablesAutoMerge, planApprovalProblem, namesPlanApproval } from './merge-guards.mjs'
+import { gitEnv } from './git-env.mjs'
 
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const OVERRIDE = 'A person can run it themselves in their own terminal (in Claude Code, `! <command>`), or start the agent (Claude Code or Codex) with PANDASTACK_REVIEW_GATE=0.'
 
 function git(dir, args) {
-  const r = spawnSync('git', ['-C', dir, ...SAFE_GIT, ...args], { encoding: 'utf8', timeout: 15_000 })
+  const r = spawnSync('git', ['-C', dir, ...SAFE_GIT, ...args], { env: gitEnv(), encoding: 'utf8', timeout: 15_000 }) // no inherited GIT_*
   return r.status === 0 ? (r.stdout || '').trim() : null
 }
 

@@ -50,8 +50,9 @@ export function fixture(work) {
       api: J({ contexts: ['test'], checks: [] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
     }
-    // cli(verb, args, answers): runs the CLI with a fake gh that knows `answers` on top of the replies (null: gh fails).
-    const cli = (verb, args, answers = {}) => {
+    // cli(verb, args, answers, env): runs the CLI with a fake gh that knows `answers` on top of the replies (null: gh
+    // fails), with env added to its environment.
+    const cli = (verb, args, answers = {}, env = {}) => {
       writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\nconst fs = require('node:fs')\nconst all = ${J({ ...replies, ...answers })}\n` +
         `const argv = process.argv.slice(2), line = argv.join(' ')\n` +
         `fs.appendFileSync(${J(log)}, JSON.stringify({ argv, marker: fs.existsSync(${J(marker)}) }) + '\\n')\n` +
@@ -60,7 +61,7 @@ export function fixture(work) {
       chmodSync(join(bin, 'gh'), 0o755)
       const file = join(root, 'args.json')
       writeFileSync(file, J({ repo, pr: 7, ...args }))
-      const r = spawnSync(process.execPath, [CLI, verb, '--args-file', file], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_REPO: '' } })
+      const r = spawnSync(process.execPath, [CLI, verb, '--args-file', file], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_REPO: '', ...env } })
       return { exit: r.status, stdout: r.stdout, error: r.stderr ? JSON.parse(r.stderr).error : null }
     }
     const read = name => (existsSync(join(stateDir, name)) ? JSON.parse(readFileSync(join(stateDir, name), 'utf8')) : null)
@@ -72,6 +73,9 @@ export function fixture(work) {
       const file = join(repo, '.git', 'pandastack', 'policy-merges.jsonl')
       return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []
     }
-    work({ root, repo, git, head, base, cli, approval, read, calls, merges, records, stateDir, marker, targets, view })
+    // Another checkout, with another origin: what an inherited GIT_DIR (a hook's) would point at.
+    const other = join(root, 'other')
+    mkdirSync(other); spawnSync('git', ['init', '-q', other], { env: ENV }); spawnSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/x/y.git'], { env: ENV })
+    work({ root, other, repo, git, head, base, cli, approval, read, calls, merges, records, stateDir, marker, targets, view })
   } finally { rmSync(root, { recursive: true, force: true }) }
 }

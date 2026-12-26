@@ -4,7 +4,7 @@
 // is unchanged; `land` does not yet merge a policy approval, so it refuses one before any leaf.
 // Run by scripts/test-workflow.mjs. Every fixture is a real temp repo with a fake gh on PATH (release-native-fixture.mjs).
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { fixture, J } from './release-native-fixture.mjs'
@@ -85,4 +85,21 @@ await test('a policy approve replaces an earlier policy approval and a person ap
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' })
   assert.equal(cli('approve', { head, base: 'dev' }).exit, 0)
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev' })
+}))
+
+await test('a policy approve replaces an approval file that holds no approval (P7b1a hunt F2)', () => fixture(({ head, cli, approval, stateDir }) => {
+  for (const text of ['', '{', '[]', 'null', '"x"']) {
+    writeFileSync(join(stateDir, 'approval.json'), text)
+    const r = cli('approve', { head, base: 'dev', policy: true })
+    assert.deepEqual([r.exit, r.error], [0, null], J(text))
+    assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' }, J(text))
+  }
+}))
+
+await test('a policy approve reads this checkout, whatever GIT_* it inherited (P7b1a hunt F1)', () => fixture(({ other, head, cli, approval }) => {
+  for (const env of [{ GIT_DIR: join(other, '.git') }, { GIT_DIR: join(other, '.git'), GIT_WORK_TREE: other }, { GIT_COMMON_DIR: join(other, '.git') }]) {
+    const r = cli('approve', { head, base: 'dev', policy: true }, {}, env)
+    assert.deepEqual([r.exit, r.error], [0, null], J(env))
+    assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' }, J(env))
+  }
 }))

@@ -35,6 +35,7 @@ import { createCodexProvider } from '../../../../core/skills/native-runtime/code
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
 import { collectFacts } from './merge-facts.mjs'
 import { evaluate } from './merge-policy.mjs'
+import { gitEnv } from '../../../hunt/skills/bughunt/git-env.mjs'
 
 const WORKFLOW_ID = 'release-flow'
 const OFFERING_ID = 'release-pr'
@@ -125,7 +126,8 @@ function parseInput(argv) {
 
 const gitOut = (repo, ...gitArgs) => {
   const result = spawnSync('git', ['-C', repo, ...gitArgs], {
-    encoding: 'utf8', shell: false, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'],
+    env: gitEnv(), encoding: 'utf8', // no inherited GIT_*: a hook's GIT_DIR would name another repository
+    shell: false, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'],
   })
   if (result.error || result.status !== 0 || typeof result.stdout !== 'string') throw refuse('NOT_A_REPO', 2)
   return result.stdout.endsWith('\n') ? result.stdout.slice(0, -1) : result.stdout
@@ -274,6 +276,11 @@ function policyRefusal(top, { pr, head, base }) {
   return evaluate(facts, policyResult).eligible ? null : refuse('NOT_ELIGIBLE', 2)
 }
 
+// The approval held now, or null when the file holds none that can be read (a policy approve then replaces it).
+function heldApproval(dir) {
+  try { return readState(dir, FILES.approval) } catch { return null }
+}
+
 // A person's approval of exactly this pr, head and base.
 const isPersonApproval = (held, { pr, head, base }) => held !== null && held.by === undefined && held.pr === pr && held.head === head && held.base === base
 
@@ -289,7 +296,7 @@ function approve(top, dir, args) {
   if (ledger.head !== args.head || ledger.base !== args.base) throw refuse('HEAD_MISMATCH', 2)
   if (readState(dir, FILES.attempt) !== null) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
   if (args.policy === true) {
-    if (isPersonApproval(readState(dir, FILES.approval), args)) return { approved: true, head: args.head, by: 'person', kept: true }
+    if (isPersonApproval(heldApproval(dir), args)) return { approved: true, head: args.head, by: 'person', kept: true }
     const refusal = policyRefusal(top, args)
     if (refusal !== null) throw refusal
     writeState(dir, FILES.approval, { pr: args.pr, head: args.head, base: args.base, by: 'policy' })

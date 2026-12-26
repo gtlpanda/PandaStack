@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy } from '../../hunt/skills/bughunt/repo-policy.mjs'
+import { nativeCommonDirectory } from '../../hunt/skills/bughunt/native-status.mjs'
 import { requestApproval, approvePlan } from '../../hunt/skills/bughunt/plan-approval.mjs'
 import { localBaseOid, gitFacts, planApprovals, deployMergeMethod, huntFact, checkMain } from '../skills/release-pr/merge-facts.mjs'
 
@@ -270,3 +271,22 @@ await test('a hunt does not carry past a later commit that changes instructions 
     assert.deepEqual([hunt.hunted, hunt.head], [true, shas[1]], 'a plain docs commit after the hunt still carries it')
   }, { change: [{ 'src/a.js': 'a\n' }, { 'docs/guide.md': 'g\n' }] })
 })
+
+await test("the facts are this checkout's, whatever GIT_* the caller inherited (P7b1a hunt F1)", () => prFixture(({ repo, check }) => {
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'merge-facts-other-')))
+  spawnSync('git', ['init', '-q', other]); spawnSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/x/y.git'])
+  const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE }
+  try {
+    for (const env of [{ GIT_DIR: join(other, '.git') }, { GIT_DIR: join(other, '.git'), GIT_WORK_TREE: other }]) {
+      Object.assign(process.env, env)
+      const { code, verdict, said } = check()
+      assert.equal(code, 0, `${J(env)}: ${said}${J(verdict?.reasons)}`)
+      // The hunt ledgers are this checkout's too (a docs-only PR reads none, so ask directly).
+      assert.equal(nativeCommonDirectory(repo), realpathSync(join(repo, '.git')), J(env))
+      delete process.env.GIT_DIR; delete process.env.GIT_WORK_TREE
+    }
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+    rmSync(other, { recursive: true, force: true })
+  }
+}))
