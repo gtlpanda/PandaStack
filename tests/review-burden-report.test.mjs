@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync,
-  realpathSync, rmSync, writeFileSync } from 'node:fs'
+  realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs'
 import { test, summary } from '../scripts/workflow-harness.mjs'
@@ -112,6 +112,58 @@ await test('median weights tasks and includes an observed zero-minute timer', ()
   event(9, 'close', otherTask, otherAttempt, 0)
   assert.deepEqual(report().review,
     { observedCorrections: 0, medianActiveReviewMinutes: 3, timedTasks: 2, tasks: 2 })
+}))
+
+// A checkout can carry a file named git. Neither tool may run it, however PATH names that directory.
+await test('journal tools never run a git executable that lives in the checkout', () => fixture(({ dir, event }) => {
+  const cwd = join(dir, '..', '..'), bin = join(cwd, 'bin'), ran = join(cwd, 'ran')
+  const outside = mkdtempSync(join(realpathSync(tmpdir()), 'review-path-'))
+  try {
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'git'), '#!/bin/sh\n: > "' + ran + '"\nexit 1\n', { mode: 0o755 })
+    symlinkSync(bin, join(outside, 'link'))
+    event(0, 'register', task, attempt, 'dev', 'codex')
+    const paths = { absolute: bin, relative: 'bin', dot: '.' + delimiter + 'bin', empty: '', linked: join(outside, 'link') }
+    for (const [name, first] of Object.entries(paths)) {
+      for (const [tool, args] of [['review-burden-report', []], ['review-burden', ['start', id(900), task, attempt]]]) {
+        const result = spawnSync(process.execPath, [script(tool), ...args],
+          { cwd: tool === 'review-burden' ? bin : cwd, encoding: 'utf8', env: { ...env, PATH: first + delimiter + env.PATH } })
+        assert.equal(existsSync(ran), false, name + ' ' + tool + ' ran the checkout git')
+        assert.equal(result.status, 0, name + ' ' + tool + ' ' + result.stderr)
+      }
+    }
+    // Nothing trusted is left: the tool stops, it does not fall back to the checkout.
+    const only = spawnSync(process.execPath, [script('review-burden-report')],
+      { cwd, encoding: 'utf8', env: { ...env, PATH: bin } })
+    assert.equal(existsSync(ran), false)
+    assert.deepEqual([only.status, only.stdout, only.stderr], [1, '', 'GIT_UNAVAILABLE\n'])
+  } finally { rmSync(outside, { recursive: true, force: true }) }
+}))
+
+await test('the journal writer runs through a symlink with preserved main symlinks', () => fixture(({ dir }) => {
+  const cwd = join(dir, '..', '..'), outside = mkdtempSync(join(realpathSync(tmpdir()), 'review-link-'))
+  try {
+    const link = join(outside, 'review-burden-link.mjs')
+    symlinkSync(script('review-burden'), link)
+    for (const flags of [['--preserve-symlinks-main'], []]) {
+      const result = spawnSync(process.execPath, [...flags, link, 'register', id(901), task, attempt, 'dev', 'codex'],
+        { cwd, encoding: 'utf8', env })
+      assert.equal(result.status, 0, result.stderr)
+      assert.match(JSON.parse(result.stdout).status, /^(created|replayed)$/)
+    }
+    assert.equal(readdirSync(dir).length, 1)
+  } finally { rmSync(outside, { recursive: true, force: true }) }
+}))
+
+await test('a closed stdout is one IO_ERROR line and status 1, for both tools', () => fixture(({ dir, event }) => {
+  const cwd = join(dir, '..', '..'), out = join(cwd, 'status')
+  event(0, 'register', task, attempt, 'dev', 'codex')
+  for (const [tool, args] of [['review-burden-report', ''], ['review-burden', ' start ' + id(902) + ' ' + task + ' ' + attempt]]) {
+    // The reader exits at once; the tool writes after it has gone.
+    const line = '{ sleep 0.4; "$NODE" "$TOOL"' + args + ' 2>"$OUT.err"; echo $? >"$OUT"; } | :'
+    spawnSync('/bin/sh', ['-c', line], { cwd, encoding: 'utf8', env: { ...env, NODE: process.execPath, TOOL: script(tool), OUT: out } })
+    assert.deepEqual([readFileSync(out, 'utf8'), readFileSync(out + '.err', 'utf8')], ['1\n', 'IO_ERROR\n'], tool)
+  }
 }))
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync,
   readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
@@ -49,6 +49,18 @@ function checkDirectories(path) {
         ((info.mode & 0o022) && (!(info.mode & 0o1000) || index === parts.length - 1))) fail('UNSAFE_STORAGE')
   }
 }
+// Git must not come from the checkout it is asked about: drop every PATH entry that resolves
+// inside it. A relative or empty entry resolves against the working directory, which is inside.
+function trustedPath(path, root) {
+  const within = dir => dir === root || dir.startsWith(root + '/')
+  const kept = path.split(delimiter).filter(entry => {
+    if (!isAbsolute(entry) || within(entry)) return false
+    try { return !within(realpathSync(entry)) } catch { return true }
+  })
+  // An empty PATH would search the working directory.
+  if (!kept.length) fail('GIT_UNAVAILABLE')
+  return kept.length === path.split(delimiter).length ? path : kept.join(delimiter)
+}
 function journalPath() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
   const gitPath = arg => {
@@ -66,6 +78,7 @@ function journalPath() {
   while (!stat(join(root, '.git')) && dirname(root) !== root) root = dirname(root)
   const marker = join(root, '.git'), info = stat(marker)
   if (!info) fail('GIT_UNAVAILABLE')
+  if (typeof env.PATH === 'string') env.PATH = trustedPath(env.PATH, root)
   checkDirectories(root)
   if (info.uid !== uid() || (!info.isFile() && !info.isDirectory())) fail('UNSAFE_STORAGE')
   if (info.isFile()) {
@@ -241,14 +254,18 @@ function main(args) {
 }
 
 export function runReviewCli(main) {
-  try { process.stdout.write(main(process.argv.slice(2)) + '\n') }
-  catch (error) {
-    const code = error instanceof ReviewError ? error.message : 'IO_ERROR'
+  const report = code => {
     process.stderr.write(code + '\n')
     process.exitCode = code === 'INVALID_INPUT' ? 2 : 1
   }
+  // A failed stdout write arrives as a stream event after write() has returned.
+  process.stdout.once('error', () => report('IO_ERROR'))
+  try { process.stdout.write(main(process.argv.slice(2)) + '\n') }
+  catch (error) { report(error instanceof ReviewError ? error.message : 'IO_ERROR') }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
+// Node may hand either side as the link or its target (--preserve-symlinks-main): compare the files.
+const sameFile = (a, b) => { try { return realpathSync(a) === realpathSync(b) } catch { return false } }
+if (process.argv[1] && sameFile(fileURLToPath(import.meta.url), process.argv[1])) {
   runReviewCli(main)
 }
