@@ -65,6 +65,8 @@ rmSync(join(MAIN, 'tests/dir.test.mjs')); mkdirSync(join(MAIN, 'tests/dir.test.m
 const gitRefused = { message: /^Host acceptance refused/, code: 'HOST_ACCEPT_GIT' }
 // A script marks that it ran beside itself: "$0" expands once, so a '$' in the checkout path stays literal.
 const MARK = '#!/bin/sh\ntouch "$0.ran"\n'
+// git runs a configured program (core.fsmonitor, remote.*.uploadpack) through the shell: quote its path.
+const shellQuoted = path => "'" + path.replaceAll("'", "'\\''") + "'"
 
 await test('tracked, untracked and mixed test files are served with exact fields in first-citation order, once each', async () => {
   const entry = (path, kind, source) => ({ path, abs: join(MAIN, path), kind, source })
@@ -89,7 +91,7 @@ await test('a 1 MiB test file is served and an empty paths list returns nothing'
 await test('a repository core.fsmonitor program never runs', async () => {
   const repo = repoWith({ 'tests/n.test.mjs': NODE }), hook = join(BOX, 'fsmonitor.sh'), marker = hook + '.ran'
   writeFileSync(hook, MARK, { mode: 0o755 })
-  git(repo, 'config', 'core.fsmonitor', hook)
+  git(repo, 'config', 'core.fsmonitor', shellQuoted(hook))
   spawnSync('git', ['-C', repo, '--literal-pathspecs', 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
     '--', 'tests/n.test.mjs'], { env: noGitEnv(), stdio: 'ignore' })
   assert.equal(existsSync(marker), true, 'positive control: the fsmonitor program runs without the override')
@@ -225,7 +227,7 @@ await test('a partial clone is refused before ls-files, so its configured fetch 
   const clone = join(mkdtempSync(join(BOX, 'partial-')), 'clone'), pack = join(BOX, 'upload-pack.sh'), marker = pack + '.ran'
   git(BOX, 'clone', '-q', '--filter=blob:none', '--sparse', pathToFileURL(origin).href, clone)
   writeFileSync(pack, MARK + 'exec git-upload-pack "$@"\n', { mode: 0o755 })
-  git(clone, 'config', 'remote.origin.uploadpack', pack); put(clone, { 'sub/u.test.mjs': NODE })
+  git(clone, 'config', 'remote.origin.uploadpack', shellQuoted(pack)); put(clone, { 'sub/u.test.mjs': NODE })
   await assert.rejects(candidates({ repo: clone, paths: ['sub/u.test.mjs'] }), gitRefused)
   await assert.rejects(listFiles({ repo: clone, paths: ['sub/u.test.mjs'] }), gitRefused)
   assert.equal(existsSync(marker), false)
@@ -277,7 +279,7 @@ await test('a blobless clone with every ignore file present is read, and its fet
   const clone = join(mkdtempSync(join(BOX, 'blobless-')), 'clone'), pack = join(BOX, 'upload-pack-full.sh'), marker = pack + '.ran'
   git(BOX, 'clone', '-q', '--filter=blob:none', pathToFileURL(origin).href, clone)
   writeFileSync(pack, MARK + 'exec git-upload-pack "$@"\n', { mode: 0o755 })
-  git(clone, 'config', 'remote.origin.uploadpack', pack); put(clone, { 'sub/u.test.mjs': NODE, 'sub/ign.test.mjs': NODE })
+  git(clone, 'config', 'remote.origin.uploadpack', shellQuoted(pack)); put(clone, { 'sub/u.test.mjs': NODE, 'sub/ign.test.mjs': NODE })
   assert.deepEqual(await listFiles({ repo: clone, paths: ['sub/u.test.mjs', 'sub/ign.test.mjs'] }), ['sub/u.test.mjs'])
   assert.deepEqual((await candidates({ repo: clone, paths: ['sub/u.test.mjs'] })).map(e => e.path), ['sub/u.test.mjs'])
   assert.equal(existsSync(marker), false)
