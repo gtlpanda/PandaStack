@@ -55,6 +55,12 @@ Codex supports time bounds and token telemetry rather than Claude USD budgets.
 The Workflow-tool steps below apply only to Claude; all evidence, review and
 publication requirements still apply to both backends.
 
+A lens the project's `autobuild.json` assigns to Claude before the hunt
+(`"bughuntLensProviders": {"security": "claude"}`) is never hunted on Codex: it is
+recorded as not covered, assigned to Claude, and the CLI prints
+`HUNT: awaiting <lens> on claude ...`. The native runner never launches Claude for
+it; a person runs the fill in Claude Code (section 5).
+
 Before a manual Claude Workflow hunt, check the git common directory for
 `native-hunt.lock` or the target state's `native.lock`. If present, stop before
 intake or preparation; another provider may own retained work there. Do not
@@ -78,7 +84,8 @@ opens only once a finished hunt covers its head, and it merges only once that
 hunt's disposition is `pass`. Run the hunt, fix what it finds, then open or
 merge.
 
-Usage: `/bughunt [<PR number> | <branch> | <base>..<head>] [--base <ref>] [--skip <glob>]... [--propose | --fix] [--approve F<n>,...] [--draft-pr]`.
+Usage: `/bughunt [<PR number> | <branch> | <base>..<head>] [--base <ref>] [--skip <glob>]... [--propose | --fix] [--approve F<n>,...] [--draft-pr]`,
+or `/bughunt [<target>] --fill <lens>[,<lens>...] --base <merge-base>` (section 5).
 It reviews committed work only.
 
 ```bash
@@ -243,6 +250,30 @@ are the repairs in `$D/fix`, made by `evidence.mjs`. The report, the
 reproduction tests (under `$D/repro/`), and the fix worktree stay local until
 the human decides what to do with them.
 
+## 5. Fill the lenses assigned to Claude (`--fill`)
+
+`--fill` hunts only the lenses a Codex hunt left assigned to Claude, at its head
+and merge-base, in a state dir and ledger of its own; `review-status.mjs` reads
+both ledgers together. Never edit either to fit the other. Fills are discover runs.
+
+1. Take the key, head, merge-base and lenses from the Codex CLI's `HUNT: awaiting`
+   line. Check the locks as for any manual hunt. From the same checkout, run
+   intake on the target the Codex hunt used (none for a plain `native-cli.mjs`
+   run) with `--base <merge-base>`. If the `INTAKE: OK` key is not the awaiting
+   line's key, report it and stop.
+2. Instead of section 2's first command, run
+   `node "$CONFIG/skills/bughunt/intake.mjs" graph-input "$D" --fill <lenses> --provider claude`.
+   On `GRAPH INPUT: FAIL`, report it and stop. Otherwise set `F` to the path its
+   `FILL STATE:` line prints.
+3. Run sections 2 (the run-script command only), 3 and 4 with `"mode": "discover"`
+   and `$F` in place of `$D`, except every `$D/tree` (the graph's `tree`, `save --repo`).
+4. The fill's own disposition covers only its lenses: report the hunt's result from
+   `node "$CONFIG/skills/bughunt/review-status.mjs" status --repo <repo> --head <head> --base <merge-base>`.
+
+`graph-input --fill` records the fill first: a lens never goes to the same provider at
+the same head twice. Never relaunch a fill's `run.js`. On a refusal or any stop:
+report it and stop; a new hunt is the owner's decision under the refusal rule above.
+
 ## Error recovery
 
 | Failure | Fix |
@@ -250,6 +281,7 @@ the human decides what to do with them.
 | `INTAKE: FAIL <reason>` | Report the reason and stop. Fix the target (PR number, branch, range or `--base` ref) before running intake again. |
 | `native-hunt.lock` in the git common dir, or `native.lock` in the target state | Another provider owns retained work there: stop before intake, and never remove an unknown lock. |
 | `intake.mjs graph-input` fails because the ledger is unsound | Report it and stop; never overwrite the ledger. |
+| `GRAPH INPUT: FAIL a fill run cannot start: <reason>` | The saved hunt does not admit this fill (another head or merge-base, lenses not all assigned to Claude, a fill already saved or started): stop; never edit a ledger to make it fit. |
 | `run-script: FAIL <why>` (no `run-script: wrote` line) | Report the line and stop; nothing was written. |
 | The workflow reports an agent type that is not found | The hunt agents are not installed in this session: tell the human to run `./install.sh` in their PandaStack checkout and restart Claude Code, then stop. |
 | `findings.mjs save` prints no `FINDINGS: SAVED` line | Report its error; print no report from an unsaved ledger. |

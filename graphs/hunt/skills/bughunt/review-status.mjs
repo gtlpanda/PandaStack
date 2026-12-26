@@ -14,13 +14,15 @@
 // The result for X is the ledger's disposition, minus the findings whose
 // verified repair is among the exempt commits: X contains those fixes. When
 // several ledgers cover X, the closest hunt wins (fewest commits after it);
-// among equals, the one for this PR, else the worst result.
+// among equals, the one for this PR, else the worst result. A split hunt's
+// rows assigned to another provider count only with that provider's fill for
+// the same head and merge-base (withFills); the result names the fills read.
 // A change whose whole diff from its base is documentation needs no hunt.
 //
 //   node review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n> [--pr-url <url>]]
 // prints one JSON object and exits 0; exits 1 on a git error, 2 on bad usage.
 import { existsSync, readdirSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
@@ -28,6 +30,7 @@ import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
 import { gitEnv } from './git-env.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
+import { fillLedgerPath } from './lens-providers.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads.
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
@@ -122,11 +125,11 @@ function ledgers(common) {
   return out
 }
 
-// The hunted head a ledger stands for: its latest run, if that run finished.
+// The hunted head a ledger stands for: its latest run, if that run finished. A fill is never a hunt on its own.
 function huntedHead(ledger) {
   const runs = ledger.runs || []
   const last = runs[runs.length - 1]
-  if (!last || last.status !== 'done' || ledger.status !== 'done' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(last.head || '')) return null
+  if (!last || (ledger.fill ?? null) !== null || (last.fill ?? null) !== null || last.status !== 'done' || ledger.status !== 'done' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(last.head || '')) return null
   return last.head
 }
 
@@ -223,6 +226,57 @@ export function assertIntakeAdmission(repo, target, at, skips) {
   })
 }
 
+// A split hunt: the first leg's rows assigned to another provider count only next to that provider's fill, which
+// saved its own ledger for the same head and merge-base (lens-providers.mjs fillLedgerPath). The two are read
+// together: each assigned row is replaced by the fill's row for that lens, and the findings are the union of both
+// legs (a fill's ids are prefixed with its provider). Nothing is deduplicated, settled or removed across legs, so
+// the worst of them decides. Every fill saved at this head adds its findings, even when a later hunt at the same
+// head no longer assigns its lenses: a re-hunt never carries a fill's findings forward, so it must not drop them.
+// Returns {ledger, fills} or {problem}.
+function withFills(stateDir, key, ledger) {
+  const head = ledger.target.head
+  const byProvider = new Map()
+  for (const c of ledger.coverage) if (c && c.assignedTo) byProvider.set(c.assignedTo, [...(byProvider.get(c.assignedTo) || []), c.lens])
+  const dir = join(stateDir, 'fills')
+  const saved = existsSync(dir) ? readdirSync(dir).filter(name => name.startsWith(`${head}-`)).map(name => name.slice(head.length + 1)) : []
+  let coverage = ledger.coverage
+  const findings = [...ledger.findings], fills = []
+  for (const provider of [...new Set([...byProvider.keys(), ...saved])]) {
+    const lenses = byProvider.get(provider) || []
+    const what = lenses.length ? `${lenses.join(', ')} assigned to ${provider}` : `the fill on ${provider} at this head`
+    let path, fill
+    try { path = fillLedgerPath(stateDir, head, provider) } catch (e) { return { problem: `${what}: ${e.message}` } }
+    if (!existsSync(path)) {
+      if (lenses.length) return { problem: `${what}: no fill at this head` }
+      continue   // a fill that started and saved nothing has no findings to add
+    }
+    try { fill = readLedger(path, key) } catch (e) { return { problem: `${what}: the fill cannot be read (${e.message})` } }
+    if (lenses.length) {
+      const problem = fillProblem(ledger, fill, provider, lenses)
+      if (problem) return { problem: `${what}: ${problem}` }
+      coverage = coverage.map(c => (c && c.assignedTo === provider ? fill.coverage.find(r => r.lens === c.lens) : c))
+    }
+    findings.push(...fill.findings.map(f => ({ ...f, finding_id: `${provider}:${f.finding_id}` })))
+    fills.push(relative(dirname(stateDir), path))
+  }
+  return { ledger: { ...ledger, coverage, findings }, fills }
+}
+// Why a fill cannot stand in for the rows assigned to its provider, or null.
+function fillProblem(ledger, fill, provider, lenses) {
+  const last = fill.runs.at(-1)
+  if (fill.status !== 'done' || !last || last.status !== 'done') return `the fill did not finish (${fill.reason || fill.status || 'no run'})`
+  if (!fill.fill || fill.fill.provider !== provider) return 'the ledger there is not a fill by that provider'
+  if (fill.fill.lenses.length !== lenses.length || !lenses.every(l => fill.fill.lenses.includes(l))) {
+    return `the fill hunted ${fill.fill.lenses.join(', ')}, not the lenses assigned`
+  }
+  if (fill.target?.head !== ledger.target.head || last.head !== ledger.target.head) return 'the fill is at another head'
+  if (!fill.target.mergeBase || fill.target.mergeBase !== ledger.target.mergeBase) return 'the fill is from another merge-base'
+  if (fill.coverage.length !== lenses.length || !lenses.every(l => fill.coverage.filter(c => c && c.lens === l && c.provider === provider).length === 1)) {
+    return `the fill's coverage is not one row by ${provider} for each lens it filled`
+  }
+  return null
+}
+
 function freshFullRun(ledger, sha, block) {
   const row = ledger.runs.at(-1)
   const canonical = value => typeof value === 'string' && Number.isFinite(Date.parse(value))
@@ -298,8 +352,11 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
       exempt = why
     }
     const fixedHere = new Set(exempt.map(e => e.fixed).filter(Boolean))
-    const d = disposition({ ...ledger, findings: (ledger.findings || []).filter(f => !fixedHere.has(f.finding_id)) })
-    covering.push({ key, ledger, head: h, exempt, d })
+    const legs = withFills(join(common, 'bughunt', key), key, ledger)
+    const read = legs.ledger || ledger
+    let d = disposition({ ...read, findings: read.findings.filter(f => !fixedHere.has(f.finding_id)) })
+    if (legs.problem) d = { disposition: d.disposition === 'pass' ? 'manual_review' : d.disposition, because: [...d.because, legs.problem] }
+    covering.push({ key, ledger, head: h, exempt, d, fills: legs.fills || [] })
   }
   if (!covering.length && block) return denied()
   if (!covering.length) return { hunted: false, docsOnly: false, head: sha, reason: `no finished /bughunt covers ${sha.slice(0, 12)}` }
@@ -312,6 +369,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     ...(block ? { kind: block.kind, resolvedReceipts: block.resolvedReceipts, reviewRequired: false } : {}),
     hunted: true, docsOnly: false, key: best.key, head: best.head, target: sha, disposition: best.d.disposition, because: best.d.because,
     exempt: best.exempt.map(e => ({ commit: e.commit, because: e.because })),
+    ...(best.fills.length ? { fills: best.fills } : {}),
   }
 }
 

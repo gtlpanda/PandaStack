@@ -1,0 +1,104 @@
+// lens-providers.mjs - a split hunt: lenses assigned to providers by configuration before the hunt starts.
+// The first leg hunts every routed lens except the assigned ones; a fill, run on the assigned provider, hunts
+// those and saves a ledger of its own. review-status reads the two together.
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, realpathSync, writeSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+import { LENSES, PROVIDERS } from '../../../../core/skills/findings/findings.mjs'
+
+// A commit id: SHA-1 (40 hex) or SHA-256 (64 hex) repositories.
+const HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+
+// Where the fill for one head and provider saves its ledger: under the first leg's state dir, never as a key of
+// its own. review-status discovers only <common>/bughunt/<key>/ledger.json, so a fill counts only beside its leg.
+export function fillLedgerPath(stateDir, head, provider) {
+  if (typeof head !== 'string' || !HEAD_SHA.test(head)) throw new Error('a fill needs the full commit id of the head it hunted')
+  if (!PROVIDERS.includes(provider)) throw new Error(`a fill provider must be one of ${PROVIDERS.join(', ')}`)
+  return join(stateDir, 'fills', `${head}-${provider}`, 'ledger.json')
+}
+
+// The lenses `provider` must leave to another provider, from autobuild.json "bughuntLensProviders"
+// (e.g. {"security": "claude"}), as {lens: provider}. Throws on any malformed value.
+export function lensAssignments(value, provider) {
+  if (value === undefined || value === null) return {}
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error(`bughuntLensProviders must map lens names to ${PROVIDERS.join(' or ')}`)
+  for (const [lens, to] of Object.entries(value)) {
+    if (!LENSES.includes(lens)) throw new Error(`bughuntLensProviders: ${JSON.stringify(lens)} is not a lens (${LENSES.join(', ')})`)
+    if (!PROVIDERS.includes(to)) throw new Error(`bughuntLensProviders.${lens} must be ${PROVIDERS.join(' or ')}`)
+  }
+  return Object.fromEntries(Object.entries(value).filter(([, to]) => to !== provider))
+}
+
+// The lenses a `mode` hunt on `provider` leaves to another provider, and the note a repair hunt prints. A fill is a
+// discover run, so only a discover hunt leaves lenses assigned; a propose or fix hunt runs every lens and says so.
+export function huntAssignments(value, provider, mode) {
+  const assigned = lensAssignments(value, provider)
+  if (mode === 'discover' || !Object.keys(assigned).length) return { elsewhere: mode === 'discover' ? assigned : {}, note: null }
+  return { elsewhere: {}, note: `bughuntLensProviders applies to discover hunts only; this ${mode} hunt runs every lens on ${provider}` }
+}
+
+// One line per provider with lenses assigned in a finished hunt: the fill to run (all of that provider's lenses at
+// once, from this checkout, at this merge-base), or that its fill is saved, or that one already started there and is
+// never offered again. `started` lists fills recorded as started, as {head, provider, lenses}.
+export function awaitingFill(ledger, stateDir, started = []) {
+  if (!ledger || ledger.status !== 'done' || !ledger.target) return []
+  const byProvider = new Map()
+  for (const c of ledger.coverage || []) if (c && c.assignedTo) byProvider.set(c.assignedTo, [...(byProvider.get(c.assignedTo) || []), c.lens])
+  const { head, mergeBase } = ledger.target
+  return [...byProvider].map(([to, lenses]) => {
+    const saved = fillLedgerPath(stateDir, head, to)
+    if (existsSync(saved)) return `HUNT: ${lenses.join(',')} on ${to}: its fill is saved (${relative(stateDir, saved)}); review-status reads it with this hunt`
+    const gone = lenses.filter(lens => started.some(s => s.head === head && s.provider === to && s.lenses.includes(lens)))
+    if (gone.length) return `HUNT: ${gone.join(',')} already started on ${to} by a fill at this head and is not offered again; `
+      + `${lenses.join(',')} stay not covered: a new hunt is the owner's decision`
+    return `HUNT: awaiting ${lenses.join(',')} on ${to} (assigned by configuration before the hunt); key=${ledger.key} head=${head} `
+      + `mergeBase=${mergeBase}; from this checkout, in ${to === 'claude' ? 'Claude Code' : 'Codex'}: /bughunt --fill ${lenses.join(',')} --base ${mergeBase}`
+  })
+}
+
+// Every fill graph-input admitted, recorded before it runs (so one that stops or never launches still counts): one
+// exclusive marker <head>-<provider>-<lens> in <git common dir>/bughunt/fill-attempts, shared by every key, never removed.
+export const FILL_ATTEMPTS = 'fill-attempts'
+const MARKER = new RegExp(`^([0-9a-f]{40}|[0-9a-f]{64})-(${PROVIDERS.join('|')})-(${LENSES.join('|')})$`)
+const markerDir = stateDir => join(dirname(realpathSync(stateDir)), FILL_ATTEMPTS)
+export function readFillAttempts(stateDir) {
+  const dir = markerDir(stateDir)
+  if (!existsSync(dir)) return []
+  return readdirSync(dir).map(name => {
+    const m = MARKER.exec(name)
+    if (!m) throw new Error(`${join(dir, name)} is not a fill record; the fill record must not be edited`)
+    return { head: m[1], provider: m[2], lenses: [m[3]] }
+  })
+}
+// Throws, naming the lens, when a marker already exists: two fills racing for one lens cannot both start.
+export function recordFillAttempt(stateDir, { head, provider, lenses, key, at }) {
+  const dir = markerDir(stateDir)
+  mkdirSync(dir, { recursive: true })
+  for (const lens of lenses) {
+    let fd
+    try { fd = openSync(join(dir, `${head}-${provider}-${lens}`), 'wx') } catch (e) {
+      if (e.code === 'EEXIST') throw new Error(`${lens} was already started on ${provider} by a fill at this head; it is never started there again (a new hunt is the owner's decision)`)
+      throw e
+    }
+    try { writeSync(fd, JSON.stringify({ key, at }) + '\n') } finally { closeSync(fd) }
+  }
+}
+
+// Why a fill cannot start from the hunt saved in `ledger` (in `stateDir`), or null. It takes every lens assigned to
+// its provider at once, at the hunt's head and merge-base, and never when saved or started there before (`attempts`).
+export function fillableProblem(ledger, intake, fill, stateDir, attempts = []) {
+  const { lenses, provider } = fill || {}
+  if (!Array.isArray(lenses) || !lenses.length || !lenses.every(l => LENSES.includes(l)) || new Set(lenses).size !== lenses.length
+    || !PROVIDERS.includes(provider)) return `a fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`
+  if (!(ledger.runs || []).length) return `no hunt is saved under ${ledger.key}; fill from the checkout and target the hunt ran on`
+  const t = ledger.target
+  if (ledger.status !== 'done' || !t) return 'the hunt it fills did not finish'
+  if (t.head !== intake.target.head) return 'the hunt it fills is at another head'
+  if (t.mergeBase !== intake.target.mergeBase) return 'the hunt it fills is from another merge-base'
+  const owed = (ledger.coverage || []).filter(c => c && c.assignedTo === provider).map(c => c.lens)
+  if (!owed.length) return `no lens is assigned to ${provider} in the hunt it fills`
+  if (owed.length !== lenses.length || !owed.every(l => lenses.includes(l))) return `a fill takes every lens assigned to ${provider} at once: ${owed.join(',')}`
+  if (existsSync(fillLedgerPath(stateDir, t.head, provider))) return `a fill on ${provider} is already saved for this head`
+  const gone = lenses.find(lens => attempts.some(a => a.head === t.head && a.provider === provider && a.lenses.includes(lens)))
+  if (gone) return `${gone} was already started on ${provider} by a fill at this head; it is never started there again (a new hunt is the owner's decision)`
+  return null
+}
