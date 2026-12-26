@@ -125,7 +125,7 @@ function ledgers(common) {
 function huntedHead(ledger) {
   const runs = ledger.runs || []
   const last = runs[runs.length - 1]
-  if (!last || last.status !== 'done' || ledger.status !== 'done' || !/^[0-9a-f]{40}$/.test(last.head || '')) return null
+  if (!last || last.status !== 'done' || ledger.status !== 'done' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(last.head || '')) return null
   return last.head
 }
 
@@ -138,6 +138,7 @@ function reviewBlock(repo, common, resolveTarget) {
     const matches = scopedRefusals(repo, inventory, resolveTarget)
     receipt = matches.find(entry => !entry.decision)
     if (matches.length && !receipt) return {
+      resolvedAt: matches.map(e => e.decision.at).sort().at(-1),
       kind: 'resolved_with_limitation', resolvedReceipts: matches.map(entry => entry.digest),
       blocked: true, retryable: false, reviewRequired: true,
       reason: 'Owner resolution recorded. A new owner-initiated full review is required before coverage can count.',
@@ -200,6 +201,17 @@ export function refusalPresentation({ refusal, digest, index }) {
   return { outcome, partial }
 }
 
+function freshFullRun(ledger, sha, block) {
+  const row = ledger.runs.at(-1)
+  const canonical = value => typeof value === 'string' && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString() === value
+  return block.reviewRequired && row.full === true && !row.budget_stop
+    && row.head === sha && ledger.target?.head === sha && ledger.target.mergeBase
+    && !ledger.target.skipped?.operatorGlobs?.length && ledger.coverage?.every(c => c.status === 'covered')
+    && canonical(row.startedAt) && canonical(row.at)
+    && Date.parse(block.resolvedAt) < Date.parse(row.startedAt) && Date.parse(row.startedAt) <= Date.parse(row.at)
+}
+
 // {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}. isDoc decides what counts as docs
 // (docs-only changes, and commits after a hunt that keep it): the gate's isDocPath, or the merge policy's isPlainDoc.
 export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null, isDoc = isDocPath } = {}) {
@@ -229,16 +241,28 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   const common = nativeCommonDirectory(repo)
   const block = reviewBlock(repo, common, () => pr == null ? { kind: 'branch', label: 'review head', head: sha }
     : { kind: 'pr', label: `PR #${pr}`, pr, url: prUrl, head: sha })
-  if (block) return { hunted: false, docsOnly: false, head: sha, ...block }
+  const denied = () => ({ hunted: false, docsOnly: false, head: sha, ...block })
+  if (block && (!block.reviewRequired || rangeError || (base && !mergeBase))) return denied()
   if (rangeError) return { hunted: false, docsOnly: false, head: sha, blocked: true, reason: rangeError }
   // A missing or ambiguous range must not turn a based review into a head-only lookup.
   if (base && !mergeBase) return { hunted: false, docsOnly: false, head: sha, baseMissing: true,
     reason: 'cannot establish a unique merge base from local history' }
   const cache = new Map()
   const covering = []
-  for (const { key, ledger } of ledgers(common)) {
+  let candidates
+  try { candidates = ledgers(common) }
+  catch (error) { if (block) return denied(); throw error }
+  for (const { key, ledger } of candidates) {
     const h = huntedHead(ledger)
     if (!h || (h !== sha && !isAncestor(repo, h, sha))) continue
+    if (block && !freshFullRun(ledger, sha, block)) continue
+    // A branch lookup loses PR identity after a force-push. Check the
+    // candidate's own PR too, before considering carry-over or a cached pass.
+    const t = ledger.target
+    if (t?.pr && (pr !== Number(t.pr) || !prUrl)) {
+      const own = reviewBlock(repo, common, () => ({ kind: 'pr', label: `PR #${t.pr}`, head: h, url: t.url }))
+      if (own && !freshFullRun(ledger, sha, own)) continue
+    }
     // The hunt must have looked at everything since the PR's merge-base.
     const from = ledger.target && ledger.target.mergeBase
     if (mergeBase && (!from || !isAncestor(repo, from, mergeBase))) continue
@@ -255,6 +279,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     const d = disposition({ ...ledger, findings: (ledger.findings || []).filter(f => !fixedHere.has(f.finding_id)) })
     covering.push({ key, ledger, head: h, exempt, d })
   }
+  if (!covering.length && block) return denied()
   if (!covering.length) return { hunted: false, docsOnly: false, head: sha, reason: `no finished /bughunt covers ${sha.slice(0, 12)}` }
   const closest = Math.min(...covering.map(c => c.exempt.length))
   const near = covering.filter(c => c.exempt.length === closest)
@@ -262,6 +287,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   const pool = forPr.length ? forPr : near
   const best = pool.reduce((a, b) => ((WORST[b.d.disposition] ?? 1) > (WORST[a.d.disposition] ?? 1) ? b : a))
   return {
+    ...(block ? { kind: block.kind, resolvedReceipts: block.resolvedReceipts, reviewRequired: false } : {}),
     hunted: true, docsOnly: false, key: best.key, head: best.head, target: sha, disposition: best.d.disposition, because: best.d.because,
     exempt: best.exempt.map(e => ({ commit: e.commit, because: e.because })),
   }
