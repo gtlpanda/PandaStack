@@ -7,6 +7,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 
 const CLI = fileURLToPath(new URL('../skills/release-pr/release-native.mjs', import.meta.url))
@@ -15,6 +16,11 @@ export const J = JSON.stringify
 export const PR_URL = 'https://github.com/o/r/pull/7'
 export const MERGE_SHA = 'c'.repeat(40)
 export const MERGED_AT = '2026-12-25T22:00:00Z'
+// What policy-merge reads by the PR's url: the last look before the merge, and the read-back after it.
+export const LOOK = `pr view ${PR_URL} --json url`
+export const READBACK = `pr view ${PR_URL} --json state`
+// The ready reading an approval is bound to: sha256 of the ready ledger's JSON.
+export const readySha = ledger => createHash('sha256').update(J(ledger)).digest('hex')
 
 // PR 7 (branch pr into dev; main, the default branch, is production) changes only docs/guide.md, so it is eligible
 // when gh answers as `replies` says. The last `ready` stage reported this head and base, and one deploy target.
@@ -45,6 +51,9 @@ export function fixture(work, { method = 'squash' } = {}) {
     const replies = {
       'pr view 7 --json number': view(),
       'pr view 7 --json headRefOid': J({ headRefOid: head }),
+      [LOOK]: view(),
+      [READBACK]: J({ state: 'MERGED', url: PR_URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev' }),
+      // The read-back by number, as before the url binding (so a test can show the old path).
       'pr view 7 --json state': J({ state: 'MERGED', mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev' }),
       'pr merge': '',
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
@@ -62,7 +71,7 @@ export function fixture(work, { method = 'squash' } = {}) {
         // changing state while gh runs).
         `const hook = process.env.FAKE_GH_WRITE ? JSON.parse(process.env.FAKE_GH_WRITE) : null\n` +
         `if (hook && line.startsWith(hook.on)) fs.writeFileSync(hook.file, hook.text)\n` +
-        `const key = Object.keys(all).find(k => line.startsWith(k))\nif (key === undefined || all[key] === null) { process.stderr.write('no answer for ' + line); process.exit(1) }\n` +
+        `const key = Object.keys(all).filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0]\nif (key === undefined || all[key] === null) { process.stderr.write('no answer for ' + line); process.exit(1) }\n` +
         `const a = typeof all[key] === 'string' ? { out: all[key] } : all[key]\n` +
         `process.stdout.write(a.out || ''); process.stderr.write(a.err || ''); process.exitCode = a.status || 0\n`)
       chmodSync(join(bin, 'gh'), 0o755)

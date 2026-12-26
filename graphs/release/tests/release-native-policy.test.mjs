@@ -1,5 +1,5 @@
 // release-native-policy.test.mjs - the Codex release CLI's merge-policy approval (skills/release-pr/release-native.mjs,
-// merge-policy P7a, P7b): `approve` with policy:true records { pr, head, base, by: 'policy' } only when the merge policy finds
+// merge-policy P7a, P7b): `approve` with policy:true records { pr, head, base, by: 'policy', url, readySha } only when the merge policy finds
 // the PR eligible at that exact head and base, and never replaces a person's approval of the same head; a person's approval
 // is unchanged; `land` merges only a person's approval (a policy approval is merged by `policy-merge`).
 // Run by scripts/test-workflow.mjs. Every fixture is a real temp repo with a fake gh on PATH (release-native-fixture.mjs).
@@ -7,13 +7,16 @@ import assert from 'node:assert/strict'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { fixture, J } from './release-native-fixture.mjs'
+import { fixture, J, PR_URL, readySha } from './release-native-fixture.mjs'
 
-await test('approve with policy:true records a policy approval only when the PR is eligible at that head (P7a)', () => fixture(({ head, cli, approval }) => {
+// A policy approval, bound to the PR's url and the ready reading (P7b1c rule 1).
+const policyBound = (head, read) => ({ pr: 7, head, base: 'dev', by: 'policy', url: PR_URL, readySha: readySha(read('ledger.json')) })
+
+await test('approve with policy:true records a policy approval only when the PR is eligible at that head (P7a)', () => fixture(({ head, cli, approval, read }) => {
   const ok = cli('approve', { head, base: 'dev', policy: true })
   assert.equal(ok.exit, 0, ok.error)
   assert.deepEqual(JSON.parse(ok.stdout), { approved: true, head, by: 'policy' })
-  assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' })
+  assert.deepEqual(approval(), policyBound(head, read))
 }))
 
 await test('approve with policy:true saves nothing when the policy refuses or cannot read its facts (P7a, P7b)', () => fixture(({ head, cli, approval, view }) => {
@@ -54,12 +57,12 @@ await test('policy must be true and needs the full 40-hex head; a person approva
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev' })
 }))
 
-await test('land refuses a policy approval before any leaf: policy-merge merges it (P7a, P7b)', () => fixture(({ root, head, cli, approval }) => {
+await test('land refuses a policy approval before any leaf: policy-merge merges it (P7a, P7b)', () => fixture(({ root, head, cli, approval, read }) => {
   assert.equal(cli('approve', { head, base: 'dev', policy: true }).exit, 0)
   const host = { installationRoot: root, codexBin: join(root, 'no-codex'), env: {}, timeoutMs: 60000 }
   const r = cli('land', host)
   assert.deepEqual([r.exit, r.error], [2, 'USE_POLICY_MERGE'])
-  assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' }, 'the approval is kept')
+  assert.deepEqual(approval(), policyBound(head, read), 'the approval is kept')
   assert.equal(existsSync(join(root, 'repo', '.git', 'harness-release', '7', 'merge-attempt.json')), false, 'no merge was attempted')
 }))
 
@@ -80,30 +83,30 @@ await test('a policy approve never replaces a person approval of the same head: 
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev' })
 }))
 
-await test('a policy approve replaces an earlier policy approval and a person approve replaces a policy one (P7b)', () => fixture(({ head, cli, approval, calls }) => {
+await test('a policy approve replaces an earlier policy approval and a person approve replaces a policy one (P7b)', () => fixture(({ head, cli, approval, read, calls }) => {
   assert.equal(cli('approve', { head, base: 'dev', policy: true }).exit, 0)
   const before = calls().length
   assert.deepEqual(JSON.parse(cli('approve', { head, base: 'dev', policy: true }).stdout), { approved: true, head, by: 'policy' })
   assert.ok(calls().length > before, 'an earlier policy approval is judged again, never kept')
-  assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' })
+  assert.deepEqual(approval(), policyBound(head, read))
   assert.equal(cli('approve', { head, base: 'dev' }).exit, 0)
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev' })
 }))
 
-await test('a policy approve replaces an approval file that holds no approval (P7b1a hunt F2)', () => fixture(({ head, cli, approval, stateDir }) => {
+await test('a policy approve replaces an approval file that holds no approval (P7b1a hunt F2)', () => fixture(({ head, cli, approval, read, stateDir }) => {
   for (const text of ['', '{', '[]', 'null', '"x"']) {
     writeFileSync(join(stateDir, 'approval.json'), text)
     const r = cli('approve', { head, base: 'dev', policy: true })
     assert.deepEqual([r.exit, r.error], [0, null], J(text))
-    assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' }, J(text))
+    assert.deepEqual(approval(), policyBound(head, read), J(text))
   }
 }))
 
-await test('a policy approve reads this checkout, whatever GIT_* it inherited (P7b1a hunt F1)', () => fixture(({ other, head, cli, approval }) => {
+await test('a policy approve reads this checkout, whatever GIT_* it inherited (P7b1a hunt F1)', () => fixture(({ other, head, cli, approval, read }) => {
   for (const env of [{ GIT_DIR: join(other, '.git') }, { GIT_DIR: join(other, '.git'), GIT_WORK_TREE: other }, { GIT_COMMON_DIR: join(other, '.git') }]) {
     const r = cli('approve', { head, base: 'dev', policy: true }, {}, env)
     assert.deepEqual([r.exit, r.error], [0, null], J(env))
-    assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' }, J(env))
+    assert.deepEqual(approval(), policyBound(head, read), J(env))
   }
 }))
 

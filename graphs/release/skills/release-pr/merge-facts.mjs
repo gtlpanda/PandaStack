@@ -189,7 +189,8 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
     files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),
   }
   facts.pr.headRefOidAfter = ghJson(gh, ['pr', 'view', String(pr), '--json', 'headRefOid']).headRefOid // last: did the head move meanwhile?
-  return { facts, policyResult }
+  // prUrl: the PR's url when it is this checkout's origin repository (the 'repo' rule), else null.
+  return { facts, policyResult, prUrl: inCheckout ? view.url : null }
 }
 
 // `check --repo DIR --pr N`: prints { eligible, reasons, facts } as JSON. Exit 0 eligible, 3 not eligible,

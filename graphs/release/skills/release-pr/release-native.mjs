@@ -8,8 +8,9 @@
 // to <git-dir>/harness-release/<pr>/ledger.json; `approve` records the human's approval
 // for one exact head, or with policy:true the merge policy's (merge-facts.mjs and merge-policy.mjs
 // judge the PR in code, at that head, before anything is saved). `policy-merge` merges a policy
-// approval with no leaf and on either runtime: it judges the PR again, runs one fixed `gh pr merge`
-// and appends the authoritative record <git-common-dir>/pandastack/policy-merges.jsonl. The session
+// approval with no leaf and on either runtime: it acts only on the tuple the approval was made for,
+// judges the PR again, runs one fixed `gh pr merge` on its url, and the run that merged appends the
+// authoritative record <git-common-dir>/pandastack/policy-merges.jsonl. The session
 // asks the approval question in chat and does the commits, the push and every wait; this CLI never
 // commits or pushes, and merges only in `policy-merge`.
 //
@@ -272,17 +273,25 @@ async function readStage(verb, top, dir, args) {
   return runStage(verb, top, dir, args, {}, null)
 }
 
+const sha256 = text => createHash('sha256').update(text).digest('hex')
+
+// The ready ledger and the sha256 of its JSON (the ready reading a policy approval is bound to), or null.
+function readyReading(dir) {
+  const ledger = readState(dir, FILES.ledger)
+  return ledger === null ? null : { ledger, sha: sha256(JSON.stringify(ledger)) }
+}
+
 // The merge policy's verdict for PR pr at exactly head into base, read from GitHub and git now. Returns
-// { method, factsSha256, checkedAt } when eligible, else throws the refusal: POLICY_UNREADABLE (exit 3) when a fact
+// { method, url, factsSha256, checkedAt } when eligible (url: the PR's, matched to this checkout's origin), else throws the refusal: POLICY_UNREADABLE (exit 3) when a fact
 // cannot be read, HEAD_MISMATCH or NOT_ELIGIBLE (exit 2). Why it is not eligible is never printed here:
 // `merge-facts.mjs check` shows it.
 function judge(top, gh, { pr, head, base }) {
-  let facts, policyResult
-  try { ({ facts, policyResult } = collectFacts({ repo: top, pr, gh })) } catch { throw refuse('POLICY_UNREADABLE', 3) }
+  let facts, policyResult, prUrl
+  try { ({ facts, policyResult, prUrl } = collectFacts({ repo: top, pr, gh })) } catch { throw refuse('POLICY_UNREADABLE', 3) }
   if (facts.pr.headRefOid !== head || facts.pr.baseRefName !== base) throw refuse('HEAD_MISMATCH', 2)
   const verdict = evaluate(facts, policyResult)
   if (!verdict.eligible) throw refuse('NOT_ELIGIBLE', 2)
-  return { method: verdict.method, factsSha256: createHash('sha256').update(JSON.stringify(facts)).digest('hex'), checkedAt: new Date().toISOString() }
+  return { method: verdict.method, url: prUrl, factsSha256: sha256(JSON.stringify(facts)), checkedAt: new Date().toISOString() }
 }
 
 // The approval held now, or null when the file holds none that can be read (a policy approve then replaces it).
@@ -307,11 +316,11 @@ function approve(top, dir, args) {
   if (args.policy === true) {
     const kept = { approved: true, head: args.head, by: 'person', kept: true }
     if (isPersonApproval(heldApproval(dir), args)) return kept
-    judge(top, defaultGh(top), args)
+    const { url } = judge(top, defaultGh(top), args)
     // Judging takes seconds of gh calls: a person who approved meanwhile keeps the approval. (Read again just
     // before the write; there is no lock, so an approval in the last instant before the rename still loses.)
     if (isPersonApproval(heldApproval(dir), args)) return kept
-    writeState(dir, FILES.approval, { pr: args.pr, head: args.head, base: args.base, by: 'policy' })
+    writeState(dir, FILES.approval, { pr: args.pr, head: args.head, base: args.base, by: 'policy', url, readySha: sha256(JSON.stringify(ledger)) })
     return { approved: true, head: args.head, by: 'policy' }
   }
   writeState(dir, FILES.approval, { pr: args.pr, head: args.head, base: args.base })
@@ -341,72 +350,104 @@ async function land(top, dir, args) {
 const UNKNOWN_MERGE = 'the merge may or may not have happened: read the pull request before anything else'
 // The merge message body. Its trailers are a label for people and git log, never an authority: the record is.
 const mergeBody = head => `Merged by the PandaStack merge policy at ${head}.\n\nPandaStack-Merged-By: policy/v1\nPandaStack-Policy-Head: ${head}\n`
+// What a policy approval is bound to (rule 1): the PR's url, number, head, base and the ready reading.
+const BOUND = ['url', 'pr', 'head', 'base', 'readySha']
+const PR_URL = /^https:\/\/[A-Za-z0-9.-]+\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)$/
+const isPrUrl = (url, pr) => typeof url === 'string' && PR_URL.exec(url)?.[1] === String(pr)
 
-// The policy's merge (merge-policy P7b). With no merge attempt yet, every check comes before the marker and any
-// merge: the approval is the policy's for this PR, the last reading is the ready one for its head and base, and the
-// policy judges the PR eligible again now (an unreadable fact keeps the approval; a refusal deletes it). Then the
-// marker is claimed, gh merges that exact head with the method the policy judged, gh's answer is kept in the marker,
-// and the PR is read back. After a policy attempt it only reads the PR back, as `land` does; after a person's, it refuses.
+// The policy approval and the ready reading it is bound to, as they are now. Refuses NO_APPROVAL, NOT_POLICY_APPROVAL,
+// NOT_READY, or BINDING_CHANGED when the approval was made for another tuple than this reading (rule 1).
+function boundApproval(dir, pr) {
+  const approval = readState(dir, FILES.approval)
+  if (approval === null || approval.pr !== pr) throw refuse('NO_APPROVAL', 2)
+  if (approval.by !== 'policy') throw refuse('NOT_POLICY_APPROVAL', 2)
+  const ready = readyReading(dir)
+  if (ready === null || ready.ledger.stage !== 'ready' || ready.ledger.status !== 'ready-to-merge' || ready.ledger.pr !== pr) {
+    throw refuse('NOT_READY', 2)
+  }
+  if (!isPrUrl(approval.url, pr) || approval.readySha !== ready.sha || approval.head !== ready.ledger.head ||
+    approval.base !== ready.ledger.base) throw refuse('BINDING_CHANGED', 2)
+  return { approval, ready: ready.ledger }
+}
+
+// gh's JSON for the PR named by its url (never a bare number gh could resolve in another repository), or null.
+function readPr(gh, url, fields) {
+  const view = gh(['pr', 'view', url, '--json', fields])
+  try {
+    const pr = view.ok ? JSON.parse(view.stdout) : null
+    return pr !== null && typeof pr === 'object' && !Array.isArray(pr) ? pr : null
+  } catch { return null }
+}
+
+// The policy's merge (merge-policy P7b, P7b1c). Rule 1: it acts only on the tuple the approval was made for. The
+// approval and the ready reading are read, the policy judges the PR again, both are read again, and GitHub is asked
+// once more by url just before the marker; any difference refuses, and a refusal deletes nothing (land refuses a
+// policy approval, and this verb always judges again). Then the marker is claimed and gh merges that url at that
+// head. GitHub cannot pin the base of a merge: a retarget after the last look is caught only by the read-back.
 function policyMerge(top, dir, args) {
   const gh = defaultGh(top)
   const attempted = readState(dir, FILES.attempt)
-  if (attempted !== null) {
-    if (attempted.by !== 'policy' || attempted.pr !== args.pr || typeof attempted.head !== 'string' || !FULL_OID.test(attempted.head)) {
-      throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
-    }
-    return settle(top, dir, gh, attempted)
+  if (attempted !== null) return rerun(top, dir, gh, attempted, args.pr)
+  const { approval, ready } = boundApproval(dir, args.pr)
+  const verdict = judge(top, gh, approval)
+  const again = boundApproval(dir, args.pr).approval
+  if (verdict.url !== approval.url || BOUND.some(k => again[k] !== approval[k])) throw refuse('BINDING_CHANGED', 2)
+  const now = readPr(gh, approval.url, 'url,state,headRefOid,baseRefName')
+  if (now === null) throw refuse('POLICY_UNREADABLE', 3)
+  if (now.url !== approval.url || now.state !== 'OPEN' || now.headRefOid !== approval.head || now.baseRefName !== approval.base) {
+    throw refuse('BINDING_CHANGED', 2)
   }
-  const approval = readState(dir, FILES.approval)
-  if (approval === null || approval.pr !== args.pr) throw refuse('NO_APPROVAL', 2)
-  if (approval.by !== 'policy') throw refuse('NOT_POLICY_APPROVAL', 2)
-  const ready = readState(dir, FILES.ledger)
-  if (ready === null || ready.stage !== 'ready' || ready.status !== 'ready-to-merge' || ready.pr !== args.pr ||
-    ready.head !== approval.head || ready.base !== approval.base) throw refuse('NOT_READY', 2)
-  let verdict
-  try { verdict = judge(top, gh, approval) } catch (error) {
-    if (error?.code !== 'POLICY_UNREADABLE') removeState(dir, FILES.approval) // a retry judges again anyway
-    throw error
-  }
-  const attempt = { pr: args.pr, head: approval.head, base: approval.base, by: 'policy', ...verdict,
-    at: new Date().toISOString(), targets: Array.isArray(ready.targets) ? ready.targets : [] }
+  const attempt = { url: approval.url, pr: args.pr, head: approval.head, base: approval.base, readySha: approval.readySha, by: 'policy',
+    method: verdict.method, factsSha256: verdict.factsSha256, checkedAt: verdict.checkedAt, at: new Date().toISOString(),
+    targets: Array.isArray(ready.targets) ? ready.targets : [] }
   if (!claimMergeAttempt(dir, attempt)) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
-  const merge = gh(['pr', 'merge', String(args.pr), '--match-head-commit', attempt.head, `--${attempt.method}`, '--body', mergeBody(attempt.head)])
+  const merge = gh(['pr', 'merge', attempt.url, '--match-head-commit', attempt.head, `--${attempt.method}`, '--body', mergeBody(attempt.head)])
   // gh exits 0 without merging when its own reading finds the PR already merged, with only this warning (gh 2.89.0
-  // pkg/cmd/pr/merge/merge.go): then the merge is someone else's. The marker is replaced by rename, so it never vanishes.
-  const done = { ...attempt, ghMerged: merge.ok && !/was already merged/.test(merge.error) }
-  try { writeState(dir, FILES.attempt, done) } catch { /* a rerun then cannot show this merge was the policy's */ }
-  return settle(top, dir, gh, done)
+  // pkg/cmd/pr/merge/merge.go): then the merge is someone else's.
+  return settle(top, dir, gh, attempt, merge.ok && !/was already merged/.test(merge.error))
 }
 
-// Reads the PR back after a policy merge attempt and saves the outcome. MERGED at the attempted head and base is
-// `merged` (merge.json for verify); it is recorded only when gh confirmed that this attempt merged it. Anything else
-// is `escalate`. A state write that fails here exits 3 (IO_ERROR); the marker makes a rerun read the PR back again.
-function settle(top, dir, gh, attempt) {
-  const view = gh(['pr', 'view', String(attempt.pr), '--json', 'state,mergeCommit,mergedAt,headRefOid,baseRefName'])
-  let pr = null
-  try { pr = view.ok ? JSON.parse(view.stdout) : null } catch { pr = null }
+// After a policy attempt: never a second merge, and never a record (rule 2). A merge already confirmed is returned as
+// saved, without asking GitHub again; otherwise the PR is read back by its url. A person's attempt refuses.
+function rerun(top, dir, gh, attempted, pr) {
+  if (attempted.by !== 'policy' || attempted.pr !== pr || typeof attempted.head !== 'string' || !FULL_OID.test(attempted.head) ||
+    !isPrUrl(attempted.url, pr)) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
+  if (readState(dir, FILES.merged) !== null) return { status: 'merged', file: FILES.ledger, stateDir: dir, recorded: false }
+  return settle(top, dir, gh, attempted, false)
+}
+
+// Reads the PR back by its url and saves the outcome. MERGED at the attempted url, head and base is `merged`
+// (merge.json for verify). Rule 2: it is recorded only when own, i.e. in the run that claimed the marker, when gh
+// exited 0 and did not find the PR already merged. A merge on another base escalates naming that base. Anything else
+// is `escalate`. A state write that fails here exits 3 (IO_ERROR); a rerun then reads the PR back, never recording.
+function settle(top, dir, gh, attempt, own) {
+  const pr = readPr(gh, attempt.url, 'state,url,mergeCommit,mergedAt,headRefOid,baseRefName')
   const mergeSha = pr?.mergeCommit?.oid
   const targets = Array.isArray(attempt.targets) ? attempt.targets : []
   const ledger = { stage: 'land', status: 'escalate', reason: '', pr: attempt.pr, head: attempt.head, base: attempt.base,
     merge: null, targets, warnings: [] }
   let recorded = false
-  const ours = attempt.ghMerged === true
-  if (pr?.state === 'MERGED' && pr.headRefOid === attempt.head && pr.baseRefName === attempt.base && typeof mergeSha === 'string' && FULL_OID.test(mergeSha)) {
+  const ours = pr?.state === 'MERGED' && pr.url === attempt.url && pr.headRefOid === attempt.head
+  if (ours && pr.baseRefName === attempt.base && typeof mergeSha === 'string' && FULL_OID.test(mergeSha)) {
     Object.assign(ledger, { status: 'merged', reason: `merged as ${mergeSha}`, merge: { outcome: 'MERGED', merge_sha: mergeSha,
-      by_this_attempt: ours, detail: ours ? 'merged by the merge policy' : 'merged, but gh did not confirm this policy merge made it' } })
-    // The record first: a state write that fails after it leaves a rerun to read the merge back, with the record kept.
-    if (ours) {
-      recorded = appendRecord(top, { v: 1, pr: attempt.pr, base: attempt.base, head: attempt.head, mergeSha, method: attempt.method,
-        checkedAt: attempt.checkedAt, mergedAt: typeof pr.mergedAt === 'string' ? pr.mergedAt : null, factsSha256: attempt.factsSha256 })
+      by_this_attempt: own, detail: own ? 'merged by the merge policy' : 'merged, but not confirmed as this policy merge' } })
+    // The record first: a state write that fails after it leaves the record kept and a rerun that never writes one.
+    if (own) {
+      recorded = appendRecord(top, { v: 1, url: attempt.url, pr: attempt.pr, base: attempt.base, head: attempt.head, readySha: attempt.readySha,
+        mergeSha, method: attempt.method, checkedAt: attempt.checkedAt, mergedAt: typeof pr.mergedAt === 'string' ? pr.mergedAt : null,
+        factsSha256: attempt.factsSha256 })
     }
-    if (!recorded) ledger.warnings.push(ours ? 'the merge record could not be appended to pandastack/policy-merges.jsonl: this merge is not counted'
-      : 'not recorded: gh failed, or found the pull request already merged, so this merge is not counted as the policy\'s')
+    if (!recorded) ledger.warnings.push(own ? 'the merge record could not be appended to pandastack/policy-merges.jsonl: this merge is not counted'
+      : 'not recorded: gh failed or found the pull request already merged, or this is a rerun, so this merge is not counted as the policy\'s')
     writeState(dir, FILES.merged, { mergeSha, targets })
+  } else if (ours && typeof pr.baseRefName === 'string' && pr.baseRefName !== attempt.base) {
+    ledger.reason = `the merge landed on ${pr.baseRefName}, not ${attempt.base}, the approved base: a person must act on ${pr.baseRefName} now ` +
+      '(the pull request was retargeted after the last check; nothing is recorded and verify does not run)'
   } else {
     const what = pr === null ? 'the pull request could not be read back'
-      : pr.state !== 'MERGED' ? (ours ? `gh reported a merge, but the pull request is ${pr.state}` : 'gh pr merge did not merge')
-        : pr.headRefOid !== attempt.head ? 'the pull request merged at another head'
-          : pr.baseRefName !== attempt.base ? 'the pull request merged into another base' : 'GitHub gave no merge commit'
+      : pr.url !== attempt.url ? 'gh read back another pull request'
+        : pr.state !== 'MERGED' ? (own ? `gh reported a merge, but the pull request is ${pr.state}` : 'gh pr merge did not merge')
+          : pr.headRefOid !== attempt.head ? 'the pull request merged at another head' : 'GitHub gave no merge commit'
     ledger.reason = `${what}; ${UNKNOWN_MERGE}`
   }
   writeState(dir, FILES.ledger, ledger)
@@ -414,32 +455,21 @@ function settle(top, dir, gh, attempt) {
 }
 
 // Appends one line to <git-common-dir>/pandastack/policy-merges.jsonl, the authoritative record of the merges this
-// code made (P10 counts these, never trailers), unless a line for the same pr, head and merge commit is there already.
+// code made (P10 counts these, never trailers). Only the run that claimed the merge marker calls it, once (rule 2).
 // The merge already happened, so a failure returns false, never throws. Honest limit: anyone who can write the git
 // directory can append a forged line.
 function appendRecord(top, line) {
   let fd
   try {
     const dirPath = join(gitOut(top, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'pandastack')
-    const file = join(dirPath, 'policy-merges.jsonl')
     ensureDir(dirPath)
-    if (recordedAlready(file, line)) return true
-    fd = openSync(file, 'a', 0o600)
+    fd = openSync(join(dirPath, 'policy-merges.jsonl'), 'a', 0o600)
     writeSync(fd, `${JSON.stringify(line)}\n`)
     fsyncSync(fd)
     return true
   } catch { return false } finally {
     if (fd !== undefined) try { closeSync(fd) } catch { /* the line is written and synced */ }
   }
-}
-
-// Whether the record file already has a line for line's pr, head and merge commit. Unparseable lines are skipped.
-function recordedAlready(file, { pr, head, mergeSha }) {
-  let text
-  try { text = readFileSync(file, 'utf8') } catch (error) { if (isAbsent(error)) return false; throw error }
-  return text.split('\n').some(raw => {
-    try { const r = JSON.parse(raw); return r?.pr === pr && r.head === head && r.mergeSha === mergeSha } catch { return false }
-  })
 }
 
 async function verify(top, dir, args) {
