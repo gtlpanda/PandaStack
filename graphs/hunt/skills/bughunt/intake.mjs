@@ -25,6 +25,9 @@ import { isolation } from './evidence.mjs'
 // The host supplies this separately from the persisted intake. The graph
 // never uses an intake field or workflow argument to disable reproduction.
 export function huntGraphInput(intake, prior, probe = isolation) {
+  if (intake.resolutionReview && intake.stateDir &&
+      ['ledger.json', 'evidence', 'repro'].some(path => existsSync(join(intake.stateDir, path))))
+    throw new Error('Full review directory already used. Preserve it for inspection.')
   const reproductionSkipReason = probe().pidns === true ? null : 'Required non-root execution isolation is unavailable'
   return { intake, prior: intake.resolutionReview ? [] : prior, reproductionSkipReason }
 }
@@ -324,6 +327,21 @@ export function analysisTree(repo, stateDir, head) {
   return tree
 }
 
+// Finding IDs are local to one ledger. Never share evidence or repro paths
+// across independent reviews, even if an interrupted run left no ledger.
+export function allocateHuntState(common, key, review) {
+  const root = join(common, 'bughunt')
+  if (review) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(review.id))
+      throw new Error('Invalid full review ID')
+    key = 'review-' + review.id
+  }
+  const stateDir = join(root, key)
+  mkdirSync(root, { recursive: true })
+  mkdirSync(stateDir, { recursive: !review })
+  return { key, stateDir }
+}
+
 export function intake(opts, at) {
   const repo = must(git(opts.repo, ['rev-parse', '--show-toplevel']), `${opts.repo} is not a git repository:`)
   const t = resolveTarget(repo, opts)
@@ -334,8 +352,7 @@ export function intake(opts, at) {
   const { files, skipped, attributes } = changedFiles(repo, mergeBase, head, { skip: opts.skip || [] })
   const lenses = routeLenses(files)
   const common = must(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'finding the git directory')
-  const stateDir = join(common, 'bughunt', t.key)
-  mkdirSync(stateDir, { recursive: true })
+  const { key, stateDir } = allocateHuntState(common, t.key)
   const checkedOut = git(repo, ['rev-parse', 'HEAD']).stdout.trim()
   const dirty = checkedOut === head && git(repo, ['status', '--porcelain', '--untracked-files=no']).stdout.trim() !== ''
   const tree = analysisTree(repo, stateDir, head)
@@ -346,7 +363,7 @@ export function intake(opts, at) {
   const reasons = {}
   for (const f of skipped) reasons[f.reason] = (reasons[f.reason] || 0) + 1
   const doc = {
-    version: 1, key: t.key, at, repo, tree, stateDir,
+    version: 1, key, at, repo, tree, stateDir,
     acceptance: acceptanceAt(repo, mergeBase, head),
     target: { kind: t.kind, label: t.label, pr: t.pr || null, title: t.title || null, url: t.url || null, base: t.base, baseSha, head, mergeBase, dirty, baseFetched: t.baseFetched === undefined ? null : t.baseFetched,
       skipped: { count: skipped.length, reasons, attributes, operatorGlobs: opts.skip || [], list: skippedList } },

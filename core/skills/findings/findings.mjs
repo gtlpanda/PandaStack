@@ -319,6 +319,7 @@ export function pendingReview(ledger, intake) {
   const row = ledger.runs.at(-1)
   const binding = intake.resolutionReview
   if (!binding && !row?.review) return null
+  if (!row?.review && row?.status === 'escalate' && ledger.status === 'escalate') return null
   const { checked, reported, ...saved } = row?.review || {}
   if (!binding || reported || row?.head !== intake.target.head || ledger.target?.head !== binding.head ||
     ledger.key !== intake.key || JSON.stringify(saved) !== JSON.stringify(binding))

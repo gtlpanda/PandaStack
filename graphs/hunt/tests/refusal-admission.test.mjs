@@ -416,6 +416,11 @@ await test('only a fresh, complete, rechecked and reported exact-head review cov
     'finish-review', dir], { encoding: 'utf8' });
   assert.notEqual(finish().status, 0);
   blocked(f.status(f.a), 'resolved_with_limitation');
+  writeLedger(file, save({ status: 'escalate', reason: 'partial' }));
+  assert.equal(recheck(dir).checked, 0);
+  assert.equal(JSON.parse(read(file)).status, 'escalate');
+  assert.notEqual(finish().status, 0);
+  writeLedger(file, pending);
   write(state, JSON.stringify({ ...intake, resolutionReview: start() }));
   assert.throws(() => recheck(dir), /review/);
   write(state, JSON.stringify(intake));
@@ -443,6 +448,26 @@ await test('only a fresh, complete, rechecked and reported exact-head review cov
   const next = native.publishAdditionalNativeRefusal(f.seed('next')).digest;
   resolveIncident(f.repo, next, 'Another decision');
   blocked(f.status(f.a), 'resolved_with_limitation');
+}));
+
+await test('resolution review F1 cannot inherit earlier evidence or repro artifacts', () => fixture(async f => {
+  const { allocateHuntState, huntGraphInput } = await import('../skills/bughunt/intake.mjs');
+  const { randomUUID } = await import('node:crypto');
+  const allocate = binding => allocateHuntState(f.common, 'topic', binding);
+  const paths = ['evidence/F1.json', 'repro/F1/repro.json'];
+  for (const binding of [null, { id: randomUUID() }, { id: randomUUID() }]) {
+    const { key, stateDir } = allocate(binding);
+    if (binding) {
+      assert.ok(key.includes(binding.id));
+      assert.throws(() => allocate(binding));
+    }
+    for (const path of paths) {
+      const file = join(stateDir, path);
+      assert.equal(fs.existsSync(file), false);
+      mkdir(join(file, '..'), { recursive: true }); write(file, '{}');
+      if (binding) assert.throws(() => huntGraphInput({ stateDir, resolutionReview: binding }, [], () => ({})), /already used/);
+    }
+  }
 }));
 
 await test('fresh graph carries the intake ID and cannot finish with a missing impact map', async () => {
