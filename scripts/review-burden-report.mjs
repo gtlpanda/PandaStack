@@ -20,10 +20,26 @@ const factFields = {
 const unknown = Object.fromEntries(Object.keys(factFields).map(field => [field, null]))
 const identity = ({ taskId, attemptId }) => taskId + ':' + attemptId
 
+function rejectRepeatedKeys(json) {
+  const objectKeys = []
+  // JSON.parse has validated syntax. Match whole strings so punctuation inside them is skipped.
+  for (const [token, name, colon] of json.matchAll(/[{}]|("(?:[^"\\]|\\.)*")[\t\n\r ]*(:)?/gs)) {
+    if (token === '{') objectKeys.push(new Set())
+    else if (token === '}') objectKeys.pop()
+    else if (colon) {
+      const keys = objectKeys.at(-1)
+      const key = JSON.parse(name)
+      if (keys.has(key)) invalid()
+      keys.add(key)
+    }
+  }
+}
+
 function readRunFacts() {
   const stdin = readFileSync(0, 'utf8')
   let input
   try { input = JSON.parse(stdin) } catch { invalid() }
+  rejectRepeatedKeys(stdin)
   if (!object(input) || Object.keys(input).length !== 1 || !Array.isArray(input.attempts)) invalid()
   const facts = new Map()
   for (const row of input.attempts) {

@@ -163,34 +163,48 @@ await test('journal tools never run a git executable that lives in the checkout'
   } finally { rmSync(outside, { recursive: true, force: true }) }
 }))
 
-await test('both journal tools pass git as argv0 to a resolved PATH shim', () => fixture(({ dir }) => {
-  const cwd = join(dir, '..', '..'), outside = mkdtempSync(join(realpathSync(tmpdir()), 'review-shim-'))
-  try {
-    const git = execFileSync('/usr/bin/which', ['git'], { encoding: 'utf8', env }).trim()
-    const dispatch = join(outside, 'dispatch.cjs'), setup = join(outside, 'setup.cjs')
-    // Node preserves the OS argv0 as process.argv0. Preload a dispatcher before it loads a script.
-    writeFileSync(dispatch, `
-      const { spawnSync } = require('node:child_process')
-      if (process.argv0 !== 'git' && !process.argv0.endsWith('/git')) process.exit(1)
-      const git = spawnSync(${JSON.stringify(git)}, ['rev-parse', ...process.argv.slice(2)], { stdio: 'inherit' })
-      process.exit(git.status ?? 1)
-    `)
-    writeFileSync(setup, 'process.env.NODE_OPTIONS = ' + JSON.stringify('--require ' + JSON.stringify(dispatch)))
-    symlinkSync(process.execPath, join(outside, 'git'))
-    const results = [
-      ['review-burden', ['register', id(901), task, attempt, 'dev', 'codex']],
-      ['review-burden-report', []],
-    ].map(([tool, args]) => {
-      const result = spawnSync(process.execPath, ['--require', setup, script(tool), ...args],
-        { cwd, env: { ...env, PATH: outside }, encoding: 'utf8' })
-      assert.ifError(result.error)
-      return [result.status, result.stderr, result.stdout]
-    })
-    assert.deepEqual(results.map(([status, stderr]) => [status, stderr]), [[0, ''], [0, '']])
-    assert.equal(JSON.parse(results[0][2]).status, 'created')
-    assert.equal(JSON.parse(results[1][2]).tasks[0].taskId, task)
-  } finally { rmSync(outside, { recursive: true, force: true }) }
-}))
+function checkGitLauncher(launcher) {
+  return fixture(({ dir }) => {
+    const cwd = join(dir, '..', '..'), outside = mkdtempSync(join(realpathSync(tmpdir()), 'review-shim-'))
+    try {
+      const git = execFileSync('/usr/bin/which', ['git'], { encoding: 'utf8', env }).trim()
+      const dispatch = join(outside, 'dispatch.cjs'), setup = join(outside, 'setup.cjs')
+      symlinkSync(git, join(outside, 'git.real'))
+      // Node preserves the OS argv0 as process.argv0. Preload a dispatcher before it loads a script.
+      writeFileSync(dispatch, `
+        const { spawnSync } = require('node:child_process')
+        ${launcher}
+        const git = spawnSync(require('node:fs').realpathSync(bundledGit),
+          ['rev-parse', ...process.argv.slice(2)], { stdio: 'inherit' })
+        process.exit(git.status ?? 1)
+      `)
+      writeFileSync(setup, 'process.env.NODE_OPTIONS = ' + JSON.stringify('--require ' + JSON.stringify(dispatch)))
+      symlinkSync(process.execPath, join(outside, 'git'))
+      const results = [
+        ['review-burden', ['register', id(901), task, attempt, 'dev', 'codex']],
+        ['review-burden-report', []],
+      ].map(([tool, args]) => {
+        const result = spawnSync(process.execPath, ['--require', setup, script(tool), ...args],
+          { cwd, env: { ...env, PATH: outside }, encoding: 'utf8' })
+        assert.ifError(result.error)
+        return [result.status, result.stderr, result.stdout]
+      })
+      assert.deepEqual(results.map(([status, stderr]) => [status, stderr]), [[0, ''], [0, '']])
+      assert.equal(JSON.parse(results[0][2]).status, 'created')
+      assert.equal(JSON.parse(results[1][2]).tasks[0].taskId, task)
+    } finally { rmSync(outside, { recursive: true, force: true }) }
+  })
+}
+
+await test('both journal tools support a PATH shim that dispatches by name', () => checkGitLauncher(`
+  if (process.argv0 !== 'git' && !process.argv0.endsWith('/git')) process.exit(1)
+  const bundledGit = require('node:path').join(__dirname, 'git.real')
+`))
+
+await test('both journal tools support a launcher that finds Git beside argv0', () => checkGitLauncher(`
+  const { dirname, resolve } = require('node:path')
+  const bundledGit = resolve(dirname(process.argv0), 'git.real')
+`))
 
 await test('loading the writer file runs it, unless the loader asked for the library only', () => fixture(({ dir }) => {
   const cwd = join(dir, '..', '..'), url = JSON.stringify(pathToFileURL(script('review-burden')).href)
@@ -241,6 +255,21 @@ const runFacts = (taskId, attemptId, runId, changes = {}) => ({
   independentlyVerified: false, plannedApprovals: 0, ...changes,
 })
 const asInput = attempts => JSON.stringify({ attempts })
+
+await test('run evidence rejects repeated JSON keys before emitting a report', () => fixture(({ run }) => {
+  const row = JSON.stringify(runFacts(task, attempt, 'local'))
+  const inputs = [
+    '{"attempts":[' + row + '],"attempts":[]}',
+    '{"attempts":[' + row.replace('"costUsd":0', '"costUsd":1,"costUsd":0') + ']}',
+    '{"attempts":[' + row.replace('"costUsd":0', String.raw`"costUsd":0,"cost\u0055sd":0`) + ']}',
+  ]
+  const results = inputs.map(input => {
+    const result = run('review-burden-report', ['--runs'], input)
+    assert.ifError(result.error)
+    return [result.status, result.stdout, result.stderr]
+  })
+  assert.deepEqual(results, inputs.map(() => [2, '', 'INVALID_INPUT\n']))
+}))
 
 await test('run summaries count each kind of missing journal evidence', () => fixture(({ event, report }) => {
   event(0, 'register', task, attempt, 'dev', 'codex')
