@@ -23,12 +23,38 @@ function localEntry(record, head, dirty) {
   return { ok: record.ok, at: record.at ?? null, current, staleReason };
 }
 
-/** The newest attempt (newestFirst order) whose headSha is `head`, projected to the contract's fields; else null. */
+/** Conclusions that never block on their own: GitHub counts a skipped or neutral check as passing. */
+const PASSING = new Set(["success", "skipped", "neutral"]);
+
+/** A workflow's identity: its nonempty path, else its nonempty name, else its run; each kind keyed apart. */
+function workflowKey(attempt) {
+  if (typeof attempt.workflowPath === "string" && attempt.workflowPath !== "") return `path:${attempt.workflowPath}`;
+  if (typeof attempt.workflow === "string" && attempt.workflow !== "") return `name:${attempt.workflow}`;
+  return `run:${attempt.runId}`;
+}
+
+/** The latest attempt of each workflow whose headSha is `head`, newest first (newestFirst order). */
+function latestPerWorkflow(attempts, head) {
+  const seen = new Set();
+  return attempts.filter((attempt) => attempt?.headSha === head).sort(newestFirst).filter((attempt) => {
+    const key = workflowKey(attempt);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * Among the latest attempt of each workflow for `head`: the newest failure, else the newest that did
+ * not pass, else the newest; projected to the contract's fields, or null when there is none. A newer
+ * attempt of one workflow supersedes its older ones, never another workflow's.
+ */
 function ciResult(attempts, head) {
   if (typeof head !== "string") return null;
-  const newest = attempts.filter((attempt) => attempt?.headSha === head).sort(newestFirst)[0];
-  if (!newest) return null;
-  const { workflow, conclusion, runId, attempt, startedAt } = newest;
+  const latest = latestPerWorkflow(attempts, head);
+  const chosen = latest.find((a) => a.conclusion === "failure") ?? latest.find((a) => !PASSING.has(a.conclusion)) ?? latest[0];
+  if (!chosen) return null;
+  const { workflow, conclusion, runId, attempt, startedAt } = chosen;
   return { workflow, conclusion, runId, attempt, startedAt };
 }
 
