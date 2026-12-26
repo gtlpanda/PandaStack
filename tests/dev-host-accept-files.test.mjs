@@ -323,6 +323,30 @@ await test('a vitest file is served with its own package runner; no runner refus
   await assert.rejects(candidates({ repo: shared, paths: ['server/src/__tests__/a.test.js'] }), { code: 'HOST_ACCEPT_NO_RUNNER' })
 })
 
+await test('the vitest config vitest would load must be listed by git: an ignored one refuses before anything runs', async () => {
+  const VITEST = "import { it } from 'vitest'\nit('v', () => {})\n", cited = ['server/src/a.test.js']
+  const base = { '.gitignore': 'node_modules\nserver/*.local.*\nserver/vite.config.*\n', 'server/package.json': '{"scripts":{"test":"vitest run"}}',
+    'server/src/a.test.js': VITEST }
+  const runner = { 'server/node_modules/vitest/package.json': '{"name":"vitest","version":"5.1.1"}', 'server/node_modules/vitest/vitest.mjs': '\n' }
+  const CONFIG = 'export default {}\n'
+  // Tracked, or untracked and not ignored (a person sees it in git status): served.
+  for (const [tracked, untracked] of [[{ 'server/vitest.config.mjs': CONFIG }, runner], [{}, { ...runner, 'server/vitest.config.ts': CONFIG }], [{}, runner]]) {
+    const repo = repoWith({ ...base, ...tracked }, untracked)
+    assert.deepEqual((await candidates({ repo, paths: cited })).map(s => s.path), cited)
+  }
+  // Ignored: vitest would run it in the list and the run, and no person ever sees it. It is the first name vitest
+  // finds (vite.config.js) even with a tracked one later in vitest's order (vite.config.mjs is not reached).
+  for (const files of [{ 'server/vite.config.js': CONFIG }, { 'server/vite.config.js': CONFIG, 'server/x.local.mjs': CONFIG }]) {
+    const repo = repoWith(base, { ...runner, ...files })
+    await assert.rejects(candidates({ repo, paths: cited }),
+      { code: 'HOST_ACCEPT_NO_RUNNER', message: /server\/src\/a\.test\.js: server\/vite\.config\.js is not listed by git/ })
+  }
+  // A link at the name vitest loads refuses, wherever it points.
+  const linked = repoWith(base, runner)
+  symlinkSync(join(linked, 'server/package.json'), join(linked, 'server/vitest.config.js'))
+  await assert.rejects(candidates({ repo: linked, paths: cited }), { code: 'HOST_ACCEPT_NO_RUNNER', message: /is not a regular file/ })
+})
+
 await test('a directory that is not its own git top level or a failing git refuses with HOST_ACCEPT_GIT', async () => {
   await assert.rejects(candidates({ repo: join(MAIN, 'tests'), paths: [] }), gitRefused)
   await assert.rejects(candidates({ repo: mkdtempSync(join(BOX, 'plain-')), paths: ['a.test.mjs'] }), gitRefused)

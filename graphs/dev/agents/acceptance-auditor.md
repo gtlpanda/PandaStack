@@ -57,7 +57,10 @@ exactly `{"acceptance":"host"}`. Then:
   `package.json` above it must have the test script `vitest run`, and
   vitest 5 must be installed in that package's `node_modules`. A vitest file
   without that runner, or one vitest's default config does not collect,
-  escalates.
+  escalates. So does one whose package has a vitest or vite config git
+  ignores, or one vitest would collect with another file (vitest selects by
+  path, so `a.test.js` also selects `a.test.jsx`): the host runs only the
+  cited file.
 - If the only test proving a criterion is a JS file outside these shapes,
   mark it `UNMET` and say that the host cannot run it.
 - The host downgrades a cited test that fails to `UNMET`, and escalates a

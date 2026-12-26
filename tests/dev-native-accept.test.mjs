@@ -4,7 +4,7 @@
 // serve (trust rule A). Every cited test file is written into the repo by the test itself, never by a leaf.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { makeCase, setReplies, run, NEW, HAPPY, wire, calls, ledgerOf, assertReport, readJson, installFixture,
@@ -113,15 +113,22 @@ await test('AC9: a .spec name and a __tests__ directory count as test files: ser
   assert.deepEqual(evidenceDirs(refused, report), [])
 })
 
-// A package with a fake vitest 5: it writes the report the test file's own name asks for, as the real one does.
+// A package with a fake vitest 5: list writes the cited file (and any extra paths it is given) as vitest 5.1.1's
+// `list --filesOnly --json` does; run marks that it ran, then writes the report, as the real one does.
 const VITEST_TEST = "import { it } from 'vitest'\nit('greets', () => {})\n"
-function vitestCase(report) {
+function vitestCase(report, { extra = [] } = {}) {
   const c = makeCase()
   put(c, '.gitignore', 'node_modules\n')
   put(c, 'server/package.json', '{"scripts":{"test":"vitest run"}}')
   put(c, 'server/node_modules/vitest/package.json', '{"name":"vitest","version":"5.1.1"}')
   put(c, 'server/node_modules/vitest/vitest.mjs', ["import { writeFileSync } from 'node:fs'",
     'const args = process.argv.slice(2), abs = args[args.length - 1]',
+    "if (args[0] === 'list') {",
+    "  const listed = [abs, ...(" + JSON.stringify(extra) + ").map(s => abs + s)].map(file => ({ file }))",
+    "  writeFileSync(args.find(a => a.startsWith('--json=')).slice('--json='.length), JSON.stringify(listed))",
+    '  process.exit(0)',
+    '}',
+    "writeFileSync(new URL('ran', import.meta.url), 'ran')",
     "const out = args.find(a => a.startsWith('--outputFile=')).slice('--outputFile='.length)",
     'const files = ' + JSON.stringify(report) + '.map(f => ({ ...f, name: abs }))',
     'const rows = files.flatMap(f => f.assertionResults), n = s => rows.filter(a => s.includes(a.status)).length',
@@ -153,6 +160,29 @@ await test('AC18: a vitest file not collected, or with no per-test result, escal
     assert.equal(count(c, 'implementer'), 1, code)
     assert.ok(evidenceDirs(c, r).length > 0, code)
   }
+})
+
+await test('AC19: vitest runs nothing when it would collect more than the cited file, or load a config git does not list', async () => {
+  const ran = c => existsSync(join(c.repo, 'server/node_modules/vitest/ran'))
+  // An ignored a.test.jsx beside the cited file matches vitest's substring filter: the list shows it, so nothing runs.
+  const extra = vitestCase(at2('passed'), { extra: ['x'] })
+  const r = assertReport(extra, await run(extra, NEW), 'escalate')
+  assert.equal(row(extra, r).completion.code, 'HOST_ACCEPT_NOT_EXACT')
+  assert.equal(count(extra, 'implementer'), 1)
+  assert.equal(ran(extra), false, 'the run never started')
+  // An ignored vitest.config.mjs would run as code in both the list and the run: discovery refuses before either.
+  const config = vitestCase(at2('passed'))
+  put(config, '.gitignore', 'node_modules\nserver/vitest.config.mjs\n')
+  put(config, 'server/vitest.config.mjs', 'export default {}\n')
+  const rc = assertReport(config, await run(config, NEW), 'escalate')
+  assert.equal(row(config, rc).completion.code, 'HOST_ACCEPT_NO_RUNNER')
+  assert.equal(ran(config), false)
+  assert.deepEqual(evidenceDirs(config, rc), [])
+  // Control: the same case with the config tracked runs and keeps its MET.
+  const tracked = vitestCase(at2('passed'))
+  put(tracked, 'server/vitest.config.mjs', 'export default {}\n')
+  assertReport(tracked, await run(tracked, NEW), 'done')
+  assert.equal(ran(tracked), true)
 })
 
 await test('AC10: a .js directory or basename inside a cited path and an acronym before Test are one served test', async () => {

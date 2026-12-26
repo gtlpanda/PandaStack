@@ -74,7 +74,11 @@ await test('testKind classifies node, harness, mixed and neither', () => {
     [t, "await import('../scripts/workflow-harness.mjs')", 'harness'], [t, nodeImport + '\n' + harnessImport, 'mixed'],
     [t, "import x from './scripts/workflow-harness.mjs'", null], [t, "import x from 'node:testing'", null],
     [t, "import x from '../scripts/workflow-harness.mjs\"", null], [t, 'const x = 1', null],
-    [t, "// import { test } from 'node:test'", 'node']]) assert.equal(testKind(path, source), kind, source)
+    [t, "// import { test } from 'node:test'", 'node'],
+    // Whitespace (a space, a tab, a newline) between import or require and its parenthesis is the same call.
+    [t, "const { test } = await import ('node:test')", 'node'], [t, 'const { test } = require\t("node:test")', 'node'],
+    [t, "await import\n('../scripts/workflow-harness.mjs')", 'harness'], [t, "require ( '../scripts/workflow-harness.mjs' )", 'harness'],
+    [t, "importx('node:test')", null], [t, "my_require ('node:test')", null]]) assert.equal(testKind(path, source), kind, source)
 })
 
 await test('testKind is vitest only for a file importing neither node:test nor the harness', () => {
@@ -82,6 +86,8 @@ await test('testKind is vitest only for a file importing neither node:test nor t
   const nodeImport = "import { test } from 'node:test'", harnessImport = "import { test } from '../scripts/workflow-harness.mjs'"
   for (const [path, source, kind] of [[t, v, 'vitest'], [t, "import { it } from \"vitest\"", 'vitest'],
     [t, "const { it } = require('vitest')", 'vitest'], [t, "const v = await import('vitest')", 'vitest'],
+    [t, "const { it } = await import ('vitest')", 'vitest'], [t, "const { it } = require  (\n  'vitest')", 'vitest'],
+    [t, "reimport ('vitest')", null],
     // node:test or the harness decides: such a file runs under node exactly as before vitest support (a harness test
     // that writes a vitest fixture as a string stays a harness test). A vitest file mis-read this way finds no
     // declaration event under node and escalates.
@@ -325,6 +331,9 @@ await test('confirm judges a vitest file by its events alone; not collected, no 
   escalates('HOST_ACCEPT_SKIPPED', v2, [V(res(0, [vev(2, 'pass', true)]))])
   escalates('HOST_ACCEPT_SKIPPED', v2, [V(res(0, [vev(2, 'pass', false, true)]))])
   escalates('HOST_ACCEPT_NOT_COLLECTED', v2, [V({ ...res(1, null), error: 'HOST_ACCEPT_NOT_COLLECTED' })])
+  // vitest would have collected more than the cited file, so nothing ran: its own code, never a pass.
+  escalates('HOST_ACCEPT_NOT_EXACT', v2, [V({ ...res(0, null), error: 'HOST_ACCEPT_NOT_EXACT' })])
+  escalates('HOST_ACCEPT_NOT_EXACT', v2, [V({ ...res(0, [vev(2, 'pass')]), error: 'HOST_ACCEPT_NOT_EXACT' })])
   escalates('HOST_ACCEPT_NO_RESULT', v2, [V({ ...res(1, null), error: 'HOST_ACCEPT_NO_RESULT' })])
   escalates('HOST_ACCEPT_NO_RESULT', v2, [V(res(0, null))]) // events missing: never read as an empty pass
   escalates('HOST_ACCEPT_NO_RESULT', v2, [V({ path: V_ABS, code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })])
@@ -332,6 +341,7 @@ await test('confirm judges a vitest file by its events alone; not collected, no 
   escalates('HOST_ACCEPT_UNMATCHED', v2, [V(res(0, [vev(3, 'pass')], null, "  ok   p"))])
   // NOT_COLLECTED is only a vitest result; on a node file it is an unreadable result.
   escalates('HOST_ACCEPT_NO_RESULT', n2, [N({ ...res(1, null), error: 'HOST_ACCEPT_NOT_COLLECTED' })])
+  escalates('HOST_ACCEPT_NO_RESULT', n2, [N({ ...res(0, [ev(N_ABS, 2, 'pass')]), error: 'HOST_ACCEPT_NOT_EXACT' })])
 })
 
 await test('confirm: every cited test file needs its own matched declaration; a pass elsewhere never covers it', () => {

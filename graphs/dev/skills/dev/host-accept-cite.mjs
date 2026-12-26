@@ -22,10 +22,10 @@ const SPACE = /\s/
 // The ASCII run scanner, kept only to catch an unlisted test-shaped name written without `:L` (rule R3 below).
 const RUN_RE = /[\w.\/@+-]+/g
 const JS_PREFIX_RE = /\.(?:mjs|cjs|js)(?!\w)/g
-const NODE_RE = /\bfrom\s*(['"])node:test\1|\b(?:require|import)\(\s*(['"])node:test\2\s*\)/
-const VITEST_RE = /\bfrom\s*(['"])vitest\1|\b(?:require|import)\(\s*(['"])vitest\2\s*\)/
+const NODE_RE = /\bfrom\s*(['"])node:test\1|\b(?:require|import)\s*\(\s*(['"])node:test\2\s*\)/
+const VITEST_RE = /\bfrom\s*(['"])vitest\1|\b(?:require|import)\s*\(\s*(['"])vitest\2\s*\)/
 // One alternation on purpose: the \3 backreference counts groups across both branches. Use only with matchAll (g flag).
-const HARNESS_RE = /\bfrom\s*(['"])(\.\.?\/[^'"\n]*)\1|\b(?:require|import)\(\s*(['"])(\.\.?\/[^'"\n]*)\3\s*\)/g
+const HARNESS_RE = /\bfrom\s*(['"])(\.\.?\/[^'"\n]*)\1|\b(?:require|import)\s*\(\s*(['"])(\.\.?\/[^'"\n]*)\3\s*\)/g
 
 // A name may start at `at` when nothing before it continues a path; a leading './' is allowed on the same terms.
 function startsAt(evidence, at) {
@@ -238,10 +238,12 @@ const usesCounts = kind => kind === 'harness' || kind === 'mixed'
 const failing = e => e.type === 'fail' && !e.skip && !e.todo // F3 todo and F4 skip failures do not fail
 
 // One served file's usable result, or null (NO_RESULT). F1: events null means no events.
-// A record runAcceptance marked with an error is no result, except a vitest file vitest did not collect, which keeps its
-// own code. A vitest result must carry its events: missing events are never read as an empty pass.
+// A record runAcceptance marked with an error is no result, except a vitest file vitest did not collect or would not have
+// collected alone (so it never ran), which keeps its own code. A vitest result must carry its events: missing events are
+// never read as an empty pass.
+const VITEST_KEPT = new Set(['HOST_ACCEPT_NOT_COLLECTED', 'HOST_ACCEPT_NOT_EXACT'])
 function readResult({ kind, result: r }) {
-  if (isObj(r) && kind === 'vitest' && r.error === 'HOST_ACCEPT_NOT_COLLECTED') return { error: r.error }
+  if (isObj(r) && kind === 'vitest' && VITEST_KEPT.has(r.error)) return { error: r.error }
   if (!isObj(r) || r.error !== undefined || !Number.isInteger(r.code) || (usesCounts(kind) && !isObj(r.counts))) return null
   if (kind === 'vitest' && !Array.isArray(r.events)) return null
   const events = Array.isArray(r.events) ? r.events.filter(isObj) : [], counts = isObj(r.counts) ? r.counts : null

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, summary } from '../scripts/workflow-harness.mjs'
-import { vitestArgv, vitestEvents, vitestPackage } from '../graphs/dev/skills/dev/host-accept-vitest.mjs'
+import { vitestArgv, vitestConfig, vitestEvents, vitestListArgv, vitestListed, vitestPackage } from '../graphs/dev/skills/dev/host-accept-vitest.mjs'
 
 // Realpath'd: readNoLinks refuses the /var -> /private/var link macOS puts in tmpdir().
 const BOX = realpathSync(mkdtempSync(join(tmpdir(), 'host-accept-vitest-')))
@@ -257,6 +257,53 @@ await test('vitestEvents compares the report name with the exact absolute path i
   for (const abs of [ABS + ' ', ABS.toUpperCase(), ABS.replace('/server/', '/server//'), 'src/__tests__/a.test.js', null, 3]) {
     assert.equal(vitestEvents({ dest, abs }).error, 'HOST_ACCEPT_NO_RESULT', String(abs))
   }
+})
+
+await test('vitestListArgv lists the collected files only, without running one, on the same filter and config flags', () => {
+  const argv = vitestListArgv({ entry: '/r/server/node_modules/vitest/vitest.mjs', abs: '/r/server/-x [id].test.js', dest: '/e/0.list.json' })
+  assert.deepEqual(argv, [process.execPath, '/r/server/node_modules/vitest/vitest.mjs', 'list', '--filesOnly', '--json=/e/0.list.json',
+    '--no-cache', '--no-fsModuleCache', '--configLoader', 'runner', '/r/server/-x [id].test.js'])
+  for (const bad of [{ entry: 'rel.mjs', abs: '/a', dest: '/d' }, { entry: '/e', abs: 'a.test.js', dest: '/d' },
+    { entry: '/e', abs: '/a', dest: 'd.json' }, {}]) assert.throws(() => vitestListArgv(bad), { message: 'Invalid host acceptance' })
+})
+
+await test('vitestListed: the collected set must be exactly the cited file, or the file never runs', () => {
+  // Probed with vitest 5.1.1: `list --filesOnly --json=<f> <abs>` writes [{ file }] per collected file, executes no test
+  // file, exits 0 with [] when none is collected, and lists every file whose path contains <abs> (a.test.jsx too).
+  assert.equal(vitestListed({ dest: write([{ file: ABS }]), abs: ABS }), null)
+  assert.equal(vitestListed({ dest: write([{ file: ABS, projectName: 'server' }]), abs: ABS }), null)
+  assert.equal(vitestListed({ dest: write([]), abs: ABS }), 'HOST_ACCEPT_NOT_COLLECTED')
+  for (const files of [[{ file: ABS }, { file: ABS + 'x' }], [{ file: ABS + '.test.js' }, { file: ABS }], [{ file: ABS }, { file: ABS }],
+    [{ file: ABS + 'x' }], [{ file: ABS.slice(1) }]]) {
+    assert.equal(vitestListed({ dest: write(files), abs: ABS }), 'HOST_ACCEPT_NOT_EXACT', JSON.stringify(files))
+  }
+  for (const bad of ['', 'not json', 'null', '{}', '{"file":"' + ABS + '"}', JSON.stringify([ABS]), JSON.stringify([null]),
+    JSON.stringify([{ file: 1 }]), JSON.stringify([{ name: ABS }]), JSON.stringify([[{ file: ABS }]])]) {
+    assert.equal(vitestListed({ dest: write(bad), abs: ABS }), 'HOST_ACCEPT_NO_RESULT', bad)
+  }
+  assert.equal(vitestListed({ dest: join(BOX, 'absent.json'), abs: ABS }), 'HOST_ACCEPT_NO_RESULT')
+  assert.equal(vitestListed({ dest: write([{ file: ABS }]), abs: 'a.test.js' }), 'HOST_ACCEPT_NO_RESULT')
+})
+
+await test('vitestConfig finds the config vitest itself would load: the first of its 12 names in the package dir', () => {
+  // vitest 5.1.1 findConfigFile: vitest.config then vite.config, each .ts .mts .cts .js .mjs .cjs, first that exists.
+  const dir = realpathSync(mkdtempSync(join(BOX, 'cfg-')))
+  assert.equal(vitestConfig({ dir, path: 'a.test.js' }), null)
+  put(dir, 'vite.config.js', 'export default {}\n')
+  assert.equal(vitestConfig({ dir, path: 'a.test.js' }), join(dir, 'vite.config.js'))
+  put(dir, 'vitest.config.cjs', 'module.exports = {}\n')
+  assert.equal(vitestConfig({ dir, path: 'a.test.js' }), join(dir, 'vitest.config.cjs'))
+  put(dir, 'vitest.config.ts', 'export default {}\n')
+  assert.equal(vitestConfig({ dir, path: 'a.test.js' }), join(dir, 'vitest.config.ts'))
+  // A dangling link is skipped, as vitest's existsSync skips it; a link or a directory at the name it loads refuses.
+  const other = realpathSync(mkdtempSync(join(BOX, 'cfg-')))
+  symlinkSync(join(other, 'gone.mjs'), join(other, 'vitest.config.ts'))
+  assert.equal(vitestConfig({ dir: other, path: 'a.test.js' }), null)
+  put(other, 'real.mjs', 'export default {}\n'); symlinkSync(join(other, 'real.mjs'), join(other, 'vitest.config.mts'))
+  assert.throws(() => vitestConfig({ dir: other, path: 'a.test.js' }), { code: 'HOST_ACCEPT_NO_RUNNER', message: /a\.test\.js: .*vitest\.config\.mts is not a regular file/ })
+  mkdirSync(join(other, 'vitest.config.cts'))
+  assert.throws(() => vitestConfig({ dir: other, path: 'a.test.js' }), noRunner)
+  for (const bad of [{ dir: 'rel', path: 'a' }, { dir: '/x', path: '' }, {}]) assert.throws(() => vitestConfig(bad), { message: 'Invalid host acceptance' })
 })
 
 if (summary().fail) process.exitCode = 1

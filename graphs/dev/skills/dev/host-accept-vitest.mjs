@@ -3,7 +3,7 @@
 // Fail-closed throughout: no trusted runner refuses HOST_ACCEPT_NO_RUNNER, a file vitest did not collect is
 // HOST_ACCEPT_NOT_COLLECTED, and any report without one exact per-test result list is HOST_ACCEPT_NO_RESULT. None of
 // these is ever read as a pass. Facts below were probed with vitest 5.1.1, the only major accepted.
-import { lstatSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { readNoLinks } from './host-verify.mjs'
 
@@ -72,6 +72,40 @@ export function vitestArgv({ entry, abs, dest } = {}) {
   check([entry, abs, dest].every(p => typeof p === 'string' && isAbsolute(p)))
   return [process.execPath, entry, 'run', '--reporter=json', '--outputFile=' + dest, '--includeTaskLocation',
     '--no-file-parallelism', '--no-cache', '--no-fsModuleCache', '--configLoader', 'runner', abs]
+}
+
+// vitest's file filter is a substring of the path, so `run <abs>` also runs any file whose path contains abs (probed:
+// an ignored a.test.jsx beside a.test.js ran). The host first lists what that same filter and config collect, which
+// executes no test file, and runs only when the list is exactly abs.
+export function vitestListArgv({ entry, abs, dest } = {}) {
+  check([entry, abs, dest].every(p => typeof p === 'string' && isAbsolute(p)))
+  return [process.execPath, entry, 'list', '--filesOnly', '--json=' + dest, '--no-cache', '--no-fsModuleCache', '--configLoader',
+    'runner', abs]
+}
+
+// null when the list at dest is exactly [{ file: abs }]; else the refusal: HOST_ACCEPT_NOT_COLLECTED for an empty list,
+// HOST_ACCEPT_NOT_EXACT for any other set of files (an extra, a duplicate, another file), and HOST_ACCEPT_NO_RESULT when
+// the list is unreadable or not an array of { file: string }.
+export function vitestListed({ dest, abs } = {}) {
+  if (typeof dest !== 'string' || typeof abs !== 'string' || !isAbsolute(abs)) return 'HOST_ACCEPT_NO_RESULT'
+  const list = readJson(dest, 1048576)
+  if (!Array.isArray(list) || !list.every(f => isObj(f) && isStr(f.file))) return 'HOST_ACCEPT_NO_RESULT'
+  if (list.length === 0) return 'HOST_ACCEPT_NOT_COLLECTED'
+  return list.length === 1 && list[0].file === abs ? null : 'HOST_ACCEPT_NOT_EXACT'
+}
+
+// The config file vitest 5.1.1 loads from its root (the package dir), in its own order: the first of these names that
+// exists (findConfigFile, existsSync, so a dangling link is skipped). null when there is none. It runs as code in both
+// the list and the run, so the caller requires git to list it; one that is a link or not a regular file refuses here.
+const CONFIG_FILES = ['vitest.config', 'vite.config'].flatMap(name => ['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs'].map(ext => name + ext))
+export function vitestConfig({ dir, path } = {}) {
+  check(typeof dir === 'string' && isAbsolute(dir) && typeof path === 'string' && path !== '')
+  const found = CONFIG_FILES.map(name => join(dir, name)).find(abs => existsSync(abs))
+  if (found === undefined) return null
+  let regular = false
+  try { regular = lstatSync(found).isFile() } catch { /* unreadable: refused below */ }
+  if (!regular) throw noRunner(path, found + ' is not a regular file')
+  return found
 }
 
 // vitest status -> the reporter event fields. A skip reads as a skipped pass and a todo as a todo pass, exactly as
