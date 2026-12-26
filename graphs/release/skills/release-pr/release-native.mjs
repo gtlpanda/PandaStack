@@ -296,9 +296,13 @@ function approve(top, dir, args) {
   if (ledger.head !== args.head || ledger.base !== args.base) throw refuse('HEAD_MISMATCH', 2)
   if (readState(dir, FILES.attempt) !== null) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
   if (args.policy === true) {
-    if (isPersonApproval(heldApproval(dir), args)) return { approved: true, head: args.head, by: 'person', kept: true }
+    const kept = { approved: true, head: args.head, by: 'person', kept: true }
+    if (isPersonApproval(heldApproval(dir), args)) return kept
     const refusal = policyRefusal(top, args)
     if (refusal !== null) throw refusal
+    // Judging takes seconds of gh calls: a person who approved meanwhile keeps the approval. (Read again just
+    // before the write; there is no lock, so an approval in the last instant before the rename still loses.)
+    if (isPersonApproval(heldApproval(dir), args)) return kept
     writeState(dir, FILES.approval, { pr: args.pr, head: args.head, base: args.base, by: 'policy' })
     return { approved: true, head: args.head, by: 'policy' }
   }

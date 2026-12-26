@@ -295,6 +295,9 @@ function gitPush(dir, sub) {
   if (unexpanded(remote) || positional.slice(1).some(unexpanded)) return deny('cannot tell where this push goes.', LITERAL)
   const defaults = defaultBranches(dir, remote)
   const current = git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  // A fact the gate cannot read denies: git refusing the repository (it runs without the user's config, so a
+  // safe.directory entry is not read) leaves both the current branch and the default branch unknown.
+  if (current === null) return deny('cannot read this repository, so it cannot tell where this push goes.', 'Push from a checkout git reads without your config, or push in your own terminal.')
   const specs = positional.slice(1)
   const dsts = specs.length ? specs.map(spec => pushDestination(spec, current)) : [current]
   if (dsts.includes('*')) return deny('a pattern or "matching" push can update the default branch directly.', 'Push one branch by name.')

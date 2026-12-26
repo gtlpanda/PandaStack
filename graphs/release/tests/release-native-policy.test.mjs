@@ -103,3 +103,12 @@ await test('a policy approve reads this checkout, whatever GIT_* it inherited (P
     assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' }, J(env))
   }
 }))
+
+await test('a person approve made while the policy is judged is kept, never overwritten (P7b1a hunt F3)', () => fixture(({ head, cli, approval, stateDir }) => {
+  const person = { pr: 7, head, base: 'dev' }
+  const during = { FAKE_GH_WRITE: J({ on: 'pr checks', file: join(stateDir, 'approval.json'), text: J(person) }) }
+  const r = cli('approve', { head, base: 'dev', policy: true }, {}, during)
+  assert.equal(r.exit, 0, r.error)
+  assert.deepEqual(JSON.parse(r.stdout), { approved: true, head, by: 'person', kept: true })
+  assert.deepEqual(approval(), person)
+}))

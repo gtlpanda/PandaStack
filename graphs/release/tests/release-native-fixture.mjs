@@ -56,6 +56,10 @@ export function fixture(work) {
       writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\nconst fs = require('node:fs')\nconst all = ${J({ ...replies, ...answers })}\n` +
         `const argv = process.argv.slice(2), line = argv.join(' ')\n` +
         `fs.appendFileSync(${J(log)}, JSON.stringify({ argv, marker: fs.existsSync(${J(marker)}) }) + '\\n')\n` +
+        // FAKE_GH_WRITE {on, file, text}: a gh call starting with `on` writes text to file first (something else
+        // changing state while gh runs).
+        `const hook = process.env.FAKE_GH_WRITE ? JSON.parse(process.env.FAKE_GH_WRITE) : null\n` +
+        `if (hook && line.startsWith(hook.on)) fs.writeFileSync(hook.file, hook.text)\n` +
         `const key = Object.keys(all).find(k => line.startsWith(k))\nif (key === undefined || all[key] === null) { process.stderr.write('no answer for ' + line); process.exit(1) }\n` +
         `process.stdout.write(all[key])\n`)
       chmodSync(join(bin, 'gh'), 0o755)
