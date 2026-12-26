@@ -5553,3 +5553,21 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   `partial`: no ledger had a status the old denylist let through.
 - **Tests:** 15 in `graphs/hunt/tests/bughunt-flow.test.mjs`, one per hunt finding F1-F6; each of those fails on the
   first design's commit (cee14ee) and passes here.
+
+## 123. Split hunt, part b: review-status reads the two legs together (2026-12-25)
+
+- **What changed:** a ledger whose rows are assigned to another provider counts only beside that provider's fill,
+  saved at `<state dir>/fills/<head>-<provider>/ledger.json` (`lens-providers.mjs fillLedgerPath`; review-status
+  never discovers it as a hunt of its own). The fill must have finished at the same head and merge-base, name that
+  provider and exactly the assigned lenses, and hold one row by that provider per lens. Each assigned row is then
+  replaced by the fill's row, and the findings are both legs' (the fill's ids prefixed `claude:`); `disposition`
+  runs once over that, so a confirmed bug in either leg decides and nothing is settled across legs. Anything else
+  keeps the head at `manual_review` with the reason; the result names the fills it read. After a resolved refusal,
+  the split never stands in for the ordinary full hunt (#186).
+- **Bug caught by a test:** the fill path took only 40-character heads; SHA-256 repositories have 64.
+- **Bug caught in review:** a fill was read only while a row was still assigned, so a later hunt at the same head
+  without the assignment (a plain `/bughunt`, or security not routed this time) dropped the fill's confirmed bug and
+  passed; every fill saved at the head now adds its findings.
+- **Tests:** 10 in `graphs/hunt/tests/split-review-status.test.mjs` (pass, each leg's confirmed bug, no cross-leg
+  refutation, an unsound or partial fill row, another head or merge-base, nine malformed fills, a fill per provider);
+  one more case in `refusal-admission.test.mjs`. Removing the merge-base check or the leg reading fails them.

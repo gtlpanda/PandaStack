@@ -3,7 +3,7 @@ import cp from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import nodeTest from 'node:test';
 import { test as workflowTest } from '../../../scripts/workflow-harness.mjs';
 import { emptyLedger, writeLedger } from '../../../core/skills/findings/findings.mjs';
@@ -12,6 +12,7 @@ import * as native from '../skills/bughunt/native-status.mjs';
 import { intake } from '../skills/bughunt/intake.mjs';
 import { adoptNativeHuntRefusal, withNativeRepoLock, runNativeHunt } from '../skills/bughunt/native-runner.mjs';
 import { gateDecision } from '../skills/bughunt/gate.mjs';
+import { fillLedgerPath } from '../skills/bughunt/lens-providers.mjs';
 const { readFileSync: read, writeFileSync: write, mkdirSync: mkdir, realpathSync: real } = fs;
 const test = import.meta.main ? nodeTest : workflowTest;
 const slug = 'acme/widget', url = `https://github.com/${slug}/pull/7`, missing = 'f'.repeat(40);
@@ -420,6 +421,12 @@ for (const format of ['sha1', 'sha256']) await test('ordinary exact full review 
     save(patch); denied();
   }
   save({}, { ...input, target: { ...input.target, skipped: { operatorGlobs: ['*.txt'] } } }); denied();
+  // A split hunt, even with its fill beside it, never stands in for the ordinary full hunt the decision requires.
+  save({ coverage: [{ lens: 'logic', status: 'not_covered', assignedTo: 'claude', areas: 0 }], routing: { lenses: [], skipped: [], assigned: { logic: 'claude' } } });
+  const fill = fillLedgerPath(dirname(file), head, 'claude');
+  writeLedger(fill, { ...emptyLedger('ordinary'), target: input.target, status: 'done', runs: [{ status: 'done', head }],
+    fill: { lenses: ['logic'], provider: 'claude' }, coverage: [{ lens: 'logic', status: 'covered', provider: 'claude' }] });
+  denied(); fs.rmSync(dirname(dirname(fill)), { recursive: true });
   const done = save();
   assert.equal(f.status(head).disposition, 'pass');
   assert.equal(f.status(head).reviewRequired, false);
