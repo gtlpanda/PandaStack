@@ -395,6 +395,21 @@ await test('F6 (r1 hunt): the report lists the lenses run here apart from the on
   assert.match(report, /Lenses run: logic, regression; skipped: /)
   assert.match(report, /Assigned to another provider, not run here: security \(claude\)\./)
 })
+await test('C6 (r2 hunt): a result is never saved against another head than the one its graph reviewed, ordinary or fill', async () => {
+  const moved = INTAKE(undefined, { at: AT, target: { ...INTAKE().target, head: 'e'.repeat(40) } })
+  for (const { result } of [await codexLeg(), await claudeFill({ impact: null }, { security: HUNT('security') })]) {
+    assert.equal(result.head, HEAD)
+    assert.throws(() => saveRun(emptyLedger('pr-7'), moved, result, AT), /reviewed d{40}\.\.c{40}, not the intake's d{40}\.\.e{40}/)
+  }
+})
+await test('C4 (r2 hunt): with every routed lens assigned elsewhere, a failed impact mapper escalates; the leg is not done', async () => {
+  const elsewhere = { logic: 'claude', regression: 'claude', security: 'claude' }
+  const { result, calls } = await go({ 'impact-mapper': [null, null] }, ARGS({ provider: 'codex', elsewhere, intake: INTAKE_AT }))
+  assert.deepEqual([result.status, calls.filter(c => c.agentType === 'hunter').length], ['escalate', 0])
+  assert.match(result.reason, /^impact-mapper returned no result; every routed lens is assigned to another provider \(logic, regression, security\), so nothing was hunted$/)
+  const mapped = (await go({ 'impact-mapper': [IMPACT()] }, ARGS({ provider: 'codex', elsewhere, intake: INTAKE_AT }))).result
+  assert.equal(mapped.status, 'done', 'with the impact map, the leg finishes by assigning')
+})
 await test('split: a fill lens the fill did not complete stays not_covered in the fill\'s own ledger', async () => {
   const intake = INTAKE(['logic', 'regression', 'security', 'errors'])
   const { result } = await go({ hunter: huntersBy({ security: HUNT('security'), errors: null }) }, ARGS({ provider: 'claude', only: ['security', 'errors'], intake }))

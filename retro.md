@@ -5594,3 +5594,15 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Bug caught in review:** `graph-input .` hid the record from the next fill; the dir must be `<...>/bughunt/<key>`.
 - **Tests:** 6 in `lens-providers.test.mjs`; one end to end (runner, re-intake, `--fill`, run-script, graph, save,
   recheck): `pass` from both ledgers, the Codex one byte-identical.
+
+## 126. Split hunt, part e: a fill can never stand as a hunt; a result saves only at the head it reviewed (2026-12-26)
+
+- **What changed:** from a Codex hunt of part a whose referee never ran, triaged by real runs. (1) C1-3: `findings.mjs
+  save` writes a fill result only to `fills/<head>-<provider>/ledger.json`; review-status never counts a key ledger
+  marked as a fill (ledger or run), and `disposition` reads a routed lens with no coverage row as not covered. (2) C6,
+  pre-existing on main: `saveRun` refuses a result from another head, beside the merge-base check. (3) C4: a leg with
+  every lens assigned elsewhere whose impact mapper failed escalates instead of finishing.
+- **Not fixed, listed:** C5 (a fill with earlier findings, saved over a hunt, marks it stopped: fails closed, and
+  graph-input never passes earlier findings); C7 (a fill row says acceptance-settled; the first leg's runs still gate).
+- **Tests:** 5, each failing on part d: save paths, two review-status reads, head on both result kinds, the mapper.
+  `refusal-admission` saved a result from another head and expected a denial; it now expects the save refused.

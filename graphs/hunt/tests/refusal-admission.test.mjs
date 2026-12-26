@@ -416,7 +416,9 @@ for (const format of ['sha1', 'sha256']) await test('ordinary exact full review 
   for (const startedAt of [undefined, 'invalid', decision.at, '2020-01-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z']) {
     save({ startedAt }, { ...input, at: startedAt }); denied();
   }
-  for (const patch of [{ startedAt: decision.at }, { head: f.b }, { status: 'escalate' }, { budgetStop: 'Verify' },
+  // A result from another head is never saved at all (C6, r2 hunt), so it cannot stand for this one.
+  assert.throws(() => save({ head: f.b }), /not the intake's/); denied();
+  for (const patch of [{ startedAt: decision.at }, { status: 'escalate' }, { budgetStop: 'Verify' },
     { incremental: true }, { incomplete: true }, { history: [] }, { coverage: [] }, { coverage: [{ lens: 'logic', status: 'partial' }] }]) {
     save(patch); denied();
   }

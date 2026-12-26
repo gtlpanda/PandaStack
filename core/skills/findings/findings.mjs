@@ -289,9 +289,9 @@ export function writeLedger(path, l) {
 // is appended to `runs`.
 export function saveRun(ledger, intake, result, at, started = null) {
   if (!result || typeof result !== 'object' || !Array.isArray(result.findings)) throw new Error('the run result has no findings list')
-  // The range the graph reviewed must be the range this save records: a result from another merge-base is refused.
-  if (result.mergeBase !== undefined && result.mergeBase !== intake.target.mergeBase) {
-    throw new Error(`the run reviewed ${result.mergeBase}..${result.head}, not the intake's ${intake.target.mergeBase}..${intake.target.head}`)
+  // The range the graph reviewed must be the range this save records: a result from another merge-base or head is refused.
+  if ((result.mergeBase !== undefined && result.mergeBase !== intake.target.mergeBase) || (result.head !== undefined && result.head !== intake.target.head)) {
+    throw new Error(`the run reviewed ${result.mergeBase ?? intake.target.mergeBase}..${result.head ?? intake.target.head}, not the intake's ${intake.target.mergeBase}..${intake.target.head}`)
   }
   // A fill (a split hunt's second leg) saves its own new ledger. It never rewrites another hunt's ledger, so no
   // leg can drop or settle the other's findings; review-status reads the legs together (any value but undefined
@@ -438,12 +438,16 @@ export function disposition(ledger) {
   const failed = acceptance.filter(a => a.verdict === 'FAIL')
   if (actionable.length || failed.length) return { disposition: 'changes_requested', because: [...actionable.map(f => f.finding_id), ...failed.map(a => `${a.id} acceptance test fails at the head`)] }
   const unsettled = open.filter(f => BLOCKING.includes(f.severity) && ['candidate', 'contested', 'not_reproduced'].includes(f.verification_status))
-  const uncovered = (ledger.coverage || []).filter(c => !c || c.status !== 'covered')
+  const rows = ledger.coverage || []
+  // Every lens the hunt routed (run here or assigned elsewhere) needs a row; a missing one is not covered.
+  const routed = [...(Array.isArray(ledger.routing?.lenses) ? ledger.routing.lenses : []), ...Object.keys(ledger.routing?.assigned || {})]
+  const uncovered = [...rows.filter(c => !c || c.status !== 'covered'),
+    ...routed.filter(lens => !rows.some(c => c && c.lens === lens)).map(lens => ({ lens, status: 'not_covered', missing: true }))]
   const pending = acceptance.filter(a => a.verdict !== 'PASS')
   if (unsettled.length || uncovered.length || pending.length) {
     return { disposition: 'manual_review', because: [
       ...unsettled.map(f => f.finding_id),
-      ...uncovered.map(c => `${c && c.lens} ${c && c.status === 'partial' ? 'partly covered' : 'not covered'}${c && c.assignedTo ? ` (assigned to ${c.assignedTo})` : ''}`),
+      ...uncovered.map(c => `${c && c.lens} ${c && c.status === 'partial' ? 'partly covered' : 'not covered'}${c && c.assignedTo ? ` (assigned to ${c.assignedTo})` : ''}${c && c.missing ? ' (no coverage row)' : ''}`),
       ...pending.map(a => `${a.id} acceptance not run: ${a.verdict === 'ERROR' ? a.reason || 'no reason was recorded' : 'no run was recorded'}`),
     ] }
   }
@@ -613,8 +617,13 @@ function main(argv) {
     if (cmd === 'save' && positional.length === 3) {
       const [ledgerFile, intakeFile, resultFile] = positional
       const intake = readJson(intakeFile)
+      const result = readJson(resultFile), fill = result?.fill
+      // A fill result is only ever its own fill ledger, so it can never stand as a hunt's ledger.
+      if (fill !== undefined && fill !== null && ledgerFile !== join(dirname(dirname(dirname(ledgerFile))), 'fills', `${intake.target?.head}-${fill?.provider}`, 'ledger.json')) {
+        throw new Error('a fill result is saved only to fills/<head>-<provider>/ledger.json beside its hunt, never as a hunt\'s ledger')
+      }
       const ledger = readLedger(ledgerFile, intake.key)
-      const next = saveRun(ledger, intake, readJson(resultFile), new Date().toISOString(), flags.started || null)
+      const next = saveRun(ledger, intake, result, new Date().toISOString(), flags.started || null)
       if (flags.repo) {
         const readAt = file => {
           const r = spawnSync('git', ['-C', flags.repo, 'show', `${intake.target.head}:${file}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })

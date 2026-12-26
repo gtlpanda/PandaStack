@@ -66,6 +66,17 @@ try {
     assert.deepEqual([r.disposition, r.because, r.key], ['pass', [], 'pr-7'])
     assert.deepEqual(r.fills, [`pr-7/fills/${head}-claude/ledger.json`])
   })
+  await test('split C1-3 (r2 hunt): a fill saved as a hunt\'s own ledger is never a hunt, whichever record marks it', () => {
+    assert.equal(hunt(fill()).hunted, false)
+    assert.equal(hunt(fill({ fill: undefined })).hunted, false, 'the run marks it')
+    assert.equal(hunt(fill({ runs: [{ status: 'done', head }] })).hunted, false, 'the ledger marks it')
+  })
+  await test('split C1-3 (r2 hunt): a hunt with a routed lens that has no coverage row is never a pass', () => {
+    const r = hunt(leg({ routing: { lenses: ['logic', 'regression'], skipped: [], reasons: {} }, coverage: [row('logic')] }))
+    assert.deepEqual([r.hunted, r.disposition, r.because], [true, 'manual_review', ['regression not covered (no coverage row)']])
+    const lost = hunt(leg({ coverage: [row('logic', { provider: 'codex' })] }), fill())
+    assert.deepEqual([lost.disposition, lost.because], ['manual_review', ['security not covered (no coverage row)']])
+  })
   await test('split F1: a confirmed bug in either leg decides; the other leg never erases it', () => {
     assert.equal(hunt(leg({ findings: [FINDING('F1', { bug_category: 'logic', verification_status: 'confirmed' })] }), fill()).disposition, 'changes_requested')
     const r = hunt(leg(), fill({ findings: [FINDING('F1', { verification_status: 'confirmed' })] }))

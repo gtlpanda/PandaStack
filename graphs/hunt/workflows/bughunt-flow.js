@@ -650,6 +650,11 @@ async function runEvidence(f, kind) {
 const INSTALL_HINT = ' (run install.sh; the agent types load in a new session)'
 const installHintFor = error => error.includes('not found') ? INSTALL_HINT : ''
 const firstRecordedError = node => ledger.history.find(h => h.node === node && typeof h.error === 'string')
+// Why the impact mapper gave no map, for an escalation.
+function mapperFailure() {
+  const error = firstRecordedError('impact')
+  return error ? `impact-mapper failed: ${error.error}${installHintFor(error.error)}` : 'impact-mapper returned no result'
+}
 
 if (!REPO || !TREE || !CONFIG || !STATE) return finish('escalate', 'args.repo, args.tree, args.configDir, and args.stateDir are required absolute paths')
 if (!T || typeof T.head !== 'string' || typeof T.mergeBase !== 'string' || !Array.isArray(IN.files)) {
@@ -706,17 +711,13 @@ for (const [lens, to] of Object.entries(assigned)) {
 for (const s of skipped.filter(x => x.why.startsWith('over'))) log(`skipped the ${s.lens} lens: ${s.why}`)
 for (const s of skipped.filter(x => x.why.startsWith('over'))) ledger.coverage.push({ lens: s.lens, status: 'not_covered', note: s.why, areas: 0 })
 if (!lenses.length && Object.keys(assigned).length) {
+  // A leg that hunts nothing is done only when its impact map is: a failed mapper is never a finished hunt.
+  if (!impact && !ONLY) return finish('escalate', `${mapperFailure()}; every routed lens is assigned to another provider (${Object.keys(assigned).join(', ')}), so nothing was hunted`)
   ledger.findings = mergeFindings(PRIOR, [], T.head).findings
   return finish('done', `every routed lens is assigned to another provider (${Object.keys(assigned).join(', ')}); none was hunted here`)
 }
 if (!lenses.length) {
-  if (!impact) {
-    const error = firstRecordedError('impact')
-    const reason = error
-      ? `impact-mapper failed: ${error.error}${installHintFor(error.error)}`
-      : 'impact-mapper returned no result'
-    return finish('escalate', `${reason}; intake routed no lens, so nothing was hunted`)
-  }
+  if (!impact) return finish('escalate', `${mapperFailure()}; intake routed no lens, so nothing was hunted`)
   ledger.findings = mergeFindings(PRIOR, [], T.head).findings
   return finish('done', 'the change has no code or tests for any lens to hunt in')
 }

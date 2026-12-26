@@ -73,6 +73,7 @@ try {
 
 console.log('== lens providers: graph-input --fill')
 const INTAKE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'bughunt', 'intake.mjs')
+const FINDINGS_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'core', 'skills', 'findings', 'findings.mjs')
 const IMPACT = { head: HEAD, paths: ['src/api.js'], symbols: ['total'] }
 // A state dir as intake makes one, <root>/bughunt/<key>; the fill record sits beside it, shared by every key.
 function stateDir(ledger = LEDGER({ impact: IMPACT }), root = mkdtempSync(join(realpathSync(tmpdir()), 'hunt-fill-input-')), key = 'pr-7') {
@@ -166,6 +167,20 @@ await test('a fill runs only from the hunt\'s own state dir, so its record alway
     for (const f of ['intake.json', 'ledger.json']) writeFileSync(join(elsewhere, f), readFileSync(join(dir, f)))
     assert.match(graphInput(elsewhere, '--fill', 'security', '--provider', 'claude').stderr, /is not the hunt's state dir <git common dir>\/bughunt\/pr-7/)
   } finally { rmSync(rootOf(dir), { recursive: true, force: true }) }
+})
+await test('C1-3 (r2 hunt): a fill result is saved only as its own fill ledger, never as a hunt\'s ledger', () => {
+  const d = mkdtempSync(join(realpathSync(tmpdir()), 'fill-save-'))
+  writeFileSync(join(d, 'intake.json'), JSON.stringify({ key: 'pr-7', target: { head: HEAD, mergeBase: MB, base: 'main' } }))
+  writeFileSync(join(d, 'result.json'), JSON.stringify({ status: 'done', head: HEAD, mergeBase: MB, findings: [], history: [],
+    coverage: [row('security', { provider: 'claude' })], routing: { lenses: ['security'], skipped: [], reasons: {} }, fill: { lenses: ['security'], provider: 'claude' } }))
+  const save = file => spawnSync(process.execPath, [FINDINGS_SCRIPT, 'save', file, join(d, 'intake.json'), join(d, 'result.json')], { encoding: 'utf8' })
+  for (const file of [join(d, 'pr-7', 'ledger.json'), fillLedgerPath(d, MB, 'claude'), fillLedgerPath(d, HEAD, 'codex'), join(d, 'fills', `${HEAD}-claude`, 'x.json')]) {
+    const r = save(file)
+    assert.match(r.stderr, /a fill result is saved only to fills\/<head>-<provider>\/ledger\.json/, file)
+    assert.deepEqual([r.status, existsSync(file)], [1, false], file)
+  }
+  assert.equal(save(fillLedgerPath(d, HEAD, 'claude')).status, 0)
+  rmSync(d, { recursive: true, force: true })
 })
 await test('recording a fill is exclusive: a second record of the same head, provider and lens throws, naming it', () => {
   const dir = stateDir()

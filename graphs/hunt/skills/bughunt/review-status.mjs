@@ -124,11 +124,11 @@ function ledgers(common) {
   return out
 }
 
-// The hunted head a ledger stands for: its latest run, if that run finished.
+// The hunted head a ledger stands for: its latest run, if that run finished. A fill is never a hunt on its own.
 function huntedHead(ledger) {
   const runs = ledger.runs || []
   const last = runs[runs.length - 1]
-  if (!last || last.status !== 'done' || ledger.status !== 'done' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(last.head || '')) return null
+  if (!last || (ledger.fill ?? null) !== null || (last.fill ?? null) !== null || last.status !== 'done' || ledger.status !== 'done' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(last.head || '')) return null
   return last.head
 }
 
