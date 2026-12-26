@@ -1,64 +1,13 @@
 // release-native-policy.test.mjs - the Codex release CLI's merge-policy approval (skills/release-pr/release-native.mjs,
-// merge-policy P7a): `approve` with policy:true records { pr, head, base, by: 'policy' } only when the merge policy finds
-// the PR eligible at that exact head and base; a person's approval is unchanged; `land` does not yet merge a policy
-// approval (release-flow.js passes no merge body until P7b), so it refuses one before any leaf.
-// Run by scripts/test-workflow.mjs. Every fixture is a real temp repo with a fake gh on PATH.
+// merge-policy P7a, P7b): `approve` with policy:true records { pr, head, base, by: 'policy' } only when the merge policy finds
+// the PR eligible at that exact head and base, and never replaces a person's approval of the same head; a person's approval
+// is unchanged; `land` does not yet merge a policy approval, so it refuses one before any leaf.
+// Run by scripts/test-workflow.mjs. Every fixture is a real temp repo with a fake gh on PATH (release-native-fixture.mjs).
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync, chmodSync } from 'node:fs'
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { tmpdir } from 'node:os'
-import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
-
-const CLI = fileURLToPath(new URL('../skills/release-pr/release-native.mjs', import.meta.url))
-const ENV = { ...gitEnv(), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
-const J = JSON.stringify
-
-// PR 7 (branch pr into dev; main, the default branch, is production) changes only docs/guide.md, so it is eligible
-// when gh answers as `replies` says. The last `ready` stage reported this head and base.
-function fixture(work) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'release-native-policy-')))
-  const repo = join(root, 'repo'), bin = join(root, 'bin')
-  mkdirSync(repo); mkdirSync(bin)
-  const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, env: ENV, encoding: 'utf8' }); assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim() }
-  const commit = files => {
-    for (const [p, text] of Object.entries(files)) { mkdirSync(dirname(join(repo, p)), { recursive: true }); writeFileSync(join(repo, p), text) }
-    git('add', '-A'); git('commit', '-q', '-m', 'change'); return git('rev-parse', 'HEAD')
-  }
-  try {
-    git('init', '-q', '-b', 'main')
-    const base = commit({ 'CLAUDE.md': '# P\n\n## Deploy Configuration\nmerge_method: squash\n' })
-    git('update-ref', 'refs/remotes/origin/dev', base)
-    git('update-ref', 'refs/remotes/origin/main', base)
-    git('switch', '-qc', 'pr')
-    const head = commit({ 'docs/guide.md': 'g\n' })
-    const stateDir = join(repo, '.git', 'harness-release', '7')
-    mkdirSync(stateDir, { recursive: true })
-    writeFileSync(join(stateDir, 'ledger.json'), J({ stage: 'ready', status: 'ready-to-merge', pr: 7, head, base: 'dev' }))
-    const replies = {
-      'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base }),
-      'pr view 7 --json headRefOid': J({ headRefOid: head }),
-      'repo view': J({ defaultBranchRef: { name: 'main' } }),
-      api: J({ contexts: ['test'], checks: [] }),
-      'pr checks': J([{ name: 'test', bucket: 'pass' }]),
-    }
-    // cli(verb, args, answers): runs the CLI with a fake gh that knows `answers` on top of the replies (null: gh fails).
-    const cli = (verb, args, answers = {}) => {
-      writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\nconst all = ${J({ ...replies, ...answers })}\nconst line = process.argv.slice(2).join(' ')\n` +
-        `const key = Object.keys(all).find(k => line.startsWith(k))\nif (key === undefined || all[key] === null) { process.stderr.write('no answer for ' + line); process.exit(1) }\n` +
-        `process.stdout.write(all[key])\n`)
-      chmodSync(join(bin, 'gh'), 0o755)
-      const file = join(root, 'args.json')
-      writeFileSync(file, J({ repo, pr: 7, ...args }))
-      const r = spawnSync(process.execPath, [CLI, verb, '--args-file', file], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_REPO: '' } })
-      return { exit: r.status, stdout: r.stdout, error: r.stderr ? JSON.parse(r.stderr).error : null }
-    }
-    const approval = () => (existsSync(join(stateDir, 'approval.json')) ? JSON.parse(readFileSync(join(stateDir, 'approval.json'), 'utf8')) : null)
-    work({ root, repo, head, base, cli, approval, stateDir })
-  } finally { rmSync(root, { recursive: true, force: true }) }
-}
+import { fixture, J } from './release-native-fixture.mjs'
 
 await test('approve with policy:true records a policy approval only when the PR is eligible at that head (P7a)', () => fixture(({ head, cli, approval }) => {
   const ok = cli('approve', { head, base: 'dev', policy: true })
@@ -67,10 +16,13 @@ await test('approve with policy:true records a policy approval only when the PR 
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' })
 }))
 
-await test('approve with policy:true saves nothing when the policy refuses or cannot read its facts (P7a)', () => fixture(({ head, base, cli, approval }) => {
+await test('approve with policy:true saves nothing when the policy refuses or cannot read its facts (P7a, P7b)', () => fixture(({ head, cli, approval, view }) => {
   for (const [answers, error, exit] of [
     [{ 'pr checks': J([{ name: 'test', bucket: 'pending' }]) }, 'NOT_ELIGIBLE', 2],
-    [{ 'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: true, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base }) }, 'NOT_ELIGIBLE', 2],
+    [{ 'pr view 7 --json number': view({ isDraft: true }) }, 'NOT_ELIGIBLE', 2],
+    // gh answered for another repository (GH_REPO, gh's default repo), or did not say which: never this checkout's PR.
+    [{ 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }) }, 'NOT_ELIGIBLE', 2],
+    [{ 'pr view 7 --json number': view({ url: undefined }) }, 'NOT_ELIGIBLE', 2],
     [{ 'repo view': J({ defaultBranchRef: { name: 'dev' } }) }, 'NOT_ELIGIBLE', 2], // dev is now the production branch
     [{ 'pr view 7 --json number': null }, 'POLICY_UNREADABLE', 3],
     [{ api: null }, 'POLICY_UNREADABLE', 3],
@@ -102,11 +54,35 @@ await test('policy must be true and needs the full 40-hex head; a person approva
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev' })
 }))
 
-await test('land refuses a policy approval before any leaf until release-flow passes the merge body (P7a)', () => fixture(({ root, head, cli, approval }) => {
+await test('land refuses a policy approval before any leaf until the policy merge is wired (P7a)', () => fixture(({ root, head, cli, approval }) => {
   assert.equal(cli('approve', { head, base: 'dev', policy: true }).exit, 0)
   const host = { installationRoot: root, codexBin: join(root, 'no-codex'), env: {}, timeoutMs: 60000 }
   const r = cli('land', host)
   assert.deepEqual([r.exit, r.error], [2, 'POLICY_MERGE_NOT_WIRED'])
   assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' }, 'the approval is kept')
   assert.equal(existsSync(join(root, 'repo', '.git', 'harness-release', '7', 'merge-attempt.json')), false, 'no merge was attempted')
+}))
+
+await test('a policy approve never replaces a person approval of the same head: it keeps it and judges nothing (P7b, P7a hunt F1)', () => fixture(({ root, head, base, cli, approval, calls }) => {
+  assert.equal(cli('approve', { head, base: 'dev' }).exit, 0)
+  const before = calls().length
+  const r = cli('approve', { head, base: 'dev', policy: true })
+  assert.equal(r.exit, 0, r.error)
+  assert.deepEqual(JSON.parse(r.stdout), { approved: true, head, by: 'person', kept: true })
+  assert.deepEqual(approval(), { pr: 7, head, base: 'dev' }, 'the person approval is unchanged')
+  assert.equal(calls().length, before, 'the policy was not asked: no gh call')
+  const host = { installationRoot: root, codexBin: join(root, 'no-codex'), env: {}, timeoutMs: 60000 }
+  assert.notEqual(cli('land', host).error, 'POLICY_MERGE_NOT_WIRED', 'land takes the kept person approval')
+  // The other way round, a person's approval replaces the policy's.
+  assert.equal(cli('approve', { head, base: 'dev', policy: true }, { 'pr view 7 --json number': null }).exit, 0, 'kept: gh is never asked')
+  assert.equal(cli('approve', { head, base: 'dev' }).exit, 0)
+  assert.deepEqual(approval(), { pr: 7, head, base: 'dev' })
+}))
+
+await test('a policy approve replaces an earlier policy approval and a person approve replaces a policy one (P7b)', () => fixture(({ head, cli, approval }) => {
+  assert.equal(cli('approve', { head, base: 'dev', policy: true }).exit, 0)
+  assert.equal(cli('approve', { head, base: 'dev', policy: true }).exit, 0)
+  assert.deepEqual(approval(), { pr: 7, head, base: 'dev', by: 'policy' })
+  assert.equal(cli('approve', { head, base: 'dev' }).exit, 0)
+  assert.deepEqual(approval(), { pr: 7, head, base: 'dev' })
 }))

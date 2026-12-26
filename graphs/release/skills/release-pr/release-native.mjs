@@ -274,8 +274,13 @@ function policyRefusal(top, { pr, head, base }) {
   return evaluate(facts, policyResult).eligible ? null : refuse('NOT_ELIGIBLE', 2)
 }
 
+// A person's approval of exactly this pr, head and base.
+const isPersonApproval = (held, { pr, head, base }) => held !== null && held.by === undefined && held.pr === pr && held.head === head && held.base === base
+
 // Saves the approval for one exact head. Only for the head and base the last `ready` stage reported.
 // A person's approval is { pr, head, base }; the policy's adds by: 'policy' and is saved only when eligible.
+// An approval is replaced only by one at least as strong: a policy approve keeps a person's approval of the
+// same head (and judges nothing), so `land` still merges it.
 function approve(top, dir, args) {
   const ledger = readState(dir, FILES.ledger)
   if (ledger === null || ledger.stage !== 'ready' || ledger.status !== 'ready-to-merge' || ledger.pr !== args.pr) {
@@ -284,6 +289,7 @@ function approve(top, dir, args) {
   if (ledger.head !== args.head || ledger.base !== args.base) throw refuse('HEAD_MISMATCH', 2)
   if (readState(dir, FILES.attempt) !== null) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
   if (args.policy === true) {
+    if (isPersonApproval(readState(dir, FILES.approval), args)) return { approved: true, head: args.head, by: 'person', kept: true }
     const refusal = policyRefusal(top, args)
     if (refusal !== null) throw refusal
     writeState(dir, FILES.approval, { pr: args.pr, head: args.head, base: args.base, by: 'policy' })

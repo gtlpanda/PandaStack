@@ -43,7 +43,7 @@ const approvals = (v, at) => {
 }
 
 const FACTS = shape({
-  pr: shape({ state: string, isDraft: bool, mergeStateStatus: string, headRefOid: sha, headRefOidAfter: sha, baseRefName: text, baseRefOid: sha }),
+  pr: shape({ state: string, isDraft: bool, mergeStateStatus: string, headRefOid: sha, headRefOidAfter: sha, baseRefName: text, baseRefOid: sha, inCheckout: bool }),
   localBaseOid: sha,
   hunt: shape({ hunted: bool, docsOnly: bool, head: orNull(sha), disposition: orNull(string) }),
   requiredChecks: shape({ source: oneOf('branch-protection', 'policy'), names: list(string) }),
@@ -82,7 +82,8 @@ const short = s => s.slice(0, 12)
 
 // The rules, in order. Each returns the messages of its failures ([] when it passes). policy is null when
 // the policy result is unusable: then the sub-checks that need it are skipped and the rest still run.
-function rules(facts, policy) {
+// method is the merge method the PR would be merged with: the policy's, else the deploy configuration's.
+function rules(facts, policy, method) {
   const { pr, hunt } = facts
   const needTrace = facts.commits.filter(c => !c.merge && !c.docsOnly)
   const traced = [...new Set(needTrace.flatMap(c => c.plans))]
@@ -91,8 +92,9 @@ function rules(facts, policy) {
   const allowed = traced.map(approvalOf).filter(a => a?.ok).flatMap(a => a.protectedChanges)
   const covered = path => allowed.some(e => (e.endsWith('/') ? path.startsWith(e) : path === e))
   const required = [...new Set(facts.requiredChecks.names)]
-  const method = policy && policy.mergeMethod !== null ? policy.mergeMethod : facts.deployMergeMethod
   return [
+    // The PR gh answered for must be this checkout's: GH_REPO or gh's default repo can name another repository.
+    ['repo', [!pr.inCheckout && 'gh answered for a PR that is not this checkout\'s origin repository']],
     ['state', [
       pr.state !== 'OPEN' && `the PR is ${pr.state}, not OPEN`,
       pr.isDraft && 'the PR is a draft',
@@ -128,8 +130,9 @@ function rules(facts, policy) {
   ]
 }
 
-// { eligible, reasons: [{ rule, message }] }: eligible only when no rule fails. Every failing rule is listed,
+// { eligible, reasons: [{ rule, message }], method }: eligible only when no rule fails. Every failing rule is listed,
 // in rule order. Malformed facts stop at 'facts' (after any 'policy' reason): no other rule can judge them.
+// method is 'merge' or 'squash' when eligible (the 'method' rule passed), else null.
 export function evaluate(facts, policyResult) {
   const reasons = []
   // Every read of the policy is inside the try: a result that throws when read again is a reason, never a throw.
@@ -146,14 +149,17 @@ export function evaluate(facts, policyResult) {
     reasons.push({ rule: 'policy', message: `the policy result could not be read: ${errorOf(e)}` })
   }
   const factsWhy = factsProblem(facts)
+  let method = null
   if (factsWhy !== null) reasons.push({ rule: 'facts', message: factsWhy })
   else {
     try {
-      for (const [rule, messages] of rules(facts, policy)) {
+      method = policy && policy.mergeMethod !== null ? policy.mergeMethod : facts.deployMergeMethod
+      for (const [rule, messages] of rules(facts, policy, method)) {
         const failed = messages.filter(m => typeof m === 'string')
         if (failed.length) reasons.push({ rule, message: failed.join('; ') })
       }
     } catch (e) { reasons.push({ rule: 'facts', message: `the facts could not be judged: ${errorOf(e)}` }) }
   }
-  return { eligible: reasons.length === 0, reasons }
+  const eligible = reasons.length === 0
+  return { eligible, reasons, method: eligible ? method : null }
 }
