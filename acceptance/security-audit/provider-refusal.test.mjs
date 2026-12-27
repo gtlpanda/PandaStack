@@ -67,14 +67,26 @@ test('generic refused analysis writes immutable receipt and honest current parti
 
 });
 
-test('completed impact is retained, first refused hunter blocks queued hunters and no evidence runner executes',async t=>{
- const f=await makeFixture(ROOT,t),result=await start(f,f.runner({refuse:'hunter'}));
- assert.equal(result.outcome?.kind,'provider_refusal');assert.equal(f.calls.length,2);assert.deepEqual(f.calls.map(c=>c.role),['impact-mapper','hunter']);
+test('completed impact is retained, a refused hunter is never re-sent, the other hunters each run once and the head stays not hunted',async t=>{
+ const f=await makeFixture(ROOT,t),refused=f.runner({refuse:'hunter'}),clean=f.runner({refuse:'never'}),evidence=[];
+ const processRunner=async(bin,argv,opts)=>{
+  // The only host process is the evidence recheck of a finished run; it has no reproduction to run here.
+  if(bin===process.execPath){evidence.push(argv[1]);return native.runNativeProcess(bin,argv,opts);}
+  const first=opts.env.PANDASTACK_HUNT_ROLE==='hunter'&&!f.calls.some(c=>c.role==='hunter');
+  return (first?refused:clean)(bin,argv,opts);
+ };
+ const result=await start(f,processRunner);
+ assert.equal(result.outcome?.kind,'provider_refusal');assert.equal(result.code,12);assert.deepEqual(evidence,['recheck']);
+ const [impact,declined,...others]=f.calls;
+ assert.equal(impact.role,'impact-mapper');assert.ok(others.length>=1);assert.ok([declined,...others].every(c=>c.role==='hunter'));
+ assert.equal(new Set(f.calls.map(c=>c.label)).size,f.calls.length,'every step is sent once');
  const view=(await statusApi()).readNativeHuntPartialStatus(f.repo),s=view.status;
- assert.equal(s.counts.completed,1);assert.equal(s.counts.blocked,1);assert.equal(s.counts.active,0);assert.equal(s.counts.failed,0);assert.ok(s.counts.pending>=1);
+ assert.equal(s.counts.completed,1+others.length);assert.equal(s.counts.blocked,1);assert.equal(s.counts.active,0);assert.equal(s.counts.failed,0);assert.equal(s.counts.pending,0);
  assert.equal(s.leaves.length,Object.values(s.counts).reduce((a,b)=>a+b,0));
- const completed=s.leaves.find(l=>l.state==='completed');assert.equal(completed.role,'impact-mapper');verifyReference(f,completed.protocol);verifyReference(f,completed.output);
+ assert.equal(s.leaves.find(l=>l.state==='blocked').label,declined.label);
+ const completed=s.leaves.find(l=>l.role==='impact-mapper');assert.equal(completed.state,'completed');verifyReference(f,completed.protocol);verifyReference(f,completed.output);
  assert.equal(reviewStatus(f.repo,'HEAD',{base:'main'}).hunted,false);
+ assert.equal((await start(f,noCalls)).outcome.kind,'provider_refusal');
 });
 
 test('later admitted refusal remains nonretryable even after an ordinary sibling failed first',async t=>{

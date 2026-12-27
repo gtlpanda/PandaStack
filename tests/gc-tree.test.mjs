@@ -108,6 +108,7 @@ await test('inspection binds clean detached Git metadata and local history witho
     ]),
     ...[['key', 'wrong'], ['target', {}], ['status', 'escalate'], ['reason', 'different']].map(([k, v]) => [`ledger ${k}`, f => { f.ledger[k] = v; f.publish(); }]),
     ...[['head', 'a'.repeat(40)], ['status', 'escalate'], ['at', ''], ['at', undefined], ['reason', undefined]].map(([k, v]) => [`run ${k} ${v}`, f => { f.ledger.runs[0][k] = v; f.publish(); }]),
+    ['declined step', f => { f.ledger.runs[0].declined = ['hunt: security']; f.publish(); }],
     ...[[true, false], [false, true], [true, true]].map(([top, run]) => [`refusal ${top} ${run}`, f => {
       f.ledger.reason = top ? refusalMessage : 'done'; f.ledger.runs[0].reason = run ? refusalMessage : 'done'; f.publish();
     }]),
