@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { captureBaseline } from '../../autobuild/tool/lib/ci/baseline.mjs'
 import { discoverRepo } from '../../autobuild/tool/lib/ci/discover.mjs'
 import nodeTest from 'node:test'
+import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 import { test as workflowTest } from '../../../scripts/workflow-harness.mjs'
 
 const root = realpathSync(new URL('../../../', import.meta.url))
@@ -54,16 +55,40 @@ await test('the required test job includes one read-only fixture job on every ru
   assert.doesNotMatch(yaml, /pull_request_target/)
 })
 
-await test('only a proven absence of site QA changes skips the fixture', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'site-qa-changes-')), repo = join(dir, 'repo'), output = join(dir, 'output')
+// A disposable repository for the comparison step.
+function changesRepo() {
+  const dir = mkdtempSync(join(tmpdir(), 'site-qa-changes-')), repo = join(dir, 'repo')
   const git = (...args) => {
     const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',
-      '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo, encoding: 'utf8' })
+      '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo, env: gitEnv(), encoding: 'utf8' })
     assert.equal(result.status, 0, result.stderr)
     return result.stdout.trim()
   }
   const write = path => { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), String(Math.random())) }
   const commit = () => { git('add', '-A'); git('commit', '-qm', 'x'); return git('rev-parse', 'HEAD') }
+  mkdirSync(repo); git('init', '-q')
+  return { dir, repo, git, write, commit }
+}
+
+await test('the disposable repository never touches a repository named by the caller\'s Git environment', () => {
+  const caller = changesRepo(), saved = { ...process.env }; let scratch
+  try {
+    caller.write('kept.txt'); caller.commit()
+    caller.write('kept.txt'); caller.write('pending.txt'); caller.git('add', 'pending.txt')
+    const index = join(caller.repo, '.git/index')
+    const state = () => [caller.git('rev-parse', 'HEAD'), caller.git('log', '--format=%s'), caller.git('status', '--porcelain'), readFileSync(index, 'hex')]
+    const before = state()
+    assert.equal(before[2], 'M kept.txt\nA  pending.txt')
+    Object.assign(process.env, { GIT_DIR: join(caller.repo, '.git'), GIT_WORK_TREE: caller.repo, GIT_INDEX_FILE: index })
+    try { scratch = changesRepo(); scratch.write('mine.txt'); scratch.commit() }
+    finally { for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) if (key in saved) process.env[key] = saved[key]; else delete process.env[key] }
+    assert.deepEqual(state(), before)
+    assert.equal(scratch.git('ls-files'), 'mine.txt')
+  } finally { for (const made of [caller, scratch]) if (made) rmSync(made.dir, { recursive: true, force: true }) }
+})
+
+await test('only a proven absence of site QA changes skips the fixture', () => {
+  const { dir, repo, write, commit } = changesRepo(), output = join(dir, 'output')
   const detect = BASE => {
     writeFileSync(output, '')
     const { run } = jobs().fixture.steps.find(step => step.id === 'changes')
@@ -72,7 +97,6 @@ await test('only a proven absence of site QA changes skips the fixture', () => {
     return [result.status, readFileSync(output, 'utf8')]
   }
   try {
-    mkdirSync(repo); git('init', '-q')
     for (const path of ['graphs/site-qa/a.mjs', 'graphs/site-qa/b.mjs', file, 'other.txt']) write(path)
     const first = commit()
     for (const path of ['other.txt', 'graphs/site-qa-other/a.mjs', 'docs/graphs/site-qa/a.mjs', '.github/workflows/test.yml.bak']) {

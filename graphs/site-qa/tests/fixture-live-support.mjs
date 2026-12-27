@@ -11,8 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readLedger, REPRODUCED_CONFIDENCE, UNREPRODUCED_CAP, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { noSymlinks, reference, STEP_LIMIT } from '../../../core/skills/verify/retention.mjs'
 import { test as workflowTest } from '../../../scripts/workflow-harness.mjs'
-import { git } from '../../build/skills/build-app/driver/proc.mjs'
 import { isolation, markerFor, readEvidenceRecord, recheck, repro, sandboxEnv, wrapIsolation } from '../../hunt/skills/bughunt/evidence.mjs'
+import { safeGit } from '../../hunt/skills/bughunt/git-env.mjs'
 import { runFixtureAudit } from '../optional/site-qa/fixture-audit.mjs'
 import { probeFixture, renderFixtureTest } from '../optional/site-qa/fixture-browser.mjs'
 import { withFixtureDiscovery, withFixtureSamples } from '../optional/site-qa/fixture-discovery.mjs'
@@ -90,9 +90,8 @@ export function runChild(command, args, options, failure = false, launch = spawn
   return stdout
 }
 function gitRead(repo, ...args) {
-  const env = { ...sandboxEnv({ PATH: process.env.PATH }), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
-  const result = git(repo, args, { timeoutMs: 5000, env })
-  assert.ok(result.ok, result.out || result.error); return result.stdout
+  const result = safeGit(repo, args)
+  assert.ok(result.ok, result.error); return result.stdout
 }
 const absolutePath = path => typeof path === 'string' && isAbsolute(path) && !path.includes('\0')
 const resolverProgram = `import { pathToFileURL } from 'node:url'
