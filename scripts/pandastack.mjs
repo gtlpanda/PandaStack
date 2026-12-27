@@ -6,6 +6,10 @@ import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
 import { HostProviderUsageError, detectHostProvider } from '../core/skills/native-runtime/host-provider.mjs'
 
 export async function main(args) {
+  if (args?.[0] === 'agent') {
+    const { agentStartMain } = await import('./agent-start.mjs')
+    return agentStartMain(args.slice(1))
+  }
   if (args?.[0] === 'provider-report') {
     const { providerReportMain } = await import('./provider-report.mjs')
     return providerReportMain(args.slice(1))
