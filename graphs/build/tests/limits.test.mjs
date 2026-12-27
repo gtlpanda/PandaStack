@@ -3,8 +3,7 @@
 // graphs/autobuild/tool/test/limits.test.mjs; these go through the driver's entry points
 // (sessionVerdict for Claude, codexVerdict for Codex) with log files shaped like real ones.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,28 +31,6 @@ function codexLog(events, stderr = "") {
   return file;
 }
 const missing = join(dir, "no-stop-failure.json");
-
-function sourceFiles() {
-  if (!existsSync(join(REPO, ".git"))) {
-    // Source archives do not have an index or untracked worktree files.
-    const files = [];
-    const walk = at => {
-      for (const entry of readdirSync(at, { withFileTypes: true })) {
-        if (["node_modules", ".git", ".claude", "logs"].includes(entry.name)) continue;
-        const path = join(at, entry.name);
-        if (entry.isDirectory()) walk(path);
-        else files.push(path);
-      }
-    };
-    walk(REPO);
-    return files;
-  }
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  const result = spawnSync("git", ["-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-    { cwd: REPO, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: 15000 });
-  assert.equal(result.status, 0, "cannot enumerate source files");
-  return result.stdout.split("\0").filter(Boolean).map(path => join(REPO, path));
-}
 
 await test("Claude: the login failures autobuild recognises stop the build as auth, not as a slice failure", () => {
   // The result line a real overnight run got when every session started failing to log in.
@@ -87,17 +64,18 @@ await test("one copy: only core/skills/native-runtime/limits.mjs defines the lim
   // or a binding. A re-export (`export { classifyOutcome } from ...`) and an import are not definitions.
   const defines = /\bfunction\s*\*?\s*(?:classifyOutcome|parseResetTime|planLimitWait)\s*\(|\b(?:const|let|var)\s+(?:classifyOutcome|parseResetTime|planLimitWait)\s*=/;
   const found = [];
-  const ignored = existsSync(join(REPO, ".git")) ? mkdtempSync(join(REPO, ".dev-native-projects-")) : null;
-  try {
-    if (ignored) copyFileSync(join(REPO, "core", "skills", "native-runtime", "limits.mjs"), join(ignored, "limits.mjs"));
-    for (const path of new Set(sourceFiles())) {
-      if (path === SELF || !/\.(mjs|js|cjs)$/.test(path)) continue;
-      if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) continue;
-      if (defines.test(readFileSync(path, "utf8"))) found.push(relative(REPO, path));
+  const walk = (at) => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      if (["node_modules", ".git", ".claude", "logs"].includes(entry.name)) continue;
+      // Other suites keep whole copies of the kit in these ignored folders of the checkout root while they run.
+      if (at === REPO && entry.name.startsWith(".dev-native-projects-")) continue;
+      const path = join(at, entry.name);
+      if (path === SELF) continue; // this guard's own self-test strings
+      if (entry.isDirectory()) walk(path);
+      else if (/\.(mjs|js|cjs)$/.test(entry.name) && defines.test(readFileSync(path, "utf8"))) found.push(relative(REPO, path));
     }
-  } finally {
-    if (ignored) rmSync(ignored, { recursive: true, force: true });
-  }
+  };
+  walk(REPO);
   assert.deepEqual(found, [join("core", "skills", "native-runtime", "limits.mjs")]);
   assert.ok(defines.test("export async function classifyOutcome() {}") && defines.test("const planLimitWait = () => {}"));
   assert.ok(!defines.test('export { classifyOutcome } from "./limits.mjs"') && !defines.test("import { parseResetTime } from 'x'"));
