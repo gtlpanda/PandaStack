@@ -112,7 +112,6 @@ try {
     for (const [second, why] of [
       [fill({ status: 'escalate', reason: 'hunter failed', coverage: [] }), /the fill did not finish \(hunter failed\)/],
       [fill({ runs: [] }), /the fill did not finish/],
-      [fill({ runs: [{ ...fill().runs[0], declined: ['hunt: security'] }] }), /the provider declined hunt: security in the fill/],
       [fill({ fill: undefined }), /not a fill by that provider/],
       [fill({ fill: { lenses: ['security'], provider: 'codex' } }), /not a fill by that provider/],
       [fill({ fill: { lenses: ['security', 'errors'], provider: 'claude' }, coverage: [row('security', { provider: 'claude' }), row('errors', { provider: 'claude' })] }), /the fill hunted security, errors, not the lenses assigned/],
@@ -125,6 +124,14 @@ try {
       assert.equal(r.disposition, 'manual_review', String(why))
       assert.match(r.because.at(-1), why)
       assert.equal(r.fills, undefined)
+    }
+  })
+  await test('split: a fill with a declined step blocks the head, whether or not its lens is still assigned', () => {
+    const second = fill({ runs: [{ ...fill().runs[0], declined: ['hunt: security'] }] })
+    for (const first of [leg(), leg({ coverage: leg().coverage.map(c => row(c.lens)) })]) {
+      const r = hunt(first, second)
+      assert.deepEqual([r.hunted, r.blocked, r.retryable], [false, true, false])
+      assert.match(r.reason, /the provider declined hunt: security \(bughunt\/[^)]*\/fills\/.*A person decides/)
     }
   })
   await test('split: a fill path needs a full SHA-1 or SHA-256 head and a known provider', () => {

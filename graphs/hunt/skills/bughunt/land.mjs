@@ -55,9 +55,16 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
     }
     git(repo, ['branch', '-q', '-D', branch])
   }
-  if (existsSync(join(stateDir, 'ledger.json'))) renameSync(join(stateDir, 'ledger.json'), join(stateDir, `ledger-${stamp}.json`))
+  if (existsSync(join(stateDir, 'ledger.json'))) renameSync(join(stateDir, 'ledger.json'), archivePath(stateDir, stamp))
   if (!git(repo, [...SAFE, 'worktree', 'add', '-q', '-b', branch, fixDir, head]).ok) return { error: 'worktree', branch }
   return { stateDir, key, branch, fixDir, head }
+}
+
+// A free name for the ledger being set aside: two hunts can share a stamp, and an earlier ledger may record a decline.
+function archivePath(stateDir, stamp) {
+  let path = join(stateDir, `ledger-${stamp}.json`)
+  for (let n = 2; existsSync(path); n += 1) path = join(stateDir, `ledger-${stamp}-${n}.json`)
+  return path
 }
 
 // Keeps the hunt's branch as attempt/bughunt-<stamp> and returns that name.

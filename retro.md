@@ -5625,8 +5625,11 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   not be saved replaced the earlier review; a failed recheck hid the decline in the ledger's reason. The third hunt:
   with the receipt missing, a cached pass under another key overrode the decline, a direct hunt sent a declined
   reproduction again, and tree cleanup accepted the run. The ledgers are now the record every reader asks
-  (`recordedDeclines`, `declineBlock`), including earlier runs and the ledgers `prepareHunt` sets aside.
-- **Tests:** 35 in `graphs/hunt/tests/declined-step.test.mjs`, one each in `lens-providers`, `split-review-status`,
+  (`recordedDeclines`, `declineBlock`), including earlier runs and the ledgers `prepareHunt` sets aside. The fourth
+  hunt: a ledger renamed while a gate read it hid its decline; an earlier pass still counted while the hunt went on; a
+  shallow clone read as proof that a head was unrelated. So the decline is now saved before the hunt goes on, readers
+  look again when a record moves, and only complete history proves independence.
+- **Tests:** 45 in `graphs/hunt/tests/declined-step.test.mjs`, one each in `lens-providers`, `split-review-status`,
   `gc-tree` and `gc-activity`; the native-runner test that expected a security decline
   to admit no other hunter now expects the others to run, and so does the one in `acceptance/security-audit/
   provider-refusal.test.mjs` (owner-approved edits of two frozen files).

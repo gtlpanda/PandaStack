@@ -2,8 +2,9 @@
 // results are kept, the declined request is never sent again, and the hunt never reads as a pass.
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { runNativeHunt, runNativeProcess } from '../skills/bughunt/native-runner.mjs'
@@ -45,7 +46,7 @@ const sample = s => s.type === 'object' ? Object.fromEntries(Object.entries(s.pr
   : s.type === 'array' ? [] : s.enum ? s.enum[0] : s.type === 'string' ? '' : s.type === 'boolean' ? false : 0
 
 // Runs one hunt with a scripted provider. `decline` lists the step labels it declines; `bugs` maps a lens to its findings.
-async function hunt(f, { decline = [], limited = [], bugs = {}, mode = 'discover', beforeDecline = () => {}, beforeLimit = () => {}, recheck = null, elsewhere = {}, ...options } = {}) {
+async function hunt(f, { decline = [], limited = [], bugs = {}, mode = 'discover', beforeDecline = () => {}, beforeLimit = () => {}, onStep = () => {}, recheck = null, elsewhere = {}, ...options } = {}) {
   const sent = [], logs = [], commands = []
   const declines = label => decline === 'hunters' ? label.startsWith('hunt: ') : decline.includes(label)
   const processRunner = async (bin, argv, opts) => {
@@ -57,6 +58,7 @@ async function hunt(f, { decline = [], limited = [], bugs = {}, mode = 'discover
     }
     const label = opts.env.PANDASTACK_HUNT_LABEL, role = opts.env.PANDASTACK_HUNT_ROLE
     sent.push(label)
+    onStep(label)
     writeFileSync(`${opts.logFile}.stderr`, '')
     if (limited.includes(label)) {
       beforeLimit()
@@ -457,3 +459,162 @@ await test('a decline stays in the ledger however many runs come after it', () =
   for (let i = 0; i < 30; i += 1) ledger = saveRun(ledger, intake, result, '2026-01-02T00:00:00.000Z')
   assert.deepEqual([ledger.runs[0].declined, ledger.runs.length], [['hunt: errors'], 21])
 })
+
+// A reader overlapping a writer: `change` runs once, right after the reader's first fs call `name` on a path that matches.
+function during(name, matches, change, read) {
+  const real = fs[name]
+  let changed = false
+  fs[name] = (path, ...rest) => {
+    const value = real(path, ...rest)
+    if (!changed && matches(String(path))) { changed = true; change() }
+    return value
+  }
+  syncBuiltinESMExports()
+  try { const answer = read(); assert.ok(changed, 'the change never ran'); return answer }
+  finally { fs[name] = real; syncBuiltinESMExports() }
+}
+// Moves the receipts out of the Git directory and returns the function that puts them back.
+function setReceiptsAside(f) {
+  const common = join(f.repo, '.git'), aside = mkdtempSync(join(tmpdir(), 'receipts-'))
+  const names = readdirSync(common).filter(name => name.startsWith('native-hunt-refusal'))
+  assert.ok(names.length)
+  for (const name of names) renameSync(join(common, name), join(aside, name))
+  return () => { for (const name of names) renameSync(join(aside, name), join(common, name)); rmSync(aside, { recursive: true }) }
+}
+const cleanCopy = ledger => {
+  const clean = structuredClone(ledger)
+  for (const r of clean.runs) delete r.declined
+  clean.coverage = clean.coverage.map(c => ({ ...c, status: 'covered', note: '' }))
+  return clean
+}
+const status = (f, head = 'HEAD', options = { base: 'main' }) => reviewStatus(f.repo, head, options)
+
+await test('a ledger archived while a review reads the records still blocks it, with or without a new ledger in its place', withFixture(async f => {
+  const { ledger } = await declinedWithNoReceipt(f), live = ledgerAt(f, ledger.key), clean = cleanCopy(ledger)
+  saveLedger(f, 'zzz', clean)
+  for (const replace of [false, true]) {
+    const archived = join(dirname(live), `ledger-${replace}.json`)
+    const s = during('readdirSync', path => path === dirname(live), () => {
+      renameSync(live, archived)
+      if (replace) saveLedger(f, ledger.key, clean)
+    }, () => status(f))
+    assert.deepEqual([s.hunted, s.blocked, s.retryable], [false, true, false]); assert.match(s.reason, byAPerson)
+    renameSync(archived, live)
+  }
+}))
+
+await test('records that never stop moving block the review', withFixture(async f => {
+  const { ledger } = await declinedWithNoReceipt(f), live = ledgerAt(f, ledger.key), dir = dirname(live)
+  saveLedger(f, 'zzz', cleanCopy(ledger)); rmSync(live)
+  const real = fs.readdirSync
+  let n = 0
+  fs.readdirSync = (path, ...rest) => { if (String(path) === dir) writeFileSync(join(dir, `ledger-${n += 1}.json`), JSON.stringify(cleanCopy(ledger))); return real(path, ...rest) }
+  syncBuiltinESMExports()
+  try { const s = status(f); assert.deepEqual([s.hunted, s.blocked], [false, true]); assert.match(s.reason, /kept changing.*A person decides/) }
+  finally { fs.readdirSync = real; syncBuiltinESMExports() }
+}))
+
+await test('setting a ledger aside never overwrites one set aside before', withFixture(async f => {
+  const { ledger } = await hunt(f), dir = dirname(ledgerAt(f, ledger.key))
+  const earlier = JSON.stringify({ ...ledger, runs: [{ ...ledger.runs[0], head: 'e'.repeat(40), declined: ['hunt: security'] }] })
+  writeFileSync(join(dir, 'ledger-same.json'), earlier)
+  const prep = prepareHunt({ repo: f.repo, target: 'feature/test', base: 'main', stamp: 'same' })
+  assert.ok(prep.stateDir, JSON.stringify(prep))
+  assert.equal(readFileSync(join(dir, 'ledger-same.json'), 'utf8'), earlier)
+  assert.equal(readdirSync(dir).filter(name => /^ledger-.*\.json$/.test(name)).length, 2)
+}))
+
+await test('from the moment of a decline, while the hunt goes on, an earlier pass no longer counts, even with no receipt', withFixture(async f => {
+  await hunt(f)
+  assert.equal(status(f).disposition, 'pass')
+  const seen = []
+  const r = await hunt(f, { decline: ['hunt: security'], onStep: label => {
+    if (!label.startsWith('hunt: ') || label === 'hunt: security') return
+    const restore = setReceiptsAside(f)
+    try { seen.push(status(f), ...gates(f)) } finally { restore() }
+  } })
+  assert.ok(seen.length >= 3)
+  for (const s of seen) assert.match(typeof s === 'string' ? s : s.reason, byAPerson)
+  assert.deepEqual([r.ledger.status, r.ledger.runs.length, declinedIn(r.ledger)], ['done', 2, ['hunt: security']])
+}))
+
+await test('every decline so far is in the saved ledger before the next step, and a killed hunt leaves it there', withFixture(async f => {
+  const seen = []
+  const read = () => JSON.parse(readFileSync(ledgerAt(f, JSON.parse(readFileSync(join(f.prep.stateDir, 'intake.json'))).key)))
+  await hunt(f, { decline: ['hunt: security', 'reproduce: F1'], bugs: { logic: [BUG], regression: [{ ...BUG, line_range: [1, 1], title: 'another defect', bug_category: 'regression', failure_scenario: { ...BUG.failure_scenario, observable: 'other' } }] },
+    onStep: label => { if (!['impact map', 'hunt: security'].includes(label)) seen.push([label, read()]) } })
+  assert.ok(seen.length)
+  for (const [label, ledger] of seen) {
+    assert.deepEqual([ledger.status, ledger.runs.length], ['escalate', 1], label)
+    assert.ok(declinedIn(ledger).includes('hunt: security'), label)
+    assert.deepEqual(ledgerProblems(ledger), [])
+  }
+}))
+
+await test('a receipt published after a review read the receipts, but before it answers, blocks it', withFixture(async f => {
+  const { ledger } = await hunt(f), passing = readFileSync(ledgerAt(f, ledger.key), 'utf8')
+  await hunt(f, { decline: ['hunt: security'] })
+  const publish = setReceiptsAside(f)
+  writeFileSync(ledgerAt(f, ledger.key), passing)
+  assert.equal(status(f).disposition, 'pass')
+  const s = during('readFileSync', path => path === ledgerAt(f, ledger.key), publish, () => status(f))
+  assert.deepEqual([s.hunted, s.blocked, s.retryable, s.kind], [false, true, false, 'provider_refusal'])
+}))
+
+await test('a shallow history does not prove a head independent of a decline; a complete one does', withFixture(async f => {
+  const { ledger } = await declinedWithNoReceipt(f)
+  const head = commitCode(f, 'export const add = (a, b) => a + b + 2;\n')
+  const clean = cleanCopy(ledger)
+  clean.runs[0].head = clean.target.head = head
+  const shallow = realpathSync(mkdtempSync(join(tmpdir(), 'shallow-')))
+  try {
+    assert.equal(spawnSync('git', ['clone', '-q', '--depth', '1', `file://${f.repo}`, shallow]).status, 0)
+    const s = { repo: shallow }
+    saveLedger(s, 'aaa', clean)
+    assert.equal(status(s, head, {}).disposition, 'pass')
+    saveLedger(s, ledger.key, ledger)
+    const held = status(s, head, {})
+    assert.deepEqual([held.hunted, held.blocked], [false, true]); assert.match(held.reason, byAPerson)
+    assert.match(automationBlock(shallow, head)?.reason ?? '', byAPerson)
+  } finally { rmSync(shallow, { recursive: true, force: true }) }
+  // In the complete clone, a decline at a commit it does not have, or on another branch, holds nothing here.
+  f.git('switch', '-qc', 'other', 'main')
+  const other = commitCode(f, 'export const add = (a, b) => b + a;\n')
+  for (const at of [ledger.runs[0].head, 'e'.repeat(40)]) {
+    saveLedger(f, ledger.key, { ...ledger, runs: [{ ...ledger.runs[0], head: at }] })
+    assert.equal(status(f, other).blocked, undefined, at)
+  }
+}))
+
+await test('a decline in a ledger that is unsound, cut off or a fill still blocks; other unreadable files do not', withFixture(async f => {
+  const { ledger } = await declinedWithNoReceipt(f), live = ledgerAt(f, ledger.key), clean = cleanCopy(ledger), text = JSON.stringify(ledger)
+  saveLedger(f, 'aaa', clean); rmSync(live)
+  for (const junk of ['', '{', '[]', 'null', '{"version":9}']) { writeFileSync(live, junk); assert.equal(status(f).disposition, 'pass', junk) }
+  for (const damaged of [JSON.stringify({ ...ledger, version: 9 }), text.slice(0, text.indexOf('"declined"') + 14)]) {
+    writeFileSync(live, damaged)
+    const s = status(f)
+    assert.deepEqual([s.hunted, s.blocked], [false, true], damaged.slice(-40)); assert.match(s.reason, /A person decides/)
+  }
+  rmSync(live)
+  const fill = join(dirname(ledgerAt(f, 'other')), 'fills', `${ledger.runs[0].head}-claude`)
+  mkdirSync(fill, { recursive: true }); writeFileSync(join(fill, 'ledger.json'), text)
+  assert.match(status(f).reason ?? '', byAPerson)
+}))
+
+await test('a pass found by branch is held by a decline of the pull request its ledger names', withFixture(async f => {
+  const { ledger } = await declinedWithNoReceipt(f)
+  const pr = { ...ledger.target, kind: 'pr', label: 'PR #7', pr: 7 }
+  saveLedger(f, ledger.key, { ...ledger, target: pr, runs: [{ ...ledger.runs[0], head: 'e'.repeat(40) }] })
+  saveLedger(f, 'zzz', { ...cleanCopy(ledger), target: { ...pr, pr: 8, label: 'PR #8' } })
+  assert.equal(status(f).disposition, 'pass')
+  saveLedger(f, 'zzz', { ...cleanCopy(ledger), target: pr })
+  assert.match(status(f).reason ?? '', byAPerson)
+}))
+
+await test('a ledger changed during the hunt is kept for inspection, not overwritten by a decline', withFixture(async f => {
+  const { ledger } = await hunt(f), changed = JSON.stringify({ ...ledger, reason: 'changed by something else' })
+  const r = await hunt(f, { decline: ['hunt: security'], beforeDecline: () => writeFileSync(ledgerAt(f, ledger.key), changed) })
+  assert.deepEqual([r.code, r.ledger, r.outcome.kind], [4, null, 'provider_refusal'])
+  assert.equal(readFileSync(ledgerAt(f, ledger.key), 'utf8'), changed)
+  assert.equal(status(f).blocked, true)
+}))

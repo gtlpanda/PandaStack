@@ -355,7 +355,8 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
   const { intakeFile, intakeBefore, intake } = prepared ?? readIntake(stateDir);
   const ledgerFile = join(stateDir, 'ledger.json');
   const prior = readLedger(ledgerFile, intake.key);
-  const ledgerBefore = existsSync(ledgerFile) ? readFileSync(ledgerFile, 'utf8') : null;
+  const ledgerText = () => existsSync(ledgerFile) ? readFileSync(ledgerFile, 'utf8') : null;
+  let ledgerBefore = ledgerText();
   const started = new Date().toISOString();
   const runDir = join(stateDir, 'native', `${String(runId).replace(/[^a-zA-Z0-9_-]/g, '_')}-${Date.now()}`);
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
@@ -395,6 +396,14 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
   const ended = (code, ledger) => owner.refusalOutcome
     ? { code: code === 4 ? 4 : 12, ledger, outcome: owner.refusalOutcome } : { code, ledger };
   const noteFailure = (code, message) => { failure ??= { code, message }; log(message); };
+  // Saves the declines so far as an unfinished run before anything else happens, so an earlier pass in this ledger stops
+  // counting at once, and a hunt that is killed leaves them recorded. The run saved at the end takes this one's place.
+  const saveDeclines = () => {
+    if (ledgerText() !== ledgerBefore) throw new Error('the ledger was changed during the hunt'); // kept for the check at the end
+    const reason = `${refusalMessage} Declined: ${declined.join(', ')}. The hunt is not finished.`;
+    writeLedger(ledgerFile, saveRun(prior, intake, { status: 'escalate', reason, mode, findings: [], declined: [...declined] }, new Date().toISOString(), started));
+    ledgerBefore = ledgerText();
+  };
   const command = async (bin, argv, stem, extra = {}) => {
     const logFile = join(runDir, `${stem}.jsonl`);
     const code = await processRunner(bin, argv, { cwd: repo, env, logFile,
@@ -454,6 +463,8 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
         saved = true;
       } catch { if (!refusal) retainRefusalStop(owner); }
       declined.push(row.label);
+      try { saveDeclines(); }
+      catch (error) { saved = false; log(`Native hunt could not save the decline in its ledger: ${error.message}`); }
       if (!(saved && mode === 'discover' && RECORDED_WHEN_DECLINED.has(row.role))) refused = true;
       const outcome = owner.refusalOutcome;
       const detail = outcome.refusalSha256 ? `receipt=${outcome.refusalFile}` : `status=${outcome.statusFile}; report=${outcome.reportFile}`;
@@ -516,7 +527,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
   const protectedChanged = gitControlChanges(cfg, control).length || git(cfg, ['rev-parse', 'HEAD']).output.trim() !== beforeHead
     || git({ ...cfg, root: tree }, ['status', '--porcelain']).output !== beforeTree
     || git({ ...cfg, root: tree }, ['rev-parse', 'HEAD']).output.trim() !== intake.target.head;
-  if (readFileSync(intakeFile, 'utf8') !== intakeBefore || (existsSync(ledgerFile) ? readFileSync(ledgerFile, 'utf8') : null) !== ledgerBefore) {
+  if (readFileSync(intakeFile, 'utf8') !== intakeBefore || ledgerText() !== ledgerBefore) {
     log('Native hunt changed host-owned intake or ledger; preserving state for inspection');
     return ended(4, null);
   }
