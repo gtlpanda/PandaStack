@@ -2,9 +2,10 @@ import { spawnSync } from 'node:child_process'
 import { closeSync, constants, fstatSync, openSync, readSync,
   realpathSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { setImmediate as yieldImmediate } from 'node:timers/promises'
 import { gitEnv } from '../graphs/hunt/skills/bughunt/git-env.mjs'
 import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs'
-import { CONFIG_FILE, resolveManagedConfig } from '../graphs/autobuild/tool/lib/config.mjs'
+import { CONFIG_FILE, DEFAULTS } from '../graphs/autobuild/tool/lib/config.mjs'
 import { runSupervised } from '../core/skills/native-runtime/supervise.mjs'
 import { checkCloneClaim, CloneClaimError, withCloneClaim } from './agent-start-claim.mjs'
 
@@ -17,6 +18,16 @@ const decoder = new TextDecoder('utf-8', { fatal: true })
 
 class PreparationError extends Error {}
 function fail(message) { throw new PreparationError(message) }
+class PreparationInterrupted extends Error {
+  constructor(status) {
+    super('worker prepare interrupted')
+    this.status = status
+  }
+}
+function checkChildInterrupt(result) {
+  if (result.signal === 'SIGINT') throw new PreparationInterrupted(130)
+  if (result.signal === 'SIGTERM') throw new PreparationInterrupted(143)
+}
 
 function parseArgs(args) {
   if (args[0] !== 'start') fail(usage)
@@ -43,8 +54,10 @@ function parseArgs(args) {
 
 function runGit(cwd, args, failure) {
   const result = spawnSync('git', [...SAFE_GIT, '--no-replace-objects', ...args], {
-    cwd, env: gitEnv(), encoding: 'utf8', timeout: 180000, maxBuffer: 2 * 1024 ** 2,
+    cwd, env: gitEnv(), encoding: 'utf8', timeout: 180000, maxBuffer: 256 * 1024 ** 2,
   })
+  checkChildInterrupt(result)
+  if (result.error?.code === 'ENOBUFS') fail(failure + ': Git output exceeded the buffer limit')
   if (result.status !== 0) fail(failure)
   return result.stdout.replace(/\n$/, '')
 }
@@ -91,16 +104,14 @@ function repoPath(path) {
 }
 
 function readPolicy(source, head) {
+  const text = runGit(source, ['show', head + ':' + CONFIG_FILE], 'cannot read committed autobuild.json')
   try {
-    const text = runGit(source, ['show', head + ':' + CONFIG_FILE], 'cannot read committed autobuild.json')
     const raw = JSON.parse(text)
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error()
+    const { featuresFile, stateDir, frozen, writable } = { ...DEFAULTS, ...raw }
     const paths = list => Array.isArray(list) && list.every(entry => repoPath(entry) === entry)
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
-        (raw.frozen !== undefined && !paths(raw.frozen)) ||
-        (raw.writable !== undefined && !paths(raw.writable))) throw Error()
-    const config = resolveManagedConfig({ project: raw, root: source, overrides: { backend: 'codex' } })
-    if (!paths(config.frozen) || !paths(config.writable)) throw Error()
-    return config
+    if (!paths(frozen) || !paths(writable) || !paths([featuresFile, stateDir])) throw Error()
+    return { featuresFile, writable, frozen: [CONFIG_FILE, featuresFile, stateDir, 'AGENTS.md', '.codex', ...frozen] }
   } catch { fail('cannot read the frozen paths in committed autobuild.json') }
 }
 
@@ -114,7 +125,8 @@ function taskPaths(task, source, tracked) {
     const plain = token.replace(/[.,;:!?]+$/, '')
     // Keep literal names as well as their mention/emphasis interpretation.
     for (const spelling of [plain, plain.replace(/^[@_*~]+|[_*~]+$/g, '')]) {
-      const path = repoPath(spelling.startsWith(source + '/') ? spelling.slice(source.length + 1) : spelling)
+      const relativeSpelling = spelling.startsWith(source + '/') ? spelling.slice(source.length + 1) : spelling.replace(/^\/+/, '')
+      const path = repoPath(relativeSpelling)
       if (path && (tracked.has(path.toLowerCase()) || spelling.includes('/') || /\.[a-zA-Z0-9_-]+$/.test(path))) paths.add(path)
     }
   }
@@ -155,6 +167,7 @@ function checkWorker(worker, identity) {
   const result = spawnSync('hcom', ['list', '--json', '--name', identity], {
     encoding: 'utf8', timeout: 10000, maxBuffer: 2 * 1024 ** 2,
   })
+  checkChildInterrupt(result)
   let sessions
   try { if (result.status === 0) sessions = JSON.parse(result.stdout) } catch { /* refuse below */ }
   if (!Array.isArray(sessions) || sessions.some(row => typeof row?.name !== 'string' || !row.name)) {
@@ -176,6 +189,8 @@ async function prepare({ repo, clone, brief, worker, model, mode, identity }, si
   const claim = { destination, source, worker, signal }
   checkCloneClaim(claim)
   checkWorker(worker, identity)
+  // Process any signal queued while synchronous preflight was in progress.
+  await yieldImmediate()
 
   await withCloneClaim(claim, async ({ stage, logFile, onSpawn }) => {
     const run = async (cwd, args, failure) => {
@@ -207,9 +222,10 @@ export async function agentStartMain(args) {
     console.log(await prepare(parseArgs(args), controller.signal))
     return 0
   } catch (error) {
-    if (controller.signal.aborted) {
+    await yieldImmediate()
+    if (controller.signal.aborted || error instanceof PreparationInterrupted) {
       console.error('worker prepare interrupted')
-      return controller.signal.reason
+      return controller.signal.aborted ? controller.signal.reason : error.status
     }
     console.error(error instanceof PreparationError || error instanceof CloneClaimError
       ? error.message : 'agent start: could not prepare the worker checkout')

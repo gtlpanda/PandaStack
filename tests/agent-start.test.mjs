@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
+import { agentStartMain } from '../scripts/agent-start.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const cli = join(root, 'scripts/pandastack.mjs')
@@ -56,7 +58,7 @@ printf '%s\\n' "$*" >> "$FIXTURE_CALLS"
 [ "$*" = 'list --json --name owner' ] || exit 38
 cat "$FIXTURE_CENSUS"
 `, { mode: 0o755 })
-    await run({ dir, repo, clone, brief, census, setBrief, setPolicy, prepare, calls })
+    await run({ dir, repo, clone, brief, census, setBrief, setPolicy, prepare, calls, options })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -145,11 +147,68 @@ await test('requires prepare, model and a new isolated destination outside eithe
 const claimFile = '.pandastack-prepare.json'
 
 await test('task path hints normalize mentions, markup, punctuation and relative segments', () => fixture(f => {
-  for (const hint of ['@protected.md', '_protected.md_', '`scripts/../protected.md`.', '[protected](./protected.md)']) {
+  for (const hint of ['@protected.md', '_protected.md_', '`scripts/../protected.md`.', '[protected](./protected.md)', '/protected.md']) {
     f.setBrief('Reference ' + hint + ' in the summary.', ['src/fixture.mjs'])
     const result = f.prepare()
     assert.equal(result.status, 1, hint)
     assert.match(result.stderr, /approval.*protected\.md/i)
+    assert.equal(existsSync(f.clone), false)
+  }
+}))
+
+for (const launch of [{ limits: { totalBudgetUsd: 100 } }, { model: 'claude-fixture-family' }]) {
+  await test('preparing a brief reads policy independently of Claude launch settings: ' + Object.keys(launch)[0], () => fixture(f => {
+    f.setPolicy({ backend: 'claude', frozen: ['protected.md'], ...launch })
+    f.setBrief('Summarize the fixture.', ['AGENTS.md'])
+    const protectedResult = f.prepare()
+    assert.match(protectedResult.stderr, /missing quoted owner approval for AGENTS\.md/)
+    assert.equal(existsSync(f.clone), false)
+    f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+    const result = f.prepare()
+    assert.equal(result.status, 0, result.stderr)
+  }))
+}
+
+async function stubPreflight(f, gitTree, hcom) {
+  const childProcess = createRequire(import.meta.url)('node:child_process')
+  const originalSpawn = childProcess.spawnSync
+  const originalError = console.error
+  const errors = []
+  childProcess.spawnSync = (command, args, options) => {
+    if (command === 'git' && args.includes('ls-tree')) return gitTree(options)
+    if (command === 'hcom') return hcom()
+    return originalSpawn(command, args, options)
+  }
+  syncBuiltinESMExports()
+  console.error = message => errors.push(message)
+  try {
+    const status = await agentStartMain(['start', '--prepare', ...Object.entries(f.options).flat()])
+    return { status, errors }
+  } finally {
+    console.error = originalError
+    childProcess.spawnSync = originalSpawn
+    syncBuiltinESMExports()
+  }
+}
+
+await test('Git tree preflight accepts listings above 2 MiB and identifies buffer exhaustion', () => fixture(async f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const listing = Array.from({ length: 25000 }, (_, i) => 'module/'.padEnd(90, 'x') + i + '\0').join('')
+  const overflow = { status: null, error: { code: 'ENOBUFS' } }
+  const invalidCensus = () => ({ status: 0, stdout: '{}' })
+  const supported = await stubPreflight(f, options =>
+    options.maxBuffer >= listing.length ? { status: 0, stdout: listing } : overflow, invalidCensus)
+  assert.deepEqual(supported, { status: 1, errors: ['could not verify the live session inventory'] })
+  const limited = await stubPreflight(f, () => overflow, invalidCensus)
+  assert.equal(limited.status, 1)
+  assert.match(limited.errors[0], /limit/i)
+}))
+
+await test('a signalled preflight subprocess reports interruption and its shell exit status', () => fixture(async f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  for (const [signal, status] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    const result = await stubPreflight(f, () => ({ status: 0, stdout: '' }), () => ({ status: null, signal }))
+    assert.deepEqual(result, { status, errors: ['worker prepare interrupted'] })
     assert.equal(existsSync(f.clone), false)
   }
 }))
@@ -200,6 +259,31 @@ await test('a retry reclaims its stale marked fixture and leaves an active claim
   assert.equal(recovered.status, 0, recovered.stderr)
   assert.equal(existsSync(sentinel), false)
   assert.equal(existsSync(file), false)
+}))
+
+await test('a dead recovery owner frees the claim while a live recovery keeps it', () => fixture(async f => {
+  const { withCloneClaim } = await import('../scripts/agent-start-claim.mjs')
+  const options = { destination: f.clone, source: f.repo, worker: 'builder-a' }
+  const nonce = '11111111-1111-4111-8111-111111111111'
+  const dead = 2147483647
+  assert.throws(() => process.kill(dead, 0), { code: 'ESRCH' })
+  mkdirSync(f.clone, { mode: 0o700 })
+  writeFileSync(join(f.clone, claimFile), JSON.stringify({
+    ...options, version: 1, pid: dead, childPid: null, nonce,
+  }), { mode: 0o600 })
+  const lock = join(f.clone, '.pandastack-reclaim-' + nonce)
+  mkdirSync(lock, { mode: 0o700 })
+  const ownerNonce = '22222222-2222-4222-8222-222222222222'
+  const holder = pid => join(lock, 'owner-' + pid + '-' + ownerNonce)
+  writeFileSync(holder(process.pid), '', { mode: 0o600 })
+  const stage = ({ stage }) => { mkdirSync(stage); writeFileSync(join(stage, 'fixture'), 'ready') }
+  await assert.rejects(withCloneClaim(options, stage), /already being recovered/)
+  assert.equal(existsSync(holder(process.pid)), true)
+  rmSync(holder(process.pid))
+  writeFileSync(holder(dead), '', { mode: 0o600 })
+  await withCloneClaim(options, stage)
+  assert.equal(readFileSync(join(f.clone, 'fixture'), 'utf8'), 'ready')
+  assert.equal(existsSync(lock), false)
 }))
 
 await test('an aborted preparation cleans its own marked fixture without launching a child', () => fixture(async f => {

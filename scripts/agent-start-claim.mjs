@@ -38,6 +38,43 @@ function live(id) {
   catch (error) { return error.code !== 'ESRCH' }
 }
 
+function takeRecoveryLock(destination, nonce) {
+  const lock = join(destination, '.pandastack-reclaim-' + nonce)
+  const ownerName = 'owner-' + process.pid + '-' + randomUUID()
+  const staged = mkdtempSync(join(destination, '.pandastack-recovery-owner-'))
+  const blocked = () => new CloneClaimError('clone destination is already being recovered')
+  try {
+    writeFileSync(join(staged, ownerName), '', { mode: 0o600, flag: 'wx' })
+    try {
+      // Publish a nonempty directory atomically. An empty lock from a prior
+      // interrupted removal can be replaced without exposing a new owner gap.
+      renameSync(staged, lock)
+    } catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw blocked()
+      const dir = lstatSync(lock)
+      if (!dir.isDirectory() || !owner(dir) || (dir.mode & 0o777) !== 0o700) throw blocked()
+      const names = readdirSync(lock)
+      const match = names.length === 1 && /^owner-([1-9]\d*)-[a-f0-9-]{36}$/.exec(names[0])
+      if (!match || !pid(Number(match[1])) || live(Number(match[1]))) throw blocked()
+      const staleOwner = join(lock, names[0])
+      const stat = lstatSync(staleOwner)
+      if (!stat.isFile() || !owner(stat) || stat.nlink !== 1 || (stat.mode & 0o777) !== 0o600 || stat.size !== 0) throw blocked()
+      // Another retry cannot lose its marker: each marker name is unique,
+      // and rename cannot overwrite a recovery directory with a live marker.
+      unlinkSync(staleOwner)
+      try { renameSync(staged, lock) }
+      catch { throw blocked() }
+    }
+    return () => {
+      unlinkSync(join(lock, ownerName))
+      try { rmdirSync(lock) }
+      catch (error) { if (!['ENOTEMPTY', 'ENOENT'].includes(error.code)) throw error }
+    }
+  } finally {
+    rmSync(staged, { recursive: true, force: true })
+  }
+}
+
 function sameClaim(a, b) {
   return a && b && a.nonce === b.nonce && a.dev === b.dev && a.ino === b.ino
 }
@@ -64,9 +101,7 @@ function takeClaim(options) {
     if (!staleClaim(stale, options)) throw new CloneClaimError('clone destination already exists')
 
     // Competing retries of this same claim must not both move the directory.
-    const recovery = join(destination, '.pandastack-reclaim-' + stale.nonce)
-    try { mkdirSync(recovery, { mode: 0o700 }) }
-    catch { throw new CloneClaimError('clone destination is already being recovered') }
+    const releaseRecovery = takeRecoveryLock(destination, stale.nonce)
     let moved = false
     try {
       const current = readClaim(destination)
@@ -83,7 +118,7 @@ function takeClaim(options) {
       rmSync(retired, { recursive: true })
       mkdirSync(destination, { mode: 0o700 })
     } finally {
-      if (!moved) rmdirSync(recovery)
+      if (!moved) releaseRecovery()
       if (quarantine) {
         // A changed or unreadable claim stays intact in quarantine.
         try { rmdirSync(quarantine) } catch (error) { if (error.code !== 'ENOTEMPTY') throw error }
