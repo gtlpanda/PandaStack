@@ -11,6 +11,9 @@ for (const [key, n] of Object.entries({ tests: 4, pass: 4, fail: 0, skipped: 0, 
 }
 const reports = lines.filter(line => line.startsWith('# [{"mode":'))
 assert.equal(reports.length, 1)
+// A test's diagnostics follow its own result line. C0 is the last control, so its report ends at the plan line.
+const at = lines.indexOf(reports[0])
+assert.ok(lines.indexOf('ok 4 - fixture C0 diagnostics') < at && at < lines.indexOf('1..4'), 'browser report is not from C0')
 // Node's TAP reporter escapes backslashes and hash signs in diagnostics.
 const rows = JSON.parse(reports[0].slice(2).replace(/\\([\\#])/g, '$1'))
 assert.deepEqual(rows.map(row => row.mode), ['healthy', 'missing', 'prefetch', 'redirect', 'expiry'])

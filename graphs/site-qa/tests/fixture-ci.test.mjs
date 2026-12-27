@@ -101,10 +101,12 @@ await test('live step rejects incomplete, skipped, duplicate, failed and wrong-b
   const names = ['healthy', 'regression', 'base setup failure', 'C0 diagnostics']
   const modes = ['healthy', 'missing', 'prefetch', 'redirect', 'expiry']
   const rows = modes.map(mode => ({ mode, version: '151.0.1', sandbox: true, args: ['#1 "quoted"'] }))
-  const produce = report => {
+  // reports: the browser report each control emits, by control name.
+  const produceFrom = reports => {
     const program = `import test from 'node:test'
       for (const name of ${JSON.stringify(names)}) await test('fixture ' + name, t => {
-        if (name === 'C0 diagnostics') t.diagnostic(JSON.stringify(${JSON.stringify(report)}))
+        const report = ${JSON.stringify(reports)}[name]
+        if (report) t.diagnostic(JSON.stringify(report))
       })`
     const producer = spawnSync(process.execPath, ['--input-type=module', '--test-reporter=tap', '--eval', program],
       { env: {}, encoding: 'utf8', timeout: 5000 })
@@ -114,6 +116,7 @@ await test('live step rejects incomplete, skipped, duplicate, failed and wrong-b
     assert.match(tap, /^  duration_ms: 151\.25[\s\S]*^# \[\{"mode":/m)
     return tap
   }
+  const produce = report => produceFrom({ 'C0 diagnostics': report })
   const tap = produce(rows)
   const withFirstRow = changes => produce([{ ...rows[0], ...changes }, ...rows.slice(1)])
   const run = input => {
@@ -129,4 +132,13 @@ await test('live step rejects incomplete, skipped, duplicate, failed and wrong-b
     withFirstRow({ version: '150.0.1' }), tap.replace(/^# \[.*$/m, ''), withFirstRow({ sandbox: false }),
     ...['fail', 'skipped', 'cancelled', 'todo'].map(key => tap.replace(key + ' 0', key + ' 1'))])
     assert.notEqual(run(bad), 0)
+  // The report is evidence only when the C0 control emitted it.
+  for (const other of names.filter(name => name !== 'C0 diagnostics')) {
+    assert.notEqual(run(produceFrom({ [other]: rows })), 0, 'report from ' + other)
+    assert.notEqual(run(produceFrom({ [other]: rows, 'C0 diagnostics': rows })), 0, 'second report from ' + other)
+  }
+  const [report] = tap.match(/^# \[.*\n/m)
+  const late = tap.replace(report, '').replace(/^1\.\.4\n/m, plan => plan + report)
+  assert.ok(late.includes('1..4\n' + report))
+  assert.notEqual(run(late), 0, 'report after the plan line')
 })

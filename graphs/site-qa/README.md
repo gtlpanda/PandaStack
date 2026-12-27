@@ -27,6 +27,16 @@ is opened, synchronized or reopened and changes `graphs/site-qa/**` or that work
 The read-only job has a 20-minute limit. It leaves the required gate unchanged.
 Default tests check construction offline. Only the explicit live step starts Chromium.
 
+GitHub does not require this check, but `/release-pr` counts every check on the head
+commit. While the fixture runs, `/release-pr` waits. If it fails or is cancelled,
+`/release-pr` stops until it passes. To see it and run it again:
+
+```sh
+gh pr checks <pr>
+gh run list --workflow site-qa-fixture.yml --commit <head sha>
+gh run rerun <run id> --failed
+```
+
 To run the same controls from this directory, use a non-root Linux user, Node 24.24.0,
 Git 2.36 or newer, iproute2, util-linux, coreutils and Chromium's system libraries. Native user, PID
 and network namespaces with loopback must be available. Use a writable browser cache.
