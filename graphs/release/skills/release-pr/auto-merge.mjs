@@ -1,10 +1,13 @@
 // auto-merge.mjs - the auto-merge verb (automerge-switch S2a). Under autoMerge "all" in the base's
 // .pandastack/merge-policy.json, a PR an agent opened merges with no person: once its required checks pass, pinned to
 // the head that was judged, at most once per head, and recorded in policy-merges.jsonl.
-//   node auto-merge.mjs run --repo DIR --pr N
-// stdout is one JSON line: { status, pr, ... }. status and exit code:
-//   merged, pending (judge it again later; nothing is handed to GitHub)            0
-//   person (reasons), needs-hunt (only the hunt rule failed), behind (update it)   2
+//   node auto-merge.mjs run --repo DIR --pr N [--wait MINUTES]   one PR; with --wait (0-120), a round every 30 s
+//                                                                 while it is pending or was just updated
+//   node auto-merge.mjs sweep --repo DIR                           one round for every open PR, a line each
+// stdout is one JSON line per PR: { status, pr, ... }. status and exit code (sweep: 3 if any round is 3, else 0):
+//   merged, pending (judge it again later; nothing is handed to GitHub),
+//   updated (the branch was behind: GitHub merged the base into it, so it has a new head)   0
+//   person (reasons), needs-hunt (only the hunt rule failed)                                2
 //   not-merged, escalate (the merge may or may not have happened), unreadable      3
 //   bad usage                                                                       1
 // One round: read the PR's base and head; fetch the base when origin/<base> is not its tip on GitHub (liveBaseTip),
@@ -23,10 +26,11 @@ import { collectFacts, defaultGh, localBaseOid } from './merge-facts.mjs'
 import { evaluateAll } from './merge-policy.mjs'
 import { appendRecord, mergeBody, MERGED_BY, pandastackDir } from './merge-record.mjs'
 
-const CODES = { merged: 0, pending: 0, person: 2, 'needs-hunt': 2, behind: 2, 'not-merged': 3, escalate: 3, unreadable: 3 }
+const CODES = { merged: 0, pending: 0, updated: 0, person: 2, 'needs-hunt': 2, 'not-merged': 3, escalate: 3, unreadable: 3 }
 const OID = /^[0-9a-f]{40}$/
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$/
 const MARKER_FRESH_MS = 5 * 60_000
+const POLL_MS = 30_000
 const UNKNOWN = 'the merge may or may not have happened: read the pull request before anything else'
 const READBACK = 'state,url,mergeCommit,mergedAt,headRefOid,baseRefName'
 
@@ -76,7 +80,7 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
     const onlyHunt = verdict.reasons.every(r => r.rule === 'hunt')
     return done(onlyHunt ? 'needs-hunt' : 'person', { ...about, reasons: verdict.reasons })
   }
-  if (verdict.action === 'update') return done('behind', { ...about, reasons: [{ rule: 'state', message: 'the branch is behind its base: update it, then run this again' }] })
+  if (verdict.action === 'update') return updateBranch({ gh, pr, about, done })
   if (verdict.action === 'pending') return done('pending', { ...about, disposition: verdict.disposition, openFindings: verdict.openFindings })
 
   // The last look, by url: the PR merged must be the PR judged.
@@ -109,6 +113,28 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   return done('escalate', { ...about, reason: back === null ? `the pull request could not be read back; ${UNKNOWN}` : `gh merge then read back ${back.state} at ${back.headRefOid}; ${UNKNOWN}` })
 }
 
+// Behind, and every other rule passed: GitHub merges the base into the branch, only if its head is still the one
+// judged (expected_head_sha). The new head is a merge of the base: it merges once a hunt covers it, carried across the
+// merge (review-status' mergeCarry) or new, and its checks pass. A refused update is a person.
+function updateBranch({ gh, pr, about, done }) {
+  const r = gh(['api', '-X', 'PUT', `repos/{owner}/{repo}/pulls/${pr}/update-branch`, '-f', `expected_head_sha=${about.head}`])
+  if (!r.ok) return done('person', { ...about, reasons: [{ rule: 'update', message: `GitHub did not update the branch: ${r.error || `gh exited ${r.status}`}` }] })
+  return done('updated', { ...about, next: 'a new head: it merges once a /bughunt covers it (carried or new) and its checks pass' })
+}
+
+// Rounds of round() while it is pending or updated and the time allows: a 30 s sleep between them, the last at the
+// deadline. Returns the last round's result.
+export function runRounds({ round, waitMs, sleep = sleepSync, now = Date.now }) {
+  const deadline = now() + waitMs
+  for (;;) {
+    const result = round()
+    const left = deadline - now()
+    if (!['pending', 'updated'].includes(result.status) || left <= 0) return result
+    sleep(Math.min(POLL_MS, left))
+  }
+}
+const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
 // Claims the per-head marker with O_EXCL: false when it exists (another run claimed this head).
 function claim(file, record) {
   let fd
@@ -137,25 +163,34 @@ function rerun({ gh, pr, marker, head, done, now }) {
   return done('escalate', { url, head, reason: `a merge of this head was attempted (${marker}); ${UNKNOWN}` })
 }
 
-const USAGE = 'usage: auto-merge.mjs run --repo <absolute checkout> --pr <number>'
+const USAGE = 'usage: auto-merge.mjs run --repo <absolute checkout> --pr <number> [--wait <minutes, 0-120>] | sweep --repo <absolute checkout>'
+const ALLOWED = { run: ['--repo', '--pr', '--wait'], sweep: ['--repo'] }
 
-// The CLI. io: { out, err } writers, and gh or fetch to stand in for the real ones. Returns the exit code.
+// The CLI. io: { out, err } writers, and gh, fetch or sleep to stand in for the real ones. Returns the exit code.
 export function main(argv, io = {}) {
   const out = io.out ?? (s => process.stdout.write(s)), err = io.err ?? (s => process.stderr.write(s))
   const [verb, ...rest] = argv
   const opts = {}
-  for (let i = 0; i < rest.length; i += 2) {
-    if (!['--repo', '--pr'].includes(rest[i]) || rest[i + 1] === undefined || Object.hasOwn(opts, rest[i])) { opts.bad = true; break }
-    opts[rest[i]] = rest[i + 1]
+  let bad = !Object.hasOwn(ALLOWED, verb)
+  for (let i = 0; !bad && i < rest.length; i += 2) {
+    if (!ALLOWED[verb].includes(rest[i]) || rest[i + 1] === undefined || Object.hasOwn(opts, rest[i])) bad = true
+    else opts[rest[i]] = rest[i + 1]
   }
-  const repo = opts['--repo'], pr = opts['--pr']
-  if (verb !== 'run' || opts.bad || typeof repo !== 'string' || !isAbsolute(repo) || typeof pr !== 'string' || !/^[1-9]\d{0,8}$/.test(pr)) {
-    err(`${USAGE}\n`)
-    return 1
+  const repo = opts['--repo'], pr = opts['--pr'], wait = opts['--wait'] ?? '0'
+  if (!bad && (typeof repo !== 'string' || !isAbsolute(repo))) bad = true
+  if (!bad && verb === 'run' && (typeof pr !== 'string' || !/^[1-9]\d{0,8}$/.test(pr) || !/^(0|[1-9]\d{0,2})$/.test(wait) || Number(wait) > 120)) bad = true
+  if (bad) { err(`${USAGE}\n`); return 1 }
+  const gh = io.gh ?? defaultGh(repo), fetch = io.fetch ?? fetchFor
+  const print = ({ code, ...result }) => { out(`${JSON.stringify(result)}\n`); return code }
+  if (verb === 'run') return print(runRounds({ round: () => autoMerge({ repo, pr: Number(pr), gh, fetch }), waitMs: Number(wait) * 60_000, sleep: io.sleep }))
+  const listed = gh(['pr', 'list', '--state', 'open', '--json', 'number', '--limit', '200'])
+  const list = json(listed)
+  if (!Array.isArray(list) || !list.every(p => Number.isSafeInteger(p?.number) && p.number > 0)) {
+    return print({ status: 'unreadable', error: `gh pr list: ${listed.ok ? 'no list of pull requests' : listed.error}`, code: 3 })
   }
-  const { code, ...result } = autoMerge({ repo, pr: Number(pr), gh: io.gh ?? defaultGh(repo), fetch: io.fetch ?? fetchFor })
-  out(`${JSON.stringify(result)}\n`)
-  return code
+  let worst = 0
+  for (const { number } of list) worst = Math.max(worst, print(autoMerge({ repo, pr: number, gh, fetch })) === 3 ? 3 : 0)
+  return worst
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2))

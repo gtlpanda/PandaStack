@@ -1,6 +1,7 @@
 // auto-merge.test.mjs - the auto-merge verb (skills/release-pr/auto-merge.mjs, automerge-switch S2a): under
 // autoMerge "all" it fetches what is stale, judges the PR with merge-facts and evaluateAll, and merges it pinned to the
-// judged head, once, recording the merge; anything else is pending, behind, needs-hunt, person or unreadable.
+// judged head, once, recording the merge; a branch behind its base is updated; anything else is pending, needs-hunt,
+// person or unreadable.
 // Run by scripts/test-workflow.mjs. Every fixture is a real temp repo with a fake gh (and fake fetch, but for fetchFor).
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
@@ -9,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
-import { autoMerge, fetchFor, main } from '../skills/release-pr/auto-merge.mjs'
+import { autoMerge, fetchFor, main, runRounds } from '../skills/release-pr/auto-merge.mjs'
 import { mergeBody } from '../skills/release-pr/merge-record.mjs'
 const TRAILER = head => mergeBody(head, 'automerge/v1')
 
@@ -66,7 +67,7 @@ function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' } } = {
     const merges = () => calls.filter(a => a[0] === 'pr' && a[1] === 'merge')
     const records = () => { const f = join(repo, '.git', 'pandastack', 'policy-merges.jsonl'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [] }
     const markers = () => { const d = join(repo, '.git', 'pandastack', 'automerge', '7'); return existsSync(d) ? readdirSync(d) : [] }
-    work({ root, repo, git, commit, base, head, run, calls, fetches, merges, records, markers })
+    work({ root, repo, git, commit, base, head, run, calls, fetches, merges, records, markers, ghWith, view })
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
@@ -103,7 +104,7 @@ await test('rows 1-3: no policy, autoMerge false or true: a person, nothing merg
   }
 })
 
-await test('pending, behind, needs-hunt, a fork and an unreadable fact never merge', () => {
+await test('pending, behind (updated), needs-hunt, a fork and an unreadable fact never merge', () => {
   fixture(({ run, merges }) => {
     const pending = run({ 'pr checks': { status: 8, out: J([{ name: 'test', bucket: 'pending' }]) } })
     assert.deepEqual([pending.status, pending.code], ['pending', 0])
@@ -116,7 +117,7 @@ await test('pending, behind, needs-hunt, a fork and an unreadable fact never mer
   fixture(({ head, base, run, merges }) => {
     const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: URL, isCrossRepository: false, ...more })
     const behind = run({ 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) })
-    assert.deepEqual([behind.status, behind.code], ['behind', 2], J(behind))
+    assert.deepEqual([behind.status, behind.code], ['updated', 0], J(behind))
     const fork = run({ 'pr view 7 --json number': view({ isCrossRepository: true }) })
     assert.deepEqual([fork.status, fork.code], ['person', 2]); assert.ok(fork.reasons.some(r => r.rule === 'repo'))
     const dirty = run({ 'pr view 7 --json number': view({ mergeStateStatus: 'DIRTY' }) })
@@ -221,4 +222,81 @@ await test('the CLI prints one JSON line and exits with the status\'s code; bad 
     assert.equal(code, 3); assert.equal(lines.length, 1)
     assert.deepEqual(Object.keys(JSON.parse(lines[0])).slice(0, 3), ['status', 'pr', 'error'])
   })
+})
+
+// ---------- S2b: --wait, updating a branch that is behind, and the sweep
+
+await test('behind: the branch is updated through GitHub, pinned to the judged head; a refused update is a person', () => fixture(({ head, base, run, calls, merges }) => {
+  const view = J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'BEHIND', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: URL, isCrossRepository: false })
+  const UPDATE = 'api -X PUT repos/{owner}/{repo}/pulls/7/update-branch'
+  const updated = run({ 'pr view 7 --json number': view, [UPDATE]: J({ message: 'Updating pull request branch.' }) })
+  assert.deepEqual([updated.status, updated.code], ['updated', 0], J(updated))
+  assert.deepEqual(calls.filter(a => a[0] === 'api' && a[1] === '-X'), [['api', '-X', 'PUT', 'repos/{owner}/{repo}/pulls/7/update-branch', '-f', `expected_head_sha=${head}`]])
+  assert.match(updated.next, /a new head: it merges once a \/bughunt covers it \(carried or new\) and its checks pass/)
+  const refused = run({ 'pr view 7 --json number': view, [UPDATE]: { status: 1, out: '', error: 'HTTP 422: expected head sha didn\'t match current head ref.' } })
+  assert.deepEqual([refused.status, refused.code], ['person', 2]); assert.match(refused.reasons[0].message, /422/)
+  assert.deepEqual(merges(), [])
+}))
+
+await test('--wait: pending or updated rounds repeat every 30 s until a final status or the time is up', () => {
+  const rounds = (statuses, waitMs) => {
+    const sleeps = []
+    let clock = 0, i = 0
+    const out = runRounds({ round: () => { const status = statuses[Math.min(i, statuses.length - 1)]; i += 1; return { status, code: status === 'person' ? 2 : 0 } },
+      waitMs, sleep: ms => { sleeps.push(ms); clock += ms }, now: () => clock })
+    return { status: out.status, sleeps, rounds: i }
+  }
+  assert.deepEqual(rounds(['pending', 'pending', 'merged'], 300_000), { status: 'merged', sleeps: [30_000, 30_000], rounds: 3 })
+  assert.deepEqual(rounds(['updated', 'pending', 'merged'], 300_000), { status: 'merged', sleeps: [30_000, 30_000], rounds: 3 }, 'after an update the new head is judged')
+  assert.deepEqual(rounds(['pending'], 45_000), { status: 'pending', sleeps: [30_000, 15_000], rounds: 3 }, 'the last round is at the deadline')
+  assert.deepEqual(rounds(['pending'], 0), { status: 'pending', sleeps: [], rounds: 1 }, '--wait 0: one round')
+  assert.deepEqual(rounds(['person'], 300_000), { status: 'person', sleeps: [], rounds: 1 }, 'a final status ends it')
+  assert.deepEqual(rounds(['needs-hunt'], 300_000).rounds, 1)
+})
+
+await test('sweep: one round per open PR, one JSON line each; exit 3 when any round is 3, else 0', () => fixture(({ repo, head }) => {
+  const lines = []
+  const prs = J([{ number: 7 }, { number: 8 }])
+  const view7 = J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', url: URL, isCrossRepository: false })
+  const gh = args => {
+    const line = args.join(' ')
+    if (line === 'pr list --state open --json number --limit 200') return { ok: true, status: 0, stdout: prs, error: '' }
+    if (line.startsWith('pr view 7 --json baseRefName,headRefOid')) return { ok: true, status: 0, stdout: J({ baseRefName: 'dev', headRefOid: head }), error: '' }
+    if (line.startsWith('pr view 7 --json number')) return { ok: true, status: 0, stdout: view7, error: '' }
+    return { ok: false, status: 1, stdout: '', error: `no answer for ${line}` }
+  }
+  const code = main(['sweep', '--repo', repo], { out: s => lines.push(s), err: s => lines.push(`ERR ${s}`), gh, fetch: () => true })
+  const results = lines.map(l => JSON.parse(l))
+  assert.deepEqual(results.map(r => [r.pr, r.status]), [[7, 'unreadable'], [8, 'unreadable']])
+  assert.equal(code, 3)
+  lines.length = 0
+  const none = main(['sweep', '--repo', repo], { out: s => lines.push(s), err: s => lines.push(`ERR ${s}`), gh: () => ({ ok: true, status: 0, stdout: '[]', error: '' }), fetch: () => true })
+  assert.deepEqual([none, lines], [0, []], 'no open PR: nothing to do')
+  lines.length = 0
+  const broken = main(['sweep', '--repo', repo], { out: s => lines.push(s), err: s => lines.push(`ERR ${s}`), gh: () => ({ ok: false, status: 1, stdout: '', error: 'HTTP 401' }), fetch: () => true })
+  assert.equal(broken, 3); assert.match(lines.join(''), /"status":"unreadable".*HTTP 401/)
+}))
+
+await test('sweep: a round a person must take is not a sweep failure (exit 0); a malformed list runs no round (exit 3)', () => fixture(({ repo, ghWith, view, calls }) => {
+  const lines = []
+  const io = gh => ({ out: s => lines.push(s), err: s => lines.push(`ERR ${s}`), gh, fetch: () => true })
+  const LIST = 'pr list --state open --json number --limit 200'
+  assert.equal(main(['sweep', '--repo', repo], io(ghWith({ [LIST]: J([{ number: 7 }]), 'pr view 7 --json number': view({ isCrossRepository: true }) }))), 0)
+  assert.deepEqual(lines.map(l => JSON.parse(l).status), ['person'])
+  for (const bad of [J([{ number: '7' }]), J([{}]), J([{ number: 0 }]), J([{ number: 1.5 }]), J({ number: 7 }), J([null])]) {
+    lines.length = 0; calls.length = 0
+    assert.equal(main(['sweep', '--repo', repo], io(ghWith({ [LIST]: bad }))), 3, bad)
+    assert.deepEqual(lines.map(l => JSON.parse(l).status), ['unreadable'], bad)
+    assert.deepEqual(calls.map(a => a.slice(0, 2).join(' ')), ['pr list'], `${bad}: no round`)
+  }
+}))
+
+await test('the CLI takes --wait 0 to 120 minutes on run, and sweep takes --repo alone', () => {
+  const lines = []
+  const io = { out: s => lines.push(s), err: s => lines.push(`ERR ${s}`) }
+  for (const argv of [['run', '--repo', '/x', '--pr', '7', '--wait', '121'], ['run', '--repo', '/x', '--pr', '7', '--wait', '-1'], ['run', '--repo', '/x', '--pr', '7', '--wait', '1.5'],
+    ['run', '--repo', '/x', '--pr', '7', '--wait', ''], ['sweep'], ['sweep', '--repo', 'relative'], ['sweep', '--repo', '/x', '--pr', '7'], ['sweep', '--repo', '/x', '--wait', '1']]) {
+    lines.length = 0
+    assert.equal(main(argv, io), 1, J(argv)); assert.match(lines.join(''), /^ERR usage: /, J(argv))
+  }
 })
