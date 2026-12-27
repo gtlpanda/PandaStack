@@ -374,3 +374,15 @@ await test('S2a hunt r4 F9: a required check that changed after the policy judge
   const other = cli('policy-merge', {}, {}, checksBecome(J([{ name: 'test', bucket: 'pass' }, { name: 'lint', bucket: 'pending' }])))
   assert.deepEqual([other.exit, merges().length], [0, 1], `a check the policy does not require: ${other.error}`)
 }))
+
+await test('S2a hunt r8 F1: a merge queue, a draft, a blocked state or a newly required check after the judgment is BINDING_CHANGED, never a merge', () => fixture(({ head, cli, approval, merges, read, stateDir, last }) => {
+  for (const [answers, why] of [[{ [LAST]: last({ isMergeQueueEnabled: true }) }, 'a queue'], [{ [LAST]: last({ isDraft: true }) }, 'a draft'], [{ [LAST]: last({ mergeStateStatus: 'BLOCKED' }) }, 'blocked']]) {
+    policyApproval(stateDir, head, read)
+    const r = cli('policy-merge', {}, answers)
+    assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'], `${why}: ${J(r)}`)
+  }
+  // Branch protection read again after the judgment requires another check: the verdict rested on the old list.
+  policyApproval(stateDir, head, read)
+  const r = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: 'pr checks', nth: 1, answers: { api: J({ contexts: ['test', 'lint'], checks: [] }) } }) })
+  assert.deepEqual([r.exit, r.error, merges()], [2, 'BINDING_CHANGED', []], J(r))
+}))

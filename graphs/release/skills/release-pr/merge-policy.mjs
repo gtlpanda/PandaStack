@@ -51,17 +51,30 @@ const huntShape = (v, at) => {
   return list(string)(v.open, `${at}.open`)
 }
 
-const FACTS = shape({
-  pr: shape({ state: string, isDraft: bool, mergeStateStatus: string, headRefOid: sha, headRefOidAfter: sha, baseRefName: text, baseRefOid: sha, inCheckout: bool, isCrossRepository: bool, isMergeQueueEnabled: bool }),
-  localBaseOid: sha,
-  hunt: huntShape,
-  requiredChecks: shape({ source: oneOf('branch-protection', 'policy'), names: list(string) }),
-  checks: list(shape({ name: string, bucket: string })),
-  files: list(shape({ path: text, class: oneOf('guarded', 'protected', null) })),
-  commits: list(shape({ sha, merge: bool, docsOnly: bool, plans: list(string) })),
-  approvals,
-  deployMergeMethod: orNull(string), // any method CLAUDE.md names: the 'method' rule judges it
-})
+// Every fact the rules may read, once: its shape check and where it comes from (S2a hunt r8 F1). FACTS is built from
+// it, and the last look before a merge (last-look.mjs) reads again every fact that is not pinned:
+//   github  GitHub can change it without moving the head or the base tip: read again in the last look
+//   local   a file or ref of this clone that can change: read again after the last look
+//   pinned  fixed by the head and the base commit, which the last look compares (files, commits, CLAUDE.md, and the
+//           policy itself, read at the base commit)
+const FACT_FIELDS = {
+  'pr.state': [string, 'github'], 'pr.isDraft': [bool, 'github'], 'pr.mergeStateStatus': [string, 'github'],
+  'pr.headRefOid': [sha, 'github'], 'pr.headRefOidAfter': [sha, 'github'], 'pr.baseRefName': [text, 'github'],
+  'pr.baseRefOid': [sha, 'github'], 'pr.inCheckout': [bool, 'local'], 'pr.isCrossRepository': [bool, 'github'],
+  'pr.isMergeQueueEnabled': [bool, 'github'],
+  localBaseOid: [sha, 'local'],
+  hunt: [huntShape, 'local'],
+  requiredChecks: [shape({ source: oneOf('branch-protection', 'policy'), names: list(string) }), 'github'],
+  checks: [list(shape({ name: string, bucket: string })), 'github'],
+  files: [list(shape({ path: text, class: oneOf('guarded', 'protected', null) })), 'pinned'],
+  commits: [list(shape({ sha, merge: bool, docsOnly: bool, plans: list(string) })), 'pinned'],
+  approvals: [approvals, 'local'],
+  deployMergeMethod: [orNull(string), 'pinned'], // any method CLAUDE.md names: the 'method' rule judges it
+}
+export const DECISION_FACTS = Object.freeze(Object.fromEntries(Object.entries(FACT_FIELDS).map(([leaf, [, from]]) => [leaf, from])))
+const leaves = prefix => Object.fromEntries(Object.entries(FACT_FIELDS).filter(([leaf]) => (prefix ? leaf.startsWith(prefix) : !leaf.includes('.')))
+  .map(([leaf, [check]]) => [leaf.slice(prefix.length), check]))
+const FACTS = shape({ pr: shape(leaves('pr.')), ...leaves('') })
 const POLICY = shape({
   autoMerge: oneOf(true, false, 'all'), productionBranches: list(string), requiredChecks: list(string), mergeMethod: oneOf('merge', 'squash', null),
   carryOver: bool, guarded: list(string), protected: list(string),

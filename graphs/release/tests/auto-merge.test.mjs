@@ -22,9 +22,11 @@ const URL = 'https://github.com/o/r/pull/7'
 const TIP = 'api --hostname github.com repos/o/r/branches/dev --jq .commit.sha'
 const MERGE_SHA = 'c'.repeat(40)
 const FIRST = 'pr view 7 --json url,baseRefName,headRefOid'
-// The last read before a write (merge-facts.mjs unmoved): the PR and its base's tip in one GraphQL answer (S2a hunt r5 F3).
+// The last read before a write (last-look.mjs): the PR and its base's tip in one GraphQL answer (S2a hunt r5 F3).
 const LAST = 'api --hostname github.com graphql -f query=query LastLook'
-const lastOf = ({ url = URL, state = 'OPEN', head, base = 'dev', oid }) => J({ data: { repository: { pullRequest: { url, state, headRefOid: head, baseRefName: base, baseRef: { target: { oid } } } } } })
+// It reads every PR fact a merge rule reads (last-look.mjs, S2a hunt r8 F1): unless a test says otherwise, as the PR's view.
+const lastOf = ({ url = URL, state = 'OPEN', head, base = 'dev', oid, isDraft = false, isCrossRepository = false, isMergeQueueEnabled = false, mergeStateStatus = 'CLEAN' }) =>
+  J({ data: { repository: { pullRequest: { url, state, headRefOid: head, baseRefName: base, baseRef: { target: { oid } }, isDraft, isCrossRepository, isMergeQueueEnabled, mergeStateStatus } } } })
 const UPDATE = 'api --hostname github.com -X PUT repos/o/r/pulls/7/update-branch'
 const ALL = J({ version: 1, autoMerge: 'all', productionBranches: [] })
 
@@ -74,6 +76,13 @@ function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' }, open
     const calls = []
     const ghWith = answers => {
       const all = { ...replies, ...answers }
+      // The last look, unless a test gives it: the PR as its view says now, its base tip and queue as those reads say.
+      if (!Object.hasOwn(answers, LAST)) all[LAST] = () => {
+        const answer = key => { const a = all[key]; return typeof a === 'function' ? a([]) : a }
+        const v = JSON.parse(answer('pr view 7 --json number'))
+        const queue = JSON.parse(answer('api --hostname github.com graphql') || 'null')?.data?.repository?.pullRequest?.isMergeQueueEnabled
+        return lastOf({ url: v.url, state: v.state, head: v.headRefOid, base: v.baseRefName, oid: answer(TIP).trim(), isDraft: v.isDraft, isCrossRepository: v.isCrossRepository, isMergeQueueEnabled: queue, mergeStateStatus: v.mergeStateStatus })
+      }
       return args => {
         calls.push(args)
         const line = args.join(' '), key = Object.keys(all).filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0]
@@ -418,7 +427,6 @@ await test('no update unless every other rule passed: policy off or true, a fork
 await test('--wait across an update: behind, then the new head with checks pending, then merged', () => fixture(({ commit, head, run, merges, last }) => {
   const after = commit({ 'docs/more.md': 'm\n' })
   const at = (h, more) => ({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'dev', headRefOid: h }), 'pr view 7 --json headRefOid': J({ headRefOid: h }),
-    [LAST]: last({ head: h }),
     [BACK]: J({ state: 'MERGED', url: URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: 'm', headRefOid: h, baseRefName: 'dev' }), ...more })
   const V = (h, more) => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: h, baseRefName: 'dev', url: URL, isCrossRepository: false, ...more })
   const script = [
@@ -685,4 +693,14 @@ await test('S2a hunt r7 F1: an accepted update is "updated" only when the read-b
   rmSync(markerDir, { recursive: true, force: true })
   assert.equal(run({ ...behind, [READ]: J({ baseRefName: 'dev', headRefOid: 'f'.repeat(40) }) }).status, 'updated', 'another head: updated')
   assert.deepEqual(merges(), [])
+}))
+
+await test('S2a hunt r8 F1: a merge queue or a draft switched on after the judgment is seen by the last look: no claim, no merge, then a person', () => fixture(({ run, merges, markers, records, last }) => {
+  for (const now of [{ isMergeQueueEnabled: true }, { isDraft: true }]) {
+    const out = run({ [LAST]: last(now) })
+    assert.deepEqual([out.status, out.code, merges(), markers(), records()], ['pending', 0, [], [], []], `${J(now)}: ${J(out)}`)
+  }
+  // The next round reads the queue from the start: a queued base belongs to a person.
+  const queued = run({ 'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: true } } } }) })
+  assert.deepEqual([queued.status, merges()], ['person', []], J(queued))
 }))

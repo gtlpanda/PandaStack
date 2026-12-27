@@ -22,7 +22,8 @@ import { buildEnv } from '../../../build/skills/build-app/driver/proc.mjs'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { liveBaseTip, prLocation } from '../../../hunt/skills/bughunt/gate.mjs'
 import { notBoundToAgent, writeOnce } from '../../../hunt/skills/bughunt/opened-record.mjs'
-import { collectFacts, defaultGh, localBaseOid, unmoved } from './merge-facts.mjs'
+import { collectFacts, defaultGh, localBaseOid } from './merge-facts.mjs'
+import { unmoved } from './last-look.mjs'
 import { evaluateAll } from './merge-policy.mjs'
 import { appendRecord, CLAIMED_BY, mergeBody, mergeClaimFile, MERGED_BY, pandastackDir, releaseAttempt } from './merge-record.mjs'
 
@@ -57,8 +58,7 @@ function keyOf(view, pr) {
   if (loc === null || loc.number !== pr || !isBranch(view.baseRefName) || typeof view.headRefOid !== 'string' || !OID.test(view.headRefOid)) return null
   return { url: view.url, pr, head: view.headRefOid, base: view.baseRefName, host: loc.authority, owner: loc.owner, name: loc.name }
 }
-const KEY = ['url', 'pr', 'head', 'base']
-const sameKey = (a, b) => KEY.every(k => a?.[k] === b?.[k])
+const KEY = ['url', 'pr', 'head', 'base'], sameKey = (a, b) => KEY.every(k => a?.[k] === b?.[k])
 const keyRecord = key => Object.fromEntries(KEY.map(k => [k, key[k]]))
 const changed = { rule: 'binding', message: 'the PR changed while it was judged: run this again' }
 
@@ -108,9 +108,9 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   if (attempt !== null) return done('person', { ...about, reasons: [{ rule: 'release', message: attempt }] })
   if (verdict.action === 'pending') return done('pending', { ...about, disposition: verdict.disposition, openFindings: verdict.openFindings })
 
-  // Nothing the verdict rests on moved: base tip, required checks, then the PR, last before any write (merge-facts.mjs
-  // unmoved, S2a hunt r4). A moved base or check is judged again next round; a changed PR is a person.
-  const moved = unmoved(gh, { url: key.url, pr, facts })
+  // Nothing the verdict rests on moved: every fact a rule reads, read again last before any write (last-look.mjs, S2a
+  // hunt r4, r8). Another PR (head, base, state) is a person; any other change is judged again next round.
+  const moved = unmoved(gh, { repo, url: key.url, pr, facts, policyResult })
   if (moved?.what === 'unreadable') return done('unreadable', { ...about, error: moved.message })
   if (moved?.what === 'pr') return done('person', { ...about, reasons: [changed] })
   if (moved !== null) return done('pending', { ...about, next: `${moved.message}: judged again next round` })

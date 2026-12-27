@@ -19,9 +19,11 @@ export const MERGED_AT = '2026-12-25T22:00:00Z'
 // What policy-merge reads by the PR's url: the last look before the merge, and the read-back after it.
 export const LOOK = `pr view ${PR_URL} --json url`
 export const READBACK = `pr view ${PR_URL} --json state`
-// The last read before a merge (merge-facts.mjs unmoved): the PR and its base's tip in one GraphQL answer.
+// The last read before a merge (last-look.mjs): the PR and its base's tip in one GraphQL answer.
 export const LAST = 'api --hostname github.com graphql -f query=query LastLook'
-export const lastLook = ({ url = PR_URL, state = 'OPEN', head, base = 'dev', oid }) => JSON.stringify({ data: { repository: { pullRequest: { url, state, headRefOid: head, baseRefName: base, baseRef: { target: { oid } } } } } })
+// It reads every PR fact a merge rule reads (last-look.mjs, S2a hunt r8 F1).
+export const lastLook = ({ url = PR_URL, state = 'OPEN', head, base = 'dev', oid, isDraft = false, isCrossRepository = false, isMergeQueueEnabled = false, mergeStateStatus = 'CLEAN' }) =>
+  JSON.stringify({ data: { repository: { pullRequest: { url, state, headRefOid: head, baseRefName: base, baseRef: { target: { oid } }, isDraft, isCrossRepository, isMergeQueueEnabled, mergeStateStatus } } } })
 // The ready reading an approval is bound to: sha256 of the ready ledger's JSON.
 export const readySha = ledger => createHash('sha256').update(J(ledger)).digest('hex')
 
