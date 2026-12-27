@@ -2,7 +2,7 @@
 // test, a child that exits non-zero or is killed, or a file that cannot load is a non-zero exit.
 // Each case builds a fixture repository holding copies of the runner scripts and one test file.
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
@@ -24,19 +24,37 @@ const PASSING = {
   'harness-passes': `${HARNESS}await test('passes', () => {})\n`,
 }
 
+// What each fixture's own run prints: its presence shows the child ran that file, not something else.
+const MARKER = { 'node-test-fails': 'boom', 'harness-fails': 'boom', 'load-fails': 'cannot load', 'dual-mode-fails': 'boom' }
+const markerOf = name => MARKER[name] ?? 'passes'
+
+// r1 F3: a setup that fails part way removes the directory it made.
 function fixture(name, source) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'runner-exit-'))
-  for (const f of COPIED) { mkdirSync(join(root, f, '..'), { recursive: true }); copyFileSync(join(REPO, f), join(root, f)) }
-  mkdirSync(join(root, 'tests'))
-  writeFileSync(join(root, 'tests', `${name}.test.mjs`), source)
-  return root
+  try {
+    for (const f of COPIED) { mkdirSync(join(root, f, '..'), { recursive: true }); copyFileSync(join(REPO, f), join(root, f)) }
+    mkdirSync(join(root, 'tests'))
+    writeFileSync(join(root, 'tests', `${name}.test.mjs`), source)
+    return root
+  } catch (error) { rmSync(root, { recursive: true, force: true }); throw error }
+}
+
+// r1 F1: spawnSync's result r, only when the child really ran to an exit code and printed marker; else throws.
+// A spawn error, a signal or a timeout gives a null status, which must never count as an exit code.
+function childRan(r, marker) {
+  if (r.error || r.signal || !Number.isInteger(r.status)) {
+    throw new Error(`the child did not run: ${r.error?.code ?? r.error?.message ?? r.signal ?? `status ${r.status}`}`)
+  }
+  const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+  if (!out.includes(marker)) throw new Error(`the child exited ${r.status} but never showed "${marker}":\n${out}`)
+  return r
 }
 
 // The runner over the fixture, as test-workflow.sh runs it, with its own settings only.
-function runner(root, jobs) {
+function runner(root, jobs, name) {
   const env = { ...process.env, PANDASTACK_TEST_JOBS: String(jobs) }
   delete env.AUTOBUILD_SHARD
-  const r = spawnSync(process.execPath, [join(root, 'scripts', 'test-workflow.mjs')], { cwd: root, env, encoding: 'utf8', timeout: 120_000 })
+  const r = childRan(spawnSync(process.execPath, [join(root, 'scripts', 'test-workflow.mjs')], { cwd: root, env, encoding: 'utf8', timeout: 120_000 }), markerOf(name))
   const line = /^TEST-WORKFLOW: (\d+) passed, (\d+) failed/m.exec(r.stdout)
   return { status: r.status, failed: line ? Number(line[2]) : null, out: `${r.stdout}${r.stderr}` }
 }
@@ -46,7 +64,7 @@ for (const jobs of [1, 2]) {
     await test(`PANDASTACK_TEST_JOBS=${jobs}: ${name} exits non-zero and is counted as failed`, () => {
       const root = fixture(name, source)
       try {
-        const r = runner(root, jobs)
+        const r = runner(root, jobs, name)
         assert.notEqual(r.status, 0, r.out)
         assert.ok(r.failed > 0, r.out)
       } finally { rmSync(root, { recursive: true, force: true }) }
@@ -56,7 +74,7 @@ for (const jobs of [1, 2]) {
     await test(`PANDASTACK_TEST_JOBS=${jobs}: ${name} exits zero with nothing failed`, () => {
       const root = fixture(name, source)
       try {
-        const r = runner(root, jobs)
+        const r = runner(root, jobs, name)
         assert.deepEqual([r.status, r.failed], [0, 0], r.out)
       } finally { rmSync(root, { recursive: true, force: true }) }
     })
@@ -73,7 +91,7 @@ const BY_HAND_PASSING = { ...PASSING, 'dual-mode-passes': `${DUAL}await test('pa
 function byHand(root, name) {
   symlinkSync(root, `${root}-link`)
   try {
-    return ['', '-link'].map(at => spawnSync(process.execPath, [join(`${root}${at}`, 'tests', `${name}.test.mjs`)], { encoding: 'utf8', timeout: 60_000 }).status)
+    return ['', '-link'].map(at => childRan(spawnSync(process.execPath, [join(`${root}${at}`, 'tests', `${name}.test.mjs`)], { encoding: 'utf8', timeout: 60_000 }), markerOf(name)).status)
   } finally { rmSync(`${root}-link`, { force: true }) }
 }
 for (const [cases, expectFail] of [[BY_HAND, true], [BY_HAND_PASSING, false]]) {
@@ -82,9 +100,29 @@ for (const [cases, expectFail] of [[BY_HAND, true], [BY_HAND_PASSING, false]]) {
       const root = fixture(name, source)
       try {
         const [real, linked] = byHand(root, name)
+        // childRan made both integers: a launch that failed can no longer read as non-zero.
         if (expectFail) assert.ok(real !== 0 && linked !== 0, `real ${real}, through a symlink ${linked}`)
         else assert.deepEqual([real, linked], [0, 0])
       } finally { rmSync(root, { recursive: true, force: true }) }
     })
   }
 }
+
+// ---------- r1 F1, F3: a child that never ran is never evidence; a failed setup leaves nothing ----------
+await test('r1 F1: a child that did not run fails the check: spawn error, signal or timeout, whatever its status reads', () => {
+  for (const [why, r] of [
+    ['spawn error', spawnSync(join(REPO, 'no-such-program'), [])],
+    ['killed by a signal', spawnSync(process.execPath, ['-e', 'process.kill(process.pid, "SIGKILL")'])],
+    ['timed out', spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { timeout: 100 })],
+  ]) assert.throws(() => childRan(r, 'x'), /did not run/, why)
+  // Ran, but not our test: its output lacks the fixture's own marker.
+  assert.throws(() => childRan(spawnSync(process.execPath, ['-e', 'process.exit(1)'], { encoding: 'utf8' }), 'boom'), /never showed/)
+  assert.equal(childRan(spawnSync(process.execPath, ['-e', 'console.log("boom"); process.exit(1)'], { encoding: 'utf8' }), 'boom').status, 1)
+})
+await test('r1 F3: a fixture whose setup fails removes what it made', () => {
+  const made = () => readdirSync(realpathSync(tmpdir())).filter(n => n.startsWith('runner-exit-'))
+  const before = new Set(made())
+  assert.throws(() => fixture('no-such-dir/x', 'x'))
+  assert.deepEqual(made().filter(n => !before.has(n)), [], 'no partial fixture is left behind')
+})
+
