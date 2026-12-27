@@ -14,7 +14,7 @@ import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
-import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
+import { declinedSteps, readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -68,12 +68,12 @@ export function keepAttempt(repo, branch, stamp) {
 }
 
 // What the session saved: {ledger, lastRun, finished}. finished means its last
-// run is done at `head`, the commit the hunt was prepared at.
+// run is done at `head`, the commit the hunt was prepared at, with no step its provider declined.
 export function readHunt({ stateDir, key, head }) {
   let ledger = null
   try { ledger = readLedger(join(stateDir, 'ledger.json'), key) } catch { ledger = null }
   const lastRun = ledger && ledger.runs.length ? ledger.runs[ledger.runs.length - 1] : null
-  return { ledger, lastRun, finished: Boolean(lastRun && lastRun.status === 'done' && lastRun.head === head) }
+  return { ledger, lastRun, finished: Boolean(lastRun && lastRun.status === 'done' && lastRun.head === head && !declinedSteps(ledger).length) }
 }
 
 // The fix commits the ledger calls verified.

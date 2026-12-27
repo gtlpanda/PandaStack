@@ -89,8 +89,11 @@ findings in the ledger and report. The run's `declined` list in the ledger names
 every declined step, finished or not. The declined request is never sent again,
 the hunt exits 12, its disposition is never `pass`, and the head stays blocked
 until a person decides. A run with a declined step never covers a commit and
-admits no fill, even if its receipt is missing; the gate then names the declined
-steps and says a person decides. A declined impact map, skeptic or referee, any decline
+admits no fill. The ledger remembers the decline by itself, so a missing receipt
+changes nothing: the PR gates, intake, a new hunt and tree cleanup all stop, and
+the reason names the declined steps and the ledger. To clear it, a person
+resolves the receipt for that head; if the receipt is lost, they put it back or
+move that ledger out of the Git directory. A declined impact map, skeptic or referee, any decline
 in a repair hunt, or a receipt that cannot be saved stops the hunt.
 
 **What "covers" means.** A ledger whose latest run finished at head H covers

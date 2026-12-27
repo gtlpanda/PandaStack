@@ -359,7 +359,8 @@ export function saveRun(ledger, intake, result, at, started = null) {
       && lenses.every(lens => next.coverage.some(c => c.lens === lens)
         && result.history.some(h => h.node === 'hunt' && h.lens === lens && !h.discarded))
   }
-  next.runs = [...(ledger.runs || []), run].slice(-MAX_RUNS)
+  // A run with a declined step is kept past the cap: it is the lasting record of that decline.
+  next.runs = [...(ledger.runs || []), run].filter((r, i, all) => r?.declined || i >= all.length - MAX_RUNS)
   return next
 }
 

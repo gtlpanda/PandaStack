@@ -15,7 +15,7 @@ import { nativeTargetPrIdentity } from './refusal-scope.mjs';
 import { refusalInventory } from './refusal-resolution.mjs';
 import { readNativeArtifact, publishAdditionalNativeRefusal, nativeCommonDirectory, publishNativeRefusal, publishNativePartialStatus,
   nativeRefusalOutcome, nativeArtifactReference, readRefusalAtCommon, prepareRefusalAdoption, assertNativeInventoryCapacity, nativeRelativePath, receiptTarget, refusalMessage } from './native-status.mjs';
-import { assertFreshStart, commitOf, refusalPresentation, scopedRefusals } from './review-status.mjs';
+import { assertFreshStart, commitOf, declineBlock, recordedDeclines, refusalPresentation, scopedRefusals } from './review-status.mjs';
 import { readHunt } from './land.mjs';
 import { huntGraphInput } from './intake.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
@@ -224,6 +224,13 @@ function assertScopedAdmission(repo, common, resolveTarget) {
   throw Object.assign(new Error(`${refusalMessage} Nonretryable; ${evidence}. A separately reviewed future resolution is required.`),
     { code: 'NATIVE_HUNT_REFUSED', outcome });
 }
+// A decline the ledgers remember stops a hunt before anything is sent, with or without its receipt. The repository lock
+// checks receipts only, because adoptNativeHuntRefusal needs that lock to put a lost receipt back.
+function assertNoRecordedDecline(repo, common, readTarget) {
+  if (!recordedDeclines(common).length) return;
+  const block = declineBlock(repo, common, readTarget());
+  if (block) throw Object.assign(new Error(`${refusalMessage} ${block.reason}. Do not retry.`), { code: 'REFUSAL_STATE_INVALID' });
+}
 // Every entrypoint takes this lock BEFORE intake/prepare, which can replace
 // detached trees. The unforgeable in-process token allows the owner to run the
 // prepared graph without reacquiring its own lock.
@@ -266,7 +273,7 @@ export function considerNativeHuntCleanup(options, owner, result, expectedReport
     if (result?.code !== 0 || returnedLedger?.status !== 'done'
       || !owner || owner.retained || owner.refusalOutcome || result.outcome?.kind === 'provider_refusal'
       || typeof expectedReport !== 'string' || !expectedReport) return false;
-    if (options.stopped?.() || readRefusalAtCommon(dirname(owner.lock))) return false;
+    if (options.stopped?.() || readRefusalAtCommon(dirname(owner.lock)) || recordedDeclines(dirname(owner.lock)).length) return false;
 
     const { stateDir } = options;
     if (!lstatSync(join(stateDir, 'ledger.json')).isFile()) return false;
@@ -301,6 +308,10 @@ export async function runNativeHunt(options) {
   try {
     if (!owner) return await withNativeRepoLock(options.repo, lockToken => runNativeHunt({ ...options, lockToken }), resolveTarget);
     const resolvedAt = assertScopedAdmission(options.repo, dirname(owner.lock), resolveTarget);
+    assertNoRecordedDecline(options.repo, dirname(owner.lock), () => {
+      const { mergeBase } = (prepared ??= readScopedIntake(options.stateDir)).intake.target;
+      return { ...intakeTarget(prepared.intake), mergeBase };
+    });
     if (prepared) assertFreshStart(resolvedAt, prepared.intake.at, prepared.intake.target?.skipped?.operatorGlobs);
     options = { ...options, prepared };
   } catch (e) { if (!['HUNT_LOCKED', 'NATIVE_HUNT_REFUSED', 'REFUSAL_STATE_INVALID'].includes(e.code)) throw e; options.log?.(e.message); return { code: 12, ledger: null, ...(e.outcome ? { outcome: e.outcome } : e.code === 'REFUSAL_STATE_INVALID' ? { refusalCode: e.code } : {}) }; }

@@ -182,6 +182,55 @@ function ledgers(common) {
 }
 
 const HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+
+// A decline is remembered by the ledger that recorded it, not only by its receipt: a receipt can be missing, or not yet
+// seen. Every reader that asks "was work declined here?" uses these two functions as well as the receipts.
+
+// Every decline a saved hunt recorded, from every run of every ledger, with the ones prepareHunt set aside
+// (ledger-<stamp>.json): [{file, head, at, pr, steps}].
+export function recordedDeclines(common) {
+  const root = join(common, 'bughunt')
+  if (!existsSync(root)) return []
+  const out = []
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    for (const name of readdirSync(join(root, entry.name)).filter(n => /^ledger(?:-.+)?\.json$/.test(n)).sort()) {
+      let ledger
+      try { ledger = readLedger(join(root, entry.name, name), entry.name) } catch { continue /* not a ledger we can read */ }
+      for (const run of ledger.runs) {
+        if (run?.declined) out.push({ file: `bughunt/${entry.name}/${name}`, head: run.head, at: run.at, pr: ledger.target?.pr ?? null, steps: run.declined })
+      }
+    }
+  }
+  return out
+}
+
+// The stop a recorded decline puts on `target` {head, pr, mergeBase}, or null. It holds that head, the commits after it
+// and the same pull request, as a receipt does, until the owner resolves a receipt for the declined head. A declined
+// head already in the base (mergeBase) no longer counts; without a merge-base every ancestor does.
+export function declineBlock(repo, common, target) {
+  const declines = recordedDeclines(common)
+  if (!declines.length) return null
+  const resolved = refusalInventory(common).filter(entry => entry.decision)
+  const within = (head, tip) => {
+    const r = spawnSync('git', ['-C', repo, ...SAFE_GIT, 'merge-base', '--is-ancestor', head, tip], { env: gitEnv(), encoding: 'utf8', timeout: 15_000 })
+    if (r.status === 0 || r.status === 1) return r.status === 0
+    if (!commitOf(repo, head)) return false // a commit this clone does not have is no ancestor of one it has
+    throw new Error(`checking a declined hunt at ${head.slice(0, 12)}: ${(r.stderr || '').trim() || 'git failed'}`)
+  }
+  const holds = d => {
+    if (resolved.some(e => e.refusal.target.head === d.head && Date.parse(d.at) <= Date.parse(e.decision.at))) return false
+    if (d.head === target.head || (target.pr && Number(d.pr) === Number(target.pr))) return true
+    if (typeof d.head !== 'string' || !HEAD_SHA.test(d.head)) return true // an unreadable head holds everything
+    return within(d.head, target.head) && !(target.mergeBase && within(d.head, target.mergeBase))
+  }
+  const held = declines.find(holds)
+  if (!held) return null
+  // Blocked and not retryable: the gate prints the reason as it is, and no caller starts another hunt.
+  return { blocked: true, retryable: false, kind: 'declined_steps',
+    reason: `the hunt at ${String(held.head).slice(0, 12)} is incomplete: the provider declined ${held.steps.join(', ')} (${held.file}). A person decides` }
+}
+
 // The hunted head a ledger stands for: its latest run, if that run finished. A fill is never a hunt on its own.
 function huntedHead(ledger) {
   const runs = ledger.runs || []
@@ -262,8 +311,14 @@ export function refusalPresentation({ refusal, digest, index }) {
   return { outcome, partial }
 }
 
+// What stops new work on a target: an unresolved receipt, else a recorded decline, else a resolved receipt's conditions.
+function workBlock(repo, target) {
+  const common = nativeCommonDirectory(repo), receipt = reviewBlock(repo, common, () => target)
+  return receipt && !receipt.reviewRequired ? receipt : declineBlock(repo, common, target) ?? receipt
+}
+
 export function automationBlock(repo, head) {
-  return reviewBlock(repo, nativeCommonDirectory(repo), () => ({ kind: 'branch', head, label: 'integration' }))
+  return workBlock(repo, { kind: 'branch', head, label: 'integration' })
 }
 
 export function assertFreshStart(resolvedAt, at, skips) {
@@ -275,7 +330,7 @@ export function assertFreshStart(resolvedAt, at, skips) {
 }
 
 export function assertIntakeAdmission(repo, target, at, skips) {
-  const state = reviewBlock(repo, nativeCommonDirectory(repo), () => target)
+  const state = workBlock(repo, target)
   if (!state) return
   if (state.reviewRequired) return assertFreshStart(state.resolvedAt, at, skips)
   throw Object.assign(new Error(state.reason), {
@@ -386,23 +441,14 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   const cache = new Map()
   const carry = baseSha === null ? null : { base: baseSha, on: carryOverAt(repo, baseSha) }
   const covering = []
-  let declinedReason = null
-  // A decline concerns this commit when it was at it or, since the base, before it: one already in the base does not.
-  const concerns = at => at === sha || (mergeBase !== null && isAncestor(repo, at, sha) && !isAncestor(repo, at, mergeBase))
   let candidates
   try { candidates = ledgers(common) }
   catch (error) { if (block) return denied(); throw error }
+  // Read after the ledgers, so a decline saved since the receipts were read is seen, and before any of them can count.
+  const declined = declineBlock(repo, common, { head: sha, pr, mergeBase })
+  if (declined) return { hunted: false, docsOnly: false, head: sha, ...declined }
   for (const { key, ledger } of candidates) {
-    // Never a review, finished or not, whatever the receipt says: the receipt was read before this ledger, so a hunt
-    // that declined in between shows only here.
-    const declined = declinedSteps(ledger)
-    if (declined.length) {
-      const at = ledger.runs.at(-1).head
-      if (typeof at === 'string' && HEAD_SHA.test(at) && concerns(at)) {
-        declinedReason = `the hunt at ${at.slice(0, 12)} is incomplete: the provider declined ${declined.join(', ')}. A person decides`
-      }
-      continue
-    }
+    if (declinedSteps(ledger).length) continue // never a review, even once the owner has resolved the decline
     const h = huntedHead(ledger)
     if (!h || (h !== sha && !isAncestor(repo, h, sha))) continue
     if (block && !freshFullRun(ledger, sha, block)) continue
@@ -441,8 +487,6 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     covering.push({ key, ledger, head: h, exempt, d, open, fills: legs.fills || [] })
   }
   if (!covering.length && block) return denied()
-  // blocked and not retryable: the gate prints the reason as it is, and no caller starts another hunt.
-  if (!covering.length && declinedReason) return { hunted: false, docsOnly: false, head: sha, blocked: true, retryable: false, kind: 'declined_steps', reason: declinedReason }
   if (!covering.length) return { hunted: false, docsOnly: false, head: sha, reason: `no finished /bughunt covers ${sha.slice(0, 12)}` }
   const closest = Math.min(...covering.map(c => c.exempt.length))
   const near = covering.filter(c => c.exempt.length === closest)

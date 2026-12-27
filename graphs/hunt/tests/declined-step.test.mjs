@@ -2,14 +2,17 @@
 // results are kept, the declined request is never sent again, and the hunt never reads as a pass.
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { runNativeHunt, runNativeProcess } from '../skills/bughunt/native-runner.mjs'
 import { gateDecision } from '../skills/bughunt/gate.mjs'
-import { prepareHunt } from '../skills/bughunt/land.mjs'
-import { reviewStatus } from '../skills/bughunt/review-status.mjs'
+import { prepareHunt, readHunt } from '../skills/bughunt/land.mjs'
+import { intake } from '../skills/bughunt/intake.mjs'
+import { refusalInventory } from '../skills/bughunt/refusal-resolution.mjs'
+import { resolveIncident } from './owner-terminal.mjs'
+import { automationBlock, reviewStatus } from '../skills/bughunt/review-status.mjs'
 import { disposition, emptyLedger, ledgerProblems, renderReport, saveRun } from '../../../core/skills/findings/findings.mjs'
 import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs'
 
@@ -19,8 +22,9 @@ const BUG = { file_path: 'index.mjs', line_range: [1, 1], bug_category: 'logic',
   title: 'add turns null into zero', description: 'Number(null) is 0.', failure_scenario: { trigger: 'add(null, 1)', path: 'Number(a)', observable: 'returns 1' },
   expected_behavior: 'reject null', actual_behavior: 'returns 1', evidence: [{ file: 'index.mjs', line: 1, quote: 'Number(a)' }] }
 
+// The owner-terminal helper only resolves receipts in a repository named like this.
 function fixture() {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'declined-step-')))
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'decision-')))
   const git = (...argv) => {
     const r = spawnSync('git', ['-C', repo, '-c', 'core.hooksPath=/dev/null', ...argv], { encoding: 'utf8' })
     assert.equal(r.status, 0, r.stderr)
@@ -360,3 +364,96 @@ await test('a stop after the recheck names the decline first in both ledger reas
   assert.equal(r.code, 12)
   for (const reason of [r.ledger.reason, r.ledger.runs.at(-1).reason]) assert.match(reason, /Declined: hunt: security.*stopped|Declined: hunt: security.*recheck/)
 }))
+
+// Every reader below runs with the receipt deleted: the saved ledger alone must be enough to remember a decline.
+const ledgerAt = (f, key) => join(f.repo, '.git', 'bughunt', key, 'ledger.json')
+const saveLedger = (f, key, ledger) => { mkdirSync(join(ledgerAt(f, key), '..'), { recursive: true }); writeFileSync(ledgerAt(f, key), JSON.stringify({ ...ledger, key })) }
+const commitCode = (f, text) => { writeFileSync(join(f.repo, 'index.mjs'), text); f.git('add', '.'); f.git('commit', '-qm', 'next'); return f.git('rev-parse', 'HEAD') }
+const byAPerson = /the provider declined .*A person decides/
+async function declinedWithNoReceipt(f, options = {}) {
+  const r = await hunt(f, { decline: ['hunt: security'], ...options })
+  assert.equal(r.outcome.kind, 'provider_refusal')
+  dropReceipts(f)
+  return r
+}
+
+await test('ledger only: a passing hunt under another key does not override a decline at the same head', withFixture(async f => {
+  const { ledger } = await declinedWithNoReceipt(f)
+  const clean = structuredClone(ledger)
+  delete clean.runs[0].declined
+  clean.coverage = clean.coverage.map(c => ({ ...c, status: 'covered', note: '' }))
+  for (const key of ['aaa', 'zzz']) saveLedger(f, key, clean)
+  for (const said of gates(f)) assert.match(said, byAPerson)
+  const s = reviewStatus(f.repo, 'HEAD', { base: 'main' })
+  assert.deepEqual([s.hunted, s.blocked, s.retryable, s.disposition], [false, true, false, undefined])
+}))
+
+await test('ledger only: a declined reproduction is never sent again, at that head or a later one', withFixture(async f => {
+  const first = await declinedWithNoReceipt(f, { decline: ['reproduce: F1'], bugs: { logic: [BUG] } })
+  assert.ok(first.sent.includes('reproduce: F1'))
+  const before = readFileSync(ledgerAt(f, first.ledger.key), 'utf8')
+  const again = await hunt(f)
+  assert.deepEqual([again.sent, again.commands, again.code, again.ledger, again.refusalCode], [[], [], 12, null, 'REFUSAL_STATE_INVALID'])
+  assert.match(again.logs.join('\n'), byAPerson)
+  commitCode(f, 'export const add = (a, b) => Number(a) + Number(b) + 0;\n')
+  const prep = prepareHunt({ repo: f.repo, target: 'feature/test', base: 'main', stamp: 'later' })
+  assert.match(String(prep.detail ?? prep.error), byAPerson)
+  assert.equal(readFileSync(ledgerAt(f, first.ledger.key), 'utf8'), before)
+}))
+
+await test('ledger only: intake, a fill and the build driver all stop at the decline', withFixture(async f => {
+  await declinedWithNoReceipt(f)
+  assert.throws(() => intake({ repo: f.repo, branch: 'feature/test', base: 'main' }, new Date().toISOString()), byAPerson)
+  const r = spawnSync(process.execPath, [join(REPO, 'graphs/hunt/skills/bughunt/intake.mjs'), 'graph-input', f.prep.stateDir], { encoding: 'utf8' })
+  assert.equal(r.status, 1); assert.match(r.stderr, byAPerson)
+  const stop = automationBlock(f.repo, f.git('rev-parse', 'HEAD'))
+  assert.deepEqual([stop?.blocked, stop?.retryable], [true, false]); assert.match(stop.reason, byAPerson)
+}))
+
+await test('a hunt with a declined step is not a finished hunt to land or clean up after', withFixture(async f => {
+  const r = await declinedWithNoReceipt(f)
+  assert.equal(r.ledger.status, 'done')
+  assert.equal(readHunt({ stateDir: f.prep.stateDir, key: r.ledger.key, head: f.git('rev-parse', 'HEAD') }).finished, false)
+}))
+
+await test('ledger only: a later clean run in the same ledger, or a ledger set aside, does not hide the decline', withFixture(async f => {
+  const { ledger } = await declinedWithNoReceipt(f)
+  const head = f.git('rev-parse', 'HEAD'), key = ledger.key
+  const clean = { ...ledger.runs[0], head: 'e'.repeat(40) }
+  delete clean.declined
+  saveLedger(f, key, { ...ledger, runs: [...ledger.runs, clean] })
+  assert.match(reviewStatus(f.repo, head, { base: 'main' }).reason, byAPerson)
+  saveLedger(f, key, ledger)
+  renameSync(ledgerAt(f, key), join(ledgerAt(f, key), '..', 'ledger-20261226T000000Z.json'))
+  assert.match(reviewStatus(f.repo, head, { base: 'main' }).reason, byAPerson)
+  assert.equal((await hunt(f)).sent.length, 0)
+}))
+
+await test('ledger only: a rewritten PR is still held by its decline; another PR is not', withFixture(async f => {
+  const { ledger } = await declinedWithNoReceipt(f)
+  saveLedger(f, ledger.key, { ...ledger, target: { ...ledger.target, kind: 'pr', label: 'PR #7', pr: 7 } })
+  f.git('switch', '-qC', 'feature/test', 'main')
+  const head = commitCode(f, 'export const add = (a, b) => a + b + 1;\n')
+  assert.match(reviewStatus(f.repo, head, { base: 'main', pr: 7 }).reason, byAPerson)
+  assert.equal(reviewStatus(f.repo, head, { base: 'main', pr: 8 }).blocked, undefined)
+}))
+
+await test('once the owner resolves the receipt, a new full hunt at that head runs and can pass', withFixture(async f => {
+  await hunt(f, { decline: ['hunt: security'] })
+  const [entry] = refusalInventory(join(f.repo, '.git'))
+  resolveIncident(f.repo, entry.digest, 'Reviewed by the owner')
+  await new Promise(done => setTimeout(done, 5))
+  f.prep = prepareHunt({ repo: f.repo, target: 'feature/test', base: 'main', stamp: 'fresh' })
+  assert.ok(f.prep.stateDir, JSON.stringify(f.prep))
+  const r = await hunt(f)
+  assert.deepEqual([r.code, r.ledger.status], [0, 'done'])
+  const s = reviewStatus(f.repo, 'HEAD', { base: 'main' })
+  assert.deepEqual([s.hunted, s.disposition], [true, 'pass'], s.reason)
+}))
+
+await test('a decline stays in the ledger however many runs come after it', () => {
+  const intake = { target: { head: 'a'.repeat(40), mergeBase: 'b'.repeat(40) } }, result = { status: 'done', findings: [], coverage: [] }
+  let ledger = saveRun(emptyLedger('k'), intake, { ...result, declined: ['hunt: errors'] }, '2026-01-01T00:00:00.000Z')
+  for (let i = 0; i < 30; i += 1) ledger = saveRun(ledger, intake, result, '2026-01-02T00:00:00.000Z')
+  assert.deepEqual([ledger.runs[0].declined, ledger.runs.length], [['hunt: errors'], 21])
+})

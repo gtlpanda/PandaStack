@@ -7,6 +7,7 @@ import { catalogPathContains as contains, createRunStore } from '../../../autobu
 import { CONFIG_FILE, DEFAULTS, resolveManagedConfig, statePath } from '../../../autobuild/tool/lib/config.mjs';
 import { SAFE_GIT } from '../../../autobuild/tool/lib/proc.mjs';
 import { assertNativeData, readNativeArtifact, readRefusalAtCommon } from './native-status.mjs';
+import { recordedDeclines } from './review-status.mjs';
 import { inspectHuntTree } from './tree-proof.mjs';
 const check = ok => { if (!ok) throw new Error(); };
 const canonical = path => isAbsolute(path) && resolve(path) === path && !/[\0\r\n]/.test(path);
@@ -223,7 +224,7 @@ export function inspectHuntActivity(repo, candidate) {
     const evidence = binding(repo, candidate), { common, roots, protectedPaths } = evidence;
     const matches = path => [repo, ...protectedPaths].some(root => contains(root, path) || contains(path, root));
     reason = 'hunt-lock'; if (huntLocks(common).length) return { status: 'KEEP', reason };
-    reason = 'refusal-retained'; if (readRefusalAtCommon(common)) return { status: 'KEEP', reason };
+    reason = 'refusal-retained'; if (readRefusalAtCommon(common) || recordedDeclines(common).length) return { status: 'KEEP', reason };
     reason = 'local-unavailable'; const local = localMarkers(evidence); if (local) return { status: 'KEEP', reason: local };
     reason = 'host-registry'; const base = join(homedir(), '.local/state/pandastack/autobuild'); if (hostActive(base, matches)) return { status: 'KEEP', reason };
     reason = 'supervisor-unavailable'; const supervisor = supervisorActive(base, matches);
