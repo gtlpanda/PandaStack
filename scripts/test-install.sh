@@ -212,7 +212,7 @@ check "missing keys filled"            '[ "$(jq -r .advisorModel "$S14")" = "fab
 cp "$S14" "$TMP/settings14.merged"
 HOME="$H14" "$REPO/install.sh" >"$TMP/install14b.log"
 check "second install changes nothing" 'cmp -s "$S14" "$TMP/settings14.merged" && grep -q "already has everything" "$TMP/install14b.log"'
-check "gate added once"                '[ "$(grep -c "gate.mjs" "$S14")" = "1" ]'
+check "gate added once per event"      '[ "$(jq -c "[.hooks.PreToolUse, .hooks.PostToolUse, .hooks.PostToolUseFailure | [.[].hooks[] | select(.command | test(\"gate.mjs\"))] | length]" "$S14")" = "[1,1,1]" ]'
 HOME="$H14" "$REPO/install.sh" --uninstall >/dev/null 2>&1
 check "uninstall restores the original byte for byte" 'cmp -s "$S14" "$TMP/settings14.orig"'
 HOME="$H14" "$REPO/install.sh" >/dev/null

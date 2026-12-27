@@ -518,6 +518,21 @@ claude_review_gate_warning() {
   printf '%s\n' '{"matcher":"Bash","hooks":[{"type":"command","command":"node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/bughunt/gate.mjs\"","timeout":30}]}' >&2
 }
 
+# The gate after a Bash call (PostToolUse, PostToolUseFailure) binds a PR an agent's plain `gh pr create` made, the
+# record autoMerge "all" needs (opened-record.mjs). Without them nothing binds and every PR waits for a person.
+claude_opened_binding_warning() {
+  [ "$CODEX_MODE" -eq 0 ] || return 0
+  is_skipped skills/bughunt && return 0
+  if [ "$DRY_RUN" -eq 1 ] && ! is_skipped settings.json; then return 0; fi
+  local settings
+  settings="$(claude_settings_path)"
+  if [ -f "$settings" ] && [ -r "$settings" ] && grep -Fq '"PostToolUse"' "$settings" 2>/dev/null \
+    && grep -Fq '"PostToolUseFailure"' "$settings" 2>/dev/null; then return 0; fi
+  warn 'settings.json does not run the review gate after Bash calls, so no PR an agent opens is bound and none merges by itself under autoMerge "all"'
+  printf 'Add this entry to hooks.PostToolUse and to hooks.PostToolUseFailure in %s:\n' "$settings" >&2
+  printf '%s\n' '{"matcher":"Bash","hooks":[{"type":"command","command":"node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/bughunt/gate.mjs\"","timeout":30}]}' >&2
+}
+
 do_install() {
   local rel src dest stale on_path=0 linked=0 skipped=0 rc
   log "repo:   $REPO_DIR"
@@ -563,6 +578,7 @@ do_install() {
     linked=$((linked + 1))
   done < <(list_targets)
   claude_review_gate_warning
+  claude_opened_binding_warning
   if is_skipped bin/statusline.sh && points_into_repo "$CLAUDE_DIR/settings.json"; then
     warn "settings.json is linked to ours, whose statusLine runs bin/statusline.sh, which --skip left out: the status line stays blank"
   fi
