@@ -5633,3 +5633,43 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   `gc-tree` and `gc-activity`; the native-runner test that expected a security decline
   to admit no other hunter now expects the others to run, and so does the one in `acceptance/security-audit/
   provider-refusal.test.mjs` (owner-approved edits of two frozen files).
+
+## 130. A scratch folder left by a stopped test run no longer fails the one-copy guard (2026-12-27)
+
+- **Bug:** four suites keep whole copies of the kit in ignored `.dev-native-projects-*` folders of the checkout root. A
+  stopped run left one behind, and the guard in `limits.test.mjs` then reported its copy of `limits.mjs`.
+- **What changed:** the guard skips those folders, only in the checkout root and only when they are folders.
+- **Tried and dropped:** removing leftovers on a signal or in the next run. Two hunts found ways to delete a folder in
+  use: a holder in another container or on the host is invisible, and a CLI that uses absolute paths holds nothing
+  open. No scan proves that a folder is unused, so nothing removes another run's folder.
+- **Limit:** a stopped run's folder (a few MB, ignored by Git) stays until a person deletes it.
+- **Tests:** 4 in `scratch-guards.test.mjs`, on macOS and Linux.
+
+## 132. `agent start --prepare` deletes only its own files, and its printed command starts one worker (2026-12-27)
+
+- **Bugs (critical, six hunts on one family):** cleanup after a failure, and recovery of a stale claim, could delete
+  another worker's checkout, claim or unrelated files. Each narrower check left another way in.
+- **What changed:** recovery is gone, because no scan proves that a folder is unused. The destination is taken only by
+  creating it. One that exists stops the command with its path and claim (worker, process, host, time) for a person to
+  remove. The claim, the log and the clone folder carry the call's nonce in their names, so a call can remove only its
+  own, and its Git steps cannot act on a folder that replaced the destination.
+- **One launch (high):** the printed command renames a ready file before it starts the worker. Only one rename can
+  succeed, so a second run, or a command for a checkout that was replaced, stops with one line.
+- **Links (fail-open, three rounds):** special cases for links kept leaving gaps. One function now lists every real path
+  that a name reaches, the way the file system follows it, and folders include what their links lead to. A name needs a
+  quote when that list holds a frozen path, the repository root or a place outside. The same function finds what is
+  behind frozen links. In 250 random trees it agrees with walking the real files, in both directions.
+- **Spelling of names (fail-open on macOS):** a frozen name with its accents stored the other way, or `AGENTſ.md` with a
+  long s, opened the frozen file without a quote. All names are now compared in one folded form, tested against what
+  the file system itself opens as one file. Accented names in plain task text are no longer split.
+- **Absolute paths in the task (fail-open):** only the source's exact path was recognized. Each absolute, `~` or
+  `file://` path is now located on this machine, where the worker runs, by the identity of its folders, and checked as
+  a repository path when it is in the source or the new checkout. One whose first folder does not exist (`/api/users`)
+  names no file and passes. Any other, and any that starts with a variable, is refused.
+- **Deadline:** a preparation is aborted after 10 minutes and killed 15 seconds later from a second thread, because
+  no timer or signal handler runs while synchronous code is stuck.
+- **Limits:** a killed preparation leaves its folder for a person to remove. A launch that fails after the rename needs
+  a new preparation. A bare `.` or `./` in the task is not checked, or `eslint .` would be
+  refused; in the files list the root is always refused.
+- **Tests:** 15 in `agent-start-claim.test.mjs`, 58 in `agent-start.test.mjs` and 7 in `agent-start-reach.test.mjs`, on
+  macOS and Linux; removing any of 89 pieces of the change makes at least one fail.
