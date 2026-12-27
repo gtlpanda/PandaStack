@@ -40,7 +40,7 @@ import { createCodexProvider } from '../../../../core/skills/native-runtime/code
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
 import { collectFacts, defaultGh } from './merge-facts.mjs'
 import { evaluate } from './merge-policy.mjs'
-import { appendRecord } from './merge-record.mjs' // the authoritative record of the merges this code made
+import { appendRecord, mergeBody, MERGED_BY } from './merge-record.mjs' // the authoritative record of the merges this code made
 import { gitEnv } from '../../../hunt/skills/bughunt/git-env.mjs'
 
 const WORKFLOW_ID = 'release-flow'
@@ -349,8 +349,6 @@ async function land(top, dir, args) {
 // ---------------------------------------------------------------- the policy merge
 
 const UNKNOWN_MERGE = 'the merge may or may not have happened: read the pull request before anything else'
-// The merge message body. Its trailers are a label for people and git log, never an authority: the record is.
-const mergeBody = head => `Merged by the PandaStack merge policy at ${head}.\n\nPandaStack-Merged-By: policy/v1\nPandaStack-Policy-Head: ${head}\n`
 // What a policy approval is bound to (rule 1): the PR's url, number, head, base and the ready reading.
 const BOUND = ['url', 'pr', 'head', 'base', 'readySha']
 const PR_URL = /^https:\/\/[A-Za-z0-9.-]+\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)$/
@@ -402,7 +400,7 @@ function policyMerge(top, dir, args) {
     method: verdict.method, factsSha256: verdict.factsSha256, checkedAt: verdict.checkedAt, at: new Date().toISOString(),
     targets: Array.isArray(ready.targets) ? ready.targets : [] }
   if (!claimMergeAttempt(dir, attempt)) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
-  const merge = gh(['pr', 'merge', attempt.url, '--match-head-commit', attempt.head, `--${attempt.method}`, '--body', mergeBody(attempt.head)])
+  const merge = gh(['pr', 'merge', attempt.url, '--match-head-commit', attempt.head, `--${attempt.method}`, '--body', mergeBody(attempt.head, MERGED_BY.policy)])
   // gh exits 0 without merging when its own reading finds the PR already merged, with only this warning (gh 2.89.0
   // pkg/cmd/pr/merge/merge.go): then the merge is someone else's.
   return settle(top, dir, gh, attempt, merge.ok && !/was already merged/.test(merge.error))

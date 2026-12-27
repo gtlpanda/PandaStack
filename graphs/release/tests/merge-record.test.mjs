@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
-import { appendRecord, RECORD_FILE } from '../skills/release-pr/merge-record.mjs'
+import { appendRecord, mergeBody, MERGED_BY, RECORD_FILE } from '../skills/release-pr/merge-record.mjs'
 
 function repoFixture(work) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'merge-record-')))
@@ -36,3 +36,10 @@ await test('a record that cannot be written is false, never a throw', () => repo
   rmSync(join(repo, '.git', 'pandastack'))
   assert.equal(appendRecord(repo, cyclic), false, 'a line that is not JSON')
 }))
+
+await test('mergeBody: the one merge message both mergers send, naming who merged and the judged head', () => {
+  const H = 'a'.repeat(40)
+  assert.equal(mergeBody(H, MERGED_BY.policy), `Merged by the PandaStack merge policy at ${H}.\n\nPandaStack-Merged-By: policy/v1\nPandaStack-Policy-Head: ${H}\n`, 'policy-merge\'s body, as before')
+  assert.match(mergeBody(H, MERGED_BY.automerge), /\nPandaStack-Merged-By: automerge\/v1\nPandaStack-Policy-Head: a{40}\n$/)
+  for (const by of ['policy/v2', '', undefined, 'automerge/v1\nPandaStack-Merged-By: x']) assert.throws(() => mergeBody(H, by), /unknown merger/, String(by))
+})

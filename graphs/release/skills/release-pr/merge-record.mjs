@@ -8,6 +8,14 @@ import { join } from 'node:path'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 
 export const RECORD_FILE = 'policy-merges.jsonl'
+// Who merged: /release-pr's policy-merge, or the auto-merge verb.
+export const MERGED_BY = Object.freeze({ policy: 'policy/v1', automerge: 'automerge/v1' })
+
+// The merge message body. Its trailers are a label for people and git log, never an authority: the record is.
+export function mergeBody(head, by) {
+  if (!Object.values(MERGED_BY).includes(by)) throw new Error(`unknown merger ${String(by)}`)
+  return `Merged by the PandaStack merge policy at ${head}.\n\nPandaStack-Merged-By: ${by}\nPandaStack-Policy-Head: ${head}\n`
+}
 
 // <git-common-dir>/pandastack for the repository at top, made 0700; null when git cannot say where it is.
 export function pandastackDir(top) {
