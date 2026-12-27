@@ -121,7 +121,7 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
     const shas = [].concat(change ?? (docs ? { 'docs/guide.md': 'g\n' } : { 'src/a.js': 'a\n' })).map(files => commit(files))
     const head = shas[shas.length - 1]
     const replies = {
-      'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL }),
+      'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
       [TIP]: `${base}\n`, // before api: the branch read is matched first
       api: J({ contexts: ['test'], checks: [{ context: 'test' }] }),
@@ -153,8 +153,10 @@ await test('a docs-only PR into a non-production base, green and unmoved, is eli
   assert.equal(verdict.facts.deployMergeMethod, 'squash'); assert.equal(verdict.facts.hunt.docsOnly, true)
 }))
 await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)', () => prFixture(({ head, base, check }) => {
-  const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, ...more })
+  const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false, ...more })
   for (const [want, answers] of [
+    [['repo'], { 'pr view 7 --json number': view({ isCrossRepository: true }) }],
+    [['facts'], { 'pr view 7 --json number': view({ isCrossRepository: undefined }) }],
     [['head'], { 'pr view 7 --json headRefOid': J({ headRefOid: 'e'.repeat(40) }) }],
     // P7b: gh answered for another repository (GH_REPO, gh's default repo), for another PR, or did not say which.
     [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }) }],

@@ -9,7 +9,7 @@ const H = c => c.repeat(40)
 // A PR an agent opened into dev, which is not a production branch: guarded and protected files, no plan, a hunt that
 // asked for changes and left a finding open. Under "all" none of that matters: it merges once its required check passes.
 const FACTS = Object.freeze({
-  pr: { state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: H('a'), headRefOidAfter: H('a'), baseRefName: 'dev', baseRefOid: H('b'), inCheckout: true },
+  pr: { state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: H('a'), headRefOidAfter: H('a'), baseRefName: 'dev', baseRefOid: H('b'), inCheckout: true, isCrossRepository: false },
   localBaseOid: H('b'),
   hunt: { hunted: true, docsOnly: false, head: H('a'), disposition: 'changes_requested', open: ['F1', 'claude:F2'] },
   requiredChecks: { source: 'branch-protection', names: ['test'] },
@@ -72,6 +72,9 @@ await test('rows 2 and 3: autoMerge false or true is a person here (true keeps /
 
 await test('rows 4 to 8: another repository, not open, a draft, a moved head, a production base or a stale local base is a person', () => {
   person(['repo'], change(FACTS, [['pr', 'inCheckout'], false]))
+  // A fork's PR is a stranger's: under "all" a docs-only one would need no hunt (automerge-switch S2a).
+  person(['repo'], change(FACTS, [['pr', 'isCrossRepository'], true]))
+  for (const v of [undefined, null, 'false', 0]) person(['facts'], change(FACTS, [['pr', 'isCrossRepository'], v]))
   person(['state'], change(FACTS, [['pr', 'state'], 'CLOSED']))
   person(['state'], change(FACTS, [['pr', 'state'], 'MERGED']))
   person(['state'], change(FACTS, [['pr', 'isDraft'], true]))

@@ -40,6 +40,7 @@ import { createCodexProvider } from '../../../../core/skills/native-runtime/code
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
 import { collectFacts, defaultGh } from './merge-facts.mjs'
 import { evaluate } from './merge-policy.mjs'
+import { appendRecord } from './merge-record.mjs' // the authoritative record of the merges this code made
 import { gitEnv } from '../../../hunt/skills/bughunt/git-env.mjs'
 
 const WORKFLOW_ID = 'release-flow'
@@ -472,24 +473,6 @@ function settle(top, dir, gh, attempt, own) {
   }
   writeState(dir, FILES.ledger, ledger)
   return { status: ledger.status, file: FILES.ledger, stateDir: dir, recorded }
-}
-
-// Appends one line to <git-common-dir>/pandastack/policy-merges.jsonl, the authoritative record of the merges this
-// code made (P10 counts these, never trailers). Only the run that claimed the merge marker calls it, once (rule 2).
-// The merge already happened, so a failure returns false, never throws. Honest limit: anyone who can write the git
-// directory can append a forged line.
-function appendRecord(top, line) {
-  let fd
-  try {
-    const dirPath = join(gitOut(top, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'pandastack')
-    ensureDir(dirPath)
-    fd = openSync(join(dirPath, 'policy-merges.jsonl'), 'a', 0o600)
-    writeSync(fd, `${JSON.stringify(line)}\n`)
-    fsyncSync(fd)
-    return true
-  } catch { return false } finally {
-    if (fd !== undefined) try { closeSync(fd) } catch { /* the line is written and synced */ }
-  }
 }
 
 async function verify(top, dir, args) {

@@ -47,7 +47,7 @@ export function fixture(work, { method = 'squash' } = {}) {
     mkdirSync(stateDir, { recursive: true })
     const targets = [{ name: 'web', evidence: 'deploy.yml', health: 'https://example.test/health' }]
     writeFileSync(join(stateDir, 'ledger.json'), J({ stage: 'ready', status: 'ready-to-merge', pr: 7, head, base: 'dev', targets }))
-    const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, ...more })
+    const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false, ...more })
     const replies = {
       'pr view 7 --json number': view(),
       'pr view 7 --json headRefOid': J({ headRefOid: head }),
