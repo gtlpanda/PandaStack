@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, writeSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { LENSES, PROVIDERS, ledgerProblems } from '../core/skills/findings/findings.mjs'
 import { schemaProblems } from '../graphs/hunt/skills/bughunt/native-runner.mjs'
 import {
@@ -8,7 +8,12 @@ import {
 
 const outcomes = ['completed', 'declined', 'ended', 'unknown']
 const leafId = /^([0-9]{3,})-(impact-mapper|hunter|skeptic|advisor|reproducer|repairer|fix-verifier)$/
-const runPath = /^bughunt\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/native\/((hunt|[0-9]{8}T[0-9]{6}Z)-[0-9]+)$/
+const nativePath = /^bughunt\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/native\/([a-zA-Z0-9_-][a-zA-Z0-9_.-]*)$/
+const nativeName = /^(hunt|[0-9]{8}T[0-9]{6}Z)-([0-9]+)$/
+const lensTokens = {
+  logic: 'logic-q4m7', contract: 'contract-r8v2', concurrency: 'concurrency-t3x9',
+  security: 'security-w6h1', errors: 'errors-b5n4', regression: 'regression-k2c8',
+}
 const archive = 'bughunt/incidents'
 const metadata = new Set(['incidents', 'fill-attempts'])
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
@@ -26,32 +31,61 @@ function entries(common, path) {
   catch (error) { if (error.code === 'ENOENT') return []; throw error }
 }
 
-function leafStep(id, label, result) {
+function leafStep(id, label, assigned) {
   const role = leafId.exec(id)?.[2]
   if (role !== 'hunter') return role ?? 'step'
-  const lens = typeof label === 'string' && label.startsWith('hunt: ')
-    ? label.slice(6)
-    : typeof result?.lens_token === 'string' && /^[a-z]+-[a-z0-9]{4}$/.test(result.lens_token)
-      ? result.lens_token.split('-')[0] : null
-  return LENSES.includes(lens) ? lens : 'hunter'
+  const lens = typeof label === 'string' && label.startsWith('hunt: ') ? label.slice(6) : null
+  return LENSES.includes(lens) ? lens : assigned ?? 'hunter'
+}
+
+function hunterSlot(id) {
+  return Number(leafId.exec(id)?.[1]) - 2
+}
+
+function nativeAssignments(result, leaves) {
+  const lenses = result?.routing?.lenses
+  if (!Array.isArray(lenses) || lenses.some(lens => !LENSES.includes(lens)) || new Set(lenses).size !== lenses.length) return []
+  if (lenses.indexOf('security') <= 0) return lenses
+
+  // The original native runner registered hunters in routing order. Newer
+  // runs lead with security. Saved host decisions can rule out one ordering;
+  // an output token by itself cannot establish the assignment.
+  const securityFirst = ['security', ...lenses.filter(lens => lens !== 'security')]
+  const decisions = new Map(result.history.filter(entry => entry?.node === 'hunt' && LENSES.includes(entry.lens))
+    .map(entry => [entry.lens, entry]))
+  const possible = [lenses, securityFirst].filter(order => leaves.every(({ id, row, output }) => {
+    if (!id.endsWith('-hunter')) return true
+    const lens = order[hunterSlot(id)]
+    const named = leafStep(id, row?.label)
+    if (named !== 'hunter') return named === lens
+    const host = decisions.get(lens)
+    if (!host || typeof output?.lens_token !== 'string') return true
+    const tokenMatches = output.lens_token === lensTokens[lens]
+    if (host.discarded === 'lens token') return !tokenMatches
+    return !Number.isSafeInteger(host.kept) || tokenMatches
+  }))
+  return lenses.map((_, index) => {
+    const lens = possible[0]?.[index]
+    return possible.every(order => order[index] === lens) ? lens : undefined
+  })
 }
 
 // Historical incident archives predate the current receipt inventory.
 function archivedIdentity(record, common) {
   const { run, leaf, protocol, target } = record ?? {}
   const directory = run?.directory
-  const runMatch = typeof directory === 'string' && runPath.exec(directory)
+  const runMatch = typeof directory === 'string' && nativePath.exec(directory)
   const leafMatch = typeof leaf?.id === 'string' && leafId.exec(leaf.id)
   if (!runMatch || runMatch[1] !== run.id
       || record.version !== 1 || record.kind !== 'provider_refusal' || record.retryable !== false
       || record.repository !== common || record.statusPath !== directory + '/status.json'
       || !leafMatch || leafMatch[2] !== leaf.role
       || typeof leaf.label !== 'string' || !leaf.label
-      || !objectId.test(target?.head)
-      || !Number.isFinite(Date.parse(record.observedAt))
+      || typeof target?.head !== 'string' || !objectId.test(target.head)
+      || typeof record.observedAt !== 'string' || !Number.isFinite(Date.parse(record.observedAt))
       || protocol?.path !== directory + '/' + leaf.id + '.jsonl'
       || !['error', 'turn.failed'].includes(protocol.event)
-      || !/^[a-f0-9]{64}$/.test(protocol.sha256) || !Number.isSafeInteger(protocol.bytes) || protocol.bytes < 0
+      || typeof protocol.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(protocol.sha256) || !Number.isSafeInteger(protocol.bytes) || protocol.bytes < 0
       || !Number.isSafeInteger(protocol.line) || protocol.line < 1) return null
   return directory
 }
@@ -59,7 +93,8 @@ function archivedIdentity(record, common) {
 function collectRefusals(common, count, issue) {
   const byRun = new Map()
   function record(refusal, file) {
-    const directory = archivedIdentity(refusal, common)
+    let directory
+    try { directory = archivedIdentity(refusal, common) } catch { /* Reject only this receipt. */ }
     if (!directory) {
       count('unknown', 'refusal', 'unknown')
       return issue(file)
@@ -122,17 +157,25 @@ function readProtocol(common, path) {
   } finally { closeSync(fd) }
 }
 
-function inspectNative(common, { path: directory, status }, declined, count, issue) {
+function readStatus(common, directory) {
+  try {
+    const bytes = readNativeArtifact(common, directory + '/status.json', MiB, { absent: true })
+    return bytes === null ? { present: false } : { present: true, data: JSON.parse(decoder.decode(bytes)) }
+  } catch { return { present: true } }
+}
+
+function inspectNative(common, { path: directory, status: snapshot, data: runResult }, declined, count, issue) {
   const names = new Set(entries(common, directory).map(entry => entry.name))
+  const status = snapshot.data
   const leaves = new Map()
   if (status?.version === 1 && status.state === 'blocked'
-      && status.run?.id === runPath.exec(directory)[1] && Array.isArray(status.leaves)) {
+      && status.run?.id === basename(directory) && Array.isArray(status.leaves)) {
     for (const row of status.leaves) {
       const identity = typeof row?.id === 'string' && leafId.exec(row.id)
       if (identity && identity[2] === row.role) leaves.set(row.id, row)
       else if (row?.role !== 'runner') count('codex', 'step', 'unknown')
     }
-  } else if (names.has('status.json')) {
+  } else if (snapshot.present) {
     count('codex', 'status', 'unknown')
     issue(directory + '/status.json')
   }
@@ -156,27 +199,31 @@ function inspectNative(common, { path: directory, status }, declined, count, iss
     issue(directory)
   }
 
-  const runResult = readJson(common, directory + '/result.json', 16 * MiB)
-  const hostSucceeded = isGraphResult(runResult) && runResult.status === 'done'
-
-  for (const [id, row] of leaves) {
-    if (declined.has(id)) continue
+  const graph = isGraphResult(runResult) ? runResult : null
+  const hostSucceeded = graph?.status === 'done'
+  const mapperAccepted = graph?.history.some(entry => entry?.node === 'impact'
+    && Number.isSafeInteger(entry.callers) && Number.isSafeInteger(entry.protections) && !entry.error)
+  const observed = [...leaves].filter(([id]) => !declined.has(id)).map(([id, row]) => {
     const index = id.split('-')[0]
-    const result = readJson(common, directory + '/' + index + '.result.json')
-    const step = leafStep(id, row?.label, result)
-    let outcome = 'unknown'
+    return { id, index, row, output: readJson(common, directory + '/' + index + '.result.json') }
+  })
+  const assignments = nativeAssignments(graph, observed)
+
+  for (const { id, index, row, output } of observed) {
+    const step = leafStep(id, row?.label, assignments[hunterSlot(id)])
+    let outcome = row?.state === 'failed' ? 'ended' : 'unknown'
     try {
       const logfile = directory + '/' + id + '.jsonl'
       const protocol = readProtocol(common, logfile)
       if (protocol === 'truncated') issue(logfile, 'truncated')
       if (protocol === 'declined' && row?.state === 'blocked') outcome = 'declined'
-      if (row?.state !== 'blocked' &&
-          (protocol === 'failed' || (protocol === 'success' && row?.state === 'failed'))) outcome = 'ended'
+      if (row?.state !== 'blocked' && protocol === 'failed') outcome = 'ended'
       // The protocol event alone does not prove that the worker exited zero.
-      const hostAccepted = row ? row.state === 'completed' : hostSucceeded
-      if (protocol === 'success' && hostAccepted) {
+      const hostAccepted = row ? row.state === 'completed' : hostSucceeded || (id === '001-impact-mapper' && mapperAccepted)
+      const tokenAccepted = !id.endsWith('-hunter') || (lensTokens[step] && output?.lens_token === lensTokens[step])
+      if (protocol === 'success' && hostAccepted && tokenAccepted) {
         const schema = readJson(common, directory + '/' + index + '.schema.json')
-        if (result && schema?.type === 'object' && schema.required?.length && !schemaProblems(result, schema).length) {
+        if (output && schema?.type === 'object' && schema.required?.length && !schemaProblems(output, schema).length) {
           outcome = 'completed'
         }
       }
@@ -204,6 +251,8 @@ function inspectLedger({ path, provider, kind, data }, count, issue) {
     if (ledgerProblems(data).length || !data.runs.length) return invalid()
     const latest = data.runs.at(-1)
     stable = latest?.head && latest.head === data.target?.head && latest.status === 'done' && data.status === 'done'
+    // A failed ledger save can carry coverage from an earlier completed head.
+    if (!stable) return invalid()
   }
 
   const lenses = data.coverage.map(entry => entry?.lens)
@@ -219,51 +268,154 @@ function inspectLedger({ path, provider, kind, data }, count, issue) {
   }
 }
 
+const unknownRun = path => ({ path, kind: 'unknown', provider: 'unknown' })
+
+function listRecords(common, path, problems) {
+  try { return entries(common, path) }
+  catch {
+    problems.push(unknownRun(path))
+    return null
+  }
+}
+
+function nativeRecord(common, directory, entry) {
+  const path = directory + '/' + entry.name
+  if (!entry.isDirectory() || !nativePath.test(path)) return unknownRun(path)
+  const name = nativeName.exec(entry.name)
+  const status = readStatus(common, path)
+  const data = readJson(common, path + '/result.json', 16 * MiB)
+  if (!name && !isGraphResult(data) && status.data?.run?.id !== entry.name) return unknownRun(path)
+  const kind = !name ? 'native-legacy' : name[1] === 'hunt' ? 'native-standalone' : 'native-autobuild'
+  return { path, kind, provider: 'codex', time: name ? Number(name[2]) : NaN, status, data }
+}
+
+function lastRun(data) {
+  return Array.isArray(data?.runs) ? data.runs.at(-1) : null
+}
+
+function runKey(run) {
+  if (typeof run?.head !== 'string' || !objectId.test(run.head) ||
+      typeof run.at !== 'string' || !Number.isFinite(Date.parse(run.at))) return null
+  return JSON.stringify([run.head, run.at])
+}
+
+function nativeMirror(run, native) {
+  if (typeof run?.head !== 'string') return null
+  return native.find(record => {
+    const head = record.data?.head ?? record.status.data?.run?.head
+    if (run.head !== head) return false
+    if (typeof run.startedAt === 'string' && run.startedAt === record.data?.startedAt) return true
+    // Native ledgers record their elapsed time rounded to the nearest second;
+    // the native directory stores when that attempt started.
+    const end = typeof run.at === 'string' ? Date.parse(run.at) : NaN
+    return Number.isSafeInteger(run.duration_s) && Math.abs(end - run.duration_s * 1000 - record.time) < 1500
+  })
+}
+
+function addLedgerRecords(common, directory, filenames, workflow, native) {
+  const records = []
+  const represented = new Set()
+  const summaries = new Map()
+  const ledgerFiles = filenames.filter(name => /^ledger(?:-[a-zA-Z0-9_-]+)?\.json$/.test(name))
+  // Claim a duplicated snapshot in the current ledger before archived copies.
+  ledgerFiles.sort((a, b) => Number(b === 'ledger.json') - Number(a === 'ledger.json') || a.localeCompare(b))
+  let current = null
+  for (const name of ledgerFiles) {
+    const path = directory + '/' + name
+    const data = readJson(common, path, 16 * MiB)
+    const run = lastRun(data)
+    const key = runKey(run)
+    const provider = workflow ? 'claude' : 'unknown'
+    const currentLedger = name === 'ledger.json'
+    const explicitClaude = Array.isArray(data?.coverage) && data.coverage.some(entry => entry?.provider === 'claude')
+    let mirror = !explicitClaude && nativeMirror(run, native)
+    // Old native ledgers do not have per-leaf outcomes or enough identity
+    // fields to join. A current ledger with native artifacts and no evidence
+    // of a separate Claude workflow is their summary, not a second run.
+    if (!mirror && currentLedger && native.length && !explicitClaude &&
+        (!workflow || (!run?.at && !data?.coverage?.length))) mirror = native.at(-1)
+    const record = { path, kind: 'ledger', provider, data }
+    if ((!key || !represented.has(key)) && !mirror) records.push(record)
+    if (key) represented.add(key)
+    if (currentLedger) current = mirror || record
+
+    if (Array.isArray(data?.runs)) data.runs.slice(0, -1).forEach((previous, index) => {
+      const previousPath = path + '#runs[' + index + ']'
+      const previousKey = runKey(previous) ?? previousPath
+      if (!summaries.has(previousKey) && !nativeMirror(previous, native)) {
+        summaries.set(previousKey, { record: unknownRun(previousPath), previous })
+      }
+    })
+  }
+
+  // Keep a distinct Claude graph result, even when the current ledger has
+  // since moved to another head. A matching snapshot supersedes the raw copy.
+  if (workflow && filenames.includes('result.json')) {
+    const path = directory + '/result.json'
+    const data = readJson(common, path, 16 * MiB)
+    if (isGraphResult(data)) {
+      const matches = run => run?.head === data.head &&
+        (!run.startedAt || !data.startedAt || run.startedAt === data.startedAt)
+      const saved = records.some(record => matches(lastRun(record.data)))
+      if (!saved) {
+        const record = { path, kind: 'workflow-result', provider: 'claude', data }
+        records.push(record)
+        current ??= record
+        const prior = [...summaries].filter(([key, summary]) => !represented.has(key) && matches(summary.previous))
+        if (prior.length === 1) represented.add(prior[0][0])
+      }
+    } else records.push(unknownRun(path))
+  }
+  for (const [key, summary] of summaries) {
+    if (!represented.has(key)) records.push(summary.record)
+  }
+  return { records, current }
+}
+
 function* runRecords(common) {
   for (const group of entries(common, 'bughunt')) {
     if (metadata.has(group.name) && group.isDirectory()) continue
     const directory = 'bughunt/' + group.name
     if (!group.isDirectory()) {
-      yield { path: directory, kind: 'unknown', provider: 'unknown' }
+      yield unknownRun(directory)
       continue
     }
-    try {
-      const names = new Set(entries(common, directory).filter(entry => entry.isFile()).map(entry => entry.name))
-      const workflow = names.has('run.js') && names.has('input.json')
-      const native = entries(common, directory + '/native')
-      let hasNative = false
-      for (const entry of native) {
-        const path = directory + '/native/' + entry.name
-        const match = entry.isDirectory() && runPath.exec(path)
-        if (match) {
-          hasNative = true
-          const kind = match[2] === 'hunt' ? 'native-standalone' : 'native-autobuild'
-          yield { path, kind, provider: 'codex' }
-        } else yield { path, kind: 'unknown', provider: 'unknown' }
-      }
+    const problems = []
+    const children = listRecords(common, directory, problems)
+    const filenames = (children ?? []).map(entry => entry.name)
+    const workflow = children?.some(entry => entry.name === 'run.js' && entry.isFile())
+      && children.some(entry => entry.name === 'input.json' && entry.isFile())
+    const nativeChildren = listRecords(common, directory + '/native', problems)
+    const native = []
+    for (const entry of nativeChildren ?? []) {
+      const record = nativeRecord(common, directory + '/native', entry)
+      if (record.kind === 'unknown') problems.push(record)
+      else native.push(record)
+    }
+    native.sort((a, b) => (a.time || 0) - (b.time || 0) || a.path.localeCompare(b.path))
+    const fillChildren = listRecords(common, directory + '/fills', problems)
+    const { records, current } = addLedgerRecords(common, directory, filenames, workflow, native)
+    const retained = [...native, ...records]
+    if (children && !retained.length && !problems.length && !fillChildren?.length) {
+      const path = directory + '/ledger.json'
+      retained.push({ path, kind: 'ledger', provider: workflow ? 'claude' : 'unknown', data: null })
+    }
+    if (retained.length > 1) {
+      const selected = current ?? native.at(-1)
+      for (const record of retained) record.position = record === selected ? 'current' : 'superseded'
+    }
+    yield* problems
+    yield* retained
 
-      // A mixed state directory retains Claude's graph result separately from
-      // the parent ledger, which may have been overwritten by a native run.
-      if (workflow && hasNative) {
-        const path = directory + '/result.json'
-        yield { path, kind: 'workflow-result', provider: 'claude', data: readJson(common, path, 16 * MiB) }
-      } else if (!hasNative && (!native.length || workflow || names.has('ledger.json'))) {
-        const path = directory + '/ledger.json'
-        yield { path, kind: 'ledger', provider: workflow ? 'claude' : 'unknown', data: readJson(common, path, 16 * MiB) }
+    for (const fill of fillChildren ?? []) {
+      const path = directory + '/fills/' + fill.name
+      if (!fill.isDirectory()) {
+        yield unknownRun(path)
+        continue
       }
-
-      for (const fill of entries(common, directory + '/fills')) {
-        const path = directory + '/fills/' + fill.name
-        if (!fill.isDirectory()) {
-          yield { path, kind: 'unknown', provider: 'unknown' }
-          continue
-        }
-        const ledger = path + '/ledger.json'
-        const data = readJson(common, ledger, 16 * MiB)
-        yield { path: ledger, kind: 'fill', provider: data?.fill?.provider ?? 'unknown', data }
-      }
-    } catch {
-      yield { path: directory, kind: 'unknown', provider: 'unknown' }
+      const ledger = path + '/ledger.json'
+      const data = readJson(common, ledger, 16 * MiB)
+      yield { path: ledger, kind: 'fill', provider: data?.fill?.provider ?? 'unknown', data }
     }
   }
 }
@@ -281,12 +433,11 @@ function buildReport(common) {
   // Status is published after its receipt. Observe status first so a newly
   // published blocked leaf can be paired with the receipt from the later scan.
   const records = [...runRecords(common)]
-  for (const record of records) {
-    if (record.kind.startsWith('native-')) record.status = readJson(common, record.path + '/status.json')
-  }
   const refusals = collectRefusals(common, count, issue)
   for (const record of records) {
+    if (record.position) issue(record.path, record.position)
     if (record.kind === 'unknown') {
+      if (refusals.has(record.path)) continue
       count(record.provider, 'run', 'unknown')
       issue(record.path)
     } else if (record.kind.startsWith('native-')) {
@@ -315,17 +466,29 @@ export function providerReportMain(args) {
     }
   }
 
+  let report
+  try { report = buildReport(nativeCommonDirectory(repo)) }
+  catch {
+    console.error('pandastack provider-report: could not read the repository hunt store')
+    return 1
+  }
   try {
-    const { rows, diagnostics } = buildReport(nativeCommonDirectory(repo))
+    const { rows, diagnostics } = report
     for (const line of diagnostics) console.error(line)
     const fields = ['provider', 'step', ...outcomes]
     const output = json ? JSON.stringify(rows, null, 2)
       : [fields.join('\t'), ...rows.map(row => fields.map(field => row[field]).join('\t'))].join('\n')
-    writeSync(1, output + '\n')
+    const bytes = Buffer.from(output + '\n')
+    let sent = 0
+    while (sent < bytes.length) {
+      const written = writeSync(1, bytes, sent, bytes.length - sent)
+      if (written <= 0) throw Error('report output made no progress')
+      sent += written
+    }
     return 0
   } catch (error) {
     if (error.code === 'EPIPE') return 0
-    console.error('pandastack provider-report: could not read the repository hunt store')
+    console.error('pandastack provider-report: could not write the report output')
     return 1
   }
 }

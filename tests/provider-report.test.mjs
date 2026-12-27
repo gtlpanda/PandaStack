@@ -239,4 +239,216 @@ await test('reports a truncated protocol log without counting its terminal event
   assert.equal(result.stderr.includes(privateText), false)
 }))
 
+function callWithHook({ dir, repo }, source, env = {}) {
+  const file = join(dir, 'hook.mjs')
+  writeFileSync(file, source)
+  return spawnSync(process.execPath, ['--import', file, cli, 'provider-report', '--json'], {
+    cwd: repo, encoding: 'utf8', timeout: 15000, env: { ...process.env, ...env },
+  })
+}
+
+const runAt = (hour, head) => ({ head, at: `2026-12-26T${hour}:00:00.000Z`, mode: 'fix', status: 'done' })
+const logicCoverage = [{ lens: 'logic', status: 'covered' }]
+function logicLedger(runs, fields = {}) {
+  return { version: 1, key: 'sample', findings: [], runs, status: 'done',
+    target: { head: runs.at(-1).head }, coverage: logicCoverage, ...fields }
+}
+
+await test('counts retained Claude snapshots once and identifies the current ledger', () => fixture(({ repo, put }) => {
+  const group = 'bughunt/sample'
+  const earlier = runAt(11, head), later = runAt(12, 'b'.repeat(40))
+  const archived = group + '/ledger-20261226T113000Z.json'
+  put(group + '/run.js', '')
+  put(group + '/input.json', {})
+  put(archived, logicLedger([earlier]))
+  put(group + '/ledger.json', logicLedger([earlier, later]))
+  put(group + '/result.json', { ...graphResult('done', logicCoverage), head: later.head })
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('claude', 'logic', 2)])
+  assert.match(result.stderr, /current "bughunt\/sample\/ledger\.json"/)
+  assert.ok(result.stderr.includes('superseded "' + archived + '"'), result.stderr)
+}))
+
+await test('does not double-count a Claude graph result or a native mirror of the current ledger', () => fixture(({ repo, put }) => {
+  const group = 'bughunt/sample'
+  const earlier = runAt(11, head), later = { ...runAt(12, 'b'.repeat(40)), duration_s: 60 }
+  const started = Date.parse(later.at) - 60000
+  const native = group + '/native/20261226T115900Z-' + started
+  const archived = group + '/ledger-20261226T115900Z.json'
+  put(group + '/run.js', '')
+  put(group + '/input.json', {})
+  put(group + '/result.json', graphResult('done', logicCoverage))
+  put(archived, logicLedger([earlier]))
+  put(group + '/ledger.json', logicLedger([later]))
+  put(native + '/result.json', { ...graphResult('done', logicCoverage), head: later.head })
+  put(native + '/001-skeptic.jsonl', failedLog)
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('claude', 'logic', 1), row('codex', 'skeptic', 0, 0, 1)])
+  assert.ok(result.stderr.includes('current "' + native + '"'), result.stderr)
+  assert.ok(result.stderr.includes('superseded "' + archived + '"'), result.stderr)
+}))
+
+await test('keeps a distinct retained workflow result beside the current Claude ledger', () => fixture(({ repo, put }) => {
+  const group = 'bughunt/sample'
+  put(group + '/run.js', '')
+  put(group + '/input.json', {})
+  put(group + '/result.json', graphResult('done', logicCoverage))
+  put(group + '/ledger.json', logicLedger([runAt(11, head), runAt(12, 'b'.repeat(40))]))
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('claude', 'logic', 2)])
+  assert.ok(result.stderr.includes('superseded "' + group + '/result.json"'), result.stderr)
+}))
+
+await test('counts an earlier summary with no retained per-step evidence as unknown', () => fixture(({ repo, put }) => {
+  const group = 'bughunt/sample'
+  put(group + '/run.js', '')
+  put(group + '/input.json', {})
+  put(group + '/ledger.json', logicLedger([runAt(11, head), runAt(12, 'b'.repeat(40))]))
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('claude', 'logic', 1), row('unknown', 'run', 0, 0, 0, 1)])
+  assert.ok(result.stderr.includes(group + '/ledger.json#runs[0]'), result.stderr)
+}))
+
+await test('uses host acceptance to reconcile both retained native hunter orders', () => fixture(({ repo, put }) => {
+  const schema = { type: 'object', required: ['lens_token'], properties: { lens_token: { type: 'string' } } }
+  for (const [run, tokens] of [
+    [runDir, ['logic-q4m7', 'security-w6h1']],
+    ['bughunt/sample/native/hunt-124', ['security-w6h1', 'logic-q4m7']],
+  ]) {
+    for (const [offset, lens_token] of tokens.entries()) {
+      const id = String(offset + 2).padStart(3, '0')
+      put(run + '/' + id + '-hunter.jsonl', goodLog)
+      put(run + '/' + id + '.schema.json', schema)
+      put(run + '/' + id + '.result.json', { lens_token })
+    }
+    put(run + '/result.json', { ...graphResult('done'), routing: { lenses: ['logic', 'security'] },
+      history: ['logic', 'security'].map(lens => ({ node: 'hunt', lens, findings: 0, kept: 0 })) })
+  }
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'logic', 2), row('codex', 'security', 2)])
+}))
+
+await test('leaves a malformed summary and a stale coverage snapshot visible as unknown records', () => fixture(({ repo, put }) => {
+  const latest = { ...runAt(12, 'b'.repeat(40)), status: 'escalate' }
+  put('bughunt/sample/run.js', '')
+  put('bughunt/sample/input.json', {})
+  put('bughunt/sample/ledger.json', logicLedger([null, latest], { status: 'escalate', target: { head } }))
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('claude', 'ledger', 0, 0, 0, 1), row('unknown', 'run', 0, 0, 0, 1)])
+}))
+
+await test('uses host routing and token validation to separate hunter outcome rows', () => fixture(({ repo, put }) => {
+  const schema = { type: 'object', required: ['lens_token'], properties: { lens_token: { type: 'string' } } }
+  for (const [id, lens_token] of [['002', 'contract-r8v2'], ['003', 'contract-r8v2'], ['004', 'errors-fake']]) {
+    put(runDir + '/' + id + '-hunter.jsonl', goodLog)
+    put(runDir + '/' + id + '.schema.json', schema)
+    put(runDir + '/' + id + '.result.json', { lens_token })
+  }
+  put(runDir + '/result.json', { ...graphResult('done'), routing: { lenses: ['logic', 'contract', 'errors'] } })
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [
+    row('codex', 'contract', 1), row('codex', 'errors', 0, 0, 0, 1), row('codex', 'logic', 0, 0, 0, 1),
+  ])
+}))
+
+await test('counts a valid refusal with a legacy native directory name', () => fixture(({ repo, put }) => {
+  const leaf = { id: '001-hunter', role: 'hunter', label: 'legacy hunter' }
+  put('native-hunt-refusal.json', receiptFor(repo, 'bughunt/sample/native/run', leaf))
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'hunter', 0, 1)])
+}))
+
+await test('keeps a valid archive entry after a malformed receipt', () => fixture(({ repo, put }) => {
+  const leaf = { id: '001-hunter', role: 'hunter', label: 'hunt: logic' }
+  const valid = receiptFor(repo, runDir, leaf)
+  put('bughunt/incidents/00-bad.json', { ...valid, target: { ...valid.target, head: { toString: null } } })
+  put('bughunt/incidents/01-valid.json', valid)
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'logic', 0, 1), row('unknown', 'refusal', 0, 0, 0, 1)])
+  assert.match(result.stderr, /bughunt\/incidents\/00-bad\.json/)
+}))
+
+await test('keeps readable fills when the native directory is unavailable', () => fixture(({ repo, put }) => {
+  put('bughunt/sample/native', 'not a directory')
+  put('bughunt/sample/fills/fill/ledger.json', logicLedger([runAt(11, head)], {
+    fill: { provider: 'claude', lenses: ['logic'] },
+  }))
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('claude', 'logic', 1), row('unknown', 'run', 0, 0, 0, 1)])
+  assert.match(result.stderr, /bughunt\/sample\/native"/)
+}))
+
+await test('uses successful host impact history even after a later failure', () => fixture(({ repo, put }) => {
+  const schema = { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] }
+  put(runDir + '/001-impact-mapper.jsonl', goodLog)
+  put(runDir + '/001.schema.json', schema)
+  put(runDir + '/001.result.json', { answer: privateText })
+  put(runDir + '/002-hunter.jsonl', failedLog)
+  put(runDir + '/result.json', { ...graphResult('escalate'), routing: { lenses: ['logic'] },
+    history: [{ node: 'impact', callers: 0, protections: 0 }] })
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'impact-mapper', 1), row('codex', 'logic', 0, 0, 1)])
+}))
+
+await test('counts a failure in saved host status even when protocol stdout is empty', () => fixture(({ repo, put }) => {
+  const leaf = { id: '001-hunter', role: 'hunter', label: 'hunt: logic' }
+  put('native-hunt-refusal.json', receiptFor(repo, runDir, leaf))
+  put(runDir + '/status.json', {
+    version: 1, state: 'blocked', run: { id: 'hunt-123', head },
+    leaves: [{ ...leaf, state: 'blocked' }, { id: '002-skeptic', role: 'skeptic', label: 'verify: F1', state: 'failed' }],
+  })
+  put(runDir + '/002-skeptic.jsonl', '')
+  put(runDir + '/002-skeptic.jsonl.stderr', privateText)
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'logic', 0, 1), row('codex', 'skeptic', 0, 0, 1)])
+}))
+
+await test('reports an output write error separately from a store read error', () => fixture(f => {
+  const result = callWithHook(f, `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const write = fs.writeSync
+fs.writeSync = (fd, ...args) => {
+  if (fd === 1) throw Object.assign(new Error('fixture destination full'), { code: 'ENOSPC' })
+  return write(fd, ...args)
+}
+syncBuiltinESMExports()
+`)
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /could not write.*report/)
+}))
+
+await test('does not diagnose a status that appears after its absent snapshot', () => fixture(f => {
+  const { repo, put } = f
+  const leaf = { id: '001-hunter', role: 'hunter', label: 'hunt: logic' }
+  put('native-hunt-refusal.json', receiptFor(repo, runDir, leaf))
+  put(runDir + '/001-hunter.jsonl', declinedLog)
+  put('staged-status.json', {
+    version: 1, state: 'blocked', run: { id: 'hunt-123', head }, leaves: [{ ...leaf, state: 'blocked' }],
+  })
+  const result = callWithHook(f, `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const readdir = fs.readdirSync
+fs.readdirSync = (file, ...args) => {
+  if (file === process.env.FIXTURE_RUN) fs.copyFileSync(process.env.FIXTURE_STAGED, file + '/status.json')
+  return readdir(file, ...args)
+}
+syncBuiltinESMExports()
+`, { FIXTURE_RUN: join(repo, '.git', runDir), FIXTURE_STAGED: join(repo, '.git/staged-status.json') })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'logic', 0, 1)])
+  assert.doesNotMatch(result.stderr, /unknown.*status\.json/)
+}))
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = summary().fail ? 1 : 0
