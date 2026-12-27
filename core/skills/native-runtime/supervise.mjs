@@ -9,9 +9,9 @@ export const TIMEOUT_EXIT = 124
 export const ABORT_EXIT = 130
 export const SPAWN_FAILED_EXIT = 127
 
-// Private log files: the mode is forced even when the file already existed.
-function openPrivateLog(file) {
-  const fd = openSync(file, 'w', 0o600)
+// Private log files: the mode is forced whatever the umask, and even when the file already existed.
+export function openPrivateLog(file, flag = 'w') {
+  const fd = openSync(file, flag, 0o600)
   try { fchmodSync(fd, 0o600) } catch (error) { closeSync(fd); throw error }
   return fd
 }
