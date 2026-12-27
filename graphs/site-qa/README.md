@@ -13,6 +13,15 @@ node --test integration/browser.test.mjs
 If needed, install Chromium with `optional/site-qa/node_modules/.bin/playwright install chromium`.
 The tests start a temporary loopback app. No live accounts or model calls are needed.
 
+The live revision fixture requires Git 2.36 or newer for `git ls-tree --format`.
+Use an absolute browser cache path, the default cache, or Playwright's package-local
+store (`PLAYWRIGHT_BROWSERS_PATH=0`). The live fixture checks the resolved Chromium
+executable and every directory from `/`. Each must belong to root or the runner,
+with no symlinks or group or other write permissions. Even sticky shared parents fail.
+The temporary directory follows the same ownership rule, but a shared one is allowed if its sticky bit is set.
+Trust boundary is other Linux accounts on a normal local filesystem. This is not
+binary provenance or protection against the same UID.
+
 ## Browser helper
 
 Use only disposable local fixtures. Copy [example.json](optional/site-qa/example.json)
