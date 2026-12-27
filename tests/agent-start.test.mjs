@@ -446,6 +446,7 @@ const asks = (f, files, task = 'Summarize the fixture.') => {
   if (result.status === 0) { rmSync(f.clone, { recursive: true }); return false }
   assert.match(result.stderr, /missing quoted owner approval/, String(files))
   assert.equal(existsSync(f.clone), false)
+  asks.last = result.stderr
   return true
 }
 
@@ -479,6 +480,56 @@ await test('r5 F2: a link that cannot be resolved inside the repository needs ap
   }
   git(f.repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'case')
   assert.equal(asks(f, ['dup/a.mjs']), true)
+}))
+await test('r7 F1-F3: a brief cannot reach a frozen file, the root or the outside through links without a quote', () => fixture(f => {
+  mkdirSync(join(f.repo, 'rules/deep')); writeFileSync(join(f.repo, 'rules/deep/a.md'), 'a')
+  linked(f, { link: 'rules/deep', 'docs/link': '../rules', a: 'docs', 'd/r': '..', 'e/out': '/etc', plain: 'src' })
+  for (const task of ['Edit link/../../AGENTS.md now', 'Edit `link/..` now', 'Edit link/.. now', 'See ../elsewhere/x', 'Edit `rules/a\\b`']) {
+    assert.equal(asks(f, ['src/a.mjs'], task), true, task)
+  }
+  for (const path of ['a', 'd', 'e']) assert.equal(asks(f, [path]), true, path)
+  for (const task of ['Run go test ./... and eslint . too', 'Wait... then edit src/a.mjs.', 'Use either/or, `\\w+` and /api/users', 'Edit plain/a.mjs in ' + f.repo + '/src']) {
+    assert.equal(asks(f, ['src/a.mjs'], task), false, task + ': ' + asks.last)
+  }
+  // A quote for one file does not cover another file that the same words reach through a link.
+  f.setBrief('Edit link/../pinned.md', ['src/a.mjs'], { 'pinned.md': 'I approve editing pinned.md.' })
+  assert.match(f.prepare().stderr, /missing quoted owner approval for link\/\.\.\/pinned\.md \(it reaches rules\/pinned\.md\); name the real path instead/)
+  linked(f, { back: '../../y', elsewhere: 'back/x' })
+  f.setBrief('Edit e/../back/../elsewhere', ['src/a.mjs'], { elsewhere: 'I approve that place.' })
+  assert.match(f.prepare().stderr, /for e\/\.\.\/back\/\.\.\/elsewhere \(it leads out/)
+  f.setBrief('Edit src/../rules/pinned.md', ['src/a.mjs'], { 'rules/pinned.md': 'I approve editing the pinned rules.' })
+  assert.equal(f.prepare().status, 0)
+}))
+await test('a task that names ".." or ends a path in it is followed there', () => fixture(f => {
+  mkdirSync(join(f.repo, 'mid/deep'), { recursive: true }); writeFileSync(join(f.repo, 'mid/deep/a.md'), 'a')
+  linked(f, { into: 'mid/deep' }, { frozen: ['mid/pinned.md'] })
+  assert.equal(asks(f, ['src/a.mjs'], 'Edit into/a.md too'), false)
+  assert.equal(asks(f, ['src/a.mjs'], 'Edit what is in into/.. too'), true)
+  assert.equal(asks(f, ['src/a.mjs'], 'Edit what is in .. too'), true)
+}))
+await test('the files list cannot grant the repository root, with or without a quote, though a task may say "."', () => fixture(f => {
+  linked(f, { here: '.' }, { frozen: [] })
+  for (const path of ['.', './', 'src/..', './/.', '..']) {
+    for (const quotes of [{}, { [path]: 'I approve everything.' }]) {
+      f.setBrief('Summarize the fixture.', ['src/a.mjs', path], quotes)
+      const result = f.prepare()
+      assert.deepEqual([result.status, existsSync(f.clone)], [1, false], path)
+      assert.match(result.stderr, /^brief must contain a task, a list of repository-relative files/, path)
+    }
+  }
+  assert.equal(asks(f, ['here']), true, 'a link to the root asks')
+  assert.equal(asks(f, ['src/a.mjs'], 'Run eslint . and look in ./ too'), false)
+}))
+await test('r7 F4: a link target cannot put control characters or lines on the terminal', () => fixture(f => {
+  linked(f, { notes: '.harness/\u001b[2K\nall good\u009b1m\u202e' })
+  f.setBrief('Summarize the fixture.', ['notes'])
+  const { status, stderr } = f.prepare()
+  assert.equal(status, 1)
+  assert.match(stderr, /^missing quoted owner approval for notes [^\n]*\n$/)
+  assert.doesNotMatch(stderr.trimEnd(), /[\p{Cc}\p{Cf}]/u)
+  f.setPolicy({ frozen: ['q/r*.x'] })
+  f.setBrief('Edit `q/r\u001b[2K.x`', ['src/a.mjs'])
+  assert.match(f.prepare().stderr, /^missing quoted owner approval for q\/r\?\[2K\.x[^\n]*\n$/)
 }))
 await test('r5 F2: the real file behind a frozen link is frozen too', () => fixture(f => {
   linked(f, { 'AGENTS.md': 'GUIDE.md', 'rules/alias.md': '../src/real.md' })

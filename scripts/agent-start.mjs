@@ -9,7 +9,7 @@ import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs'
 import { CONFIG_FILE, DEFAULTS } from '../graphs/autobuild/tool/lib/config.mjs'
 import { runSupervised } from '../core/skills/native-runtime/supervise.mjs'
 import { checkCloneClaim, CloneClaimError, withCloneClaim } from './agent-start-claim.mjs'
-import { covers, freezePatterns, freezeThroughLinks, frozenPath, resolveLinks } from './agent-start-policy.mjs'
+import { approvalCheck, followLinks, freezePatterns } from './agent-start-policy.mjs'
 
 const usage = 'Usage: pandastack agent start --prepare --repo PATH --clone NEW_PATH --brief JSON_FILE --worker TAG --model MODEL [--sandbox sandboxed|unsandboxed] [--hcom-name NAME]'
 const sandboxModes = new Map([['sandboxed', 'workspace-write'], ['unsandboxed', 'danger-full-access']])
@@ -148,7 +148,7 @@ function readTree(source, head) {
   return { tracked, links }
 }
 
-// The paths a task names, each with every spelling used: a link in a spelling is followed before its '..'.
+// The paths a task names, as they are spelled there.
 function taskPaths(task, source, tracked) {
   const paths = []
   const tokens = [
@@ -156,22 +156,35 @@ function taskPaths(task, source, tracked) {
     ...Array.from(task.matchAll(/`([^`\n]+)`/g), match => match[1]),
   ]
   for (const token of tokens) {
-    const plain = token.replace(/[.,;:!?]+$/, '')
-    // Keep literal names as well as their mention/emphasis interpretation.
-    for (const spelling of [plain, plain.replace(/^[@_*~]+|[_*~]+$/g, '')]) {
-      const relativeSpelling = spelling.startsWith(source + '/') ? spelling.slice(source.length + 1) : spelling.replace(/^\/+/, '')
-      const path = repoPath(relativeSpelling)
-      if (path && (tracked.has(path.toLowerCase()) || spelling.includes('/') || /\.[a-zA-Z0-9_-]+$/.test(path))) paths.push([path, relativeSpelling])
+    // Keep literal names as well as their mention/emphasis interpretation. A final '..' is a step, not punctuation.
+    const word = /(^|\/)\.\.$/.test(token) ? token : token.replace(/[.,;:!?]+$/, '')
+    for (const spelling of [word, word.replace(/^[@_*~]+|[_*~]+$/g, '')]) {
+      const path = spelling.startsWith(source + '/') ? spelling.slice(source.length + 1) : spelling.replace(/^\/+/, '')
+      if (path.split('/').every(part => part === '' || part === '.')) continue // "." and "./" name nothing in particular
+      const normalized = posix.normalize(path).replace(/\/$/, '')
+      if (path === '..' || spelling.includes('/') || tracked.has(normalized.toLowerCase()) || /\.[a-zA-Z0-9_-]+$/.test(normalized)) paths.push(path)
     }
   }
   return paths
 }
 
-function requiresApproval(path, config, tracked) {
-  const file = path.toLowerCase()
-  const overlaps = entry => covers(entry.toLowerCase(), file) || covers(file, entry.toLowerCase())
-  if ([CONFIG_FILE, config.featuresFile].some(overlaps)) return true
-  return frozenPath(path, config.frozen, config.writable, tracked)
+const printable = text => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?')
+
+// A name is checked as it is spelled and, when that leads elsewhere, also as tools that tidy "x/.." away read it.
+// A quote covers a name only under its tidy form, so it cannot cover what the spelled form reaches instead.
+function checkApproval(spelling, approvals, needsQuote, links) {
+  const tidy = posix.normalize(spelling).replace(/\/$/, '')
+  const real = followLinks(spelling, links).real
+  if (real !== null && Object.hasOwn(approvals, tidy) && real === followLinks(tidy, links).real) return
+  for (const name of new Set([tidy, spelling])) {
+    if (Object.hasOwn(approvals, name)) continue
+    const reached = needsQuote(name)
+    if (reached === undefined) continue
+    fail('missing quoted owner approval for ' + printable(name) +
+      (reached === null ? ' (it leads out of the repository or cannot be resolved)'
+        : reached === name ? '' : ' (it reaches ' + (printable(reached) || 'the repository root') + ')') +
+      (repoPath(name) === name ? '' : '; name the real path instead'))
+  }
 }
 
 function prepareBrief(file, source, head, config) {
@@ -187,16 +200,10 @@ function prepareBrief(file, source, head, config) {
   }
 
   const { tracked, links } = readTree(source, head)
-  const { frozen, leading } = freezeThroughLinks(config.frozen, config.writable, tracked, links)
-  const policy = { ...config, frozen }
+  const needsQuote = approvalCheck({ ...config, always: [CONFIG_FILE, config.featuresFile] }, tracked, links)
   const files = data.files.map(repoPath)
-  for (const [path, spelling] of [...files.map(file => [file, file]), ...taskPaths(data.task, source, tracked)]) {
-    if (Object.hasOwn(approvals, path)) continue
-    const real = resolveLinks(spelling, links)
-    if (real && !requiresApproval(path, policy, tracked) && !requiresApproval(real, policy, tracked) &&
-        !leading.some(link => covers(path.toLowerCase(), link))) continue
-    fail('missing quoted owner approval for ' + path + (real === null ? ' (it leads out of the repository or cannot be resolved)'
-      : real === path ? '' : ' (it leads to ' + (real || 'the repository root') + ')'))
+  for (const spelling of new Set([...data.files, ...files, ...taskPaths(data.task, source, tracked)])) {
+    checkApproval(spelling, approvals, needsQuote, links)
   }
   return JSON.stringify({ ...data, files }, null, 2) + '\n'
 }

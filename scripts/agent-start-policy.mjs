@@ -1,6 +1,6 @@
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const normalize = path => path.toLowerCase()
-export const covers = (dir, file) => file === dir || file.startsWith(dir + '/')
+const covers = (dir, file) => file === dir || file.startsWith(dir + '/')
 
 function bracket(token) {
   const inner = token.slice(1, -1)
@@ -52,7 +52,7 @@ export function freezePatterns(entries) {
   return entries.map(compile).filter(Boolean)
 }
 
-export function frozenPath(path, patterns, writable, tracked) {
+function frozenPath(path, patterns, writable, tracked) {
   const file = normalize(path)
   const allowed = candidate => writable.some(directory => covers(directory, candidate))
   if (allowed(file)) return false
@@ -67,16 +67,17 @@ export function frozenPath(path, patterns, writable, tracked) {
   })
 }
 
-// The real path behind a repository path, following the committed links (a Map of lowercase path to target), or null
-// when it leaves the repository, loops, or two links differ only by case. '' is the repository root.
-export function resolveLinks(path, links) {
-  const at = [], rest = path.split('/')
-  let hops = 0
-  while (rest.length) {
+// Follows one path the way the file system does: each link as it is met, before any '..' after it. Returns the real
+// path ('' is the repository root; null when it leaves the repository, loops, or two links differ only by case) and
+// every name the path had on the way, once no '..' was left in it.
+export function followLinks(path, links) {
+  const at = [], rest = path.split('/').filter(part => part && part !== '.'), names = []
+  const note = () => { if (!rest.includes('..')) names.push([...at, ...rest].join('/')) }
+  note()
+  for (let hops = 0; rest.length;) {
     const part = rest.shift()
-    if (part === '' || part === '.') continue
     if (part === '..') {
-      if (!at.length) return null
+      if (!at.length) return { real: null, names }
       at.pop()
       continue
     }
@@ -84,17 +85,41 @@ export function resolveLinks(path, links) {
     const key = normalize(at.join('/'))
     if (!links.has(key)) continue
     const target = links.get(key)
-    if (target === null || target.startsWith('/') || ++hops > 40) return null
+    if (target === null || target.startsWith('/') || ++hops > 40) return { real: null, names }
     at.pop()
-    rest.unshift(...target.split('/'))
+    rest.unshift(...target.split('/').filter(step => step && step !== '.'))
+    note()
   }
-  return at.join('/')
+  return { real: at.join('/'), names }
 }
 
-// The patterns plus the real file behind each frozen link, and the links that lead to something frozen.
-export function freezeThroughLinks(patterns, writable, tracked, links) {
-  const real = [...links.keys()].map(link => [link, resolveLinks(link, links)]).filter(([, path]) => path)
-  const frozen = [...patterns, ...real.filter(([link]) => frozenPath(link, patterns, writable, tracked))
-    .map(([, path]) => ({ literal: normalize(path) }))]
-  return { frozen, leading: real.filter(([, path]) => frozenPath(path, frozen, writable, tracked)).map(([link]) => link) }
+// Everything the paths lead to: a folder also leads wherever the links below it do, and so on.
+function reach(paths, links) {
+  const queue = [...paths], names = new Set(), real = new Set()
+  for (const path of queue) { // grows while it is read
+    const found = followLinks(path, links)
+    for (const name of found.names) names.add(name)
+    if (real.has(found.real)) continue
+    real.add(found.real)
+    if (!found.real) continue
+    for (const link of links.keys()) if (link.startsWith(normalize(found.real) + '/')) queue.push(link)
+  }
+  return { names, real }
+}
+
+// The one rule for a brief: spelling => undefined when it needs no quote, or else what it reaches: a frozen path,
+// '' for the repository root, or null for a place outside the repository. `always` is frozen even where writable.
+export function approvalCheck({ frozen, always, writable }, tracked, links) {
+  const overlap = (one, other) => covers(one, other) || covers(other, one)
+  const isFrozen = patterns => path =>
+    always.some(entry => overlap(normalize(entry), normalize(path))) || frozenPath(path, patterns, writable, tracked)
+  // What a frozen link leads to is frozen as well.
+  const behind = [...reach([...links.keys()].filter(isFrozen(frozen)), links).real].filter(path => path !== null)
+  const all = isFrozen([...frozen, ...behind.map(path => path ? { literal: normalize(path) } : { regex: /.*/, anchor: '' })])
+  return spelling => {
+    const { names, real } = reach([spelling], links)
+    if (real.has('')) return ''
+    if (real.has(null)) return null
+    return [...names, ...real].find(all)
+  }
 }

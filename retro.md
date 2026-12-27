@@ -5617,11 +5617,14 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   own, and its Git steps cannot act on a folder that replaced the destination.
 - **One launch (high):** the printed command renames a ready file before it starts the worker. Only one rename can
   succeed, so a second run, or a command for a checkout that was replaced, stops with one line.
-- **Also (fail-open):** the brief's paths are followed through the commit's links. A path that reaches a frozen file, a
-  folder with a link to one, the file behind a frozen link, and a link that leaves the repository all need a quote.
+- **Links (fail-open, three rounds):** special cases for links kept leaving gaps. One function now lists every real path
+  that a name reaches, the way the file system follows it, and folders include what their links lead to. A name needs a
+  quote when that list holds a frozen path, the repository root or a place outside. The same function finds what is
+  behind frozen links. In 250 random trees it agrees with walking the real files, in both directions.
 - **Deadline:** a preparation is aborted after 10 minutes and killed 15 seconds later from a second thread, because
   no timer or signal handler runs while synchronous code is stuck.
 - **Limits:** a killed preparation leaves its folder for a person to remove. A launch that fails after the rename needs
-  a new preparation.
-- **Tests:** 15 in `agent-start-claim.test.mjs` and 50 in `agent-start.test.mjs`, on macOS and Linux; removing any of
-  42 pieces of the change makes at least one fail.
+  a new preparation. A bare `.` or `./` in the task is not checked, or `eslint .` would be
+  refused; in the files list the root is always refused.
+- **Tests:** 15 in `agent-start-claim.test.mjs`, 54 in `agent-start.test.mjs` and 5 in `agent-start-reach.test.mjs`, on
+  macOS and Linux; removing any of 58 pieces of the change makes at least one fail.
