@@ -33,8 +33,11 @@ exactly `{"acceptance":"host"}`. Then:
 - Do not run JavaScript test files (`.js`, `.mjs`, `.cjs`). The host runs
   them after you answer; your sandbox cannot.
 - For each `MET` proven by such a test, cite it as a repo-relative `path:L`,
-  where `L` is the line that declares the test (its `test(` or
-  `await test(` line). Assertion lines may follow.
+  where `L` is the line that declares the test: its `test(`, `it(`,
+  `await test(` or `t.test(` line, and for a multi-line chained form such
+  as `it.each([...])('name', ...)` the line with `('name'`. Cite only
+  declaration lines, never an assertion or other body line, and never a
+  `describe` line in a vitest file (vitest reports no result there).
 - The host counts a `.js`, `.mjs` or `.cjs` file as a test file when its
   name, without the extension, ends in `.`, `-` or `_` followed by `test`,
   `spec`, `e2e`, `acceptance` or `cases`; starts with `test` or `spec`
@@ -49,10 +52,28 @@ exactly `{"acceptance":"host"}`. Then:
 - Every `.js`, `.mjs` or `.cjs` `path:L` you cite, source or test, must name
   a file in the repository exactly as git lists it; one that does not
   escalates.
+- A test file importing `node:test` or the workflow harness runs under
+  node, even if it also mentions `vitest`. A test file importing `vitest`
+  and neither of those runs under its own package's vitest: the nearest
+  `package.json` above it must have the test script `vitest run`, and
+  vitest 5 must be installed in that package's `node_modules`. A vitest file
+  without that runner, or one vitest's default config does not collect,
+  escalates.
 - If the only test proving a criterion is a JS file outside these shapes,
   mark it `UNMET` and say that the host cannot run it.
 - The host downgrades a cited test that fails to `UNMET`, and escalates a
-  `MET` whose cited test it cannot match or run.
+  `MET` whose cited test it cannot match or run. Each line you cite in a
+  test file counts only if the test runner reported a test at that exact
+  line; any other line escalates `HOST_ACCEPT_CITE_DECLARATION` (cite the
+  declaration instead), even when another cited test passes. So does a test
+  registered only under a condition the host does not set, and a harness
+  test whose name is not a plain string.
+- A host pass means only that the checkout's own test process reported the
+  test as passing. Code that process runs (the test's imports, including
+  ignored `node_modules`, and a package's vitest) could fake it, so read the
+  code a cited test imports and the assertions it makes, not only its result.
+  Vitest runs with the package's own config, so it may also run other test
+  files and any config, project or setup file, as host verification does.
 - Run tests in other languages as in step 2, TypeScript included (`.ts`,
   `.tsx`, `.mts`, `.cts`): the host runs only JavaScript.
 

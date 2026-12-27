@@ -180,7 +180,9 @@ elected loop probe. Never change providers to bypass a refusal.
 
 Check FROZEN and SHARED paths in status --all and the run progress file
 before choosing a merge order. Inspect late warnings in the state directory.
-Overlaps are advisory. Do not auto-rebase or auto-merge.
+Overlaps are advisory. Never auto-rebase. A clean base merge (`gh pr
+update-branch`, never `--rebase`) is allowed. Merges go through /release-pr,
+whose merge policy decides whether a person must approve.
 
 Use `autobuild doctor --peer /path/to/second-clone` on the build machine
 before concurrency. Follow the tool's WSL.md for disk, clock, browser,

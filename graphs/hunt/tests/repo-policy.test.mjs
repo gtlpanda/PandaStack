@@ -33,6 +33,8 @@ await test('an absent or version-only policy gives the documented defaults (AC1)
 await test('every allowed policy key is honoured and lists follow the built-ins (AC2)', () => {
   const policyText = P({ autoMerge: false, productionBranches: ['main', 'release'], requiredChecks: ['test'], protected: ['docs/', 'infra'], guarded: ['deploy/'], hashPins: [], mergeMethod: 'squash', carryOver: false })
   assert.deepEqual(policyOf({ policyText }), { autoMerge: false, productionBranches: ['main', 'release'], requiredChecks: ['test'], mergeMethod: 'squash', carryOver: false, guarded: [...GUARDED, 'deploy/'], protected: [...PROTECTED, 'docs/', 'infra'] })
+  // The switch's third setting (automerge-switch S1): exactly the string "all".
+  for (const autoMerge of [true, false, 'all']) assert.equal(policyOf({ policyText: P({ autoMerge }) }).autoMerge, autoMerge, J(autoMerge))
   assert.equal(policyOf({ policyText: P({ mergeMethod: null }) }).mergeMethod, null)
 })
 await test('invalid policy text and mistyped inputs fail closed (AC3)', () => {
@@ -43,6 +45,7 @@ await test('invalid policy text and mistyped inputs fail closed (AC3)', () => {
     ['number root', { policyText: '0' }], ['array root', { policyText: '[]' }], ['no version', { policyText: '{}' }],
     ['version 2', { policyText: J({ version: 2 }) }], ['string version', { policyText: J({ version: '1' }) }],
     ['unknown key', { policyText: P({ extra: 1 }) }], ['string autoMerge', { policyText: P({ autoMerge: 'yes' }) }],
+    ...['All', 'ALL', ' all', '', 1, null, ['all']].map(v => [`autoMerge ${J(v)}`, { policyText: P({ autoMerge: v }) }]),
     ...[[1], null, 0, {}, [['main']]].map(v => [`productionBranches ${J(v)}`, { policyText: P({ productionBranches: v }) }]),
     ['requiredChecks [2]', { policyText: P({ requiredChecks: [2] }) }],
     ...[['../x'], ['a/../b'], ['/etc'], [''], ['./x'], ['.'], ['a//b'], ['src/*.js'], ['a?b']].map(v => [`protected ${J(v)}`, { policyText: P({ protected: v }) }]),
@@ -228,7 +231,8 @@ await test("a hook's GIT_DIR or GIT_COMMON_DIR never redirects the read to anoth
 await test('safeGit refuses a repo that is not an absolute path, and its env keeps no inherited GIT_ variable at all', () => {
   for (const repo of ['', '.', 'sub', undefined, 5]) { const r = safeGit(repo, ['rev-parse', 'HEAD']); assert.equal(r.ok, false, J(repo)); assert.match(r.error, /absolute/) }
   const env = withEnv({ GIT_DIR: '/nowhere', GIT_NAMESPACE: 'x', GIT_MADE_UP_LATER: 'y', GIT_EXEC_PATH: '/nowhere' }, gitEnv)
-  assert.deepEqual(Object.keys(env).filter(k => k.startsWith('GIT_')).sort(), ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'])
+  assert.deepEqual(Object.keys(env).filter(k => k.startsWith('GIT_')).sort(), ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_NO_LAZY_FETCH'])
+  assert.equal(env.GIT_NO_LAZY_FETCH, '1', 'a status read never fetches a promised object (am-carry F6)')
   repoFixture(({ repo }) => { const r = safeGit(repo, ['rev-parse', '--verify', 'no-such-ref']); assert.equal(r.ok, false); assert.equal(r.status, 128); assert.ok(r.error.length > 0, 'a git failure carries its own message') })
 })
 await test('an empty or relative repo path is refused, even from inside a repo (hunt F7)', () => repoFixture(({ repo, commit }) => {

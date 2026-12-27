@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy, classifyPath, readRepoPolicy } from '../../../hunt/skills/bughunt/repo-policy.mjs'
 import { readApprovedPlan } from '../../../hunt/skills/bughunt/plan-approval.mjs'
-import { reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
+import { checkoutPrMatches } from '../../../hunt/skills/bughunt/gate.mjs'
+import { mergesFromBase, reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
 import { isPlainDoc } from '../../../hunt/skills/bughunt/instruction-paths.mjs'
 import { evaluate } from './merge-policy.mjs'
 
@@ -41,13 +42,12 @@ function plansOf(repo, sha) {
 }
 
 // A merge commit counts as a merge (and so needs no plan) only when it is a clean merge of the base into the
-// PR: two parents, the second already on the base, and a tree equal to what git's own merge of the two
-// parents writes. Anything else (a conflict resolved by hand, a change made inside the merge, a merge of
+// PR: a merge of the base (review-status' mergesFromBase: two parents, the second already on the base) whose
+// tree equals what git's own merge of the two parents writes. Anything else (a conflict resolved by hand, a change made inside the merge, a merge of
 // another branch, an octopus) is treated as ordinary work that must trace to an approved plan.
 function isCleanBaseMerge(repo, baseOid, sha, parents) {
-  if (parents.length !== 2) return false
+  if (!mergesFromBase(repo, parents, baseOid)) return false
   const [ours, theirs] = parents
-  if (!safeGit(repo, ['merge-base', '--is-ancestor', theirs, baseOid]).ok) return false
   const remerge = safeGit(repo, ['merge-tree', '--write-tree', ours, theirs])
   if (!remerge.ok) return false // exit 1 is a conflict: a person resolved it, so it is not a clean merge
   return remerge.stdout.split('\n')[0] === run(repo, ['rev-parse', `${sha}^{tree}`], `reading the tree of ${sha}`).trim()
@@ -112,8 +112,9 @@ export function deployMergeMethod(repo, oid) {
 
 // ---------- P5b: the GitHub facts, the hunt, and the check CLI ----------
 
-// gh in the repo's directory, so gh resolves the repository from its remote. Never throws.
-function defaultGh(repo) {
+// gh in the repo's directory, so gh resolves the repository from its remote (or GH_REPO, or gh's default repo: the
+// 'repo' rule checks the answer is this checkout's). Never throws. release-native.mjs merges through it too.
+export function defaultGh(repo) {
   return args => {
     try {
       const r = spawnSync('gh', args, { cwd: repo, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
@@ -126,7 +127,7 @@ function ghJson(gh, args) {
   if (!r.ok) throw new Error(`gh ${args.join(' ')} failed: ${r.error}`)
   try { return JSON.parse(r.stdout) } catch { throw new Error(`gh ${args.join(' ')} printed no JSON`) }
 }
-const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,baseRefOid'
+const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,baseRefOid,url'
 
 // Branch protection's required checks plus the policy's own list: the policy can only add checks. When
 // GitHub says the branch is not protected (404) or cannot be read on this plan or token (403), the policy list
@@ -147,19 +148,34 @@ function requiredChecksOf(gh, base, policy) {
   throw new Error(`cannot read the required checks of ${base}: ${r.error}`)
 }
 
-// gh pr checks exits non-zero while checks are pending or failing, but still prints them; output that is not
-// a JSON list counts as no checks, so every required check is then missing (fails closed).
+// gh pr checks exits non-zero while checks are pending or failing, but still prints them. With no check run at all it
+// prints nothing and says only "no checks reported": that is an empty list, so every required check is missing.
+// Anything else (a timeout, output that is not a JSON list) is a fact not read: throw.
+// s: git allows U+2028 and U+2029 in a branch name, and '.' would not match them without it.
+const NO_CHECKS = /^no checks reported on the '.*' branch$/s
+// gh pr checks' buckets. A row without a non-empty name or with any other bucket was not read.
+const BUCKETS = ['pass', 'fail', 'pending', 'skipping', 'cancel']
+const checkRow = c => c !== null && typeof c === 'object' && typeof c.name === 'string' && c.name !== '' && BUCKETS.includes(c.bucket)
 function checksOf(gh, pr) {
   const r = gh(['pr', 'checks', String(pr), '--json', 'name,bucket'])
-  try { const list = JSON.parse(r.stdout); return Array.isArray(list) ? list.map(c => ({ name: String(c?.name), bucket: String(c?.bucket) })) : [] } catch { return [] }
+  let list = null
+  try { list = JSON.parse(r.stdout) } catch { list = null }
+  if (Array.isArray(list) && list.every(checkRow)) return list.map(c => ({ name: c.name, bucket: c.bucket }))
+  if (!r.ok && r.stdout.trim() === '' && NO_CHECKS.test(r.error)) return []
+  const why = Array.isArray(list) ? `a check row has no name or a bucket gh does not define (${BUCKETS.join(', ')})`
+    : r.ok ? 'gh printed no JSON list' : r.error || `gh exited ${r.status}`
+  throw new Error(`cannot read the checks of PR ${pr}: ${why}`)
 }
 
 // reviewStatus's answer as the facts' hunt: head is the commit the status was computed for (target), so a
 // hunt carried to the head by an exemption the gate accepts counts, and an unhunted head is null.
+// open lists the hunt's open findings by id; a hunted status without a readable list gives null, which is not
+// shaped as facts, so every rule refuses it.
 export function huntFact(status) {
   const hunted = status?.hunted === true
+  const open = !hunted ? [] : Array.isArray(status.open) && status.open.every(id => typeof id === 'string') ? status.open : null
   return { hunted, docsOnly: status?.docsOnly === true, head: hunted && typeof status.target === 'string' ? status.target : null,
-    disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null }
+    disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null, open }
 }
 
 // { facts, policyResult } for PR number pr of the work tree at repo (absolute, its root). Throws when a fact
@@ -177,16 +193,18 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   // Without a usable policy the verdict already fails 'policy'; classify with the defaults so every other rule still runs.
   const classifyWith = policy ?? buildPolicy({ policyText: null, baseAutobuildText: null, headAutobuildText: null, manifestTexts: {}, defaultBranch }).policy
   const { files, commits } = gitFacts(repo, { baseOid: localBase, headOid: view.headRefOid, policy: classifyWith })
+  const inCheckout = typeof view.url === 'string' && checkoutPrMatches(repo, view.url, view.number)
   const facts = {
-    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: view.baseRefOid },
+    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: view.baseRefOid, inCheckout },
     localBaseOid: localBase,
-    hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc })),
+    hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc, prUrl: inCheckout ? view.url : null })),
     requiredChecks: requiredChecksOf(gh, view.baseRefName, policy),
     checks: checksOf(gh, view.number),
     files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),
   }
   facts.pr.headRefOidAfter = ghJson(gh, ['pr', 'view', String(pr), '--json', 'headRefOid']).headRefOid // last: did the head move meanwhile?
-  return { facts, policyResult }
+  // prUrl: the PR's url when it is this checkout's origin repository (the 'repo' rule), else null.
+  return { facts, policyResult, prUrl: inCheckout ? view.url : null }
 }
 
 // `check --repo DIR --pr N`: prints { eligible, reasons, facts } as JSON. Exit 0 eligible, 3 not eligible,

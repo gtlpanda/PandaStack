@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { test, REPO } from '../scripts/workflow-harness.mjs'
-import {
+import { findingsCapped,
   candidateProblems, mergeFindings, transition, sameFinding, disposition, metrics, renderReport, ledgerProblems,
   emptyLedger, readLedger, writeLedger, saveRun, missingEvidence, readEvidence, reconcile, reconcileFix, UNREPRODUCED_CAP,
 } from '../core/skills/findings/findings.mjs'
@@ -322,6 +322,23 @@ await test('saveRun records how long the run took (from --started) and where a t
   assert.equal(l.runs[0].duration_s, 330)
   assert.equal(l.runs[0].budget_stop, 'Reproduce')
   assert.equal(saveRun(emptyLedger('pr-7'), intake, { status: 'done', findings: [] }, 't', 'not a time').runs[0].duration_s, null)
+})
+await test('saveRun records a run that dropped findings over its cap as capped; incomplete alone is not a cap (am-s1 r3 F1, am-carry F2/F3)', () => {
+  const intake = { key: 'pr-7', target: { head: H1, label: 'x' } }
+  const run = result => saveRun(emptyLedger('pr-7'), intake, { status: 'done', findings: [], ...result }, 't').runs[0]
+  for (const capped of [true, 1, 'yes', null]) assert.equal(run({ capped }).capped, true, `capped ${JSON.stringify(capped)} is not undefined or false`)
+  for (const capped of [undefined, false]) assert.equal(Object.hasOwn(run({ capped }), 'capped'), false, String(capped))
+  assert.equal(Object.hasOwn(run({ incomplete: true }), 'capped'), false, 'a node that returned nothing dropped no finding')
+  assert.equal(Object.hasOwn(run({ incomplete: true }), 'incomplete'), false)
+  // findingsCapped: any finished run at the head that dropped findings over its cap (r2 F3: a retry may not hunt the lens that lost them).
+  const ledger = runs => ({ runs })
+  assert.equal(findingsCapped(ledger([{ status: 'done', head: H1, capped: true }]), H1), true)
+  assert.equal(findingsCapped(ledger([{ status: 'done', head: H1, capped: true }, { status: 'done', head: H1 }]), H1), true, 'a clean retry clears nothing')
+  assert.equal(findingsCapped(ledger([{ status: 'done', head: 'e'.repeat(40), capped: true }, { status: 'done', head: H1 }]), H1), false, 'a cap at another head')
+  assert.equal(findingsCapped(ledger([{ status: 'escalate', head: H1, capped: true }, { status: 'done', head: H1 }]), H1), false, 'an unfinished capped run saved nothing')
+  assert.equal(findingsCapped(ledger([{ status: 'done', head: H1 }, { status: 'done', head: H1, capped: true }]), H1), true)
+  assert.equal(findingsCapped(ledger([{ status: 'done', head: H1, capped: true }, { status: 'escalate', head: H1 }]), H1), true, 'an unfinished run saves no findings')
+  for (const bad of [{}, { runs: null }, { runs: [null, 7] }, null]) assert.equal(findingsCapped(bad, H1), false, JSON.stringify(bad))
 })
 await test('saveRun: a run that stopped early never replaces the findings, coverage, or target; it records the stop', () => {
   const intake = { key: 'pr-7', target: { head: H1, label: 'first' } }

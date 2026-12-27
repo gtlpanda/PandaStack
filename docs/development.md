@@ -56,7 +56,15 @@ and all graphs, and `validate.sh` and `install.sh` both refuse duplicates.
 3. **Run CI and review.** Both run against the exact PR head. Resolve failures
    before merging.
 4. **Merge.** An agent's merge needs a hunt disposition of `pass`, enforced by the
-   review gate hook. Any exceptional release needs the owner's explicit decision,
+   review gate hook.
+   - **Updating a branch keeps its hunt only in one case.** That is a merge of the
+     base (what `gh pr update-branch` makes) that applies exactly the PR's changes,
+     to the same files, with the same objects, where the base touched none of
+     those files. `carryOver` in the base's `.pandastack/merge-policy.json` must
+     not be `false`. The cost: a base edit anywhere in a PR file, however far from
+     the PR's lines, means a new hunt. What a kept hunt has not seen is the new base
+     commits and how they interact with the PR; required CI on the new head covers
+     that. The rule is `mergeCarry` in `review-status.mjs`. Any exceptional release needs the owner's explicit decision,
    with the remaining evidence gaps disclosed. PR-first is not a merge waiver.
 
 **CI and branch protection** (`.github/workflows/test.yml`). Every PR and push to

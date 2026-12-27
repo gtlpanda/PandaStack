@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
-import { checkGitParent, checkObserver, checkPolicy, checkResolver, flags, liveCase, ownedPath, preflight, runCases, runChild } from './fixture-live-support.mjs'
+import { checkGitParent, checkObserver, checkPolicy, checkResolver, flags, liveCase, ownedPath, ownedTemp, preflight, runCases, runChild } from './fixture-live-support.mjs'
 import fs from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as liveSupport from './fixture-live-support.mjs'
 
 function withWorkspace(run) {
   // Children import files from this workspace, so no other account may be able to replace it.
-  const owned = fs.mkdtempSync(join(ownedPath(fs.realpathSync(tmpdir()), process.getuid(), fs, info => info.isDirectory(), true), 'site-qa-check-'))
+  const owned = fs.mkdtempSync(join(ownedTemp(), 'site-qa-check-'))
   try { run(owned) } finally { fs.rmSync(owned, { recursive: true, force: true }) }
 }
 function checkInstalledEntry(root) {
@@ -135,6 +134,10 @@ const construction = [
       const walk = (modes, sticky, uid = 1000) => ownedPath('/tmp/work', 1000, { lstatSync: name =>
         ({ uid: name === '/' ? 0 : uid, mode: modes[name] ?? 0o755, isDirectory: () => true, isSymbolicLink: () => false }) },
         info => info.isDirectory(), sticky)
+      const top = (uid, mode, sticky) => ownedPath('/', 1000, { lstatSync: name => {
+        assert.equal(name, '/'); return { uid, mode, isDirectory: () => true, isSymbolicLink: () => false } } }, undefined, sticky)
+      assert.equal(top(0, 0o755), '/')
+      for (const args of [[1001, 0o755], [0, 0o777, true]]) assert.throws(() => top(...args))
       assert.equal(walk({ '/tmp': 0o1777 }, true), '/tmp/work')
       assert.equal(walk({ '/tmp': 0o1777, '/tmp/work': 0o1777 }, true), '/tmp/work')
       for (const [modes, sticky, uid] of [[{ '/tmp': 0o777 }, true], [{ '/tmp': 0o1777 }, false], [{ '/tmp/work': 0o777 }, true],
@@ -144,14 +147,18 @@ const construction = [
     withWorkspace(checkInstalledEntry)
   }],
   ['fixture live case accounting', async () => {
-    // A timed-out registration can settle before its callback finishes cleanup.
-    const registered = [], pending = [], hold = Promise.withResolvers()
-    try {
-      await assert.rejects(runCases([['first', () => hold.promise], ['next', () => {}]], (name, fn) => {
-        registered.push(name); pending.push(fn({}))
-      }), /still active/)
-      assert.deepEqual(registered, ['first'])
-    } finally { hold.resolve(); await Promise.all(pending) }
+    // A timed-out registration settles before its callback. The suite waits for that cleanup, then stops.
+    const registered = [], events = [], timeout = new AbortController()
+    await assert.rejects(runCases([['first', async t => {
+      try {
+        await new Promise(resolve => setImmediate(resolve))
+        liveSupport.whileActive(t.signal, () => events.push('launched'))()
+      } finally { events.push('cleaned') }
+    }], ['next', () => {}]], (name, fn) => {
+      registered.push(name); fn({ signal: timeout.signal }).catch(error => events.push(error.name)); timeout.abort()
+    }), /still active/)
+    assert.deepEqual([registered, events], [['first'], ['cleaned', 'AbortError']])
+    assert.equal(liveSupport.whileActive(undefined, value => value + 1)(1), 2)
     for (const runner of ['test-workflow.mjs', 'workflow-file-runner.mjs']) {
       const entry = fileURLToPath(new URL('../../../scripts/' + runner, import.meta.url))
       const output = runChild(process.execPath, ['--input-type=module', '--eval', caseProgram, '--', entry], { env: {} })
@@ -198,6 +205,6 @@ const construction = [
 const live = process.env.SITE_QA_FIXTURE_LIVE
 assert.ok(live === undefined || live === '1', 'SITE_QA_FIXTURE_LIVE must be unset or 1')
 const selected = live === undefined ? construction : ['healthy', 'regression', 'base setup failure', 'C0 diagnostics']
-  .map(name => ['fixture ' + name, t => liveCase(name, message => t.diagnostic(message))])
+  .map(name => ['fixture ' + name, t => liveCase(name, message => t.diagnostic(message), t.signal)])
 if (live === '1') assert.equal(selected.length, 4)
 await runCases(selected, undefined, { offline: live === undefined })

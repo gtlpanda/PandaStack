@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy } from '../../hunt/skills/bughunt/repo-policy.mjs'
+import { nativeCommonDirectory } from '../../hunt/skills/bughunt/native-status.mjs'
 import { requestApproval, approvePlan } from '../../hunt/skills/bughunt/plan-approval.mjs'
 import { localBaseOid, gitFacts, planApprovals, deployMergeMethod, huntFact, checkMain } from '../skills/release-pr/merge-facts.mjs'
 
@@ -113,13 +114,14 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
   fixture(({ repo, git, commit }) => {
     const policy = requiredChecks ? { '.pandastack/merge-policy.json': J({ version: 1, requiredChecks }) } : {}
     const base = commit({ 'CLAUDE.md': '# P\n\n## Deploy Configuration\nmerge_method: squash\n', ...policy })
+    git('remote', 'add', 'origin', 'https://github.com/o/r.git')
     git('update-ref', 'refs/remotes/origin/dev', base)
     git('switch', '-qc', 'pr')
     // change: one commit's files, or a list of them, one commit each; head is the last.
     const shas = [].concat(change ?? (docs ? { 'docs/guide.md': 'g\n' } : { 'src/a.js': 'a\n' })).map(files => commit(files))
     const head = shas[shas.length - 1]
     const replies = {
-      'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base }),
+      'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
       api: J({ contexts: ['test'], checks: [{ context: 'test' }] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
@@ -138,6 +140,7 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
   })
 }
 const J = JSON.stringify
+const PR_URL = 'https://github.com/o/r/pull/7'
 const rules = v => v.reasons.map(r => r.rule)
 
 await test('a docs-only PR into a non-production base, green and unmoved, is eligible: exit 0 with the facts (P5b)', () => prFixture(({ head, base, check }) => {
@@ -148,15 +151,20 @@ await test('a docs-only PR into a non-production base, green and unmoved, is eli
   assert.equal(verdict.facts.deployMergeMethod, 'squash'); assert.equal(verdict.facts.hunt.docsOnly, true)
 }))
 await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)', () => prFixture(({ head, base, check }) => {
-  const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, ...more })
+  const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, ...more })
   for (const [want, answers] of [
     [['head'], { 'pr view 7 --json headRefOid': J({ headRefOid: 'e'.repeat(40) }) }],
+    // P7b: gh answered for another repository (GH_REPO, gh's default repo), for another PR, or did not say which.
+    [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }) }],
+    [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/r/pull/8' }) }],
+    [['repo'], { 'pr view 7 --json number': view({ url: undefined }) }],
     [['state'], { 'pr view 7 --json number': view({ mergeStateStatus: 'BLOCKED' }) }],
     [['base'], { 'pr view 7 --json number': view({ baseRefOid: 'e'.repeat(40) }) }],
     [['base'], { 'repo view': J({ defaultBranchRef: { name: 'dev' } }) }],
     [['checks'], { api: { status: 1, out: J({ message: 'Branch not protected', status: '404' }) } }],
     [['checks'], { 'pr checks': { status: 8, out: J([{ name: 'test', bucket: 'pending' }]) } }],
-    [['checks'], { 'pr checks': { status: 1, out: 'no checks reported' } }],
+    // gh 2.89.0 with no check run (measured 2026-12-26): exit 1, nothing on stdout, this line on stderr.
+    [['checks'], { 'pr checks': { status: 1, out: '', error: "no checks reported on the 'pr' branch" } }],
   ]) {
     const { code, verdict, said } = check(answers)
     assert.equal(code, 3, `${J(answers)}: ${said}`); assert.deepEqual(rules(verdict), want, J(answers))
@@ -199,9 +207,11 @@ await test('a fact that cannot be read is exit 1 with the reason, never a verdic
   const gone = check(); assert.equal(gone.code, 1); assert.match(gone.said, /origin\/dev is not fetched/)
 }))
 await test('the hunt fact maps reviewStatus: the target counts, an unhunted head is null (P5b)', () => {
-  assert.deepEqual(huntFact({ hunted: true, docsOnly: false, head: 'a'.repeat(40), target: 'b'.repeat(40), disposition: 'pass' }), { hunted: true, docsOnly: false, head: 'b'.repeat(40), disposition: 'pass' })
-  assert.deepEqual(huntFact({ hunted: false, docsOnly: true, head: 'a'.repeat(40) }), { hunted: false, docsOnly: true, head: null, disposition: null })
-  for (const bad of [undefined, null, {}, { hunted: 'yes' }]) assert.deepEqual(huntFact(bad), { hunted: false, docsOnly: false, head: null, disposition: null })
+  assert.deepEqual(huntFact({ hunted: true, docsOnly: false, head: 'a'.repeat(40), target: 'b'.repeat(40), disposition: 'pass', open: ['F1'] }), { hunted: true, docsOnly: false, head: 'b'.repeat(40), disposition: 'pass', open: ['F1'] })
+  assert.deepEqual(huntFact({ hunted: false, docsOnly: true, head: 'a'.repeat(40) }), { hunted: false, docsOnly: true, head: null, disposition: null, open: [] })
+  for (const bad of [undefined, null, {}, { hunted: 'yes' }]) assert.deepEqual(huntFact(bad), { hunted: false, docsOnly: false, head: null, disposition: null, open: [] })
+  // A hunt whose open findings cannot be read is not shaped as facts, so every rule that reads them refuses (S1).
+  for (const open of [undefined, null, 'F1', [5]]) assert.equal(huntFact({ hunted: true, docsOnly: false, target: 'b'.repeat(40), disposition: 'pass', open }).open, null, JSON.stringify(open))
 })
 await test('bad usage is exit 2, also when run as a program (P5b)', () => {
   for (const argv of [[], ['check'], ['check', '--repo', '/x'], ['check', '--repo', '/x', '--pr', '0'], ['check', '--repo', '/x', '--pr', '7', '--pr', '8'], ['merge', '--repo', '/x', '--pr', '7']])
@@ -226,6 +236,26 @@ await test('a commit or PR that changes instructions needs a hunt and an approve
     assert.deepEqual(rules(verdict), ['hunt', 'trace'])
   }, { change: { 'graphs/dev/agents/planner.md': 'plan everything\n' } })
 })
+
+await test('a check lookup that cannot be read is an unread fact; gh reporting no checks is an empty list (am-s1 F3)', () => prFixture(({ check }) => {
+  for (const answer of [{ status: 1, out: '', error: 'context deadline exceeded' }, { status: 0, out: 'not json' }, { status: 8, out: '{"a":1}', error: '' }, { status: 1, out: 'partial', error: "no checks reported on the 'pr' branch" }, { status: 1, out: '', error: "no checks reported on the 'pr' branch; and more" }]) {
+    const { code, verdict } = check({ 'pr checks': answer })
+    assert.deepEqual([code, verdict], [1, null], J(answer))
+  }
+  // am-s1 r3 F2: a row without a readable name or a bucket gh defines is not read, never a pending check.
+  for (const row of [{ name: 'test' }, { name: 'test', bucket: 'queued' }, { name: 'test', bucket: 7 }, { bucket: 'pass' }, { name: '', bucket: 'pass' }, null, 'test']) {
+    const { code, verdict } = check({ 'pr checks': { status: 8, out: J([row]), error: '' } })
+    assert.deepEqual([code, verdict], [1, null], J(row))
+  }
+  // am-s1 r3 F3: git allows U+2028 and U+2029 in a branch name; gh's no-checks line is still recognised.
+  for (const branch of ['a\u2028b', 'a\u2029b']) {
+    const r = check({ 'pr checks': { status: 1, out: '', error: `no checks reported on the '${branch}' branch` } })
+    assert.deepEqual([r.code, r.verdict?.facts.checks], [3, []], J(branch))
+  }
+  const none = check({ 'pr checks': { status: 1, out: '', error: "no checks reported on the 'pr' branch" } })
+  assert.deepEqual([none.code, none.verdict.facts.checks, rules(none.verdict)], [3, [], ['checks']])
+  assert.equal(check({ 'pr checks': { status: 8, out: J([{ name: 'test', bucket: 'pending' }]), error: '' } }).verdict.facts.checks[0].bucket, 'pending', 'pending checks exit 8 and still print')
+}))
 
 // ---------- P5d: one definition of an agent instruction (instruction-paths.mjs) ----------
 // A finished /bughunt at head with disposition pass, hunted from mergeBase (as gate.test.mjs writes one).
@@ -264,3 +294,22 @@ await test('a hunt does not carry past a later commit that changes instructions 
     assert.deepEqual([hunt.hunted, hunt.head], [true, shas[1]], 'a plain docs commit after the hunt still carries it')
   }, { change: [{ 'src/a.js': 'a\n' }, { 'docs/guide.md': 'g\n' }] })
 })
+
+await test("the facts are this checkout's, whatever GIT_* the caller inherited (P7b1a hunt F1)", () => prFixture(({ repo, check }) => {
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'merge-facts-other-')))
+  spawnSync('git', ['init', '-q', other]); spawnSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/x/y.git'])
+  const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE }
+  try {
+    for (const env of [{ GIT_DIR: join(other, '.git') }, { GIT_DIR: join(other, '.git'), GIT_WORK_TREE: other }]) {
+      Object.assign(process.env, env)
+      const { code, verdict, said } = check()
+      assert.equal(code, 0, `${J(env)}: ${said}${J(verdict?.reasons)}`)
+      // The hunt ledgers are this checkout's too (a docs-only PR reads none, so ask directly).
+      assert.equal(nativeCommonDirectory(repo), realpathSync(join(repo, '.git')), J(env))
+      delete process.env.GIT_DIR; delete process.env.GIT_WORK_TREE
+    }
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+    rmSync(other, { recursive: true, force: true })
+  }
+}))

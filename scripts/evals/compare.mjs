@@ -1,4 +1,5 @@
 import { validateTrial } from './records.mjs'
+import { ratio, sum } from './metrics.mjs'
 
 const OUTCOMES = ['accepted', 'agent_failure', 'boundary_violation', 'refused',
   'adapter_error', 'evaluator_error', 'environment_error']
@@ -44,28 +45,12 @@ function indexArm(records, label) {
   return pairs
 }
 
-function sum(records, field) {
-  if (records.some(record => record[field] === null)) return null
-  const total = records.reduce((value, record) => value + record[field], 0)
-  if (!Number.isFinite(total) || (field === 'tokens' && !Number.isSafeInteger(total))) {
-    invalid(`${field} aggregate is not representable`)
-  }
-  return total
-}
-
 function summarize(records) {
   const outcomes = Object.fromEntries(OUTCOMES.map(outcome => [outcome, 0]))
   for (const record of records) outcomes[record.outcome]++
   return { accepted: outcomes.accepted, acceptanceRate: outcomes.accepted / records.length,
-    outcomes, durationMs: sum(records, 'durationMs'), tokens: sum(records, 'tokens'),
-    costUsd: sum(records, 'costUsd') }
-}
-
-function ratio(baseline, candidate) {
-  if (baseline === null || candidate === null || baseline <= 0) return null
-  const value = candidate / baseline
-  if (!Number.isFinite(value)) invalid('metric ratio is not representable')
-  return value
+    outcomes, durationMs: sum(records, 'durationMs', invalid), tokens: sum(records, 'tokens', invalid, true),
+    costUsd: sum(records, 'costUsd', invalid) }
 }
 
 function decide(result, candidateRecords, missingProvenance) {
@@ -125,7 +110,7 @@ export function compareTrials(input) {
   const result = { schemaVersion: 1, mode: 'historical-mock-replay', policy: normalizedPolicy,
     total: keys.length, wins, losses, ties: keys.length - wins - losses,
     baseline: baselineSummary, candidate: candidateSummary,
-    metrics: { durationRatio: ratio(baselineSummary.durationMs, candidateSummary.durationMs),
-      costRatio: ratio(baselineSummary.costUsd, candidateSummary.costUsd) } }
+    metrics: { durationRatio: ratio(baselineSummary.durationMs, candidateSummary.durationMs, invalid),
+      costRatio: ratio(baselineSummary.costUsd, candidateSummary.costUsd, invalid) } }
   return { ...result, ...decide(result, candidateRecords, missingProvenance) }
 }

@@ -138,6 +138,61 @@ await test('the file count must be 1 to 20 inclusive, checked before any spawn o
   await refuses(() => call(many(20), { deadlineMs: Date.now() + 500 }), pastDeadline, false)
 })
 
+// A fake package vitest: records its argv, cwd and env keys, then writes the report each file name asks for.
+const PKG = join(REPO, 'pkg'), FAKE = join(PKG, 'node_modules/vitest/vitest.mjs'), CALLS = join(BOX, 'vitest-calls.jsonl')
+mkdirSync(join(PKG, 'node_modules/vitest'), { recursive: true })
+writeFileSync(join(PKG, 'package.json'), '{"scripts":{"test":"vitest run"}}')
+writeFileSync(FAKE, [
+  "import { appendFileSync, writeFileSync } from 'node:fs'",
+  'const args = process.argv.slice(2), abs = args[args.length - 1], name = abs.split("/").pop()',
+  "const out = args.find(a => a.startsWith('--outputFile=')).slice('--outputFile='.length)",
+  'appendFileSync(' + JSON.stringify(CALLS) + ', JSON.stringify({ args, cwd: process.cwd(), env: process.env }) + "\\n")',
+  "if (name === 'exit2.test.js') process.exit(2)",
+  "if (name === 'noreport.test.js') process.exit(1)",
+  "const status = name === 'fail.test.js' ? 'failed' : 'passed'",
+  "const files = name === 'none.test.js' ? [] : [{ name: abs, status, assertionResults: [{ status, location: { line: 2, column: 1 }, ancestorTitles: ['d'] }] }]",
+  'const rows = files.flatMap(f => f.assertionResults), n = s => rows.filter(a => s.includes(a.status)).length',
+  'writeFileSync(out, JSON.stringify({ numTotalTests: rows.length, numPassedTests: n(["passed"]), numFailedTests: n(["failed"]),' +
+    ' numPendingTests: n(["skipped", "pending"]), numTodoTests: n(["todo"]), testResults: files }))',
+  "process.exit(status === 'failed' || files.length === 0 ? 1 : 0)"].join('\n') + '\n')
+for (const name of ['pass', 'fail', 'none', 'noreport', 'exit2']) writeFileSync(join(PKG, name + '.test.js'), "import { it } from 'vitest'\n")
+const VIT = { dir: PKG, entry: FAKE }
+const vEntry = name => ({ path: 'pkg/' + name + '.test.js', harness: false, vitest: VIT })
+const lastCall = () => JSON.parse(readFileSync(CALLS, 'utf8').trim().split('\n').pop())
+
+await test('a vitest file runs the package vitest in the package dir with the fixed argv and the 4-key env', async () => {
+  const abs = join(PKG, 'pass.test.js')
+  const [r] = await only([vEntry('pass')])
+  assert.deepEqual(r, { path: 'pkg/pass.test.js', code: 0, events: [event('pass', abs, 2, 1)], counts: null, stdout: '' })
+  const { args, cwd, env } = lastCall()
+  const out = args.find(a => a.startsWith('--outputFile=')).slice('--outputFile='.length)
+  assert.deepEqual(args, ['run', '--reporter=json', '--outputFile=' + out, '--includeTaskLocation', '--no-file-parallelism',
+    '--no-cache', '--no-fsModuleCache', '--configLoader', 'runner', abs])
+  assert.ok(out.startsWith(RUN + '/accept-evidence-') && out.endsWith('/0.json'), out)
+  assert.equal(cwd, PKG)
+  // macOS adds __CF_USER_TEXT_ENCODING to every process it starts; the host passes exactly the other four.
+  assert.deepEqual(Object.keys(env).filter(k => k !== '__CF_USER_TEXT_ENCODING').sort(), ['HOME', 'PATH', 'TMPDIR', 'npm_config_update_notifier'])
+  assert.ok(env.HOME !== env.TMPDIR && !env.HOME.startsWith(REPO) && !env.TMPDIR.startsWith(REPO), JSON.stringify(env))
+})
+
+await test('a vitest failure, no collected file, no report or another exit code is never a pass', async () => {
+  const [fail, none, noreport, exit2] = await only(['fail', 'none', 'noreport', 'exit2'].map(vEntry))
+  assert.deepEqual(fail, { path: 'pkg/fail.test.js', code: 1, events: [event('fail', join(PKG, 'fail.test.js'), 2, 1)], counts: null, stdout: '' })
+  assert.deepEqual(none, { path: 'pkg/none.test.js', code: 1, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_NOT_COLLECTED' })
+  assert.deepEqual(noreport, { path: 'pkg/noreport.test.js', code: 1, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_NO_RESULT' })
+  assert.deepEqual(exit2, { path: 'pkg/exit2.test.js', code: null, events: null, counts: null, stdout: '', error: 'HOST_ACCEPT_CHILD' })
+})
+
+await test('a vitest runner outside the repo, an entry not under its package, or harness with vitest refuses before spawn', async () => {
+  const outside = mkdtempSync(join(BOX, 'outside-'))
+  for (const vitest of [{ dir: outside, entry: join(outside, 'node_modules/vitest/vitest.mjs') }, { dir: PKG, entry: join(PKG, 'x.mjs') },
+    { dir: REPO + 'x', entry: join(REPO + 'x', 'node_modules/vitest/vitest.mjs') }, { dir: 'pkg', entry: 'pkg/node_modules/vitest/vitest.mjs' },
+    { dir: PKG }, 'vitest', null]) {
+    await refuses(() => call([{ path: 'pkg/pass.test.js', harness: false, vitest }]), refused)
+  }
+  await refuses(() => call([{ path: 'pkg/pass.test.js', harness: true, vitest: VIT }]), refused)
+})
+
 await test('a drifted runner or reporter refuses before spawn, read from the module directory', async () => {
   for (const name of ['accept-runner.mjs', 'accept-reporter.mjs']) {
     const tree = mkdtempSync(join(BOX, 'tree-'))
