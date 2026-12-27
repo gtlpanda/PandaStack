@@ -4,7 +4,7 @@
 // the merge marker writes the record, once, and only when its own read-back shows its merge; a rerun never records.
 // Run by scripts/test-workflow.mjs. Fixture: release-native-fixture.mjs (a real temp repo, a fake gh that logs its calls).
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { fixture, J, MERGE_SHA, MERGED_AT, PR_URL, LOOK, READBACK, readySha } from './release-native-fixture.mjs'
@@ -16,6 +16,8 @@ const policyApproval = (stateDir, head, read, more = {}) => writeFileSync(join(s
 const readback = json => ({ [READBACK]: json, 'pr view 7 --json state': json })
 const mergedAs = (head, more = {}) => J({ state: 'MERGED', url: PR_URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev', ...more })
 const SHA256 = /^[0-9a-f]{64}$/
+// The auto-merge verb's marker for PR 7 at head (auto-merge.mjs): the one file both merge paths claim before merging.
+const autoMarker = (repo, head) => join(realpathSync(join(repo, '.git')), 'pandastack', 'automerge', 'github.com', 'o', 'r', '7', `${head}.json`)
 const ISO = s => typeof s === 'string' && new Date(s).toISOString() === s
 
 await test('policy-merge merges a policy approval at its head, by url, with one fixed gh call, then records it (P7b)', () => fixture(({ head, cli, read, merges, records, stateDir, targets }) => {
@@ -236,7 +238,7 @@ await test('gh failing while GitHub reports the PR merged at the head, in the sa
   assert.ok(read('ledger.json').warnings.some(w => /^not recorded/.test(w)))
 }))
 
-await test('a read-back that is not this merge escalates with no record: no merge commit, another head, another url (P7b)', () => fixture(({ head, cli, records, read, stateDir }) => {
+await test('a read-back that is not this merge escalates with no record: no merge commit, another head, another url (P7b)', () => fixture(({ repo, head, cli, records, read, stateDir }) => {
   const ready = read('ledger.json')
   for (const [json, why] of [
     [mergedAs(head, { mergeCommit: null }), 'GitHub gave no merge commit'],
@@ -244,6 +246,7 @@ await test('a read-back that is not this merge escalates with no record: no merg
     [mergedAs(head, { url: 'https://github.com/o/r/pull/8' }), 'gh read back another pull request'],
   ]) {
     rmSync(join(stateDir, 'merge-attempt.json'), { force: true })
+    rmSync(autoMarker(repo, head), { force: true }) // the shared head marker too (S2a hunt r3 F3): each row is a first attempt
     writeFileSync(join(stateDir, 'ledger.json'), J(ready))
     policyApproval(stateDir, head, read)
     assert.equal(JSON.parse(cli('policy-merge', {}, readback(json)).stdout).status, 'escalate', why)
@@ -270,7 +273,8 @@ await test('policy-merge merges with --merge when that is the method the policy 
 
 await test('a record that cannot be appended after the merge is reported, never thrown (P7b)', () => fixture(({ repo, head, cli, read, stateDir }) => {
   policyApproval(stateDir, head, read)
-  writeFileSync(join(repo, '.git', 'pandastack'), 'not a directory\n')
+  // The record file cannot be appended (a directory in its place); the shared head marker beside it can be written.
+  mkdirSync(join(repo, '.git', 'pandastack', 'policy-merges.jsonl'), { recursive: true })
   const r = cli('policy-merge', {})
   assert.equal(r.exit, 0, r.error)
   assert.deepEqual(JSON.parse(r.stdout), { status: 'merged', file: 'ledger.json', stateDir, recorded: false })
@@ -301,4 +305,25 @@ await test('policy-merge reads the base tip again just before the marker: a base
   assert.ok(approval(), 'kept: the next policy-merge judges again on the new base')
   const unread = cli('policy-merge', {}, { [TIP]: { seq: [`${base}\n`, null] } })
   assert.deepEqual([unread.exit, unread.error, merges(), read('merge-attempt.json')], [3, 'POLICY_UNREADABLE', [], null], J(unread))
+}))
+
+await test('S2a hunt r3 F3: policy-merge claims the auto-merge marker of the head first; a marker another run holds refuses it, nothing merged', () => fixture(({ repo, head, cli, merges, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  mkdirSync(join(autoMarker(repo, head), '..'), { recursive: true })
+  writeFileSync(autoMarker(repo, head), J({ url: PR_URL, pr: 7, head, base: 'dev', at: new Date().toISOString(), method: 'squash' }))
+  const held = cli('policy-merge', {})
+  assert.deepEqual([held.exit, held.error], [2, 'MERGE_ALREADY_ATTEMPTED'])
+  assert.deepEqual([merges().length, existsSync(join(stateDir, 'merge-attempt.json'))], [0, false])
+  rmSync(autoMarker(repo, head))
+  assert.equal(cli('policy-merge', {}).exit, 0)
+  assert.equal(merges().length, 1)
+  const claimed = JSON.parse(readFileSync(autoMarker(repo, head), 'utf8'))
+  assert.deepEqual([claimed.url, claimed.pr, claimed.head, claimed.base, claimed.by], [PR_URL, 7, head, 'dev', 'release'], 'a sweep now only reads this merge back')
+}))
+
+await test('S2a hunt r3 F3: a shared head marker that cannot be written refuses before any merge (IO_ERROR, exit 3)', () => fixture(({ repo, head, cli, merges, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  writeFileSync(join(repo, '.git', 'pandastack'), 'not a directory\n')
+  const r = cli('policy-merge', {})
+  assert.deepEqual([r.exit, r.error, merges().length, existsSync(join(stateDir, 'merge-attempt.json'))], [3, 'IO_ERROR', 0, false])
 }))

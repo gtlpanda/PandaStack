@@ -40,8 +40,9 @@ import { createCodexProvider } from '../../../../core/skills/native-runtime/code
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
 import { collectFacts, defaultGh } from './merge-facts.mjs'
 import { liveBaseTip, prLocation } from '../../../hunt/skills/bughunt/gate.mjs'
+import { writeOnce } from '../../../hunt/skills/bughunt/opened-record.mjs'
 import { evaluate } from './merge-policy.mjs'
-import { appendRecord, mergeBody, MERGED_BY } from './merge-record.mjs' // the authoritative record of the merges this code made
+import { appendRecord, mergeBody, MERGED_BY, pandastackDir } from './merge-record.mjs' // the authoritative record of the merges this code made
 import { gitEnv } from '../../../hunt/skills/bughunt/git-env.mjs'
 
 const WORKFLOW_ID = 'release-flow'
@@ -204,19 +205,11 @@ function newInvocationId(verb) {
   return `rel-${verb}-${stamp}-${randomBytes(4).toString('hex')}`
 }
 
-// The merge marker, created exclusively (O_EXCL) immediately before the merger is dispatched
-// and never removed: the merge is attempted at most once per pull request. Returns false when
-// a marker already exists or cannot be written, which refuses the dispatch.
+// The merge marker, created complete and exclusively (writeOnce, flushed to disk) immediately before the merger is
+// dispatched and never removed: the merge is attempted at most once per pull request. Returns false when a marker
+// already exists or cannot be written, which refuses the dispatch.
 function claimMergeAttempt(dir, record) {
-  let fd
-  try {
-    fd = openSync(join(dir, FILES.attempt), 'wx', 0o600)
-    writeSync(fd, `${JSON.stringify(record)}\n`)
-    fsyncSync(fd)
-    return true
-  } catch { return false } finally {
-    if (fd !== undefined) closeSync(fd)
-  }
+  try { return writeOnce(join(dir, FILES.attempt), `${JSON.stringify(record)}\n`) === 'created' } catch { return false }
 }
 
 // Wraps the Codex provider so the merger leaf is dispatched only if it wins the marker.
@@ -406,7 +399,14 @@ function policyMerge(top, dir, args) {
   const attempt = { url: approval.url, pr: args.pr, head: approval.head, base: approval.base, readySha: approval.readySha, by: 'policy',
     method: verdict.method, factsSha256: verdict.factsSha256, checkedAt: verdict.checkedAt, at: new Date().toISOString(),
     targets: Array.isArray(ready.targets) ? ready.targets : [] }
-  if (!claimMergeAttempt(dir, attempt)) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
+  // The marker the auto-merge verb claims for this head (auto-merge.mjs), claimed first: whichever path holds it merges,
+  // and the other only reads that merge back. Never a second merge request for one head (S2a hunt r3 F3).
+  let shared
+  try {
+    shared = writeOnce(join(pandastackDir(top), 'automerge', loc.authority, loc.owner, loc.name, String(args.pr), `${attempt.head}.json`),
+      `${JSON.stringify({ url: attempt.url, pr: attempt.pr, head: attempt.head, base: attempt.base, at: attempt.at, method: attempt.method, by: 'release' })}\n`)
+  } catch { throw refuse('IO_ERROR', 3) }
+  if (shared !== 'created' || !claimMergeAttempt(dir, attempt)) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
   const merge = gh(['pr', 'merge', attempt.url, '--match-head-commit', attempt.head, `--${attempt.method}`, '--body', mergeBody(attempt.head, MERGED_BY.policy)])
   // gh exits 0 without merging when its own reading finds the PR already merged, with only this warning (gh 2.89.0
   // pkg/cmd/pr/merge/merge.go): then the merge is someone else's.

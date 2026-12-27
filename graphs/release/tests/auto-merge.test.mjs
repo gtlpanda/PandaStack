@@ -14,7 +14,6 @@ import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 import { autoMerge, fetchFor, main, runRounds } from '../skills/release-pr/auto-merge.mjs'
 import * as verb from '../skills/release-pr/auto-merge.mjs'
 import { mergeBody } from '../skills/release-pr/merge-record.mjs'
-import { writeOpened } from '../../hunt/skills/bughunt/opened-record.mjs'
 const TRAILER = head => mergeBody(head, 'automerge/v1')
 
 const ENV = { ...gitEnv(), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
@@ -28,7 +27,15 @@ const ALL = J({ version: 1, autoMerge: 'all', productionBranches: [] })
 
 // PR 7 (branch pr into dev) changes `change`; the base holds `policy` and a CLAUDE.md naming merge_method: merge.
 // gh answers by the longest matching prefix of its arguments; every call is logged. run(answers, more) runs the verb.
-// opened: the gate's record that an agent opened branch pr at head from this clone (S2a hunt r2 F3), on by default.
+// opened: the gate's record bound to PR 7 when an agent opened it from this clone (S2a hunt r3 F1, F2), on by default.
+// bind(repo, more) writes such a record, as the gate's PostToolUse does.
+const boundPath = (repo, host = 'github.com', pr = 7) => join(repo, '.git', 'pandastack', 'opened', 'bound', host, 'o', 'r', `${pr}.json`)
+function bind(repo, { host, pr = 7, ...more } = {}) {
+  const file = boundPath(repo, host, pr)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, J({ v: 2, pr, nodeId: `PR_node${pr}`, url: `https://${host ?? 'github.com'}/o/r/pull/${pr}`, branch: 'pr', head: 'a'.repeat(40), createdAt: 'c', boundAt: 'b',
+    clone: realpathSync(join(repo, '.git')), runtime: 'claude', toolUseId: 'toolu_A', ...more }))
+}
 function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' }, opened = true } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'auto-merge-')))
   const repo = join(root, 'repo')
@@ -45,10 +52,10 @@ function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' }, open
     git('update-ref', 'refs/remotes/origin/dev', base)
     git('switch', '-qc', 'pr')
     const head = commit(change)
-    if (opened) writeOpened(repo, { repoId: 'github.com/o/r', branch: 'pr', heads: [head], runtime: 'claude' })
+    if (opened) bind(repo)
     const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: URL, isCrossRepository: false, ...more })
     const replies = {
-      [FIRST]: J({ url: URL, headRefName: 'pr', baseRefName: 'dev', headRefOid: head }),
+      [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'dev', headRefOid: head }),
       'pr view 7 --json number': view(),
       'pr view 7 --json headRefOid': J({ headRefOid: head }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
@@ -58,6 +65,7 @@ function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' }, open
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
       [`pr view ${URL} --json url,state,headRefOid,baseRefName`]: J({ url: URL, state: 'OPEN', headRefOid: head, baseRefName: 'dev' }),
       'pr merge': '',
+      [`pr view ${URL} --json baseRefName,headRefOid`]: J({ baseRefName: 'dev', headRefOid: 'f'.repeat(40) }), // read back after an update
       [`pr view ${URL} --json state,url,mergeCommit,mergedAt,headRefOid,baseRefName`]: J({ state: 'MERGED', url: URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: '2026-12-27T00:00:00Z', headRefOid: head, baseRefName: 'dev' }),
     }
     const calls = []
@@ -147,10 +155,10 @@ await test('the base is fetched when origin/<base> is not its tip on GitHub, and
   assert.deepEqual(fetches, [[repo, 'dev', 7, false]], 'the base only: the head is here')
   assert.equal(stale.status, 'person', 'the fake fetch moved nothing: the base rule refuses the stale base')
   const gone = 'd'.repeat(40)
-  run({ [FIRST]: J({ url: URL, headRefName: 'pr', baseRefName: 'dev', headRefOid: gone }) })
+  run({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'dev', headRefOid: gone }) })
   assert.deepEqual(fetches, [[repo, 'dev', 7, true]], 'the head is missing: the PR head too')
   for (const bad of ['-x', 'a..b', '', 7, 'dev name']) {
-    const out = run({ [FIRST]: J({ url: URL, headRefName: 'pr', baseRefName: bad, headRefOid: head }) })
+    const out = run({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: bad, headRefOid: head }) })
     assert.deepEqual([out.status, out.code], ['unreadable', 3], J(bad)); assert.deepEqual(fetches, [], J(bad))
   }
 }))
@@ -278,7 +286,7 @@ await test('sweep: one round per open PR, one JSON line each; exit 3 when any ro
   const gh = args => {
     const line = args.join(' ')
     if (line === 'pr list --state open --json number --limit 1001') return { ok: true, status: 0, stdout: prs, error: '' }
-    if (line.startsWith(FIRST)) return { ok: true, status: 0, stdout: J({ url: URL, headRefName: 'pr', baseRefName: 'dev', headRefOid: head }), error: '' }
+    if (line.startsWith(FIRST)) return { ok: true, status: 0, stdout: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'dev', headRefOid: head }), error: '' }
     if (line.startsWith('pr view 7 --json number')) return { ok: true, status: 0, stdout: view7, error: '' }
     return { ok: false, status: 1, stdout: '', error: `no answer for ${line}` }
   }
@@ -331,14 +339,14 @@ const LOOK = `pr view ${URL} --json url,state,headRefOid,baseRefName`
 
 await test('F1: the facts and the last look must show the base of the first read: a verdict for another base never merges', () => fixture(({ run, merges, markers, view, puts }) => {
   // The first read sees main; the facts see dev (eligible); the last look sees main again.
-  const swap = run({ [FIRST]: J({ url: URL, headRefName: 'pr', baseRefName: 'main', headRefOid: JSON.parse(view()).headRefOid }), [LOOK]: J({ url: URL, state: 'OPEN', headRefOid: JSON.parse(view()).headRefOid, baseRefName: 'main' }) })
+  const swap = run({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'main', headRefOid: JSON.parse(view()).headRefOid }), [LOOK]: J({ url: URL, state: 'OPEN', headRefOid: JSON.parse(view()).headRefOid, baseRefName: 'main' }) })
   assert.deepEqual([swap.status, swap.code], ['person', 2], J(swap)); assert.match(swap.reasons[0].message, /changed while it was judged/)
-  const behind = run({ [FIRST]: J({ url: URL, headRefName: 'pr', baseRefName: 'main', headRefOid: JSON.parse(view()).headRefOid }), 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) })
+  const behind = run({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'main', headRefOid: JSON.parse(view()).headRefOid }), 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) })
   assert.equal(behind.status, 'person', 'nor is the branch updated')
-  const otherUrl = run({ [FIRST]: J({ url: 'https://github.com/o/r/pull/8', headRefName: 'pr', baseRefName: 'dev', headRefOid: JSON.parse(view()).headRefOid }) })
+  const otherUrl = run({ [FIRST]: J({ url: 'https://github.com/o/r/pull/8', id: 'PR_node7', headRefName: 'pr', baseRefName: 'dev', headRefOid: JSON.parse(view()).headRefOid }) })
   assert.deepEqual([otherUrl.status, otherUrl.code], ['unreadable', 3], 'a url that is not PR 7')
   for (const url of [undefined, 'http://github.com/o/r/pull/7', 'https://github.com/o/r/pull/7/files', 'https://github.com/../r/pull/7', 'https://github.com/o/r/pull/07']) {
-    assert.equal(run({ [FIRST]: J({ url, headRefName: 'pr', baseRefName: 'dev', headRefOid: JSON.parse(view()).headRefOid }) }).status, 'unreadable', String(url))
+    assert.equal(run({ [FIRST]: J({ url, id: 'PR_node7', headRefName: 'pr', baseRefName: 'dev', headRefOid: JSON.parse(view()).headRefOid }) }).status, 'unreadable', String(url))
   }
   assert.deepEqual(merges(), []); assert.deepEqual(puts(), []); assert.deepEqual(markers(), [])
 }))
@@ -353,7 +361,7 @@ await test('F3: a rerun reads the base the marker judged: landed on another base
   })
   fixture(({ head, run, merges }) => {
   assert.equal(run({ [BACK]: { fail: 'HTTP 502' } }).status, 'escalate')
-  const moved = run({ [FIRST]: J({ url: URL, headRefName: 'pr', baseRefName: 'main', headRefOid: head }), [BACK]: J({ state: 'OPEN', url: URL, headRefOid: head, baseRefName: 'main' }) })
+  const moved = run({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'main', headRefOid: head }), [BACK]: J({ state: 'OPEN', url: URL, headRefOid: head, baseRefName: 'main' }) })
   assert.deepEqual([moved.status, moved.code], ['person', 2], J(moved)); assert.match(moved.reasons[0].message, /judged against dev.*now targets main/)
   assert.deepEqual(merges(), [])
   })
@@ -411,7 +419,7 @@ await test('no update unless every other rule passed: policy off or true, a fork
 
 await test('--wait across an update: behind, then the new head with checks pending, then merged', () => fixture(({ commit, head, run, merges }) => {
   const after = commit({ 'docs/more.md': 'm\n' })
-  const at = (h, more) => ({ [FIRST]: J({ url: URL, headRefName: 'pr', baseRefName: 'dev', headRefOid: h }), 'pr view 7 --json headRefOid': J({ headRefOid: h }),
+  const at = (h, more) => ({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'dev', headRefOid: h }), 'pr view 7 --json headRefOid': J({ headRefOid: h }),
     [LOOK]: J({ url: URL, state: 'OPEN', headRefOid: h, baseRefName: 'dev' }),
     [BACK]: J({ state: 'MERGED', url: URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: 'm', headRefOid: h, baseRefName: 'dev' }), ...more })
   const V = (h, more) => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: h, baseRefName: 'dev', url: URL, isCrossRepository: false, ...more })
@@ -486,9 +494,9 @@ await test('F10: a base behind a merge queue is a person, and nothing is handed 
 await test('F2: every gh api call goes to the PR\'s own host and repository, a port included, never gh\'s default host', () => fixture(({ repo, git, head, base, run, calls, merges, records }) => {
   const GHE = 'https://ghe.example.com:8443/o/r/pull/7', H = 'api --hostname ghe.example.com:8443'
   git('remote', 'set-url', 'origin', 'https://ghe.example.com:8443/o/r.git')
-  writeOpened(repo, { repoId: 'ghe.example.com:8443/o/r', branch: 'pr', heads: [head], runtime: 'claude' })
+  bind(repo, { host: 'ghe.example.com:8443' })
   const out = run({
-    [FIRST]: J({ url: GHE, headRefName: 'pr', baseRefName: 'dev', headRefOid: head }),
+    [FIRST]: J({ url: GHE, id: 'PR_node7', headRefName: 'pr', baseRefName: 'dev', headRefOid: head }),
     'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', url: GHE, isCrossRepository: false }),
     api: { fail: 'gh api without the PR\'s host' },
     [`${H} repos/o/r/branches/dev --jq .commit.sha`]: `${base}\n`,
@@ -545,31 +553,85 @@ await test('S2a hunt r2 F6: an expired update marker is renewed by one process o
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
-await test('S2a hunt r2 F3: "all" merges only a PR the gate recorded an agent opening from this clone; anything else is a person', () => fixture(({ repo, base, head, run, merges, markers, puts, view }) => {
-  const file = join(repo, '.git', 'pandastack', 'opened', 'github.com', 'o', 'r', 'pr.json')
-  const opened = () => existsSync(file)
-  const write = record => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, typeof record === 'string' ? record : J(record)) }
-  const good = { v: 1, branch: 'pr', heads: [head], at: 'a', clone: realpathSync(join(repo, '.git')), runtime: 'claude' }
-  const person = (why, answers = {}) => {
+await test('S2a hunt r3 F1, F2, F6: "all" merges only a PR whose record is bound to its number and node id; the verb says why not', () => fixture(({ repo, git, head, run, merges, markers, puts, view }) => {
+  const person = (why, answers = {}, message = /./) => {
     const out = run(answers)
     assert.deepEqual([out.status, out.code], ['person', 2], `${why}: ${J(out)}`)
-    assert.ok(out.reasons.some(r => r.rule === 'opened'), `${why}: ${J(out.reasons)}`)
+    const said = out.reasons.filter(r => r.rule === 'opened').map(r => r.message).join(' ')
+    assert.match(said, message, `${why}: ${J(out.reasons)}`)
     assert.deepEqual([merges(), puts(), markers()], [[], [], []], why)
   }
-  person('no record'); assert.equal(opened(), false, 'the verb never writes one')
+  const notes = join(repo, '.git', 'pandastack', 'opened', 'notes')
+  const note = (id, more) => { mkdirSync(notes, { recursive: true }); writeFileSync(join(notes, `${id}.json`), J({ v: 2, toolUseId: id, repoId: 'github.com/o/r', branch: 'pr', ...more })) }
+  person('no record at all', {}, /noted no `gh pr create` of pr here/)
   person('no record, and behind: never an update either', { 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) })
-  for (const [why, record] of [['unreadable', '{'], ['not a record', { ...good, v: 2 }], ['another branch', { ...good, branch: 'main' }],
-    ['heads not commits', { ...good, heads: ['x'] }], ['another clone', { ...good, clone: '/elsewhere/.git' }],
-    ['a runtime the gate cannot name (Codex)', { ...good, runtime: 'unknown' }], ['opened at a head the PR head is not under', { ...good, heads: ['e'.repeat(40)] }]]) {
-    write(record); person(why)
+  // F1: an agent's earlier PR 5 from this branch was squash-merged; a person opened PR 7 from the same branch. The old
+  // per-branch record (r2) and PR 5's binding both say nothing of PR 7.
+  const v1 = join(repo, '.git', 'pandastack', 'opened', 'github.com', 'o', 'r', 'pr.json')
+  mkdirSync(dirname(v1), { recursive: true }); writeFileSync(v1, J({ v: 1, branch: 'pr', heads: [head], at: 'a', clone: realpathSync(join(repo, '.git')), runtime: 'claude' }))
+  bind(repo, { pr: 5 })
+  person('F1: a squash-merged agent PR on the branch, a person\'s PR now', {}, /no record that an agent opened PR 7/)
+  // F2: an agent's create failed (a person's PR already existed); its note is dead and binds nothing.
+  note('toolu_F', { state: 'dead', why: 'the create failed (PostToolUseFailure)', at: '2026-12-27T08:00:00Z' })
+  person('F2: a failed create', {}, /the create failed/)
+  note('toolu_G', { state: 'intent', at: '2026-12-27T08:01:00Z' })
+  person('an intent never bound', {}, /PostToolUse hook did not run/)
+  for (const [why, more] of [['bound to another node id (a deleted and renumbered PR)', { nodeId: 'PR_other' }], ['bound for another branch', { branch: 'main' }],
+    ['another clone', { clone: '/elsewhere/.git' }], ['a runtime the gate cannot name', { runtime: 'unknown' }], ['not a v2 record', { v: 1 }], ['another number inside', { pr: 8 }]]) {
+    bind(repo, more); person(why)
   }
-  write(good)
-  for (const name of [undefined, 'a..b', '']) {
+  writeFileSync(boundPath(repo), '{'); person('unreadable', {}, /cannot be read/)
+  bind(repo)
+  for (const name of [undefined, '', 7]) {
     rmSync(join(repo, '.git', 'pandastack', 'automerge'), { recursive: true, force: true })
-    person(`headRefName ${name}`, { [FIRST]: J({ url: URL, headRefName: name, baseRefName: 'dev', headRefOid: head }) })
+    person(`headRefName ${name}`, { [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: name, baseRefName: 'dev', headRefOid: head }) })
   }
-  // A record from an earlier PR on this branch name: its head is in the base now (that PR merged). A new PR from the
-  // same branch, one a person opened, never counts it (S2a hunt r2 F3, reused branch).
-  write({ ...good, heads: [base] }); person('a recorded head already in the base')
-  write({ ...good, heads: [base, head] }); assert.equal(run().status, 'merged', 'the current head counts')
+  person('no node id', { [FIRST]: J({ url: URL, headRefName: 'pr', baseRefName: 'dev', headRefOid: head }) })
+  // F6: a branch named _docs is a valid head branch; its bound record counts.
+  git('branch', '_docs')
+  bind(repo, { branch: '_docs' })
+  assert.equal(run({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: '_docs', baseRefName: 'dev', headRefOid: head }) }).status, 'merged', '_docs')
 }, { opened: false }))
+
+await test('S2a hunt r3 F3: an unresolved /release-pr merge attempt of this PR, in any worktree of the clone, is a person: never a second merge request', () => fixture(({ repo, run, merges, puts, markers }) => {
+  const attempt = gitDir => { const d = join(gitDir, 'harness-release', '7'); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'merge-attempt.json'), J({ pr: 7, by: 'policy' })); return d }
+  for (const gitDir of [join(repo, '.git'), join(repo, '.git', 'worktrees', 'w')]) {
+    const d = attempt(gitDir)
+    const out = run()
+    assert.deepEqual([out.status, out.code], ['person', 2], J(out))
+    const said = out.reasons.map(r => r.message).join(' ')
+    assert.ok(said.includes(d) && /unresolved/.test(said), said)
+    assert.deepEqual([merges(), puts(), markers()], [[], [], []])
+    rmSync(d, { recursive: true })
+  }
+  const other = join(repo, '.git', 'harness-release', '8'); mkdirSync(other, { recursive: true }); writeFileSync(join(other, 'merge-attempt.json'), '{}')
+  assert.equal(run().status, 'merged', 'another PR\'s attempt says nothing of PR 7')
+}))
+
+await test('S2a hunt r3 F7: an update whose outcome is unknown keeps its marker (pending); only GitHub\'s 4xx answer is a refusal that clears it', () => fixture(({ head, run, puts, markers, markerDir, view }) => {
+  const behind = { 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) }
+  for (const error of ['timeout awaiting response headers', 'gh: Server Error (HTTP 502)', 'connection reset by peer', '']) {
+    const out = run({ ...behind, [UPDATE]: { status: 1, out: '', error } })
+    assert.deepEqual([out.status, out.code], ['pending', 0], `${error}: ${J(out)}`)
+    assert.match(out.next, /may still be updating/)
+    assert.deepEqual(markers(), [`${head}.update.json`], 'kept: no second update for 5 minutes')
+    assert.deepEqual([run(behind).status, puts().length], ['pending', 0], 'the next round asks nothing')
+    rmSync(join(markerDir, `${head}.update.json`), { force: true })
+  }
+  const refused = run({ ...behind, [UPDATE]: { status: 1, out: '', error: 'gh: Validation Failed (HTTP 422)' } })
+  assert.equal(refused.status, 'person'); assert.deepEqual(markers(), [], 'a refusal clears it')
+}))
+
+await test('S2a hunt r3 F9: the PR is the last thing read before a write, and an update that landed on another base is a person', () => fixture(({ run, calls, view, markerDir }) => {
+  const order = () => calls.map(a => a.join(' ')).map(l => l.startsWith(LOOK) ? 'look' : l.startsWith(TIP) ? 'tip' : l.includes('PUT') ? 'put' : l.startsWith('pr merge') ? 'merge' : null).filter(Boolean)
+  assert.equal(run().status, 'merged')
+  assert.deepEqual(order().slice(-3), ['tip', 'look', 'merge'], 'base tip, then the PR, then the merge')
+  rmSync(markerDir, { recursive: true })
+  const behind = { 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) }
+  assert.equal(run(behind).status, 'updated')
+  assert.deepEqual(order().slice(-3), ['tip', 'look', 'put'])
+  for (const marker of readdirSync(markerDir)) rmSync(join(markerDir, marker))
+  const moved = run({ ...behind, [`pr view ${URL} --json baseRefName,headRefOid`]: J({ baseRefName: 'main', headRefOid: 'f'.repeat(40) }) })
+  assert.deepEqual([moved.status, moved.code], ['person', 2], J(moved))
+  assert.match(moved.reasons[0].message, /now targets main/)
+}))

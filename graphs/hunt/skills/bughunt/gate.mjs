@@ -10,8 +10,8 @@
 //   gh api .../pulls/N/merge   denied (also GraphQL merges): use gh pr merge
 //   git push to the default    denied: changes reach it through a reviewed PR
 //   branch
-// An allowed `gh pr create` is recorded for the auto-merge verb (opened-record.mjs): the record that an agent, not a
-// person, opened that branch's PR from this clone.
+// An allowed simple `gh pr create` leaves an intent; its PostToolUse binds it to the one PR GitHub says that call
+// created (opened-record.mjs). The auto-merge verb needs that binding: the record that an agent, not a person, opened it.
 // A change whose whole diff is documentation needs no hunt. "Covering" is
 // review-status.mjs: the hunted head, plus only docs commits and verified
 // /bughunt repairs after it.
@@ -31,7 +31,7 @@ import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/d
 import { reviewStatus, commitOf } from './review-status.mjs'
 import { mergeForceProblem, disablesAutoMerge, planApprovalProblem, namesPlanApproval } from './merge-guards.mjs'
 import { gitEnv } from './git-env.mjs'
-import { runtimeOf, writeOpened } from './opened-record.mjs'
+import { afterCreate, writeIntent } from './opened-record.mjs'
 
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const OVERRIDE = 'A person can run it themselves in their own terminal (in Claude Code, `! <command>`), or start the agent (Claude Code or Codex) with PANDASTACK_REVIEW_GATE=0.'
@@ -434,21 +434,16 @@ function main() {
   let input
   try { input = JSON.parse(readFileSync(0, 'utf8')) } catch { return }
   if (!input || input.tool_name !== 'Bash' || !input.tool_input || typeof input.tool_input.command !== 'string') return
+  // After the call: bind or retire its intent. Prints nothing, so it can never deny. Every other event is gated.
+  if (input.hook_event_name === 'PostToolUse' || input.hook_event_name === 'PostToolUseFailure') {
+    if (process.env.PANDASTACK_REVIEW_GATE !== '0') afterCreate(input, process.env.PANDASTACK_GATE_GH || 'gh')
+    return
+  }
   let reason
   const opened = []
   try { reason = gateDecision(input.tool_input.command, input.cwd || process.cwd(), { opened }) } catch (e) { reason = deny(`could not check this command: ${e.message}.`) }
   if (reason) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }))
-  else recordOpened(opened, runtimeOf(input))
-}
-
-// The allow path only: each PR the command may open, for the auto-merge verb. A record that cannot be written denies
-// nothing; that PR waits for a person.
-function recordOpened(opened, runtime) {
-  for (const { dir, branch, heads } of opened) {
-    const repoId = originIdentity(dir)
-    if (repoId === null) continue
-    try { writeOpened(dir, { repoId, branch, heads, runtime }) } catch { /* no record: a person merges it */ }
-  }
+  else writeIntent(input, opened, originIdentity) // the allow path only
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main()

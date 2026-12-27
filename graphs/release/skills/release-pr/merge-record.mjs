@@ -3,7 +3,7 @@
 // verb (auto-merge.mjs) write it; scripts/review-burden.mjs counts it, never trailers. Only the run that claimed a
 // merge's marker appends, once, after GitHub confirmed the merge. Honest limit: anyone who can write the git directory
 // can append a forged line.
-import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, writeSync } from 'node:fs'
+import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 
@@ -41,4 +41,20 @@ export function appendRecord(top, line) {
   } catch { return false } finally {
     if (fd !== undefined) try { closeSync(fd) } catch { /* the line is written and synced */ }
   }
+}
+
+// The first /release-pr merge attempt of PR pr left in any worktree of this clone (release-native.mjs writes
+// <git-dir>/harness-release/<pr>/merge-attempt.json, per worktree), in words, or null when there is none.
+export function releaseAttempt(repo, pr) {
+  const r = safeGit(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  if (!r.ok || !r.stdout.endsWith('\n')) return 'cannot find the git directory to look for /release-pr merge attempts'
+  const common = r.stdout.slice(0, -1)
+  let worktrees = []
+  try { worktrees = readdirSync(join(common, 'worktrees')).map(w => join(common, 'worktrees', w)) } catch (e) { if (e?.code !== 'ENOENT') return `cannot list ${join(common, 'worktrees')}: ${e.message}` }
+  for (const gitDir of [common, ...worktrees]) {
+    const file = join(gitDir, 'harness-release', String(pr), 'merge-attempt.json')
+    try { lstatSync(file) } catch (e) { if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') continue; return `${file} cannot be read: ${e.message}` }
+    return `${file}: a /release-pr merge of PR ${pr} is unresolved. Check the PR; a person deletes that file to let it merge here`
+  }
+  return null
 }

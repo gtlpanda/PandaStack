@@ -16,16 +16,16 @@
 // and gh calls release-native makes.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv } from '../../../build/skills/build-app/driver/proc.mjs'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { liveBaseTip, prLocation } from '../../../hunt/skills/bughunt/gate.mjs'
-import { notOpenedByAgent } from '../../../hunt/skills/bughunt/opened-record.mjs'
+import { notBoundToAgent, writeOnce } from '../../../hunt/skills/bughunt/opened-record.mjs'
 import { collectFacts, defaultGh, localBaseOid } from './merge-facts.mjs'
 import { evaluateAll } from './merge-policy.mjs'
-import { appendRecord, mergeBody, MERGED_BY, pandastackDir } from './merge-record.mjs'
+import { appendRecord, mergeBody, MERGED_BY, pandastackDir, releaseAttempt } from './merge-record.mjs'
 
 const CODES = { merged: 0, pending: 0, updated: 0, person: 2, 'needs-hunt': 2, 'not-merged': 3, escalate: 3, unreadable: 3 }
 const OID = /^[0-9a-f]{40}$/
@@ -68,9 +68,9 @@ const changed = { rule: 'binding', message: 'the PR changed while it was judged:
 // fetchFor's shape. Returns { status, pr, ..., code }.
 export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, now = Date.now }) {
   const done = (status, more = {}) => ({ status, pr, ...more, code: CODES[status] })
-  const viewed = gh(['pr', 'view', String(pr), '--json', 'url,baseRefName,headRefOid,headRefName'])
+  const viewed = gh(['pr', 'view', String(pr), '--json', 'url,baseRefName,headRefOid,headRefName,id'])
   const key = keyOf(json(viewed), pr)
-  const branch = json(viewed)?.headRefName
+  const { headRefName: branch, id: nodeId } = json(viewed) ?? {}
   if (key === null) return done('unreadable', { error: viewed.ok ? `gh pr view gave no url of PR ${pr}, base branch and head commit` : `gh pr view failed: ${viewed.error}` })
   const about = { url: key.url, head: key.head, base: key.base }
   let markers
@@ -96,22 +96,27 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   // The verdict is about the PR the facts read: it must be the key's, at its head and base (S2a hunt r1 F1). A head that
   // moved after the facts were read is already a person (the rules' headRule).
   if (!sameKey({ url: prUrl, pr, head: facts.pr.headRefOid, base: facts.pr.baseRefName }, key)) return done('person', { ...about, reasons: [changed] })
-  // Only a PR an agent opened merges by itself, never one a person opened: the gate's record of this PR's branch,
-  // written when it allowed the agent's gh pr create from this clone (S2a hunt r2 F3). The verb never writes one.
-  const notOpened = isBranch(branch) ? notOpenedByAgent(repo, { authority: key.host, owner: key.owner, name: key.name, branch, head: key.head, baseOid: facts.pr.baseRefOid }) : `gh gave no head branch of PR ${pr}`
+  // Only a PR an agent opened merges by itself, never one a person opened: the gate's record bound to this PR's number
+  // and node id when the agent's own gh pr create made it (S2a hunt r3 F1, F2). The verb never writes one.
+  const notOpened = typeof branch !== 'string' || branch === '' || typeof nodeId !== 'string' || nodeId === '' ? `gh gave no head branch or node id of PR ${pr}`
+    : notBoundToAgent(repo, { authority: key.host, owner: key.owner, name: key.name, pr, nodeId, branch })
   if (notOpened !== null) return done('person', { ...about, reasons: [{ rule: 'opened', message: notOpened }] })
+  // /release-pr's merge attempt of this PR, from any worktree, unresolved: never a second merge request (S2a hunt r3 F3).
+  const attempt = releaseAttempt(repo, pr)
+  if (attempt !== null) return done('person', { ...about, reasons: [{ rule: 'release', message: attempt }] })
   if (verdict.action === 'pending') return done('pending', { ...about, disposition: verdict.disposition, openFindings: verdict.openFindings })
 
-  // The last look, by url, before any write: the PR written to must be the PR judged.
-  const look = json(gh(['pr', 'view', key.url, '--json', 'url,state,headRefOid,baseRefName']))
-  if (look === null) return done('unreadable', { ...about, error: 'the last look at the pull request failed' })
-  if (!sameKey({ url: look.url, pr, head: look.headRefOid, base: look.baseRefName }, key) || look.state !== 'OPEN') return done('person', { ...about, reasons: [changed] })
   // The policy was read at the base's tip when the facts were read. A base that moved since may hold another policy:
   // judge again next round, never write on the old one (S2a hunt r2 F1). gh merge cannot pin the base, so a push after
   // this read and before GitHub merges is not seen (strict protection makes GitHub refuse it as BEHIND).
   const tipNow = liveBaseTip(gh, `${key.owner}/${key.name}`, key.base, key.host)
   if (tipNow === null) return done('unreadable', { ...about, error: `cannot read the tip of ${key.base} on GitHub again before writing` })
   if (tipNow !== facts.pr.baseRefOid) return done('pending', { ...about, next: `the base ${key.base} moved from ${facts.pr.baseRefOid.slice(0, 12)} to ${tipNow.slice(0, 12)} while it was judged: judged again next round` })
+  // The last look, by url, the last read before any write: the PR written to must be the PR judged, at its base too
+  // (S2a hunt r3 F9: a retarget after this read is caught only by the read-back after the write).
+  const look = json(gh(['pr', 'view', key.url, '--json', 'url,state,headRefOid,baseRefName']))
+  if (look === null) return done('unreadable', { ...about, error: 'the last look at the pull request failed' })
+  if (!sameKey({ url: look.url, pr, head: look.headRefOid, base: look.baseRefName }, key) || look.state !== 'OPEN') return done('person', { ...about, reasons: [changed] })
   if (verdict.action === 'update') return updateBranch({ gh, key, about, file: join(markers, `${key.head}.update.json`), done, now })
 
   const claimed = claim(mergeMarker, { ...keyRecord(key), at: new Date(now()).toISOString(), method: verdict.method })
@@ -166,9 +171,17 @@ function updateBranch({ gh, key, about, file, done, now }) {
   if (claimed !== 'claimed') return done(claimed === 'exists' ? 'pending' : 'unreadable', { ...about, ...(claimed === 'exists' ? {} : { error: claimed }) })
   const r = gh(['api', '--hostname', key.host, '-X', 'PUT', `repos/${key.owner}/${key.name}/pulls/${key.pr}/update-branch`, '-f', `expected_head_sha=${key.head}`])
   if (!r.ok) {
-    // Ours to remove: it was written just now, and only an expired marker is renewed (gh's 60 s limit is under 5 minutes).
+    // GitHub's 4xx answer refuses it: the marker is ours (written just now; only an expired one is renewed), so it goes.
+    // Anything else (a timeout, a 5xx, no answer) may have been accepted: the marker stays (S2a hunt r3 F7).
+    if (!/\bHTTP 4\d\d\b/.test(r.error || '')) return done('pending', { ...about, next: `GitHub may still be updating the branch (${r.error || `gh exited ${r.status}`}): ${file} is kept, so no second update is asked for 5 minutes` })
     try { unlinkSync(file) } catch { /* the marker only delays a retry by 5 minutes */ }
-    return done('person', { ...about, reasons: [{ rule: 'update', message: `GitHub did not update the branch: ${r.error || `gh exited ${r.status}`}` }] })
+    return done('person', { ...about, reasons: [{ rule: 'update', message: `GitHub did not update the branch: ${r.error}` }] })
+  }
+  // update-branch cannot pin the base: a PR retargeted after the last look is updated from its new base (S2a hunt r3 F9).
+  const after = json(gh(['pr', 'view', key.url, '--json', 'baseRefName,headRefOid']))
+  if (after?.baseRefName !== key.base) {
+    return done('person', { ...about, reasons: [{ rule: 'update', message: after === null ? `the update was asked for and the PR could not be read back: check it was updated from ${key.base}`
+      : `the PR now targets ${after.baseRefName}, not ${key.base}, the base judged: the update may have merged ${after.baseRefName} into it; check the PR` }] })
   }
   return done('updated', { ...about, next: 'a new head: it merges once a /bughunt covers it (carried or new) and its checks pass' })
 }
@@ -186,21 +199,9 @@ export function runRounds({ round, waitMs, sleep = sleepSync, now = Date.now }) 
 }
 const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 
-// Claims a marker with O_EXCL: 'claimed', 'exists' (another run claimed it), or the error, naming the file.
+// Claims a marker with writeOnce (complete or absent, never replaced): 'claimed', 'exists' (another run claimed it), or the error, naming the file.
 function claim(file, record) {
-  const failed = e => `cannot write the marker ${file}: ${e?.message || e}`
-  try { mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 }) } catch (e) { return failed(e) }
-  let fd
-  try { fd = openSync(file, 'wx', 0o600) } catch (e) { return e?.code === 'EEXIST' ? 'exists' : failed(e) }
-  try {
-    writeSync(fd, `${JSON.stringify(record)}\n`)
-    closeSync(fd)
-    return 'claimed'
-  } catch (e) {
-    try { closeSync(fd) } catch { /* already closed */ }
-    try { unlinkSync(file) } catch { /* the error below names the file */ }
-    return failed(e)
-  }
+  try { return writeOnce(file, `${JSON.stringify(record)}\n`) === 'created' ? 'claimed' : 'exists' } catch (e) { return `cannot write the marker ${file}: ${e?.message || e}` }
 }
 
 // A marker's key, age and file identity, or null when it cannot be read or holds no key.
