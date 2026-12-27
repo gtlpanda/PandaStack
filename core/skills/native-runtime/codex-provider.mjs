@@ -64,8 +64,9 @@ export function sandboxForProfile(profile) {
  * A frozen `{runLeaf}` for createNativeRuntime. Touches no file and starts no process.
  *
  * `builderGate` is for a host that honors the owner's builder sandbox setting: an async function asked before each
- * edit leaf (`build-workspace`, no other profile). null keeps the sandbox; the trusted review gate `{key, hash}` runs
- * that leaf without one; a rejection fails the leaf with no spawn.
+ * edit leaf (`build-workspace`, no other profile) with the leaf's `{signal, timeoutMs}`, which it must keep to. null
+ * keeps the sandbox; the trusted review gate `{key, command, hash}` runs that leaf without one; a rejection fails the leaf
+ * with no spawn.
  *
  * `launchers` is for a host that owns a profile this provider cannot launch by itself. Its only key is
  * `audit-source-only`: an async function `({callId, model, effort, files, signal}) => {args, env, cwd, release?}`
@@ -167,8 +168,13 @@ async function runValidLeaf(config, leaf) {
       let reviewGate = null
       if (leaf.profile === 'build-workspace' && config.builderGate !== null) {
         const asked = config.nowMs()
-        reviewGate = await config.builderGate()
-        timeoutMs -= Math.ceil(config.nowMs() - asked)
+        const left = () => timeoutMs - Math.ceil(config.nowMs() - asked)
+        try { reviewGate = await config.builderGate({ signal: leaf.signal, timeoutMs }) } catch (error) {
+          if (leaf.signal.aborted) return failed(CODES.EXIT_NONZERO)
+          if (left() < 1) return failed(CODES.TIMEOUT)
+          throw error
+        }
+        timeoutMs = left()
         if (timeoutMs < 1) return failed(CODES.TIMEOUT)
       }
       launch = { cwd: config.cwd, env: config.env, release: null,

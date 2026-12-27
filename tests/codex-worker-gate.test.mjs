@@ -1,73 +1,98 @@
-// An unsandboxed /dev edit worker carries the review gate on its command line, or it does not start. Wiring proof on
-// the fake codex: that Codex itself blocks a merge with these exact arguments was checked by hand on Codex 0.180.0.
+// An unsandboxed Codex session carries the review gate's whole definition on its command line, or it does not start.
+// Wiring proof on the fake codex. That Codex runs a hook given this way, blocks on it, and blocks when the gate file is gone was
+// checked by hand on Codex 0.180.0 (retro 129).
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from '../scripts/workflow-harness.mjs'
-import { codexExecArgs } from '../core/skills/native-runtime/codex-exec.mjs'
+import { codexExecArgs, reviewGateArgs } from '../core/skills/native-runtime/codex-exec.mjs'
 import { MODE_FILE } from '../core/skills/native-runtime/codex-mode.mjs'
 import { ourHook, trustedReviewGate } from '../graphs/hunt/skills/bughunt/codex-hook.mjs'
 import { DEV_NATIVE, FAKE_CODEX, NEW, WORK, argsFile, calls, cliEnv, leafEnv, makeCase } from './dev-native-support.mjs'
 
 const BYPASS = '--dangerously-bypass-approvals-and-sandbox'
 const BASE = { sandbox: 'workspace-write', model: 'm', reasoningEffort: 'high' }
-const GATE = { key: '/h/.codex/hooks.json:pre_tool_use:0:0', hash: 'sha256:' + 'a'.repeat(64) }
-const OVERRIDE = gate => `hooks={state={${JSON.stringify(gate.key)}={trusted_hash=${JSON.stringify(gate.hash)}}}}`
+const carried = gate => `node "${gate}" || exit 2`
+const KEY = '/<session-flags>/config.toml:pre_tool_use:0:0'
+const GATE = { key: KEY, command: carried('/h/.agents/skills/bughunt/gate.mjs'), hash: 'sha256:' + 'b'.repeat(64) }
+const DEFINITION = command => `PreToolUse=[{matcher="Bash",hooks=[{type="command",command=${JSON.stringify(command)},timeout=30}]}]`
+const OVERRIDE = gate => `hooks={${DEFINITION(gate.command)},state={${JSON.stringify(KEY)}={trusted_hash=${JSON.stringify(gate.hash)}}}}`
 const invalid = { code: 'INVALID_CODEX_EXEC_INPUT' }
 
-await test('an unsandboxed launch that ignores user config needs the gate, and carries it', () => {
-  assert.throws(() => codexExecArgs({ ...BASE, unsandboxed: true }), invalid)
+await test('an unsandboxed launch needs the gate, and carries its whole definition', () => {
+  for (const ignoreUserConfig of [undefined, true, false]) assert.throws(() => codexExecArgs({ ...BASE, unsandboxed: true, ignoreUserConfig }), invalid)
   const args = codexExecArgs({ ...BASE, unsandboxed: true, reviewGate: GATE })
   const at = args.indexOf('--enable')
   assert.deepEqual(args.slice(at, at + 4), ['--enable', 'hooks', '-c', OVERRIDE(GATE)])
   assert.ok(args.includes(BYPASS) && args.includes('--ignore-user-config'))
 })
 await test('a gate that is malformed, or on a sandboxed launch, is rejected', () => {
-  for (const reviewGate of [null, {}, 'x', { key: GATE.key }, { ...GATE, key: 'relative:pre_tool_use:0:0' }, { ...GATE, key: '/h/hooks.json' },
-    { ...GATE, key: '/h\n:pre_tool_use:0:0' }, { ...GATE, hash: '' }, { ...GATE, hash: 'sha256:x' }, { ...GATE, extra: 1 }]) {
+  const commands = ['', 'true', 'node "/h/bughunt/gate.mjs"', carried('bughunt/gate.mjs'), carried('/h/other.mjs'), carried('/h$(id)/bughunt/gate.mjs'),
+    carried('/h`id`/bughunt/gate.mjs'), carried('/h"/bughunt/gate.mjs'), carried('/h\\/bughunt/gate.mjs'), carried('/h\n/bughunt/gate.mjs'),
+    `${GATE.command}; true`, `true; ${GATE.command}`]
+  for (const reviewGate of [null, {}, 'x', { key: KEY, command: GATE.command }, { ...GATE, key: '/h/.codex/hooks.json:pre_tool_use:0:0' }, { ...GATE, key: 'x' }, ...commands.map(command => ({ ...GATE, command })),
+    { ...GATE, hash: '' }, { ...GATE, hash: 'sha256:x' }, { ...GATE, extra: 1 }]) {
     assert.throws(() => codexExecArgs({ ...BASE, unsandboxed: true, reviewGate }), invalid, JSON.stringify(reviewGate))
   }
   assert.throws(() => codexExecArgs({ ...BASE, reviewGate: GATE }), invalid)
 })
 
 // A home with our hook installed, and a codex whose app-server reports it with `hook` changes; any other call is the fake codex.
-function install(dir, codex, hook = {}) {
-  const home = join(dir, 'home'), gate = join(home, '.agents/skills/bughunt/gate.mjs'), hooksFile = join(home, '.codex/hooks.json')
+// Codex lists the hook given with -c as the session's own. `stall` makes the listing hang, and even ignore a polite stop.
+function install(dir, codex, hook = {}, { skills = '.agents/skills', session = {}, stall = false } = {}) {
+  const home = join(dir, 'home'), gate = join(home, skills, 'bughunt/gate.mjs'), hooksFile = join(home, '.codex/hooks.json')
   for (const file of [gate, hooksFile, codex]) mkdirSync(dirname(file), { recursive: true })
   writeFileSync(gate, '')
   writeFileSync(hooksFile, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [ourHook(gate)] }] } }))
-  const listed = { key: `${hooksFile}:pre_tool_use:0:0`, source: 'user', command: ourHook(gate).command, trustStatus: 'trusted', currentHash: GATE.hash, ...hook }
+  const listed = { key: `${hooksFile}:pre_tool_use:0:0`, source: 'user', command: ourHook(gate).command, trustStatus: 'trusted', currentHash: 'sha256:' + 'a'.repeat(64), ...hook }
   rmSync(codex, { force: true })
   writeFileSync(codex, `#!${process.execPath}
 if (process.argv[2] !== 'app-server') require(${JSON.stringify(FAKE_CODEX)})
-else require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
-  const { id, method } = JSON.parse(line)
-  if (id) console.log(JSON.stringify({ id, result: method === 'hooks/list' ? { data: [{ hooks: [${JSON.stringify(listed)}] }] } : {} }))
-})
+else {
+  const given = /command=("(?:[^"\\\\]|\\\\.)*")/.exec(process.argv.join(' '))
+  const own = given ? [{ key: ${JSON.stringify(KEY)}, source: 'sessionFlags', matcher: 'Bash', command: JSON.parse(given[1]), currentHash: ${JSON.stringify(GATE.hash)}, ...${JSON.stringify(session)} }] : []
+  if (${stall}) { process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(join(dir, 'server.pid'))}, String(process.pid)); setTimeout(() => process.exit(), 30000) }
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const { id, method } = JSON.parse(line)
+    if (id && !(${stall} && method === 'hooks/list')) console.log(JSON.stringify({ id, result: method === 'hooks/list' ? { data: [{ hooks: [${JSON.stringify(listed)}, ...own] }] } : {} }))
+  })
+}
 `)
   chmodSync(codex, 0o755)
   return { home, gate, hooksFile, key: listed.key, env: { HOME: home, PATH: process.env.PATH } }
 }
 const scratch = () => mkdtempSync(join(WORK, 'gate-'))
 
-await test('the installed, trusted gate is returned with its key and hash', async () => {
+await test('the installed, trusted gate is returned as the definition the session carries', async () => {
   const dir = scratch(), codexBin = join(dir, 'codex'), c = install(dir, codexBin)
-  assert.deepEqual(await trustedReviewGate({ codexBin, env: c.env }), { key: c.key, hash: GATE.hash })
+  assert.deepEqual(await trustedReviewGate({ gateArgs: reviewGateArgs, codexBin, env: c.env }), { key: KEY, command: carried(c.gate), hash: GATE.hash })
+})
+await test('the gate the installer registered is found in any skills directory', async () => {
+  const dir = scratch(), codexBin = join(dir, 'codex'), c = install(dir, codexBin, {}, { skills: 'my skills' })
+  assert.deepEqual(await trustedReviewGate({ gateArgs: reviewGateArgs, codexBin, env: c.env }), { key: KEY, command: carried(c.gate), hash: GATE.hash })
+})
+await test('the carried gate blocks every command when the gate file is gone or crashes, and passes its answer on otherwise', () => {
+  const dir = scratch(), gate = join(dir, 'bughunt/gate.mjs'), hook = () => spawnSync('sh', ['-c', carried(gate)], { encoding: 'utf8' })
+  assert.equal(hook().status, 2, 'missing')
+  mkdirSync(dirname(gate)); writeFileSync(gate, 'throw new Error("x")'); assert.equal(hook().status, 2, 'crashed')
+  writeFileSync(gate, 'console.log("deny")'); assert.deepEqual([hook().status, hook().stdout], [0, 'deny\n'])
 })
 await test('a gate that is untrusted, changed, unlisted, missing on disk or switched off is refused with the reason', async () => {
-  const refused = async (change, why, hook) => {
-    const dir = scratch(), codexBin = join(dir, 'codex'), c = install(dir, codexBin, hook)
+  const refused = async (change, why, hook, more) => {
+    const dir = scratch(), codexBin = join(dir, 'codex'), c = install(dir, codexBin, hook, more)
     const env = { ...c.env, ...change(c) }
-    await assert.rejects(trustedReviewGate({ codexBin, env }), why)
+    await assert.rejects(trustedReviewGate({ gateArgs: reviewGateArgs, codexBin, env }), why)
   }
   await refused(() => ({}), /untrusted/, { trustStatus: 'untrusted' })
   await refused(() => ({}), /modified/, { trustStatus: 'modified' })
   await refused(() => ({}), /missing/, { command: 'node other' })
   await refused(() => ({}), /missing/, { source: 'project' })
-  await refused(() => ({}), /no hash/, { currentHash: '' })
+  for (const session of [{ currentHash: '' }, { command: 'true' }, { matcher: 'Read' }, { source: 'project' }]) await refused(() => ({}), /did not accept/, {}, { session })
   await refused(c => { unlinkSync(c.gate) }, /gate\.mjs/)
-  await refused(c => { writeFileSync(c.hooksFile, '{}') }, /not exactly/)
+  await refused(c => { writeFileSync(c.hooksFile, '{}') }, /missing/)
+  await refused(c => { unlinkSync(c.hooksFile) }, /missing/)
+  await refused(c => { writeFileSync(c.hooksFile, readFileSync(c.hooksFile, 'utf8').replace('30', '1')) }, /not exactly/)
   await refused(() => ({ PANDASTACK_REVIEW_GATE: '0' }), /PANDASTACK_REVIEW_GATE/)
   await refused(() => ({ PANDASTACK_GATE_GH: '/x/gh' }), /PANDASTACK_GATE_GH/)
   await refused(() => ({ HOME: '' }), /HOME/)
@@ -92,7 +117,7 @@ await test('with the setting off, only the edit worker loses its sandbox, and it
   assert.equal(edits(r).length, 1)
   for (const { argv } of edits(r)) {
     assert.ok(argv.includes(BYPASS))
-    assert.ok(argv.includes(OVERRIDE({ key: r.key, hash: GATE.hash })), 'an unsandboxed worker without the gate')
+    assert.ok(argv.includes(OVERRIDE({ command: carried(r.gate), hash: GATE.hash })), 'an unsandboxed worker without the gate')
   }
   const others = r.calls.filter(x => x.role !== 'implementer')
   assert.ok(others.length >= 4)
@@ -119,4 +144,15 @@ await test('an unclear setting runs the edit worker sandboxed and says why', asy
     assert.deepEqual(r.refusals, [])
     assert.match(r.notes.join(), /must be exactly.*sandbox stays on/)
   }
+})
+
+const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+await test('a stalled gate check ends with its session: on a cancel, and when the time is up, with no process left', async () => {
+  for (const limit of [() => ({ signal: AbortSignal.timeout(1500) }), () => ({ timeoutMs: 1500 })]) {
+    const dir = scratch(), codexBin = join(dir, 'codex'), c = install(dir, codexBin, {}, { stall: true }), began = Date.now()
+    await assert.rejects(trustedReviewGate({ gateArgs: reviewGateArgs, codexBin, env: c.env, ...limit() }), /cancelled|did not answer/)
+    assert.ok(Date.now() - began < 8000, 'waited for its own 20 seconds')
+    assert.equal(alive(Number(readFileSync(join(dir, 'server.pid'), 'utf8'))), false)
+  }
+  await assert.rejects(trustedReviewGate({ gateArgs: reviewGateArgs, codexBin: '/no/codex', env: install(scratch(), join(scratch(), 'codex')).env, signal: AbortSignal.abort() }), /cancelled/)
 })

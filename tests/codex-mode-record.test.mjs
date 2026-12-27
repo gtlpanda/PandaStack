@@ -9,7 +9,7 @@ import { codexExecArgs, runCodexExec } from '../core/skills/native-runtime/codex
 
 const BASE = { sandbox: 'workspace-write', model: 'm', reasoningEffort: 'high' }
 const BYPASS = '--dangerously-bypass-approvals-and-sandbox'
-const SAFE = codexExecArgs(BASE), OPEN = codexExecArgs({ ...BASE, unsandboxed: true, ignoreUserConfig: false })
+const SAFE = codexExecArgs(BASE), OPEN = codexExecArgs({ ...BASE, unsandboxed: true, reviewGate: { key: '/<session-flags>/config.toml:pre_tool_use:0:0', command: 'node "/h/bughunt/gate.mjs" || exit 2', hash: `sha256:${'a'.repeat(64)}` } })
 const RECORD = /^log\.jsonl\.\d+-[0-9a-f]{8}\.unsandboxed$/
 const ROOT_USER = process.getuid?.() === 0
 // The stub leaves `ran` behind, and `seen` when a record was already there as it started.

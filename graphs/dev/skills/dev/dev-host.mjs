@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { graphHostMain } from '../../../../core/skills/native-runtime/graph-host.mjs'
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
 import { readBuilderSandbox } from '../../../../core/skills/native-runtime/codex-mode.mjs'
+import { reviewGateArgs } from '../../../../core/skills/native-runtime/codex-exec.mjs'
 import { trustedReviewGate } from '../../../hunt/skills/bughunt/codex-hook.mjs'
 import { sha, canonical } from '../../../../core/skills/native-runtime/boundary.mjs'
 import { snapshot, verify } from './scope-check.mjs'
@@ -172,13 +173,13 @@ function configure(input, instructions, cwd) {
 // Asked before every edit worker. The setting comes from this process's own environment, never the args file's; the gate
 // is looked up where the worker will run. An unclear setting keeps the sandbox on; a gate that is not trusted stops the
 // worker. Either way the run directory says why.
-const builderGate = file => async () => {
+const builderGate = file => async ({ signal, timeoutMs }) => {
   const note = (name, text) => writeFileSync(join(file.runDir, name), `${text}\n`, { mode: 0o600 })
   try {
     const { builderSandbox, reason } = readBuilderSandbox({ env: process.env })
     if (reason) note('builder-sandbox.txt', reason)
     if (builderSandbox === 'on') return null
-    return await trustedReviewGate({ codexBin: file.codexBin, env: file.env })
+    return await trustedReviewGate({ codexBin: file.codexBin, env: file.env, gateArgs: reviewGateArgs, signal, timeoutMs })
   } catch (error) {
     note('builder-refused.txt', `The edit worker was not started: ${error.message}`)
     throw error

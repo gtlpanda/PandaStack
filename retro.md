@@ -5673,3 +5673,18 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   refused; in the files list the root is always refused.
 - **Tests:** 15 in `agent-start-claim.test.mjs`, 58 in `agent-start.test.mjs` and 7 in `agent-start-reach.test.mjs`, on
   macOS and Linux; removing any of 89 pieces of the change makes at least one fail.
+
+## 133. An unsandboxed Codex worker carries its review gate, so an uninstall cannot take it away (2026-12-27)
+
+- **Bug (critical, hunt):** `/dev` checked the installed gate, then the worker read `hooks.json` again by itself. An
+  uninstall in between left a worker with no sandbox and no gate. The same gap covered the gate file: when a hook
+  cannot run, Codex lets the command through.
+- **Fix:** the worker gets the whole hook on its command line, with the hash Codex gave for exactly that hook in the
+  same call that reported the installed gate trusted. The hook is `node "<gate>" || exit 2`, so a gate that is gone or
+  crashes blocks. `codexExecArgs` refuses every unsandboxed launch without it, whoever the caller is.
+- **Also fixed:** a gate installed in a custom skills directory was not found (it is now read from `hooks.json`), and a
+  stalled check ignored the worker's deadline and cancel (its app-server is now stopped, by force if needed).
+- **Checked on the real Codex 0.180.0** with a stand-in for the model: with the hook entry removed after the check, and
+  with the entry and the gate file removed, the worker's command was blocked. Without `|| exit 2` it ran.
+- **Limits:** a hook that runs into its 30-second timeout was not tested. The gate covers shell commands only, as before.
+- **Tests:** 11 in `codex-worker-gate.test.mjs`, 1 in `native-codex-provider.test.mjs`. Seven of the 12 fail on the old code.

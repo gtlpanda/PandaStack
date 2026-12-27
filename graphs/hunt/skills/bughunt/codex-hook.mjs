@@ -34,6 +34,7 @@ import { fileURLToPath } from 'node:url'
 export const MATCHER = 'Bash'
 export const TIMEOUT_SECONDS = 30
 const APP_SERVER_TIMEOUT_MS = 20_000
+const APP_SERVER_STOP_MS = 300
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 export class HookFileError extends Error {}
@@ -139,9 +140,21 @@ export function writeHooksFile(file, config, fs = { writeFileSync, renameSync, r
 
 // ------------------------------------------------------------------ codex app-server
 
-// Runs one session of `codex app-server` (JSON-RPC over stdio) and hands `work` a `call`.
-export async function withAppServer(codexHome, work, { bin = process.env.PANDASTACK_CODEX_BIN || 'codex', timeoutMs = APP_SERVER_TIMEOUT_MS, env = process.env } = {}) {
-  const child = spawn(bin, ['app-server'], { cwd: codexHome, env: { ...env, CODEX_HOME: codexHome }, stdio: ['pipe', 'pipe', 'pipe'] })
+// Ends the app-server and waits until it is gone: asked first, then killed.
+async function stopServer(child) {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
+  const gone = new Promise(resolve => child.once('exit', resolve))
+  child.kill()
+  const force = setTimeout(() => child.kill('SIGKILL'), APP_SERVER_STOP_MS)
+  await gone
+  clearTimeout(force)
+}
+
+// Runs one session of `codex app-server` (JSON-RPC over stdio) and hands `work` a `call`. It ends, and the server with it,
+// when `work` does, at the timeout, or when `signal` aborts.
+export async function withAppServer(codexHome, work, { bin = process.env.PANDASTACK_CODEX_BIN || 'codex', timeoutMs = APP_SERVER_TIMEOUT_MS, env = process.env, args = [], signal } = {}) {
+  if (signal?.aborted) throw new Error(`${bin} app-server was cancelled`)
+  const child = spawn(bin, ['app-server', ...args], { cwd: codexHome, env: { ...env, CODEX_HOME: codexHome }, stdio: ['pipe', 'pipe', 'pipe'] })
   const pending = new Map()
   let nextId = 1
   let stderr = ''
@@ -171,29 +184,33 @@ export async function withAppServer(codexHome, work, { bin = process.env.PANDAST
     pending.set(id, msg => (msg instanceof Error ? reject(msg) : isObject(msg.error) ? reject(new Error(`${method}: ${msg.error.message || JSON.stringify(msg.error)}`)) : resolve(msg.result)))
     send({ id, method, params })
   })
-  let timer
+  let timer, cancel
+  const cancelled = new Promise((_, reject) => { cancel = () => reject(new Error(`${bin} app-server was cancelled`)) })
+  signal?.addEventListener('abort', cancel, { once: true })
   const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${bin} app-server did not answer within ${timeoutMs / 1000}s`)), timeoutMs) })
   try {
     return await Promise.race([(async () => {
       await call('initialize', { clientInfo: { name: 'pandastack-install', version: '1' } })
       send({ method: 'initialized' })
       return await work(call)
-    })(), timeout])
+    })(), timeout, cancelled])
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
     child.removeAllListeners('exit')
-    child.kill()
+    await stopServer(child)
   }
 }
+
+const listedHooks = listResult => (Array.isArray(listResult?.data) ? listResult.data : [])
+  .flatMap(e => (Array.isArray(e?.hooks) ? e.hooks : [])).filter(isObject)
 
 // Our user-level hook as hooks/list reports it, or null. Only a hook from the user layer whose
 // key names this hooks.json and whose command is exactly ours counts: a project-level hook
 // with the same command is not ours.
 export function findOurHook(listResult, hooksFiles, command) {
   const files = [].concat(hooksFiles)
-  const entries = isObject(listResult) && Array.isArray(listResult.data) ? listResult.data : []
-  const hooks = entries.flatMap(e => (isObject(e) && Array.isArray(e.hooks) ? e.hooks : []))
-  return hooks.find(h => isObject(h) && h.source === 'user' && h.command === command
+  return listedHooks(listResult).find(h => h.source === 'user' && h.command === command
     && typeof h.key === 'string' && files.some(f => h.key.startsWith(`${f}:`))) || null
 }
 
@@ -220,25 +237,42 @@ async function listOurs(call, codexHome, command) {
   return findOurHook(await call('hooks/list', { cwds: [codexHome] }), hooksFileNames(codexHome), command)
 }
 
-// The installed gate for a session about to run in `env`, as {key, hash}, only when Codex itself reports it trusted and
-// it is exactly the entry install adds. Throws the reason otherwise: the caller must not start that session.
-export async function trustedReviewGate({ codexBin, env }) {
+// The gate files that hooks.json registers the way install does, whatever skills directory install was given.
+function registeredGates(config) {
+  const groups = Array.isArray(config?.hooks?.PreToolUse) ? config.hooks.PreToolUse : []
+  const commands = groups.flatMap(g => (Array.isArray(g?.hooks) ? g.hooks : [])).map(h => h?.command)
+  return commands.flatMap(c => /^node "(\/[^"$`\\\n\r]*\/bughunt\/gate\.mjs)"$/.exec(typeof c === 'string' ? c : '')?.[1] ?? [])
+}
+
+// The gate a session about to run in `env` must carry on its command line, as {key, command, hash}, only when Codex itself reports the installed one trusted and it is exactly the entry install adds. Throws the reason
+// otherwise: the caller must not start that session. The session never reads hooks.json for it, so an uninstall after this
+// check cannot take the gate away; once the gate file is gone, the carried hook blocks every command. `gateArgs` is core's
+// reviewGateArgs (codex-exec.mjs), which the session's own arguments are built with too; the caller passes it, because this
+// skill does not declare core's native-runtime as an install dependency.
+export async function trustedReviewGate({ codexBin, env, gateArgs, signal, timeoutMs = APP_SERVER_TIMEOUT_MS }) {
   for (const name of ['PANDASTACK_REVIEW_GATE', 'PANDASTACK_GATE_GH']) {
     if (env[name] !== undefined) throw new Error(`the review gate cannot be relied on: the session's environment sets ${name}`)
   }
   if (typeof env.HOME !== 'string' || !isAbsolute(env.HOME)) throw new Error('the review gate cannot be found: the session has no absolute HOME')
   const codexHome = env.CODEX_HOME || join(env.HOME, '.codex')
-  const gate = join(env.PANDASTACK_CODEX_SKILLS_DIR || join(env.HOME, '.agents', 'skills'), 'bughunt', 'gate.mjs')
   if (!isAbsolute(codexHome)) throw new Error(`CODEX_HOME must be an absolute path: ${codexHome}`)
-  const command = gateCommand(gate)
+  const hooksFile = join(codexHome, 'hooks.json')
+  const gates = registeredGates(readHooksFile(hooksFile))
+  const usual = join(env.PANDASTACK_CODEX_SKILLS_DIR || join(env.HOME, '.agents', 'skills'), 'bughunt', 'gate.mjs')
+  const gate = gates.includes(usual) ? usual : gates.at(-1)
+  if (gate === undefined) throw new Error(`the review gate is missing in ${codexHome}. Run ./install.sh --codex`)
   if (!statSync(gate, { throwIfNoEntry: false })?.isFile()) throw new Error(`the review gate is not installed: no file at ${gate}. Run ./install.sh --codex`)
-  const hook = await withAppServer(codexHome, call => listOurs(call, codexHome, command), { bin: codexBin, env })
+  const carried = `${gateCommand(gate)} || exit 2`
+  const listed = await withAppServer(codexHome, call => call('hooks/list', { cwds: [codexHome] }),
+    { bin: codexBin, env, signal, timeoutMs: Math.min(timeoutMs, APP_SERVER_TIMEOUT_MS), args: gateArgs({ command: carried }) })
+  const hook = findOurHook(listed, hooksFileNames(codexHome), gateCommand(gate))
   if (hook?.trustStatus !== 'trusted') throw new Error(`the review gate is ${hook ? hook.trustStatus : 'missing'} in ${codexHome}. Run ./install.sh --codex`)
-  if (!entryIsExactlyOurs(readHooksFile(join(codexHome, 'hooks.json')), hook.key, hooksFileNames(codexHome), gate)) {
+  if (!entryIsExactlyOurs(readHooksFile(hooksFile), hook.key, hooksFileNames(codexHome), gate)) {
     throw new Error(`the review gate at ${hook.key} is not exactly the entry install adds`)
   }
-  if (typeof hook.currentHash !== 'string' || !hook.currentHash) throw new Error(`Codex gave no hash for ${hook.key}`)
-  return { key: hook.key, hash: hook.currentHash }
+  const own = listedHooks(listed).find(h => h.source === 'sessionFlags' && h.command === carried && h.matcher === MATCHER)
+  if (typeof own?.currentHash !== 'string' || !own.currentHash) throw new Error('Codex did not accept the review gate as a hook of the session')
+  return { key: own.key, command: carried, hash: own.currentHash }
 }
 
 // ------------------------------------------------------------------ CLI
