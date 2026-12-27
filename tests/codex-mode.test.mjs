@@ -93,7 +93,7 @@ await test('a broken machine file is still named when the repository forces the 
 })
 
 await test('unsandboxed swaps the sandbox flag for the bypass flag and changes nothing else', () => {
-  const plain = codexExecArgs(BASE), open = codexExecArgs({ ...BASE, unsandboxed: true })
+  const plain = codexExecArgs({ ...BASE, ignoreUserConfig: false }), open = codexExecArgs({ ...BASE, ignoreUserConfig: false, unsandboxed: true })
   const at = plain.indexOf('--sandbox')
   assert.deepEqual(open, [...plain.slice(0, at), BYPASS, ...plain.slice(at + 2)])
   assert.equal(open.includes('--sandbox'), false)
@@ -106,7 +106,7 @@ await test('without the option, or with false, the arguments are what they were'
 })
 await test('a read-only or network step can never be unsandboxed', () => {
   for (const extra of [{ sandbox: 'read-only' }, { networkAccess: true }]) {
-    assert.throws(() => codexExecArgs({ ...BASE, ...extra, unsandboxed: true }), { code: 'INVALID_CODEX_EXEC_INPUT' })
+    assert.throws(() => codexExecArgs({ ...BASE, ignoreUserConfig: false, ...extra, unsandboxed: true }), { code: 'INVALID_CODEX_EXEC_INPUT' })
   }
   for (const unsandboxed of ['true', 1, null, 'off', {}]) {
     assert.throws(() => codexExecArgs({ ...BASE, unsandboxed }), { code: 'INVALID_CODEX_EXEC_INPUT' }, JSON.stringify(unsandboxed))

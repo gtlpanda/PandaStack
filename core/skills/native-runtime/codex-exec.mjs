@@ -80,6 +80,8 @@ export function runsUnsandboxed(args) {
  * `--ignore-user-config` is on unless `ignoreUserConfig` is false:
  * autobuild, /build-app and the hunt turn it off because it stops user hooks, and the Codex review gate is one
  * (D128 decision 3, D129).
+ * An `unsandboxed` launch that ignores user config must carry the review gate itself: `reviewGate` is the trusted hook's
+ * `{key, hash}` (codex-hook.mjs trustedReviewGate). Codex still reads hooks.json then, but not the trust in config.toml.
  */
 export function codexExecArgs(input) {
   const o = options(input)
@@ -96,6 +98,8 @@ export function codexExecArgs(input) {
   // The owner's machine setting (codex-mode.mjs), for builder steps only: a read-only or network step never loses its sandbox.
   check(optional(o.unsandboxed, value => typeof value === 'boolean'))
   check(o.unsandboxed !== true || (o.sandbox === 'workspace-write' && o.networkAccess !== true))
+  check(optional(o.reviewGate, gateOk) && (o.reviewGate === undefined || o.unsandboxed === true))
+  check(o.unsandboxed !== true || o.ignoreUserConfig === false || o.reviewGate !== undefined)
   // Built before any argv, so a bad endpoint rejects like every other bad input.
   const endpoint = o.endpoint === undefined ? [] : endpointProviderArgs(o.endpoint)
   const args = ['exec', '--json', '--color', 'never',
@@ -105,6 +109,9 @@ export function codexExecArgs(input) {
   args.push('-c', 'approval_policy="never"', '--model', o.model,
     '-c', `model_reasoning_effort=${JSON.stringify(o.reasoningEffort)}`)
   args.push(...endpoint)
+  if (o.reviewGate !== undefined) {
+    args.push('--enable', 'hooks', '-c', `hooks={state={${JSON.stringify(o.reviewGate.key)}={trusted_hash=${JSON.stringify(o.reviewGate.hash)}}}}`)
+  }
   if (o.networkAccess === true) args.push('-c', 'sandbox_workspace_write.network_access=true')
   if (o.subagentModel !== undefined) args.push('-c', `agents.default_subagent_model=${JSON.stringify(o.subagentModel)}`)
   if (o.maxConcurrentSubagents !== undefined) args.push(...codexConcurrencyArgs(o.maxConcurrentSubagents))
@@ -116,6 +123,12 @@ export function codexExecArgs(input) {
   check(runsUnsandboxed(args) === (o.unsandboxed === true)) // the launch is recorded by the same reading
   return args
 }
+
+// Codex names a hook by its file and place, and trusts it by hash.
+const GATE_KEY = /^\/[^\x00-\x1f\x7f]+:pre_tool_use:\d+:\d+$/
+const GATE_HASH = /^sha256:[0-9a-f]{64}$/
+const gateOk = value => record(value) && Object.keys(value).sort().join() === 'hash,key'
+  && matches(value.key, GATE_KEY) && matches(value.hash, GATE_HASH)
 
 function runOptions(bin, args, input) {
   check(text(bin) && Array.isArray(args) && args.every(arg => typeof arg === 'string' && !arg.includes('\0')))

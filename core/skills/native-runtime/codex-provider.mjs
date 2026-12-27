@@ -20,7 +20,7 @@ const DEFAULT_GRACE_MS = 500
 // before the runtime's own deadline. Fixed by the contract; not an option.
 const SETTLE_MARGIN_MS = 500
 const CALL_ID = /^nr-[0-9a-f]{64}$/
-const FACTORY_KEYS = ['codexBin', 'cwd', 'env', 'runDir', 'graceMs', 'skipGitRepoCheck', 'nowMs', 'agentConfig']
+const FACTORY_KEYS = ['codexBin', 'cwd', 'env', 'runDir', 'graceMs', 'skipGitRepoCheck', 'nowMs', 'agentConfig', 'builderGate']
 const REQUEST_KEYS = ['callId', 'workflowId', 'workflowPath', 'agentType', 'label', 'phase', 'requestedModel',
   'requestedEffort', 'invocationId', 'prompt', 'selection', 'profile', 'schema', 'wireSchema', 'deadlineMs', 'signal']
 const USAGE_KEYS = ['input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens']
@@ -63,6 +63,10 @@ export function sandboxForProfile(profile) {
 /**
  * A frozen `{runLeaf}` for createNativeRuntime. Touches no file and starts no process.
  *
+ * `builderGate` is for a host that honors the owner's builder sandbox setting: an async function asked before each
+ * edit leaf (`build-workspace`, no other profile). null keeps the sandbox; the trusted review gate `{key, hash}` runs
+ * that leaf without one; a rejection fails the leaf with no spawn.
+ *
  * `launchers` is for a host that owns a profile this provider cannot launch by itself. Its only key is
  * `audit-source-only`: an async function `({callId, model, effort, files, signal}) => {args, env, cwd, release?}`
  * (or `{code}` to fail the leaf), which supplies the argv, the environment and the working directory of a
@@ -87,11 +91,12 @@ function providerConfig(options, launchers) {
   check(optional(o.skipGitRepoCheck, value => typeof value === 'boolean'))
   check(optional(o.nowMs, value => typeof value === 'function'))
   check(optional(o.agentConfig, record))
+  check(optional(o.builderGate, value => typeof value === 'function'))
   // Endpoints (G5.2) are read from the same once-per-process config the resolver chose them from; a test passes its own.
   const agentConfig = o.agentConfig === undefined ? cachedAgentConfig : () => o.agentConfig
   return Object.freeze({ codexBin: o.codexBin, cwd: o.cwd, runDir: o.runDir, env: Object.freeze({ ...env }),
     graceMs: o.graceMs ?? DEFAULT_GRACE_MS, skipGitRepoCheck: o.skipGitRepoCheck ?? false, nowMs: o.nowMs ?? Date.now,
-    sourceOnlyLauncher: extra['audit-source-only'] ?? null, agentConfig })
+    builderGate: o.builderGate ?? null, sourceOnlyLauncher: extra['audit-source-only'] ?? null, agentConfig })
 }
 
 // Validates the runtime's request and reads the clock. Every rejection here is a
@@ -152,24 +157,32 @@ async function runValidLeaf(config, leaf) {
   const files = { schemaFile: join(config.runDir, `${leaf.callId}.schema.json`),
     outputFile: join(config.runDir, `${leaf.callId}.output.json`), logFile: join(config.runDir, `${leaf.callId}.log.jsonl`) }
   // From here every filesystem or process error is an envelope, never a rejection.
-  let usage = null, launch = null
+  let usage = null, launch = null, timeoutMs = leaf.timeoutMs
   try {
     prepareRunDir(config.runDir, files, leaf.schemaBytes)
     // runCodexExec returns 130 for an already-aborted signal without truncating
     // the log, so a log left by an earlier attempt must not be classified.
     if (leaf.signal.aborted) return failed(CODES.EXIT_NONZERO)
     if (launcher === null) {
+      let reviewGate = null
+      if (leaf.profile === 'build-workspace' && config.builderGate !== null) {
+        const asked = config.nowMs()
+        reviewGate = await config.builderGate()
+        timeoutMs -= Math.ceil(config.nowMs() - asked)
+        if (timeoutMs < 1) return failed(CODES.TIMEOUT)
+      }
       launch = { cwd: config.cwd, env: config.env, release: null,
         args: codexExecArgs({ sandbox, networkAccess: NETWORK_PROFILES.includes(leaf.profile),
           model: leaf.receipt.model, reasoningEffort: leaf.receipt.effort, skipGitRepoCheck: config.skipGitRepoCheck,
-          schemaFile: files.schemaFile, outputFile: files.outputFile, ...(leaf.endpoint ? { endpoint: leaf.endpoint } : {}) }) }
+          schemaFile: files.schemaFile, outputFile: files.outputFile, ...(leaf.endpoint ? { endpoint: leaf.endpoint } : {}),
+          ...(reviewGate === null ? {} : { unsandboxed: true, reviewGate }) }) }
     } else {
       launch = await launcher({ callId: leaf.callId, model: leaf.receipt.model, effort: leaf.receipt.effort, files, signal: leaf.signal })
       if (typeof launch?.code === 'string' && CODES[launch.code] !== undefined) return failed(launch.code)
       check(Array.isArray(launch?.args) && absolutePath(launch.cwd))
     }
     const exitCode = await runCodexExec(config.codexBin, launch.args, { cwd: launch.cwd, env: launch.env, input: leaf.prompt,
-      logFile: files.logFile, timeoutMs: Math.min(leaf.timeoutMs, Number.MAX_SAFE_INTEGER), graceMs: config.graceMs,
+      logFile: files.logFile, timeoutMs: Math.min(timeoutMs, Number.MAX_SAFE_INTEGER), graceMs: config.graceMs,
       signal: leaf.signal })
     const classified = classifyCodexExec({ exitCode, logFile: files.logFile })
     usage = usageOf(classified.result)

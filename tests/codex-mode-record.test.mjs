@@ -9,7 +9,7 @@ import { codexExecArgs, runCodexExec } from '../core/skills/native-runtime/codex
 
 const BASE = { sandbox: 'workspace-write', model: 'm', reasoningEffort: 'high' }
 const BYPASS = '--dangerously-bypass-approvals-and-sandbox'
-const SAFE = codexExecArgs(BASE), OPEN = codexExecArgs({ ...BASE, unsandboxed: true })
+const SAFE = codexExecArgs(BASE), OPEN = codexExecArgs({ ...BASE, unsandboxed: true, ignoreUserConfig: false })
 const RECORD = /^log\.jsonl\.\d+-[0-9a-f]{8}\.unsandboxed$/
 const ROOT_USER = process.getuid?.() === 0
 // The stub leaves `ran` behind, and `seen` when a record was already there as it started.

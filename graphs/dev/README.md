@@ -35,6 +35,23 @@ Workflow scripts cannot import each other, so the dev graph does not copy that
 loop: a component that fails verify twice escalates, and everything after the
 build is repaired by the QA graph it calls.
 
+## Native Codex sandbox
+
+Codex workers run sandboxed by default. The owner of a machine can turn that off
+for the workers that edit files, with `~/.config/pandastack/codex.json` set to
+exactly `{"builderSandbox":"off"}`; delete the file to go back. Planners,
+reviewers and auditors stay read-only whatever it says. An unsandboxed worker can
+change anything the account can, on the whole machine and the network.
+
+**An unsandboxed worker must not start without the review gate.** `/dev` starts
+workers with `--ignore-user-config`, which drops the trust Codex keeps for its
+hooks, so the gate is passed on the command line. Before each edit worker, `/dev`
+asks Codex whether the installed gate is trusted. If it is missing, changed or
+untrusted, the worker does not start and the run directory's
+`builder-refused.txt` says why. `./install.sh --codex` installs and trusts the
+gate. A settings file that is not exactly right keeps the sandbox on, and
+`builder-sandbox.txt` in the run directory says why.
+
 ## Native Codex host verification
 
 **Use only on a trusted project with a separate trusted installation and a

@@ -140,8 +140,8 @@ export function writeHooksFile(file, config, fs = { writeFileSync, renameSync, r
 // ------------------------------------------------------------------ codex app-server
 
 // Runs one session of `codex app-server` (JSON-RPC over stdio) and hands `work` a `call`.
-export async function withAppServer(codexHome, work, { bin = process.env.PANDASTACK_CODEX_BIN || 'codex', timeoutMs = APP_SERVER_TIMEOUT_MS } = {}) {
-  const child = spawn(bin, ['app-server'], { cwd: codexHome, env: { ...process.env, CODEX_HOME: codexHome }, stdio: ['pipe', 'pipe', 'pipe'] })
+export async function withAppServer(codexHome, work, { bin = process.env.PANDASTACK_CODEX_BIN || 'codex', timeoutMs = APP_SERVER_TIMEOUT_MS, env = process.env } = {}) {
+  const child = spawn(bin, ['app-server'], { cwd: codexHome, env: { ...env, CODEX_HOME: codexHome }, stdio: ['pipe', 'pipe', 'pipe'] })
   const pending = new Map()
   let nextId = 1
   let stderr = ''
@@ -218,6 +218,27 @@ function hooksFileNames(codexHome) {
 
 async function listOurs(call, codexHome, command) {
   return findOurHook(await call('hooks/list', { cwds: [codexHome] }), hooksFileNames(codexHome), command)
+}
+
+// The installed gate for a session about to run in `env`, as {key, hash}, only when Codex itself reports it trusted and
+// it is exactly the entry install adds. Throws the reason otherwise: the caller must not start that session.
+export async function trustedReviewGate({ codexBin, env }) {
+  for (const name of ['PANDASTACK_REVIEW_GATE', 'PANDASTACK_GATE_GH']) {
+    if (env[name] !== undefined) throw new Error(`the review gate cannot be relied on: the session's environment sets ${name}`)
+  }
+  if (typeof env.HOME !== 'string' || !isAbsolute(env.HOME)) throw new Error('the review gate cannot be found: the session has no absolute HOME')
+  const codexHome = env.CODEX_HOME || join(env.HOME, '.codex')
+  const gate = join(env.PANDASTACK_CODEX_SKILLS_DIR || join(env.HOME, '.agents', 'skills'), 'bughunt', 'gate.mjs')
+  if (!isAbsolute(codexHome)) throw new Error(`CODEX_HOME must be an absolute path: ${codexHome}`)
+  const command = gateCommand(gate)
+  if (!statSync(gate, { throwIfNoEntry: false })?.isFile()) throw new Error(`the review gate is not installed: no file at ${gate}. Run ./install.sh --codex`)
+  const hook = await withAppServer(codexHome, call => listOurs(call, codexHome, command), { bin: codexBin, env })
+  if (hook?.trustStatus !== 'trusted') throw new Error(`the review gate is ${hook ? hook.trustStatus : 'missing'} in ${codexHome}. Run ./install.sh --codex`)
+  if (!entryIsExactlyOurs(readHooksFile(join(codexHome, 'hooks.json')), hook.key, hooksFileNames(codexHome), gate)) {
+    throw new Error(`the review gate at ${hook.key} is not exactly the entry install adds`)
+  }
+  if (typeof hook.currentHash !== 'string' || !hook.currentHash) throw new Error(`Codex gave no hash for ${hook.key}`)
+  return { key: hook.key, hash: hook.currentHash }
 }
 
 // ------------------------------------------------------------------ CLI
