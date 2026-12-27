@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, renameSync, rmdirSync,
   writeFileSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { setImmediate as yieldImmediate } from 'node:timers/promises'
+import { Worker } from 'node:worker_threads'
 import { gitEnv } from '../graphs/hunt/skills/bughunt/git-env.mjs'
 import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs'
 import { CONFIG_FILE, DEFAULTS } from '../graphs/autobuild/tool/lib/config.mjs'
@@ -230,9 +230,12 @@ async function prepare({ repo, clone, brief, worker, model, mode, identity }, si
   // Process any signal queued while synchronous preflight was in progress.
   await yieldImmediate()
 
-  await withCloneClaim(claim, async ({ logFile }) => {
-    // Git makes this folder and removes it again if the clone fails. Nobody else can know its name.
-    const stage = join(destination, '.pandastack-clone-' + randomUUID())
+  let ready
+  await withCloneClaim(claim, async ({ logFile, nonce }) => {
+    // Git makes this folder and removes it again if the clone fails. Every step names it, so none of them can act on
+    // a folder that replaced the destination, or on a repository around it.
+    const stage = join(destination, '.pandastack-clone-' + nonce), gitDir = join(stage, '.git')
+    ready = 'pandastack-launch-' + nonce
     const run = async (cwd, args, failure) => {
       const status = await runSupervised('git', [...SAFE_GIT, '--no-replace-objects', ...args],
         { cwd, env: gitEnv(), signal, logFile, oneLog: true, timeoutMs: 180000, graceMs: 1000 })
@@ -242,23 +245,46 @@ async function prepare({ repo, clone, brief, worker, model, mode, identity }, si
       '-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always',
       'clone', '--no-local', '--reject-shallow', '--no-checkout', '--template=', '--', source, stage,
     ], 'could not make a full local clone')
-    renameSync(join(stage, '.git'), join(destination, '.git'))
-    rmdirSync(stage)
     // Refuses to overwrite a file or folder that someone else put in the destination.
-    await run(destination, ['checkout', '--no-overwrite-ignore', '--detach', head], 'could not check out the selected source commit')
-    writeFileSync(join(destination, '.git', 'pandastack-worker-brief.json'), prompt, { mode: 0o600, flag: 'wx' })
+    await run(destination, ['--git-dir', gitDir, '--work-tree', destination, 'checkout', '--no-overwrite-ignore', '--detach', head], 'could not check out the selected source commit')
+    writeFileSync(join(gitDir, 'pandastack-worker-brief.json'), prompt, { mode: 0o600, flag: 'wx' })
+    writeFileSync(join(gitDir, ready), '', { mode: 0o600, flag: 'wx' })
+    renameSync(gitDir, join(destination, '.git'))
+    rmdirSync(stage)
   })
 
   const savedBrief = join(destination, '.git', 'pandastack-worker-brief.json')
   const command = ['hcom', '1', 'codex', '--name', identity, '--tag', worker, '--dir', destination,
     '--model', model, '--sandbox', sandboxModes.get(mode), '--hcom-prompt'].map(shellQuote).join(' ')
+  // Only one rename of the ready file can succeed, so only one run of this command starts a worker.
+  const readyFile = join(destination, '.git', ready)
+  const refusal = 'worker already started from ' + destination + ', or that checkout was replaced; prepare a new one to start another'
   return 'sandbox: ' + mode + '\n' +
     '(pandastack_prompt=$(cat < ' + shellQuote(savedBrief) + ') && [ -n "$pandastack_prompt" ] && ' +
+    '{ command mv ' + shellQuote(readyFile) + ' ' + shellQuote(readyFile + '.started') + ' 2>/dev/null || ' +
+    "{ printf '%s\\n' " + shellQuote(refusal) + ' >&2; exit 1; }; } && ' +
     'HCOM_CODEX_ARGS= ' + command + ' "$pandastack_prompt")'
 }
 
-export async function agentStartMain(args) {
+const lateMessage = 'worker prepare stopped: it took longer than its limit'
+
+// Kills this process after ms, from a thread that sleeps until then: a timer or a signal handler cannot run while
+// synchronous code is stuck. Returns the function that calls it off.
+function killAfter(ms) {
+  const thread = new Worker(`
+    const { ms, message } = require('node:worker_threads').workerData
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+    require('node:fs').writeSync(2, message)
+    process.kill(process.pid, 'SIGKILL')
+  `, { eval: true, execArgv: [], workerData: { ms, message: lateMessage + '\n' } })
+  return () => thread.terminate()
+}
+
+// At the deadline the preparation is aborted and cleans up; if it cannot even do that, it is killed after the grace.
+export async function agentStartMain(args, { deadlineMs = 10 * 60_000, graceMs = 15_000 } = {}) {
   const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(124), deadlineMs)
+  const callOff = killAfter(deadlineMs + graceMs)
   const interrupt = () => controller.abort(130)
   const terminate = () => controller.abort(143)
   process.on('SIGINT', interrupt)
@@ -269,13 +295,15 @@ export async function agentStartMain(args) {
   } catch (error) {
     await yieldImmediate()
     if (controller.signal.aborted || error instanceof PreparationInterrupted) {
-      console.error('worker prepare interrupted')
+      console.error(controller.signal.reason === 124 ? lateMessage : 'worker prepare interrupted')
       return controller.signal.aborted ? controller.signal.reason : error.status
     }
     console.error(error instanceof PreparationError || error instanceof CloneClaimError
       ? error.message : 'agent start: could not prepare the worker checkout')
     return 1
   } finally {
+    clearTimeout(timer)
+    await callOff()
     process.off('SIGINT', interrupt)
     process.off('SIGTERM', terminate)
   }

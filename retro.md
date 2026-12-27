@@ -5607,16 +5607,21 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests:** 5, each failing on part d: save paths, two review-status reads, head on both result kinds, the mapper.
   `refusal-admission` saved a result from another head and expected a denial; it now expects the save refused.
 
-## 132. `agent start --prepare` never deletes what it cannot show to be its own, and follows links to frozen files (2026-12-27)
+## 132. `agent start --prepare` deletes only its own files, and its printed command starts one worker (2026-12-27)
 
-- **Bugs (critical, five hunts on one family):** cleanup after a failure, and recovery of a stale claim, could delete
-  another worker's checkout or unrelated files. Each narrower check left another way in.
+- **Bugs (critical, six hunts on one family):** cleanup after a failure, and recovery of a stale claim, could delete
+  another worker's checkout, claim or unrelated files. Each narrower check left another way in.
 - **What changed:** recovery is gone, because no scan proves that a folder is unused. The destination is taken only by
   creating it. One that exists stops the command with its path and claim (worker, process, host, time) for a person to
-  remove. After a failure the command unlinks its own two files and runs `rmdir`; if anything else is there, all of it
-  stays. Git clones into a folder with a random name, and `git checkout` refuses to overwrite foreign files.
+  remove. The claim, the log and the clone folder carry the call's nonce in their names, so a call can remove only its
+  own, and its Git steps cannot act on a folder that replaced the destination.
+- **One launch (high):** the printed command renames a ready file before it starts the worker. Only one rename can
+  succeed, so a second run, or a command for a checkout that was replaced, stops with one line.
 - **Also (fail-open):** the brief's paths are followed through the commit's links. A path that reaches a frozen file, a
   folder with a link to one, the file behind a frozen link, and a link that leaves the repository all need a quote.
-- **Limit:** a killed preparation leaves its folder, and the next one asks a person to remove it.
-- **Tests:** 12 in `agent-start-claim.test.mjs` and 7 in `agent-start.test.mjs`, on macOS and Linux; removing any of
-  28 pieces of the change makes at least one fail.
+- **Deadline:** a preparation is aborted after 10 minutes and killed 15 seconds later from a second thread, because
+  no timer or signal handler runs while synchronous code is stuck.
+- **Limits:** a killed preparation leaves its folder for a person to remove. A launch that fails after the rename needs
+  a new preparation.
+- **Tests:** 15 in `agent-start-claim.test.mjs` and 50 in `agent-start.test.mjs`, on macOS and Linux; removing any of
+  42 pieces of the change makes at least one fail.

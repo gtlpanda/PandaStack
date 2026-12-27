@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
@@ -10,6 +10,7 @@ import { agentStartMain } from '../scripts/agent-start.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const cli = join(root, 'scripts/pandastack.mjs')
+const dieWithParent = ['--import', new URL('./die-with-parent.mjs', import.meta.url).href]
 const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { env: baseEnv, encoding: 'utf8' }).trim()
 
@@ -38,8 +39,8 @@ async function fixture(run) {
   const environment = { ...baseEnv, PATH: bin + delimiter + baseEnv.PATH, FIXTURE_CALLS: calls, FIXTURE_CENSUS: census }
   const prepare = (changes = {}, extra = ['--prepare']) => {
     const flags = Object.entries({ ...options, ...changes }).filter(([, value]) => value !== null).flat()
-    return spawnSync(process.execPath, [cli, 'agent', 'start', ...extra, ...flags], {
-      cwd: dir, encoding: 'utf8', timeout: 30000,
+    return spawnSync(process.execPath, [...dieWithParent, cli, 'agent', 'start', ...extra, ...flags], {
+      cwd: dir, encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL',
       env: environment,
     })
   }
@@ -146,7 +147,7 @@ await test('requires prepare, model and a new isolated destination outside eithe
   assert.equal(existsSync(f.calls), false)
 }))
 
-const claimFile = '.pandastack-prepare.json'
+const claimFile = '.pandastack-prepare-11111111-1111-4111-8111-111111111111.json'
 
 for (const [pattern, file] of [
   ['rules/pinned.md', 'rules/pinned.md'],
@@ -319,6 +320,91 @@ await test('the printed command refuses a missing brief before calling the worke
   assert.equal(readFileSync(f.calls, 'utf8'), before)
 }))
 
+// Runs the printed command with an hcom that records each launch.
+const launch = (f, prepared) => {
+  writeFileSync(join(f.dir, 'bin', 'hcom'), '#!/bin/sh\nprintf "launched\\n" >> "$FIXTURE_CALLS.launches"\n', { mode: 0o755 })
+  return ['sh', ['-c', prepared.stdout.split('\n')[1]], { env: f.environment, encoding: 'utf8' }]
+}
+const launches = f => existsSync(f.calls + '.launches') ? readFileSync(f.calls + '.launches', 'utf8').trim().split('\n').length : 0
+// Runs agent start with short limits, as its own process.
+const limited = (f, limits) => spawnSync(process.execPath, [...dieWithParent, '--input-type=module', '--eval', `
+  const { agentStartMain } = await import(${JSON.stringify(new URL('../scripts/agent-start.mjs', import.meta.url).href)})
+  process.exitCode = await agentStartMain(${JSON.stringify(['start', '--prepare', ...Object.entries(f.options).flat()])}, ${JSON.stringify(limits)})`],
+  { cwd: f.dir, encoding: 'utf8', env: f.environment, timeout: 60000, killSignal: 'SIGKILL' })
+await test('a preparation stuck in synchronous code is killed at its deadline', () => fixture(f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  writeFileSync(join(f.dir, 'bin', 'hcom'), '#!/bin/sh\nexec sleep 9\n', { mode: 0o755 })
+  const result = limited(f, { deadlineMs: 500, graceMs: 500 })
+  assert.equal(result.signal, 'SIGKILL', result.stderr)
+  assert.match(result.stderr, /^worker prepare stopped: it took longer than its limit\n$/)
+  assert.equal(existsSync(f.clone), false)
+}))
+await test('a preparation stuck in Git ends at its deadline and frees the destination', () => fixture(f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+  writeFileSync(join(f.dir, 'bin', 'git'), `#!/bin/sh\ncase " $* " in *" clone "*) exec sleep 50 ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 })
+  const result = limited(f, { deadlineMs: 4000, graceMs: 30000 })
+  assert.equal(result.status, 124, result.stderr)
+  assert.match(result.stderr, /^worker prepare stopped: it took longer than its limit\n$/)
+  assert.equal(existsSync(f.clone), false)
+}))
+await test('a preparation that has ended leaves no deadline behind for its caller', () => {
+  const result = spawnSync(process.execPath, [...dieWithParent, '--input-type=module', '--eval', `
+    const { agentStartMain } = await import(${JSON.stringify(new URL('../scripts/agent-start.mjs', import.meta.url).href)})
+    process.exitCode = await agentStartMain([], { deadlineMs: 500, graceMs: 500 })
+    await new Promise(done => setTimeout(done, 2500))`], { encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL' })
+  assert.deepEqual([result.signal, result.status], [null, 1])
+})
+await test('a command that a killed test started does not outlive it', async () => {
+  const child = [...dieWithParent, '--eval', 'console.log(process.pid); for (;;);']
+  const parent = spawn(process.execPath, ['--eval', `require('child_process').spawnSync(process.execPath, ${JSON.stringify(child)}, { stdio: 'inherit' })`],
+    { stdio: ['ignore', 'pipe', 'ignore'] })
+  const pid = Number(await new Promise(done => parent.stdout.once('data', done)))
+  const alive = () => { try { process.kill(pid, 0); return true } catch { return false } }
+  try {
+    assert.ok(pid > 1 && alive())
+    parent.kill('SIGKILL')
+    for (let i = 0; i < 100 && alive(); i++) await new Promise(done => setTimeout(done, 200))
+    assert.equal(alive(), false)
+  } finally { if (alive()) process.kill(pid, 'SIGKILL') }
+})
+await test('r6 F1: the printed command starts one worker, however often or fast it is run', () => fixture(async f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const prepared = f.prepare()
+  const [shell, args, options] = launch(f, prepared)
+  const exits = await Promise.all(Array.from({ length: 12 }, () => new Promise(done => spawn(shell, args, { env: options.env, stdio: 'ignore' }).on('close', done))))
+  assert.equal(exits.filter(code => code === 0).length, 1)
+  assert.equal(launches(f), 1)
+  const again = spawnSync(shell, args, options)
+  assert.notEqual(again.status, 0)
+  assert.equal(again.stderr.trim().split('\n').length, 1)
+  assert.ok(again.stderr.includes(f.clone) && again.stderr.includes('already started'), again.stderr)
+  assert.equal(launches(f), 1)
+  assert.equal(git(f.clone, 'status', '--porcelain'), '')
+}))
+await test('r6 F1: a command printed for one checkout does not start a worker in the one that replaced it', () => fixture(f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const first = f.prepare()
+  rmSync(f.clone, { recursive: true })
+  const second = f.prepare()
+  assert.equal(second.status, 0, second.stderr)
+  assert.notEqual(spawnSync(...launch(f, first)).status, 0)
+  assert.equal(launches(f), 0)
+  assert.equal(spawnSync(...launch(f, second)).status, 0)
+  assert.equal(launches(f), 1)
+}))
+await test('a launch refused for a missing brief can be run again once the brief is back', () => fixture(f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const prepared = f.prepare(), brief = join(f.clone, '.git', 'pandastack-worker-brief.json')
+  fs.renameSync(brief, brief + '.away')
+  assert.notEqual(spawnSync(...launch(f, prepared)).status, 0)
+  writeFileSync(brief, '')
+  assert.notEqual(spawnSync(...launch(f, prepared)).status, 0, 'an empty brief')
+  fs.renameSync(brief + '.away', brief)
+  assert.equal(spawnSync(...launch(f, prepared)).status, 0)
+  assert.equal(launches(f), 1)
+}))
+
 await test('the authoritative files list requires approval for a directory containing a frozen path', () => fixture(f => {
   f.setPolicy({ frozen: ['rules/pinned.md'] })
   f.setBrief('Summarize the fixture.', ['./rules'])
@@ -416,6 +502,16 @@ const during = (f, act) => {
   writeFileSync(join(f.dir, 'bin', 'git'), `#!/bin/sh\ncase " $* " in *" checkout "*) ${act} ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 })
   return f.prepare()
 }
+await test('r6 F4: a destination replaced before the checkout is not written to, nor is a repository around it', () => fixture(f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  git(f.dir, 'init', '-q', '--template=')
+  git(f.dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'around', '--allow-empty')
+  const branch = git(f.dir, 'symbolic-ref', 'HEAD')
+  const result = during(f, `mv '${f.clone.replace(/'/g, "'\\''")}' '${f.dir}/aside'; mkdir '${f.clone.replace(/'/g, "'\\''")}'`)
+  assert.equal(result.status, 1)
+  assert.deepEqual(fs.readdirSync(f.clone), [])
+  assert.equal(git(f.dir, 'symbolic-ref', 'HEAD'), branch)
+}))
 await test('a file or folder someone else put in the destination is never overwritten or removed', () => fixture(f => {
   writeFileSync(join(f.repo, 'worker-b'), 'tracked'); f.setPolicy({ frozen: [] })
   f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
@@ -427,7 +523,7 @@ await test('a file or folder someone else put in the destination is never overwr
     rmSync(f.clone, { recursive: true })
   }
 }))
-await test('a clone that fails leaves the destination free, and a tracked file with the claim name is refused', () => fixture(f => {
+await test('a clone that fails leaves the destination free, and tracked files named like the claim and the log are checked out', () => fixture(f => {
   f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
   const objects = join(f.repo, '.git/objects'), aside = join(f.dir, 'objects')
   const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
@@ -436,10 +532,13 @@ await test('a clone that fails leaves the destination free, and a tracked file w
   assert.match(failed.stderr, /could not make a full local clone/)
   assert.equal(existsSync(f.clone), false)
   fs.renameSync(aside, objects); rmSync(join(f.dir, 'bin', 'git'))
-  writeFileSync(join(f.repo, claimFile), 'tracked'); f.setPolicy({ frozen: [] })
-  const clash = f.prepare()
-  assert.equal(clash.status, 1)
-  assert.equal(JSON.parse(readFileSync(join(f.clone, claimFile), 'utf8')).worker, 'builder-a')
+  const names = [claimFile, '.pandastack-prepare.json', '.pandastack-git.log']
+  for (const name of names) writeFileSync(join(f.repo, name), 'tracked')
+  f.setPolicy({ frozen: [] })
+  const result = f.prepare()
+  assert.equal(result.status, 0, result.stderr)
+  for (const name of names) assert.equal(readFileSync(join(f.clone, name), 'utf8'), 'tracked')
+  assert.equal(git(f.clone, 'status', '--porcelain', '--ignored'), '')
 }))
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = summary().fail ? 1 : 0

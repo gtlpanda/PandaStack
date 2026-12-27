@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,7 +12,9 @@ import { test, summary } from '../scripts/workflow-harness.mjs'
 import { checkCloneClaim, withCloneClaim } from '../scripts/agent-start-claim.mjs'
 
 const MODULE = new URL('../scripts/agent-start-claim.mjs', import.meta.url).href
-const MARKER = '.pandastack-prepare.json', LOG = '.pandastack-git.log'
+const NONCE = '11111111-1111-4111-8111-111111111111'
+const MARKER = `.pandastack-prepare-${NONCE}.json`
+const claimsIn = dir => readdirSync(dir).filter(name => name.startsWith('.pandastack-prepare'))
 const boxed = run => async () => {
   const box = realpathSync(mkdtempSync(join(tmpdir(), 'agent-claim-')))
   try { await run({ box, outer: join(box, 'outer'), claim: (destination, worker = 'a') => ({ destination, worker, source: 'x' }) }) }
@@ -31,12 +33,12 @@ const killedAt = (call, options, body = '() => {}') => spawnSync(process.execPat
   import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'
   const { withCloneClaim } = await import(${JSON.stringify(MODULE)})
   fs[${JSON.stringify(call)}] = () => { process.kill(process.pid, 'SIGKILL'); for (;;); }; syncBuiltinESMExports()
-  await withCloneClaim(${JSON.stringify(options)}, ${body})`], { timeout: 30_000 }).signal
+  await withCloneClaim(${JSON.stringify(options)}, ${body})`], { timeout: 30_000, killSignal: 'SIGKILL' }).signal
 
 console.log('== agent start claim: an existing destination')
 await test('a claimed destination is refused with its path, worker, process, host and time, and is left as it was', boxed(async ({ outer, claim }) => {
   assert.equal(killedAt('unlinkSync', claim(outer, 'builder-a')), 'SIGKILL')
-  const { pid, time } = JSON.parse(readFileSync(join(outer, MARKER), 'utf8'))
+  const { pid, time } = JSON.parse(readFileSync(join(outer, claimsIn(outer)[0]), 'utf8'))
   assert.ok(Math.abs(Date.parse(time) - Date.now()) < 60_000)
   const before = tree(outer)
   await refused(claim(outer), error => [outer, 'builder-a', 'process ' + pid, hostname(), time, 'remove it'].every(part => error.message.includes(part)))
@@ -44,8 +46,7 @@ await test('a claimed destination is refused with its path, worker, process, hos
 }))
 await test('r5 F1, F8: nothing in an existing destination is ever removed, whatever its names and whether its owner lives', boxed(async ({ outer, claim }) => {
   mkdirSync(outer, { mode: 0o700 })
-  const nonce = '11111111-1111-4111-8111-111111111111'
-  writeFileSync(join(outer, MARKER), JSON.stringify({ version: 1, ...claim(outer), pid: 2147483647, childPid: null, nonce }), { mode: 0o600 })
+  writeFileSync(join(outer, MARKER), JSON.stringify({ version: 1, ...claim(outer), pid: 2147483647, childPid: null, nonce: NONCE }), { mode: 0o600 })
   for (const name of ['.pandastack-reclaim-22222222-2222-4222-8222-222222222222', '.pandastack-checkout', 'worker-b']) {
     mkdirSync(join(outer, name)); writeFileSync(join(outer, name, 'edited'), 'theirs')
   }
@@ -116,7 +117,8 @@ await test("r4 F1: one that left anything else deletes nothing, another worker's
       throw new Error('checkout failed')
     }), /checkout failed/)
   } finally { console.error = original }
-  assert.deepEqual(readdirSync(outer).sort(), [LOG, MARKER, 'worker-b'].sort())
+  assert.equal(claimsIn(outer).length, 1)
+  assert.equal(readdirSync(outer).length, 3, 'the claim, the log and the other checkout')
   assert.deepEqual(tree(join(outer, 'worker-b')), ['edited=theirs'])
   assert.ok(lines.length === 1 && lines[0].includes(outer) && lines[0].includes('remove it'), lines.join('\n'))
 }))
@@ -130,11 +132,45 @@ await test('something that appears while the destination is being freed is kept'
 }))
 await test('r5 F7: a destination too long to hold the claim is left free', boxed(async ({ box, claim }) => {
   const original = fs.writeFileSync
-  fs.writeFileSync = (path, ...rest) => { if (String(path).endsWith(MARKER)) throw Object.assign(new Error('long'), { code: 'ENAMETOOLONG' }); return original(path, ...rest) }
+  fs.writeFileSync = (path, ...rest) => { if (String(path).includes('.pandastack-prepare')) throw Object.assign(new Error('long'), { code: 'ENAMETOOLONG' }); return original(path, ...rest) }
   syncBuiltinESMExports()
   try { await assert.rejects(withCloneClaim(claim(join(box, 'long')), () => {}), { code: 'ENAMETOOLONG' }) }
   finally { fs.writeFileSync = original; syncBuiltinESMExports() }
   assert.deepEqual(readdirSync(box), [])
+}))
+await test('r6 F4: a call whose destination was moved away and claimed again leaves the new claim, log and folder alone', boxed(async ({ box, outer, claim }) => {
+  const said = console.error
+  console.error = () => {}
+  try {
+    for (const ends of ['fails', 'succeeds']) {
+      let before
+      await assert.rejects(withCloneClaim(claim(outer), ({ logFile }) => {
+        writeFileSync(logFile, 'first')
+        renameSync(outer, join(box, 'aside-' + ends))
+        assert.equal(killedAt('unlinkSync', claim(outer, 'second'), '({ logFile }) => fs.writeFileSync(logFile, "second")'), 'SIGKILL')
+        before = tree(outer)
+        assert.equal(before.length, 2)
+        if (ends === 'fails') throw new Error('failed')
+      }))
+      assert.deepEqual(tree(outer), before, ends)
+      rmSync(outer, { recursive: true })
+    }
+  } finally { console.error = said }
+}))
+await test('a destination that holds two claims names neither', boxed(async ({ outer, claim }) => {
+  mkdirSync(outer)
+  for (const digit of ['1', '2']) {
+    writeFileSync(join(outer, MARKER.replaceAll('1', digit)), JSON.stringify({ worker: 'w' + digit, pid: 1, host: 'h', time: '2026-01-01T00:00:00.000Z' }))
+  }
+  await assert.rejects(withCloneClaim(claim(outer), () => {}), /no readable claim/)
+}))
+await test('r6 F4: an empty folder that replaced the destination is not removed', boxed(async ({ box, outer, claim }) => {
+  const said = console.error
+  console.error = () => {}
+  try {
+    await assert.rejects(withCloneClaim(claim(outer), () => { renameSync(outer, join(box, 'aside')); mkdirSync(outer); throw new Error('failed') }), /failed/)
+  } finally { console.error = said }
+  assert.deepEqual(readdirSync(box).sort(), ['aside', 'outer'])
 }))
 await test('one interrupted while it prepares fails, even when its last step succeeded', boxed(async ({ box, outer, claim }) => {
   const controller = new AbortController()
@@ -144,7 +180,7 @@ await test('one interrupted while it prepares fails, even when its last step suc
 }))
 await test('a finished one keeps only what it prepared, private to its owner', boxed(async ({ outer, claim }) => {
   await withCloneClaim(claim(outer), ({ logFile }) => {
-    assert.ok(existsSync(join(outer, MARKER)))
+    assert.equal(claimsIn(outer).length, 1)
     writeFileSync(logFile, 'x'); writeFileSync(join(outer, 'file'), 'ready')
   })
   assert.deepEqual(tree(outer), ['file=ready'])
