@@ -5644,3 +5644,14 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   person decides. The PR gates print the same text.
 - **Not covered:** nothing here unblocks a head; only the owner's resolution does.
 - **Tests:** 3 new and 1 extended; removing any of eleven pieces of the change makes at least one fail.
+
+## 131. The owner can leave a lens to the other provider in every repository (2026-12-27)
+
+- **What changed:** a Codex discover hunt in a repository that sets no `bughuntLensProviders` reads the owner's
+  `~/.config/pandastack/hunt.json`, exactly `{"lensProviders": {"security": "claude"}}`, and prints that the choice came
+  from there. Without that file nothing changes: Codex runs every lens.
+- **Rules:** the repository's own setting wins, `{}` included. Any other content in the file stops the hunt before
+  intake. Only this process's HOME counts, never the project's `env.vars`. `propose` and `fix` hunts ignore both.
+- **Not covered:** starting the fill by itself, and any change of provider after a decline: a hunt with a retained
+  refusal still stops, whatever the file says.
+- **Tests:** 11 in `lens-default.test.mjs`; removing any of fourteen pieces of the change makes at least one fail.

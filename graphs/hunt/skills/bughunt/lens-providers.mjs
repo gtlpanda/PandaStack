@@ -1,8 +1,8 @@
 // lens-providers.mjs - a split hunt: lenses assigned to providers by configuration before the hunt starts.
 // The first leg hunts every routed lens except the assigned ones; a fill, run on the assigned provider, hunts
 // those and saves a ledger of its own. review-status reads the two together.
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, realpathSync, writeSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import { LENSES, PROVIDERS, declinedSteps } from '../../../../core/skills/findings/findings.mjs'
 
 // A commit id: SHA-1 (40 hex) or SHA-256 (64 hex) repositories.
@@ -17,13 +17,13 @@ export function fillLedgerPath(stateDir, head, provider) {
 }
 
 // The lenses `provider` must leave to another provider, from autobuild.json "bughuntLensProviders"
-// (e.g. {"security": "claude"}), as {lens: provider}. Throws on any malformed value.
-export function lensAssignments(value, provider) {
+// (e.g. {"security": "claude"}), as {lens: provider}. Throws on any malformed value; `name` says whose value it is.
+export function lensAssignments(value, provider, name = 'bughuntLensProviders') {
   if (value === undefined || value === null) return {}
-  if (typeof value !== 'object' || Array.isArray(value)) throw new Error(`bughuntLensProviders must map lens names to ${PROVIDERS.join(' or ')}`)
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error(`${name} must map lens names to ${PROVIDERS.join(' or ')}`)
   for (const [lens, to] of Object.entries(value)) {
-    if (!LENSES.includes(lens)) throw new Error(`bughuntLensProviders: ${JSON.stringify(lens)} is not a lens (${LENSES.join(', ')})`)
-    if (!PROVIDERS.includes(to)) throw new Error(`bughuntLensProviders.${lens} must be ${PROVIDERS.join(' or ')}`)
+    if (!LENSES.includes(lens)) throw new Error(`${name}: ${JSON.stringify(lens)} is not a lens (${LENSES.join(', ')})`)
+    if (!PROVIDERS.includes(to)) throw new Error(`${name}.${lens} must be ${PROVIDERS.join(' or ')}`)
   }
   return Object.fromEntries(Object.entries(value).filter(([, to]) => to !== provider))
 }
@@ -34,6 +34,40 @@ export function huntAssignments(value, provider, mode) {
   const assigned = lensAssignments(value, provider)
   if (mode === 'discover' || !Object.keys(assigned).length) return { elsewhere: mode === 'discover' ? assigned : {}, note: null }
   return { elsewhere: {}, note: `bughuntLensProviders applies to discover hunts only; this ${mode} hunt runs every lens on ${provider}` }
+}
+
+// The owner's assignments for every repository on this machine, exactly {"lensProviders": {"security": "claude"}}.
+export const OWNER_FILE = '.config/pandastack/hunt.json'
+const OWNER_MAX_BYTES = 4096
+// {file, value}, or null when there is no file. Anything else there throws: a hunt never guesses what the owner meant.
+function ownerLensProviders(home) {
+  if (typeof home !== 'string' || !isAbsolute(home)) return null
+  const file = join(home, OWNER_FILE)
+  if (!lstatSync(file, { throwIfNoEntry: false })) return null
+  let text
+  try {
+    const found = statSync(file)
+    if (!found.isFile() || found.size > OWNER_MAX_BYTES) throw new Error(`not a regular file of at most ${OWNER_MAX_BYTES} bytes`)
+    text = readFileSync(file, 'utf8')
+  } catch (e) { throw new Error(`cannot read ${file}: ${e.message}`) }
+  let value
+  try { value = JSON.parse(text) } catch { value = null }
+  // Compared as text too: JSON.parse keeps the last of two repeated keys and would hide the conflict.
+  const keys = value && typeof value === 'object' ? Object.keys(value) : []
+  if (keys.length !== 1 || !value.lensProviders || JSON.stringify(value) !== text.replace(/[ \t\r\n]+/g, '')) {
+    throw new Error(`${file} must be exactly {"lensProviders": {"<lens>": "${PROVIDERS.join('" or "')}"}}`)
+  }
+  return { file, value: value.lensProviders }
+}
+
+// huntAssignments with the owner's file as the default: read once, before a discover hunt, and only when the
+// repository sets nothing (`own` undefined). `env` is this process's environment, never the project's env.vars.
+export function chooseAssignments(own, { env, provider, mode }) {
+  const owner = own === undefined && mode === 'discover' ? ownerLensProviders(env.HOME) : null
+  if (!owner) return huntAssignments(own, provider, mode)
+  const elsewhere = lensAssignments(owner.value, provider, `${owner.file}: lensProviders`)
+  const lenses = Object.entries(elsewhere).map(([lens, to]) => `${lens} left to ${to}`).join(', ')
+  return { elsewhere, note: lenses ? `${lenses} by ${owner.file} (this repository sets no bughuntLensProviders)` : null }
 }
 
 // One line per provider with lenses assigned in a finished hunt: the fill to run (all of that provider's lenses at

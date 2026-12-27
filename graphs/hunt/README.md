@@ -63,6 +63,23 @@ Codex uses saved CLI login and Astra/Sol model roles, with host execution replac
 the runner-model leaf. Its timeout and token accounting differ from Claude's
 USD/turn caps. See the [autobuild reference](../autobuild/tool/README.md).
 
+**Leaving a lens to the other provider.** By default a Codex hunt runs every
+lens itself. If Codex declines one, that lens is reported as "not reviewed
+(provider declined)", the hunt exits 12, and a person decides; it is never handed
+to another provider afterwards. To leave a lens to Claude before any hunt starts,
+set `bughuntLensProviders` in a repository's `autobuild.json`, or, for every
+repository on your machine that does not set it, `~/.config/pandastack/hunt.json`:
+
+```json
+{"lensProviders": {"security": "claude"}}
+```
+
+- The hunt prints which file made the choice. The lens stays "not covered", so the
+  hunt cannot pass until you run the `/bughunt --fill` command it prints in Claude Code.
+- The repository's setting wins; `{}` there runs every lens on Codex.
+- The file must be exactly that shape. Anything else stops the hunt before it starts.
+- `propose` and `fix` hunts, autobuild's included, ignore both settings.
+
 ## The review gate
 
 `gate.mjs` is a PreToolUse hook on Bash. `settings.json` registers it, and
