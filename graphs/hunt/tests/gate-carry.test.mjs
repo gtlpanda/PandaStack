@@ -106,7 +106,7 @@ await test('a head whose findings were capped stays capped, whatever runs follow
   const at = head => ({ key: 'pr-7', target: { head, label: 'x' } })
   const done = (l, head, extra = {}, n = 1) => { for (let i = 0; i < n; i += 1) l = saveRun(l, at(head), { status: 'done', findings: [], ...extra }, `t${i}`); return l }
   let l = done(emptyLedger('pr-7'), A, { capped: true })
-  assert.deepEqual(l.cappedHeads, [A])
+  assert.equal(findingsCapped(l, A), true, 'the finished capped run caps A (its row until the next save lists it: S2a hunt r3 F5)')
   l = done(l, A, {}, 25)
   assert.equal(l.runs.some(r => r.capped), false, 'the capped run row has expired')
   assert.equal(findingsCapped(l, A), true, 'still capped at A')
@@ -116,7 +116,7 @@ await test('a head whose findings were capped stays capped, whatever runs follow
   l = done(done(l, B), A, {}, 25)
   assert.equal(findingsCapped(l, A), true, 'back at A after B')
   assert.equal(findingsCapped(l, B), false)
-  l = done(l, B, { capped: true })
+  l = done(done(l, B, { capped: true }), B)
   assert.deepEqual(l.cappedHeads, [A, B], 'one entry per head, in order')
   l = done(l, B, { capped: true }, 25)
   assert.deepEqual(l.cappedHeads, [A, B], 'no duplicates')
@@ -214,6 +214,33 @@ await test('archiving writes the cap-only ledger before the old one leaves: a fa
     archiveLedger(dir, 's2', 'pr-7')
     assert.deepEqual(readLedger(ledgerFile, 'pr-7').cappedHeads, [A]); assert.ok(existsSync(join(dir, 'ledger-s2.json')))
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+await test('only a completed hunt leaves a permanent cap: a native run marked escalate after its graph finished leaves none (S2a hunt r3 F5)', () => {
+  const A = 'a'.repeat(40)
+  const at = { key: 'pr-7', target: { head: A, label: 'x' } }
+  let l = saveRun(emptyLedger('pr-7'), at, { status: 'done', findings: [], capped: true }, 't0')
+  assert.equal(findingsCapped(l, A), true, 'a finished capped run caps its head')
+  // native-runner.mjs publishes the same run as escalate while host checks run, and leaves it so if they never finish.
+  l.status = 'escalate'; l.runs.at(-1).status = 'escalate'
+  assert.equal(findingsCapped(l, A), false, 'an unfinished run leaves no cap')
+  l = saveRun(l, at, { status: 'done', findings: [] }, 't1')
+  assert.deepEqual([findingsCapped(l, A), l.cappedHeads], [false, undefined], 'a complete uncapped retry at A is not capped')
+})
+
+await test('archiving stops, leaving ledger.json in place, when it cannot be read (S2a hunt r3 F8)', () => {
+  if (process.getuid?.() === 0) return // root reads a 000 file
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gate-carry-archive-unreadable-')))
+  const A = 'a'.repeat(40), ledgerFile = join(dir, 'ledger.json')
+  try {
+    writeLedger(ledgerFile, saveRun(saveRun(emptyLedger('pr-7'), { key: 'pr-7', target: { head: A, label: 'x' } }, { status: 'done', findings: [], capped: true }, 't0'),
+      { key: 'pr-7', target: { head: A, label: 'x' } }, { status: 'done', findings: [] }, 't1'))
+    chmodSync(ledgerFile, 0o000)
+    assert.throws(() => archiveLedger(dir, 's1', 'pr-7'), /cannot read/)
+    chmodSync(ledgerFile, 0o600)
+    assert.deepEqual(readLedger(ledgerFile, 'pr-7').cappedHeads, [A], 'ledger.json and its cap stay where the next hunt reads them')
+    assert.equal(existsSync(join(dir, 'ledger-s1.json')), false)
+  } finally { chmodSync(ledgerFile, 0o600); rmSync(dir, { recursive: true, force: true }) }
 })
 
 await test('one parser of PR urls: the authority keeps its port; anything that is not exactly a PR url is null (S2a hunt r2 F9)', () => {

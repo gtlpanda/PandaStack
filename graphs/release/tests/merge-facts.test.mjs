@@ -134,6 +134,7 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
       return args => {
         const line = args.join(' '), key = Object.keys(all).filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0]
         const a = key === undefined ? { fail: `unexpected gh ${line}` } : all[key]
+        if (typeof a === 'function') return a(args)
         return typeof a === 'string' ? { ok: true, status: 0, stdout: a, error: '' } : a.fail ? { ok: false, status: 1, stdout: '', error: a.fail } : { ok: a.status === 0, ...a, stdout: a.out }
       }
     }
@@ -335,6 +336,15 @@ await test("the facts are this checkout's, whatever GIT_* the caller inherited (
     rmSync(other, { recursive: true, force: true })
   }
 }))
+
+await test('the merge-queue query sends the owner and name as strings and the number as an integer: a repository named 2026 reads (S2a hunt r3 F4)', () => prFixture(({ check }) => {
+  // gh api -F turns a value that looks like a number into a JSON number; -f always sends a string.
+  const pair = (args, flag, value) => args.some((a, i) => a === flag && args[i + 1] === value)
+  const typed = args => pair(args, '-f', 'owner=o') && pair(args, '-f', 'name=r') && pair(args, '-F', 'number=7')
+    ? { ok: true, status: 0, stdout: J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }), error: '' }
+    : { ok: false, status: 1, stdout: '', error: `owner or name sent as -F: ${args.join(' ')}` }
+  assert.equal(check({ 'api --hostname github.com graphql': typed }).verdict.facts.pr.isMergeQueueEnabled, false)
+}, { docs: true }))
 
 await test('whether the base requires a merge queue is read as gh pr merge reads it; an answer that is not a boolean is unreadable (S2a hunt r1 F10)', () => prFixture(({ check }) => {
   assert.equal(check().verdict.facts.pr.isMergeQueueEnabled, false)

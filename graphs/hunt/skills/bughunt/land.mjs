@@ -36,6 +36,9 @@ const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 export function archiveLedger(stateDir, stamp, key) {
   const file = join(stateDir, 'ledger.json')
   if (!existsSync(file)) return
+  // A ledger that cannot be read may hold the only copy of its caps: stop, leaving it where the next hunt reads it
+  // (S2a hunt r3 F8). One that reads but is unsound is set aside as it is.
+  try { readFileSync(file) } catch (e) { throw new Error(`cannot read ${file} (${e.code || e.message}): its capped heads must be read before a new hunt`) }
   let cappedHeads = []
   try { cappedHeads = cappedHeadsOf(readLedger(file, key)) } catch { cappedHeads = [] } // the list and legacy capped rows (S2a hunt r1 F7)
   const archive = join(stateDir, `ledger-${stamp}.json`)

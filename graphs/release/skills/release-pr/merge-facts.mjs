@@ -182,7 +182,7 @@ export function huntFact(status) {
 const QUEUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isMergeQueueEnabled}}}'
 function mergeQueueOf(gh, loc) {
   const pr = loc.number
-  const r = gh(['api', '--hostname', loc.authority, 'graphql', '-f', `query=${QUEUE_QUERY}`, '-F', `owner=${loc.owner}`, '-F', `name=${loc.name}`, '-F', `number=${pr}`])
+  const r = gh(['api', '--hostname', loc.authority, 'graphql', '-f', `query=${QUEUE_QUERY}`, '-f', `owner=${loc.owner}`, '-f', `name=${loc.name}`, '-F', `number=${pr}`])
   let enabled
   try { enabled = r.ok ? JSON.parse(r.stdout)?.data?.repository?.pullRequest?.isMergeQueueEnabled : undefined } catch { enabled = undefined }
   if (typeof enabled !== 'boolean') throw new Error(`cannot read whether PR ${pr} goes through a merge queue: ${r.ok ? 'GitHub gave no isMergeQueueEnabled' : r.error}`)
