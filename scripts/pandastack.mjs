@@ -7,6 +7,10 @@ import { HostProviderUsageError, detectHostProvider } from '../core/skills/nativ
 
 export async function main(args) {
   if (args?.[0] === 'agent') {
+    if (args[1] === 'watch') {
+      const { agentWatchMain } = await import('./agent-watch.mjs')
+      return agentWatchMain(args.slice(2))
+    }
     const { agentStartMain } = await import('./agent-start.mjs')
     return agentStartMain(args.slice(1))
   }
