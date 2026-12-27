@@ -1,6 +1,6 @@
 # Optional site QA preview
 
-This graph is in development. No build, release, or verification workflow invokes it.
+This graph is in development. The CI job exercises disposable fixtures only.
 The standalone skill lives under optional/ so the default installer and native catalog stay
 unchanged. To try it, explicitly reference [SKILL.md](optional/site-qa/SKILL.md) in a session.
 For a clean checkout with Node 22+ and Playwright Chromium available, run from this directory
@@ -13,14 +13,50 @@ node --test integration/browser.test.mjs
 If needed, install Chromium with `optional/site-qa/node_modules/.bin/playwright install chromium`.
 The tests start a temporary loopback app. No live accounts or model calls are needed.
 
-The live revision fixture requires Git 2.36 or newer for `git ls-tree --format`.
 Use an absolute browser cache path, the default cache, or Playwright's package-local
 store (`PLAYWRIGHT_BROWSERS_PATH=0`). The live fixture checks the resolved Chromium
 executable and every directory from `/`. Each must belong to root or the runner,
 with no symlinks or group or other write permissions. Even sticky shared parents fail.
 The temporary directory follows the same ownership rule, but a shared one is allowed if its sticky bit is set.
+Keep `TMPDIR` short. Chromium's socket path must fit in 107 bytes, and the live fixture stops if it does not.
 Trust boundary is other Linux accounts on a normal local filesystem. This is not
 binary provenance or protection against the same UID.
+
+## Linux CI fixture
+
+The `fixture` job in [test.yml](../../.github/workflows/test.yml) runs on every pull request
+and push to main. It runs the live controls when `graphs/site-qa/**` or that workflow
+changed. Otherwise it passes without them. If it cannot compare the commits, it fails.
+The job is read-only and has a 20-minute limit. The required `test` check passes only
+when this job and every gate shard passed, so a failed fixture blocks the merge.
+Default tests check construction offline. Only the explicit live step starts Chromium.
+
+To see the job and run it again:
+
+```sh
+gh pr checks <pr>
+gh run list --workflow test.yml --commit <head sha>
+gh run rerun <run id> --failed
+```
+
+To run the same controls from this directory, use a non-root Linux user, Node 24.24.0,
+Git 2.36 or newer, iproute2, util-linux, coreutils and Chromium's system libraries. Native user, PID
+and network namespaces with loopback must be available. Use a writable browser cache.
+
+```sh
+env -u SITE_QA_FIXTURE_LIVE node --test tests/fixture-live.test.mjs
+npm ci --prefix optional/site-qa --ignore-scripts --no-audit --no-fund
+node optional/site-qa/node_modules/playwright/cli.js install chromium
+SITE_QA_FIXTURE_LIVE=1 node --unhandled-rejections=strict --test --test-reporter=tap tests/fixture-live.test.mjs
+```
+
+CI requires four named passes with Playwright 1.62.1 and sandboxed Chromium 151.
+Healthy and regression cases compare two fixture revisions. The base setup failure
+control checks that invalid evidence prevents publication. C0 records routing,
+redirect and deadline observations. An unattempted prefetch is inconclusive.
+The job logs the tested revision and observations. It validates capture hashes
+before cleanup and uploads no artifacts. The skeptic is a deterministic mock.
+These controls provide no live model evaluation or approval for a production site.
 
 ## Browser helper
 
