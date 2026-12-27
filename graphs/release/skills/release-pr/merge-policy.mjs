@@ -48,7 +48,10 @@ const huntShape = (v, at) => {
   const why = shape({ hunted: bool, docsOnly: bool, head: orNull(sha), disposition: orNull(string) })(v, at)
   if (why !== null) return why
   if (!Object.hasOwn(v, 'open')) return v.hunted ? `${at}.open is missing` : null
-  return list(string)(v.open, `${at}.open`)
+  // because and openFindings, when given, are shaped; without them a hunt that is not a pass never merges by its list.
+  const finding = shape({ id: text, severity: string, category: string, title: string, description: string })
+  return list(string)(v.open, `${at}.open`) ?? (Object.hasOwn(v, 'because') ? list(string)(v.because, `${at}.because`) : null)
+    ?? (Object.hasOwn(v, 'openFindings') ? orNull(list(finding))(v.openFindings, `${at}.openFindings`) : null)
 }
 
 const FACTS = shape({
@@ -62,10 +65,12 @@ const FACTS = shape({
   approvals,
   deployMergeMethod: orNull(string), // any method CLAUDE.md names: the 'method' rule judges it
 })
-const POLICY = shape({
+const POLICY_FIELDS = shape({
   autoMerge: oneOf(true, false, 'all'), productionBranches: list(string), requiredChecks: list(string), mergeMethod: oneOf('merge', 'squash', null),
   carryOver: bool, guarded: list(string), protected: list(string),
 })
+// listedFindings is optional (absent: off); given, it must be a boolean.
+const POLICY = (v, at) => POLICY_FIELDS(v, at) ?? (Object.hasOwn(v, 'listedFindings') ? bool(v.listedFindings, `${at}.listedFindings`) : null)
 // A thrown value as text, for any value: a symbol, a null-prototype object or a throwing getter never escapes.
 const errorOf = e => {
   try {
@@ -108,6 +113,53 @@ const baseRule = (facts, policy) => ['base', [
 const methodRule = method => ['method', [!['merge', 'squash'].includes(method) && 'no merge method: set mergeMethod in .pandastack/merge-policy.json or merge_method in CLAUDE.md Deploy Configuration']]
 const openOrDraft = pr => [pr.state !== 'OPEN' && `the PR is ${pr.state}, not OPEN`, pr.isDraft && 'the PR is a draft']
 
+// ---------- the hunt line, shared by both settings ----------
+// A finished hunt at the head is needed. Then autoMerge true needs a clean pass and "all" takes any disposition,
+// unless listedFindings is on: then a hunt that is not a pass merges only when listedProblems finds nothing.
+function huntRule(facts, policy, anyDisposition) {
+  const { pr, hunt } = facts
+  if (hunt.docsOnly) return ['hunt', []]
+  const notPass = hunt.hunted && hunt.disposition !== 'pass'
+  return ['hunt', [
+    !hunt.hunted && 'no finished /bughunt covers this PR',
+    ...(notPass && policy?.listedFindings === true ? listedProblems(hunt, pr.body)
+      : [notPass && !anyDisposition && `the /bughunt disposition is ${hunt.disposition}, not pass`]),
+    hunt.hunted && hunt.head !== pr.headRefOid && `the /bughunt ran at ${hunt.head === null ? 'no recorded head' : short(hunt.head)}, not the head ${short(pr.headRefOid)}`]]
+}
+const OPENING = '<!-- pandastack:known-findings -->', CLOSING = '<!-- /pandastack:known-findings -->'
+const words = s => s.replace(/\s+/g, ' ').trim()
+// The { id, title } lines of the PR body's one known-findings block, or why there is no such block. Only lines
+// "- <id>: <title>" inside it count; the rest of the body is never read.
+function knownLines(body) {
+  if (typeof body !== 'string') return 'the PR body could not be read'
+  const text = body.replaceAll('\r\n', '\n'), parts = text.split(OPENING)
+  if (parts.length !== 2 || text.split(CLOSING).length !== 2) return parts.length === 1 ? 'the PR body has no known-findings block' : 'the PR body needs exactly one known-findings block'
+  const end = parts[1].indexOf(CLOSING)
+  if (end < 0) return 'the PR body\'s known-findings block is never closed'
+  return parts[1].slice(0, end).split('\n').map(l => /^- (\S+?): (.*)$/.exec(l)).filter(Boolean).map(m => ({ id: m[1], title: words(m[2]) }))
+}
+// A heuristic until findings carry a field for it (D2): the security lens, or text that says the code fails open.
+const FAIL_OPEN = /fail[\s-]?open/i
+// Why a hunt that is not a pass cannot merge by its list: open findings not known in full, a reason that is not an
+// open finding (acceptance, coverage), a finding not MEDIUM or LOW, one that may fail open, or one not listed by its
+// id and its own title. The ledger decides; the body only discloses.
+function listedProblems(hunt, body) {
+  const { open, because, openFindings: found } = hunt
+  const ids = Array.isArray(found) ? found.map(f => f.id) : []
+  if (!Array.isArray(open) || !Array.isArray(because) || !Array.isArray(found) || ids.length !== open.length || !open.every(id => ids.includes(id))) {
+    return ['the /bughunt\'s open findings are not known in full: a person merges it']
+  }
+  const known = knownLines(body)
+  const problems = because.filter(r => !ids.includes(r)).map(r => `the /bughunt is ${hunt.disposition} for a reason that is not an open finding: ${r}`)
+  for (const f of found) {
+    if (!['MEDIUM', 'LOW'].includes(f.severity)) problems.push(`finding ${f.id} is ${f.severity}: a person merges it`)
+    if (f.category === 'security' || FAIL_OPEN.test(f.title) || FAIL_OPEN.test(f.description)) problems.push(`finding ${f.id} may fail open (the security lens, or its text says so): a person merges it`)
+    if (Array.isArray(known) && !known.some(l => l.id === f.id && l.title === words(f.title))) problems.push(`finding ${f.id} is not listed as "- ${f.id}: ${words(f.title)}" in the PR body's known-findings block`)
+  }
+  if (!Array.isArray(known) && found.length) problems.push(`${known}: every open finding must be listed in it`)
+  return problems
+}
+
 // The rules, in order. Each returns the messages of its failures ([] when it passes). policy is null when
 // the policy result is unusable: then the sub-checks that need it are skipped and the rest still run.
 // method is the merge method the PR would be merged with: the policy's, else the deploy configuration's.
@@ -125,10 +177,7 @@ function rules(facts, policy, method) {
     ['state', [...openOrDraft(pr), !MERGEABLE.includes(pr.mergeStateStatus) && `GitHub reports ${pr.mergeStateStatus}, not CLEAN or HAS_HOOKS`]],
     headRule(pr),
     baseRule(facts, policy),
-    ['hunt', hunt.docsOnly ? [] : [
-      !hunt.hunted && 'no finished /bughunt covers this PR',
-      hunt.hunted && hunt.disposition !== 'pass' && `the /bughunt disposition is ${hunt.disposition}, not pass`,
-      hunt.hunted && hunt.head !== pr.headRefOid && `the /bughunt ran at ${hunt.head === null ? 'no recorded head' : short(hunt.head)}, not the head ${short(pr.headRefOid)}`]],
+    huntRule(facts, policy, false),
     ['checks', required.length === 0 ? ['no required checks: zero required checks is never a pass'] : required.map(name => {
       const runs = facts.checks.filter(c => c.name === name)
       if (!runs.length) return `required check ${name} has not run on the head`
@@ -158,7 +207,10 @@ function rules(facts, policy, method) {
 export function evaluate(facts, policyResult) {
   const verdict = judgeWith(facts, policyResult, rules, policy => !policy.autoMerge && 'auto-merge is turned off in .pandastack/merge-policy.json')
   const eligible = verdict.reasons.length === 0
-  return { eligible, reasons: verdict.reasons, method: eligible ? verdict.method : null }
+  // The open findings it merges with, for the record: a hunt that is not a pass merges only by listedFindings.
+  let openFindings = []
+  try { if (eligible) openFindings = [...(facts.hunt.open ?? [])] } catch { /* shaped facts: not reached */ }
+  return { eligible, reasons: verdict.reasons, method: eligible ? verdict.method : null, openFindings }
 }
 
 // Reads the policy result (off is a 'policy' reason), checks the facts, then applies ruleList. Every read of the
@@ -211,9 +263,7 @@ function allRules(facts, policy, method) {
     headRule(pr),
     baseRule(facts, policy),
     ['files', facts.files.filter(f => f.path.startsWith(GITHUB_DIR)).map(f => `${f.path} is under .github/ (CI and repository settings): a person merges it, even under "all"`)],
-    ['hunt', hunt.docsOnly ? [] : [
-      !hunt.hunted && 'no finished /bughunt covers this PR',
-      hunt.hunted && hunt.head !== pr.headRefOid && `the /bughunt ran at ${hunt.head === null ? 'no recorded head' : short(hunt.head)}, not the head ${short(pr.headRefOid)}`]],
+    huntRule(facts, policy, true),
     ['checks', required.length === 0 ? ['no required checks: zero required checks is never a pass']
       : required.filter(name => facts.checks.some(c => c.name === name && FAILED.includes(c.bucket))).map(name => `required check ${name} failed on the head`)],
     methodRule(method),
