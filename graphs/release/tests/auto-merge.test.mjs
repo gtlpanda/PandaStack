@@ -669,3 +669,20 @@ await test('S2a hunt r5 F3: a push to the base during the last checks read is se
   assert.equal(checks, 2, 'the checks are read again after judging')
   assert.deepEqual([out.status, out.code, merges(), markers(), records()], ['pending', 0, [], [], []], J(out))
 }))
+
+await test('S2a hunt r7 F1: an accepted update is "updated" only when the read-back shows another head; the judged head or none is pending', () => fixture(({ head, run, merges, puts, markers, markerDir, view }) => {
+  const READ = `pr view ${URL} --json baseRefName,headRefOid`, behind = { 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) }
+  for (const [why, back] of [['the judged head', { baseRefName: 'dev', headRefOid: head }], ['no head', { baseRefName: 'dev' }], ['not a commit', { baseRefName: 'dev', headRefOid: 'soon' }]]) {
+    rmSync(markerDir, { recursive: true, force: true })
+    const out = run({ ...behind, [READ]: J(back) })
+    assert.deepEqual([out.status, out.code], ['pending', 0], `${why}: ${J(out)}`)
+    assert.doesNotMatch(J(out), /new head/, `${why}: no new head is announced`)
+    assert.equal(puts().length, 1, `${why}: the update was asked for`)
+    assert.equal(markers().filter(m => /update/.test(m)).length, 1, `${why}: its marker stays, so no second update is asked for 5 minutes`)
+    assert.equal(run({ ...behind, [READ]: J(back) }).status, 'pending', `${why}: the next round waits`)
+    assert.equal(puts().length, 0, `${why}: no second update (puts() is the last run's)`)
+  }
+  rmSync(markerDir, { recursive: true, force: true })
+  assert.equal(run({ ...behind, [READ]: J({ baseRefName: 'dev', headRefOid: 'f'.repeat(40) }) }).status, 'updated', 'another head: updated')
+  assert.deepEqual(merges(), [])
+}))

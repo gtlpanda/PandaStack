@@ -12,8 +12,7 @@
 //   bad usage                                                                       1
 // One round: read the PR's base and head; fetch the base when origin/<base> is not its tip on GitHub (liveBaseTip),
 // and the PR head when the clone lacks it; collect every fact (merge-facts) and judge them (evaluateAll). It never
-// arms GitHub's auto-merge and never passes --admin. Its own module, not a release-native verb: cp-08 limits the git
-// and gh calls release-native makes.
+// arms GitHub's auto-merge or passes --admin. Its own module, not a release-native verb: cp-08 limits release-native's git and gh.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -30,8 +29,7 @@ import { appendRecord, CLAIMED_BY, mergeBody, mergeClaimFile, MERGED_BY, pandast
 const CODES = { merged: 0, pending: 0, updated: 0, person: 2, 'needs-hunt': 2, 'not-merged': 3, escalate: 3, unreadable: 3 }
 const OID = /^[0-9a-f]{40}$/
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$/
-const MARKER_FRESH_MS = 5 * 60_000
-const POLL_MS = 30_000
+const MARKER_FRESH_MS = 5 * 60_000, POLL_MS = 30_000
 const UNKNOWN = 'the merge may or may not have happened: read the pull request before anything else'
 const READBACK = 'state,url,mergeCommit,mergedAt,headRefOid,baseRefName'
 
@@ -182,6 +180,8 @@ function updateBranch({ gh, key, about, file, done, now }) {
     return done('person', { ...about, reasons: [{ rule: 'update', message: after === null ? `the update was asked for and the PR could not be read back: check it was updated from ${key.base}`
       : `the PR now targets ${after.baseRefName}, not ${key.base}, the base judged: the update may have merged ${after.baseRefName} into it; check the PR` }] })
   }
+  // GitHub applies an update later: only a read-back at another head is one; the marker stays (S2a hunt r7 F1).
+  if (typeof after.headRefOid !== 'string' || !OID.test(after.headRefOid) || after.headRefOid === key.head) return done('pending', waiting)
   return done('updated', { ...about, next: 'a new head: it merges once a /bughunt covers it (carried or new) and its checks pass' })
 }
 
