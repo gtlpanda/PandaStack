@@ -79,6 +79,31 @@ function sameClaim(a, b) {
   return a && b && a.nonce === b.nonce && a.dev === b.dev && a.ino === b.ino
 }
 
+function writeInitialClaim(destination, value) {
+  const path = join(destination, marker)
+  const directory = lstatSync(destination)
+  let fd, file
+  try {
+    fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
+    file = fstatSync(fd)
+    writeFileSync(fd, JSON.stringify(value))
+  } catch (error) {
+    try {
+      const current = lstatSync(destination)
+      if (current.dev === directory.dev && current.ino === directory.ino) {
+        if (file) {
+          const partial = lstatSync(path)
+          if (partial.dev === file.dev && partial.ino === file.ino) unlinkSync(path)
+        }
+        rmdirSync(destination)
+      }
+    } catch { /* Keep a changed or unverified destination intact. */ }
+    throw error
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
 function staleClaim(claim, { destination, source, worker }) {
   return claim?.destination === destination && claim.source === source && claim.worker === worker &&
     !live(claim.pid) && (claim.childPid === null || !live(-claim.childPid))
@@ -127,11 +152,7 @@ function takeClaim(options) {
   }
 
   const value = { version: 1, destination, source, worker, pid: process.pid, childPid: null, nonce: randomUUID() }
-  try { writeFileSync(join(destination, marker), JSON.stringify(value), { mode: 0o600, flag: 'wx' }) }
-  catch (error) {
-    try { rmdirSync(destination) } catch { /* Do not remove a directory without its marker. */ }
-    throw error
-  }
+  writeInitialClaim(destination, value)
   const identity = readClaim(destination)
   if (identity?.nonce !== value.nonce) throw new CloneClaimError('could not verify worker checkout claim')
   return { value, identity }
@@ -160,7 +181,7 @@ export async function withCloneClaim(options, prepare) {
     checkSignal()
     for (const file of [logFile, logFile + '.stderr']) rmSync(file, { force: true })
     const names = readdirSync(stage)
-    if (names.includes(marker) || names.includes('.pandastack-checkout')) {
+    if (names.some(name => [marker, '.pandastack-checkout'].includes(name.toLowerCase()))) {
       throw new CloneClaimError('worker checkout contains a reserved prepare path')
     }
     if (!sameClaim(readClaim(destination), identity)) throw new CloneClaimError('worker checkout claim changed')

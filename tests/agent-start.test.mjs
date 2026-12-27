@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
@@ -34,11 +35,12 @@ async function fixture(run) {
     '--repo': repo, '--clone': clone, '--brief': brief, '--worker': 'builder-a',
     '--model': 'gpt-test', '--hcom-name': 'owner',
   }
+  const environment = { ...baseEnv, PATH: bin + delimiter + baseEnv.PATH, FIXTURE_CALLS: calls, FIXTURE_CENSUS: census }
   const prepare = (changes = {}, extra = ['--prepare']) => {
     const flags = Object.entries({ ...options, ...changes }).filter(([, value]) => value !== null).flat()
     return spawnSync(process.execPath, [cli, 'agent', 'start', ...extra, ...flags], {
       cwd: dir, encoding: 'utf8', timeout: 30000,
-      env: { ...baseEnv, PATH: bin + delimiter + baseEnv.PATH, FIXTURE_CALLS: calls, FIXTURE_CENSUS: census },
+      env: environment,
     })
   }
   try {
@@ -58,7 +60,7 @@ printf '%s\\n' "$*" >> "$FIXTURE_CALLS"
 [ "$*" = 'list --json --name owner' ] || exit 38
 cat "$FIXTURE_CENSUS"
 `, { mode: 0o755 })
-    await run({ dir, repo, clone, brief, census, setBrief, setPolicy, prepare, calls, options })
+    await run({ dir, repo, clone, brief, census, setBrief, setPolicy, prepare, calls, options, environment })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -146,6 +148,71 @@ await test('requires prepare, model and a new isolated destination outside eithe
 
 const claimFile = '.pandastack-prepare.json'
 
+for (const [pattern, file] of [
+  ['rules/pinned.md', 'rules/pinned.md'],
+  ['rules/*.md', 'rules/pinned.md'],
+  ['rules/*.md', 'rules/nested/new.md'],
+  ['rules/pin?ed.md', 'rules/pinned.md'],
+  ['rules/**/pinned.md', 'rules/pinned.md'],
+  ['rules/**/pinned.md', 'rules/deep/pinned.md'],
+  ['rules/p[iI]nned.md', 'rules/pinned.md'],
+  ['rules/p[[:alpha:]]nned.md', 'rules/pinned.md'],
+  ['rules/*.md', 'rules'],
+  [':(glob)rules/*.md', 'rules/pinned.md'],
+  [':(glob)rules/**/pinned.md', 'rules/deep/pinned.md'],
+  [':/rules/pinned.md', 'rules/pinned.md'],
+  [':(top)rules/pinned.md', 'rules/pinned.md'],
+  [':(literal)rules/pinned.md', 'rules/pinned.md'],
+  [':(icase)RULES/PINNED.MD', 'rules/pinned.md'],
+  [':(attr:fixture)rules/pinned.md', 'rules/pinned.md'],
+]) {
+  await test(`frozen path policy ${pattern} requires approval for ${file}`, () => fixture(f => {
+    f.setPolicy({ frozen: [pattern] })
+    f.setBrief('Summarize the fixture.', [file])
+    const result = f.prepare()
+    assert.equal(result.status, 1, result.stderr)
+    assert.ok(result.stderr.includes('missing quoted owner approval for ' + file), result.stderr)
+    f.setBrief('Summarize the fixture.', [file], { [file]: 'Owner approved the fixture.' })
+    const approved = f.prepare()
+    assert.equal(approved.status, 0, approved.stderr)
+  }))
+}
+
+await test('inactive session history does not reserve a worker tag', () => fixture(f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const historical = { name: 'earlier-worker', tag: 'builder-a', status: 'inactive' }
+  writeFileSync(f.census, JSON.stringify([historical, { name: 'another-worker', status: 'listening' }]))
+  const prepared = f.prepare()
+  assert.equal(prepared.status, 0, prepared.stderr)
+}))
+
+await test('directories in frozen policy may include their trailing slash', () => fixture(f => {
+  f.setPolicy({ frozen: ['rules/'] })
+  f.setBrief('Summarize the fixture.', ['rules/pinned.md'])
+  const protectedResult = f.prepare()
+  assert.match(protectedResult.stderr, /approval.*rules\/pinned\.md/)
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const result = f.prepare()
+  assert.equal(result.status, 0, result.stderr)
+}))
+
+await test('wildcard protection allows unrelated paths and a configured writable exception', () => fixture(f => {
+  f.setPolicy({ frozen: ['rules/*.md'], writable: ['rules/writable.md'] })
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs', 'rules/writable.md'])
+  const result = f.prepare()
+  assert.equal(result.status, 0, result.stderr)
+}))
+
+await test('Git pathspec exclusions do not clear a positive frozen guard entry', () => fixture(f => {
+  f.setPolicy({ frozen: ['rules/*.md', ':!rules/pinned.md', ':(exclude)rules/pinned.md'] })
+  f.setBrief('Summarize the fixture.', ['rules/pinned.md'])
+  const protectedResult = f.prepare()
+  assert.match(protectedResult.stderr, /approval.*rules\/pinned\.md/)
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const result = f.prepare()
+  assert.equal(result.status, 0, result.stderr)
+}))
+
 await test('task path hints normalize mentions, markup, punctuation and relative segments', () => fixture(f => {
   for (const hint of ['@protected.md', '_protected.md_', '`scripts/../protected.md`.', '[protected](./protected.md)', '/protected.md']) {
     f.setBrief('Reference ' + hint + ' in the summary.', ['src/fixture.mjs'])
@@ -211,6 +278,45 @@ await test('a signalled preflight subprocess reports interruption and its shell 
     assert.deepEqual(result, { status, errors: ['worker prepare interrupted'] })
     assert.equal(existsSync(f.clone), false)
   }
+}))
+
+await test('path preflight does not require the installation model configuration', () => fixture(async f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const original = fs.readFileSync
+  const installation = new URL('../agent-config.json', import.meta.url).href
+  fs.readFileSync = (file, ...args) => {
+    if (file instanceof URL && file.href === installation) return '{ invalid model configuration'
+    return original(file, ...args)
+  }
+  syncBuiltinESMExports()
+  try {
+    const result = await stubPreflight(f, () => ({ status: 0, stdout: '' }), () => ({ status: 0, stdout: '{}' }))
+    assert.deepEqual(result, { status: 1, errors: ['could not verify the live session inventory'] })
+  } finally {
+    fs.readFileSync = original
+    syncBuiltinESMExports()
+  }
+}))
+
+await test('preflight reports process faults before a transport signal', () => fixture(async f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const fault = code => ({ status: null, signal: 'SIGTERM', error: { code } })
+  const timedOut = await stubPreflight(f, () => ({ status: 0, stdout: '' }), () => fault('ETIMEDOUT'))
+  assert.deepEqual(timedOut, { status: 1, errors: ['could not verify the live session inventory'] })
+  const overflow = await stubPreflight(f, () => fault('ENOBUFS'), () => ({ status: 0, stdout: '{}' }))
+  assert.equal(overflow.status, 1)
+  assert.match(overflow.errors[0], /limit/)
+}))
+
+await test('the printed command refuses a missing brief before calling the worker stub', () => fixture(f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const prepared = f.prepare()
+  assert.equal(prepared.status, 0, prepared.stderr)
+  rmSync(join(f.clone, '.git', 'pandastack-worker-brief.json'))
+  const before = readFileSync(f.calls, 'utf8')
+  const launched = spawnSync('sh', ['-c', prepared.stdout.split('\n')[1]], { env: f.environment, encoding: 'utf8' })
+  assert.notEqual(launched.status, 0)
+  assert.equal(readFileSync(f.calls, 'utf8'), before)
 }))
 
 await test('the authoritative files list requires approval for a directory containing a frozen path', () => fixture(f => {
@@ -298,6 +404,40 @@ await test('an aborted preparation cleans its own marked fixture without launchi
     controller.abort()
   }), /interrupted/)
   assert.equal(existsSync(f.clone), false)
+}))
+
+await test('publication rejects a filename colliding with the prepare marker on case-insensitive storage', () => fixture(async f => {
+  const { withCloneClaim } = await import('../scripts/agent-start-claim.mjs')
+  const options = { destination: f.clone, source: f.repo, worker: 'builder-a' }
+  await assert.rejects(withCloneClaim(options, ({ stage }) => {
+    mkdirSync(stage)
+    writeFileSync(join(stage, '.PandaStack-Prepare.json'), 'tracked fixture')
+  }), /reserved prepare path/)
+  assert.equal(existsSync(f.clone), false)
+}))
+
+await test('a partial initial claim write leaves the destination available for retry', () => fixture(async f => {
+  const { withCloneClaim } = await import('../scripts/agent-start-claim.mjs')
+  const options = { destination: f.clone, source: f.repo, worker: 'builder-a' }
+  const original = fs.writeFileSync
+  fs.writeFileSync = (file, data, mode) => {
+    if (file === join(f.clone, claimFile) || typeof file === 'number') {
+      original(file, '{', mode)
+      throw Object.assign(new Error('fixture short write'), { code: 'ENOSPC' })
+    }
+    return original(file, data, mode)
+  }
+  syncBuiltinESMExports()
+  const prepare = ({ stage }) => { mkdirSync(stage); writeFileSync(join(stage, 'file'), 'ready') }
+  try {
+    await assert.rejects(withCloneClaim(options, prepare), { code: 'ENOSPC' })
+    assert.equal(existsSync(f.clone), false)
+  } finally {
+    fs.writeFileSync = original
+    syncBuiltinESMExports()
+  }
+  await withCloneClaim(options, prepare)
+  assert.equal(readFileSync(join(f.clone, 'file'), 'utf8'), 'ready')
 }))
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = summary().fail ? 1 : 0

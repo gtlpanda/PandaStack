@@ -8,6 +8,7 @@ import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs'
 import { CONFIG_FILE, DEFAULTS } from '../graphs/autobuild/tool/lib/config.mjs'
 import { runSupervised } from '../core/skills/native-runtime/supervise.mjs'
 import { checkCloneClaim, CloneClaimError, withCloneClaim } from './agent-start-claim.mjs'
+import { freezePatterns, frozenPath } from './agent-start-policy.mjs'
 
 const usage = 'Usage: pandastack agent start --prepare --repo PATH --clone NEW_PATH --brief JSON_FILE --worker TAG --model MODEL [--sandbox sandboxed|unsandboxed] [--hcom-name NAME]'
 const sandboxModes = new Map([['sandboxed', 'workspace-write'], ['unsandboxed', 'danger-full-access']])
@@ -25,6 +26,7 @@ class PreparationInterrupted extends Error {
   }
 }
 function checkChildInterrupt(result) {
+  if (result.error) return
   if (result.signal === 'SIGINT') throw new PreparationInterrupted(130)
   if (result.signal === 'SIGTERM') throw new PreparationInterrupted(143)
 }
@@ -58,7 +60,7 @@ function runGit(cwd, args, failure) {
   })
   checkChildInterrupt(result)
   if (result.error?.code === 'ENOBUFS') fail(failure + ': Git output exceeded the buffer limit')
-  if (result.status !== 0) fail(failure)
+  if (result.error || result.status !== 0) fail(failure)
   return result.stdout.replace(/\n$/, '')
 }
 
@@ -108,10 +110,15 @@ function readPolicy(source, head) {
   try {
     const raw = JSON.parse(text)
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error()
-    const { featuresFile, stateDir, frozen, writable } = { ...DEFAULTS, ...raw }
+    const { featuresFile = DEFAULTS.featuresFile, stateDir = DEFAULTS.stateDir, frozen = DEFAULTS.frozen,
+      writable = DEFAULTS.writable } = raw
     const paths = list => Array.isArray(list) && list.every(entry => repoPath(entry) === entry)
-    if (!paths(frozen) || !paths(writable) || !paths([featuresFile, stateDir])) throw Error()
-    return { featuresFile, writable, frozen: [CONFIG_FILE, featuresFile, stateDir, 'AGENTS.md', '.codex', ...frozen] }
+    if (!Array.isArray(frozen) || frozen.some(entry => typeof entry !== 'string') ||
+        !paths(writable) || !paths([featuresFile, stateDir])) throw Error()
+    const entries = frozen.map(entry => entry.replace(/\/+$/, ''))
+    if (!paths(entries)) throw Error()
+    return { featuresFile, writable: writable.map(path => path.toLowerCase()),
+      frozen: freezePatterns([CONFIG_FILE, featuresFile, stateDir, 'AGENTS.md', '.codex', ...entries]) }
   } catch { fail('cannot read the frozen paths in committed autobuild.json') }
 }
 
@@ -133,13 +140,12 @@ function taskPaths(task, source, tracked) {
   return paths
 }
 
-function requiresApproval(path, config) {
+function requiresApproval(path, config, tracked) {
   const covers = (entry, file) => file.toLowerCase() === entry.toLowerCase() ||
     file.toLowerCase().startsWith(entry.toLowerCase() + '/')
   const overlaps = entry => covers(entry, path) || covers(path, entry)
   if ([CONFIG_FILE, config.featuresFile].some(overlaps)) return true
-  const writable = file => config.writable.some(entry => covers(entry, file))
-  return !writable(path) && config.frozen.some(entry => overlaps(entry) && !writable(entry))
+  return frozenPath(path, config.frozen, config.writable, tracked)
 }
 
 function prepareBrief(file, source, head, config) {
@@ -158,7 +164,7 @@ function prepareBrief(file, source, head, config) {
     'cannot list the selected source tree').toLowerCase().split('\0'))
   const named = new Set([...data.files.map(repoPath), ...taskPaths(data.task, source, tracked)])
   for (const path of named) {
-    if (requiresApproval(path, config) && !Object.hasOwn(approvals, path)) fail('missing quoted owner approval for ' + path)
+    if (requiresApproval(path, config, tracked) && !Object.hasOwn(approvals, path)) fail('missing quoted owner approval for ' + path)
   }
   return JSON.stringify({ ...data, files: data.files.map(repoPath) }, null, 2) + '\n'
 }
@@ -169,11 +175,11 @@ function checkWorker(worker, identity) {
   })
   checkChildInterrupt(result)
   let sessions
-  try { if (result.status === 0) sessions = JSON.parse(result.stdout) } catch { /* refuse below */ }
+  try { if (!result.error && result.status === 0) sessions = JSON.parse(result.stdout) } catch { /* refuse below */ }
   if (!Array.isArray(sessions) || sessions.some(row => typeof row?.name !== 'string' || !row.name)) {
     fail('could not verify the live session inventory')
   }
-  if (sessions.some(row => [row.name, row.tag, row.base_name, row.session_id].includes(worker))) {
+  if (sessions.some(row => row.status !== 'inactive' && [row.name, row.tag, row.base_name, row.session_id].includes(worker))) {
     fail('worker already has a live session')
   }
 }
@@ -209,7 +215,9 @@ async function prepare({ repo, clone, brief, worker, model, mode, identity }, si
   const savedBrief = join(destination, '.git', 'pandastack-worker-brief.json')
   const command = ['hcom', '1', 'codex', '--name', identity, '--tag', worker, '--dir', destination,
     '--model', model, '--sandbox', sandboxModes.get(mode), '--hcom-prompt'].map(shellQuote).join(' ')
-  return 'sandbox: ' + mode + '\nHCOM_CODEX_ARGS= ' + command + ' "$(cat < ' + shellQuote(savedBrief) + ')"'
+  return 'sandbox: ' + mode + '\n' +
+    '(pandastack_prompt=$(cat < ' + shellQuote(savedBrief) + ') && [ -n "$pandastack_prompt" ] && ' +
+    'HCOM_CODEX_ARGS= ' + command + ' "$pandastack_prompt")'
 }
 
 export async function agentStartMain(args) {
