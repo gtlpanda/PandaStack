@@ -1,18 +1,18 @@
 // runAcceptance must load its pinned reporter and keep node:test events whatever the install, repo and run paths,
 // including the URL-special characters '#', '?' and '%XX'.
 import assert from 'node:assert/strict'
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { runAcceptance } from '../graphs/dev/skills/dev/host-accept.mjs'
+import { makeDevProjectScratch } from './dev-project-scratch.mjs'
 
 const SOURCE = realpathSync(resolve(import.meta.dirname, '..'))
 const DEV = join(SOURCE, 'graphs/dev/skills/dev')
 const SPECIAL = 'C#?%23'
 // A project outside the system temp roots, as in tests/dev-host-accept-run.test.mjs; .gitignore covers the prefix.
-const BOX = mkdtempSync(join(SOURCE, '.dev-native-projects-'))
-process.on('exit', () => rmSync(BOX, { recursive: true, force: true }))
+const BOX = makeDevProjectScratch(SOURCE)
 
 // A repo with one passing and one failing node:test test, and an empty run dir, both under `under`.
 function project(under) {
