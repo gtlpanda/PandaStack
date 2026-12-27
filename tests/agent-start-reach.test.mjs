@@ -1,12 +1,12 @@
 // Which briefs need an owner's quote, compared with what the file system itself reaches: random trees of folders and
 // links are built on disk, and every file a spelling can reach is found by walking them.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
-import { approvalCheck, freezePatterns } from '../scripts/agent-start-policy.mjs'
+import { approvalCheck, fold, freezePatterns } from '../scripts/agent-start-policy.mjs'
 
 const check = (links, { frozen = ['rules'], always = [], writable = [], tracked = [] } = {}) => {
   const map = new Map(Object.entries(links))
@@ -98,6 +98,43 @@ await test('a folder is not mixed up with one whose name starts the same, and so
   const asks = check({ alias: 'Config.json' }, { always: ['config.json'], writable: ['config.json', 'alias', 'other'] })
   for (const path of ['config.json', 'alias', 'CONFIG.json']) assert.equal(asks(path), true, path)
   assert.equal(asks('other/x'), false)
+})
+await test('names that this file system opens as one file count as one name', () => {
+  const box = mkdtempSync(join(tmpdir(), 'agent-fold-')), files = new Map()
+  try {
+    let shared = 0
+    const names = ['ss', 'SS', 'fi', 'ffi', 'st', 'i\u0307', 'e\u0301', 'E\u0301', 'a\u0323\u0302', '\u1ea1\u0302', '\u1ead']
+    for (let code = 0x21; code <= 0x1ffff; code++) {
+      if (code === 0x2f || (code >= 0xac00 && code <= 0xdfff)) continue
+      const char = String.fromCodePoint(code)
+      if (new Set([char, char.toLowerCase(), char.toUpperCase(), char.normalize('NFD')]).size > 1) names.push(char)
+    }
+    for (const name of names) {
+      const path = join(box, 'q' + name + 'q')
+      closeSync(openSync(path, 'a'))
+      const file = statSync(path, { bigint: true }).ino, first = files.get(file)
+      if (first === undefined) { files.set(file, name); continue }
+      shared++
+      assert.equal(fold('q' + name + 'q'), fold('q' + first + 'q'), JSON.stringify([first, name]))
+    }
+    assert.ok(names.length > 3000)
+    if (existsSync(join(box, 'QSSQ'))) assert.ok(shared > 1000 || process.platform !== 'darwin', String(shared))
+  } finally { rmSync(box, { recursive: true, force: true }) }
+  for (const other of ['agents', 'rule', 'rules2', 'r\u00fcles']) assert.notEqual(fold('rules'), fold(other))
+})
+await test('frozen names, patterns, links and writable paths are compared in that one form', () => {
+  const nfc = 'r\u00e9gles', nfd = 're\u0301gles', upper = 'R\u00c9GLES'
+  for (const committed of [nfc, nfd]) for (const named of [nfc, nfd, upper]) {
+    assert.equal(check({}, { frozen: [committed] })(named + '/x'), true)
+    assert.equal(check({}, { frozen: [committed + '/*.md'] })(named + '/x.md'), true)
+    assert.equal(check({}, { frozen: ['docs/' + committed + '*/x'] })('docs/' + named + '1/x'), true)
+    assert.equal(check({}, { frozen: ['r?gles/x'] })(named + '/x'), true)
+    assert.equal(check({ [fold(committed)]: 'rules' })(named + '/x'), true)
+    assert.equal(check({}, { frozen: ['docs'], writable: [fold('docs/' + committed)] })('docs/' + named + '/x'), false)
+  }
+  assert.equal(check({}, { frozen: ['strasse'] })('stra\u00dfe'), true)
+  assert.equal(check({}, { always: ['AGENTS.md'] })('AGENT\u017f.md'), true)
+  assert.equal(check({}, { frozen: ['r?gles/x'] })('reagles/x'), false)
 })
 await test('a path frozen by a pattern is still frozen under the name it was given', () => {
   const asks = check({ 'docs/l': '../src' }, { frozen: ['docs/*/x.md'] })

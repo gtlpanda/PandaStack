@@ -9,7 +9,7 @@ import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs'
 import { CONFIG_FILE, DEFAULTS } from '../graphs/autobuild/tool/lib/config.mjs'
 import { runSupervised } from '../core/skills/native-runtime/supervise.mjs'
 import { checkCloneClaim, CloneClaimError, withCloneClaim } from './agent-start-claim.mjs'
-import { approvalCheck, followLinks, freezePatterns } from './agent-start-policy.mjs'
+import { approvalCheck, fold, followLinks, freezePatterns } from './agent-start-policy.mjs'
 
 const usage = 'Usage: pandastack agent start --prepare --repo PATH --clone NEW_PATH --brief JSON_FILE --worker TAG --model MODEL [--sandbox sandboxed|unsandboxed] [--hcom-name NAME]'
 const sandboxModes = new Map([['sandboxed', 'workspace-write'], ['unsandboxed', 'danger-full-access']])
@@ -118,19 +118,19 @@ function readPolicy(source, head) {
         !paths(writable) || !paths([featuresFile, stateDir])) throw Error()
     const entries = frozen.map(entry => entry.replace(/\/+$/, ''))
     if (!paths(entries)) throw Error()
-    return { featuresFile, writable: writable.map(path => path.toLowerCase()),
+    return { featuresFile, writable: writable.map(fold),
       frozen: freezePatterns([CONFIG_FILE, featuresFile, stateDir, 'AGENTS.md', '.codex', ...entries]) }
   } catch { fail('cannot read the frozen paths in committed autobuild.json') }
 }
 
-// Every path in the commit, lowercase, and its links as lowercase path -> target (null when two differ only by case).
+// Every path in the commit, folded, and its links as folded path -> target (null when two fold to one).
 function readTree(source, head) {
   const tracked = new Set(), found = []
   for (const row of runGit(source, ['ls-tree', '-rzt', '--full-tree', head], 'cannot list the selected source tree').split('\0')) {
     const [, mode, id, path] = /^(\d+) \w+ ([0-9a-f]+)\t([^]+)$/.exec(row) ?? []
     if (!path) continue
-    tracked.add(path.toLowerCase())
-    if (mode === '120000') found.push({ id, path: path.toLowerCase() })
+    tracked.add(fold(path))
+    if (mode === '120000') found.push({ id, path: fold(path) })
   }
   const links = new Map()
   if (!found.length) return { tracked, links }
@@ -152,7 +152,8 @@ function readTree(source, head) {
 function taskPaths(task, source, tracked) {
   const paths = []
   const tokens = [
-    ...Array.from(task.matchAll(/[a-zA-Z0-9_.@/~*-]+/g), match => match[0]),
+    ...Array.from(task.matchAll(/[\p{L}\p{M}\p{N}_.@/~*-]+/gu), match => match[0]),
+    ...task.split(/\s+/).map(word => word.replace(/^["'(\[{<*_~]+|["')\]}>.,;:!?*_~]+$/g, '')),
     ...Array.from(task.matchAll(/`([^`\n]+)`/g), match => match[1]),
   ]
   for (const token of tokens) {
@@ -162,7 +163,7 @@ function taskPaths(task, source, tracked) {
       const path = spelling.startsWith(source + '/') ? spelling.slice(source.length + 1) : spelling.replace(/^\/+/, '')
       if (path.split('/').every(part => part === '' || part === '.')) continue // "." and "./" name nothing in particular
       const normalized = posix.normalize(path).replace(/\/$/, '')
-      if (path === '..' || spelling.includes('/') || tracked.has(normalized.toLowerCase()) || /\.[a-zA-Z0-9_-]+$/.test(normalized)) paths.push(path)
+      if (path === '..' || spelling.includes('/') || tracked.has(fold(normalized)) || /\.[\p{L}\p{M}\p{N}_-]+$/u.test(normalized)) paths.push(path)
     }
   }
   return paths

@@ -5621,10 +5621,13 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   that a name reaches, the way the file system follows it, and folders include what their links lead to. A name needs a
   quote when that list holds a frozen path, the repository root or a place outside. The same function finds what is
   behind frozen links. In 250 random trees it agrees with walking the real files, in both directions.
+- **Spelling of names (fail-open on macOS):** a frozen name with its accents stored the other way, or `AGENTſ.md` with a
+  long s, opened the frozen file without a quote. All names are now compared in one folded form, tested against what
+  the file system itself opens as one file. Accented names in plain task text are no longer split.
 - **Deadline:** a preparation is aborted after 10 minutes and killed 15 seconds later from a second thread, because
   no timer or signal handler runs while synchronous code is stuck.
 - **Limits:** a killed preparation leaves its folder for a person to remove. A launch that fails after the rename needs
   a new preparation. A bare `.` or `./` in the task is not checked, or `eslint .` would be
   refused; in the files list the root is always refused.
-- **Tests:** 15 in `agent-start-claim.test.mjs`, 54 in `agent-start.test.mjs` and 5 in `agent-start-reach.test.mjs`, on
-  macOS and Linux; removing any of 58 pieces of the change makes at least one fail.
+- **Tests:** 15 in `agent-start-claim.test.mjs`, 55 in `agent-start.test.mjs` and 7 in `agent-start-reach.test.mjs`, on
+  macOS and Linux; removing any of 68 pieces of the change makes at least one fail.

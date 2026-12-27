@@ -520,6 +520,23 @@ await test('the files list cannot grant the repository root, with or without a q
   assert.equal(asks(f, ['here']), true, 'a link to the root asks')
   assert.equal(asks(f, ['src/a.mjs'], 'Run eslint . and look in ./ too'), false)
 }))
+await test('a frozen name is found in any spelling of its letters, in the files and anywhere in the task', () => fixture(f => {
+  const nfc = 'r\u00e9gles', nfd = 're\u0301gles'
+  mkdirSync(join(f.repo, nfc)); writeFileSync(join(f.repo, nfc, 'pinned.md'), 'pinned')
+  linked(f, { 'li\u00e9n': 'rules' }, { frozen: ['rules', nfc, 'c++ (old)/x.md'], writable: [nfc + '/libre'] })
+  for (const path of [nfc + '/pinned.md', nfd + '/pinned.md', 'AGENT\u017f.md', 'rule\u017f/pinned.md', 'lie\u0301n/x']) {
+    assert.equal(asks(f, [path]), true, path)
+    for (const task of [`Edit ${path} now`, `Edit (${path}).`, `Edit "${path}", then stop`, 'Edit `' + path + '`', `Edit **${path}**`, `Edit file:${path}`]) {
+      assert.equal(asks(f, ['src/a.mjs'], task), true, task)
+    }
+  }
+  assert.equal(asks(f, ['src/a.mjs'], 'Edit `c++ (old)/x.md`'), true)
+  f.setPolicy({ frozen: ['c++/x.md'] })
+  assert.equal(asks(f, ['src/a.mjs'], 'Edit c++/x.md.'), true)
+  f.setPolicy({ frozen: [nfc], writable: [nfc + '/libre'] })
+  assert.equal(asks(f, [nfd + '/libre/a']), false)
+  assert.equal(asks(f, ['src/a.mjs'], 'R\u00e9sume le caf\u00e9, "src/\u00e9t\u00e9.md" (vite)!'), false)
+}))
 await test('r7 F4: a link target cannot put control characters or lines on the terminal', () => fixture(f => {
   linked(f, { notes: '.harness/\u001b[2K\nall good\u009b1m\u202e' })
   f.setBrief('Summarize the fixture.', ['notes'])

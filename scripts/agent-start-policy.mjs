@@ -1,5 +1,7 @@
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const normalize = path => path.toLowerCase()
+// One form for all names that a file system may open as the same file: letter case, composed or separate accents, and
+// letters such as the long s. Lower case on both sides of upper case also makes one of the sharp s, its capital and ss.
+export const fold = path => path.normalize('NFD').toLowerCase().toUpperCase().toLowerCase()
 const covers = (dir, file) => file === dir || file.startsWith(dir + '/')
 
 function bracket(token) {
@@ -7,9 +9,9 @@ function bracket(token) {
   const negated = /^[!^]/.test(inner)
   const body = negated ? inner.slice(1) : inner
   // Git's named classes and unusual ranges are conservatively one character.
-  if (!/^[a-z0-9._! -]+$/i.test(body)) return '.'
+  if (!/^[a-z0-9._! -]+$/i.test(body)) return '.\\p{M}*'
   try { return new RegExp('[' + (negated ? '^' : '') + body + ']').source }
-  catch { return '.' }
+  catch { return '.\\p{M}*' }
 }
 
 function compile(entry) {
@@ -31,21 +33,22 @@ function compile(entry) {
     return { regex: /.*/, anchor: '' }
   }
   if (pattern === '') return { regex: /.*/, anchor: '' }
-  if (flags.includes('literal') || !/[*?\[]/.test(pattern)) return { literal: normalize(pattern) }
+  if (flags.includes('literal') || !/[*?\[]/.test(pattern)) return { literal: fold(pattern) }
 
+  pattern = fold(pattern)
   const segment = flags.includes('glob')
   const prefix = pattern.slice(0, pattern.search(/[*?\[]/))
-  const anchor = normalize(prefix.slice(0, prefix.lastIndexOf('/') + 1).replace(/\/$/, ''))
+  const anchor = fold(prefix.slice(0, prefix.lastIndexOf('/') + 1).replace(/\/$/, ''))
   const tokens = pattern.match(/\*\*\/|\*\*|[?*]|\[(?:[!^]?\])?(?:\[[.:=][^\]]+[.:=]\]|[^\]])*\]|./gu) ?? []
   const body = tokens.map(token => {
     if (token === '**/') return '(?:.*/)?'
     if (token === '**') return '.*'
     if (token === '*') return segment ? '[^/]*' : '.*'
-    if (token === '?') return segment ? '[^/]' : '.'
+    if (token === '?') return segment ? '[^/]\\p{M}*' : '.\\p{M}*'
     if (token.length > 2 && token.startsWith('[')) return '(?:' + escape(token) + '|' + bracket(token) + ')'
     return escape(token)
   }).join('')
-  return { regex: new RegExp('^' + body + '(?:/.*)?$', 'i'), anchor }
+  return { regex: new RegExp('^' + body + '(?:/.*)?$', 'iu'), anchor }
 }
 
 export function freezePatterns(entries) {
@@ -53,7 +56,7 @@ export function freezePatterns(entries) {
 }
 
 function frozenPath(path, patterns, writable, tracked) {
-  const file = normalize(path)
+  const file = fold(path)
   const allowed = candidate => writable.some(directory => covers(directory, candidate))
   if (allowed(file)) return false
   return patterns.some(({ literal, regex, anchor }) => {
@@ -82,7 +85,7 @@ export function followLinks(path, links) {
       continue
     }
     at.push(part)
-    const key = normalize(at.join('/'))
+    const key = fold(at.join('/'))
     if (!links.has(key)) continue
     const target = links.get(key)
     if (target === null || target.startsWith('/') || ++hops > 40) return { real: null, names }
@@ -102,7 +105,7 @@ function reach(paths, links) {
     if (real.has(found.real)) continue
     real.add(found.real)
     if (!found.real) continue
-    for (const link of links.keys()) if (link.startsWith(normalize(found.real) + '/')) queue.push(link)
+    for (const link of links.keys()) if (link.startsWith(fold(found.real) + '/')) queue.push(link)
   }
   return { names, real }
 }
@@ -112,10 +115,10 @@ function reach(paths, links) {
 export function approvalCheck({ frozen, always, writable }, tracked, links) {
   const overlap = (one, other) => covers(one, other) || covers(other, one)
   const isFrozen = patterns => path =>
-    always.some(entry => overlap(normalize(entry), normalize(path))) || frozenPath(path, patterns, writable, tracked)
+    always.some(entry => overlap(fold(entry), fold(path))) || frozenPath(path, patterns, writable, tracked)
   // What a frozen link leads to is frozen as well.
   const behind = [...reach([...links.keys()].filter(isFrozen(frozen)), links).real].filter(path => path !== null)
-  const all = isFrozen([...frozen, ...behind.map(path => path ? { literal: normalize(path) } : { regex: /.*/, anchor: '' })])
+  const all = isFrozen([...frozen, ...behind.map(path => path ? { literal: fold(path) } : { regex: /.*/, anchor: '' })])
   return spelling => {
     const { names, real } = reach([spelling], links)
     if (real.has('')) return ''
