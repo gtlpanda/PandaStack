@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
+import { homedir, userInfo } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { agentStartMain } from '../scripts/agent-start.mjs'
@@ -484,7 +485,7 @@ await test('r5 F2: a link that cannot be resolved inside the repository needs ap
 await test('r7 F1-F3: a brief cannot reach a frozen file, the root or the outside through links without a quote', () => fixture(f => {
   mkdirSync(join(f.repo, 'rules/deep')); writeFileSync(join(f.repo, 'rules/deep/a.md'), 'a')
   linked(f, { link: 'rules/deep', 'docs/link': '../rules', a: 'docs', 'd/r': '..', 'e/out': '/etc', plain: 'src' })
-  for (const task of ['Edit link/../../AGENTS.md now', 'Edit `link/..` now', 'Edit link/.. now', 'See ../elsewhere/x', 'Edit `rules/a\\b`']) {
+  for (const task of ['Edit /rules/pinned.md now', 'Edit link/../../AGENTS.md now', 'Edit `link/..` now', 'Edit link/.. now', 'See ../elsewhere/x', 'Edit `rules/a\\b`']) {
     assert.equal(asks(f, ['src/a.mjs'], task), true, task)
   }
   for (const path of ['a', 'd', 'e']) assert.equal(asks(f, [path]), true, path)
@@ -536,6 +537,56 @@ await test('a frozen name is found in any spelling of its letters, in the files 
   f.setPolicy({ frozen: [nfc], writable: [nfc + '/libre'] })
   assert.equal(asks(f, [nfd + '/libre/a']), false)
   assert.equal(asks(f, ['src/a.mjs'], 'R\u00e9sume le caf\u00e9, "src/\u00e9t\u00e9.md" (vite)!'), false)
+}))
+// Many ways to write one absolute path, all opening the same file. Each is checked on disk by the test itself.
+const spellings = (f, path) => {
+  const alias = join(f.dir, 'alias'), jump = join(f.dir, 'jump')
+  if (!existsSync(alias)) { symlinkSync(f.dir, alias); symlinkSync(join(f.repo, 'rules'), jump) }
+  const below = path.slice(f.dir.length), forms = [path, alias + below, f.dir + '//.' + below, f.dir + '/bin/..' + below, f.dir + '/none/..' + below,
+    '/..' + path, '/usr/..' + path, 'file://' + path, '~' + '/..'.repeat(homedir().split('/').length - 1) + path]
+  if (path.startsWith(homedir() + '/')) forms.push('~' + path.slice(homedir().length), '~' + userInfo().username + path.slice(homedir().length), '$HOME' + path.slice(homedir().length))
+  if (path.startsWith(join(f.repo, 'rules'))) forms.push(jump + path.slice(join(f.repo, 'rules').length))
+  if (existsSync('/System/Volumes/Data' + f.dir)) forms.push('/System/Volumes/Data' + path)
+  if (existsSync(f.dir.toUpperCase())) forms.push(path.toUpperCase(), path.normalize('NFD').replace(/s/g, '\u017f'))
+  return forms
+}
+await test('r8 F1: a frozen file named by any absolute path to the source or the new clone needs a quote', () => fixture(f => {
+  const clone = join(f.dir, 'worker-a')
+  for (const root of [f.repo, clone]) for (const frozen of ['rules/pinned.md', 'AGENTS.md']) for (const path of spellings(f, root + '/' + frozen)) {
+    for (const task of [`Edit ${path} now`, `Edit "${path}".`, `Edit **${path}**`, `See:${path}`, `Edit x+${path}`]) {
+      f.setBrief(task, ['src/a.mjs'])
+      const result = f.prepare({ '--clone': clone })
+      assert.deepEqual([result.status, existsSync(clone)], [1, false], task)
+      assert.match(result.stderr, path.startsWith('$') ? /use paths relative to the repository/ : /missing quoted owner approval/, task)
+      assert.equal(result.stderr.trimEnd().split('\n').length, 1)
+    }
+  }
+  symlinkSync(join(f.repo, 'src'), join(f.dir, 'jump-src')); mkdirSync(join(f.repo, 'src'), { recursive: true })
+  const fine = [f.repo, clone].flatMap(root => spellings(f, root + '/src/a.mjs')).filter(path => !path.startsWith('$'))
+  for (const path of [...fine, join(f.dir, 'jump-src/a.mjs'), clone]) {
+    f.setBrief(`Edit ${path} now`, ['src/a.mjs'])
+    const result = f.prepare({ '--clone': clone })
+    assert.equal(result.status, 0, path + result.stderr)
+    rmSync(clone, { recursive: true })
+  }
+  f.setBrief(`Edit ${clone}/rules/pinned.md now`, ['src/a.mjs'], { 'rules/pinned.md': 'I approve editing the pinned rules.' })
+  assert.equal(f.prepare({ '--clone': clone }).status, 0, 'a quote for the repository path covers it')
+}))
+await test('r8 F1: a clone path with spaces and quotes in it is found too', () => fixture(f => {
+  f.setBrief(`Edit ${f.clone}/rules/pinned.md now`, ['src/a.mjs'])
+  assert.match(f.prepare().stderr, /missing quoted owner approval for \.?\/?rules\/pinned\.md/)
+  assert.equal(asks(f, ['src/a.mjs'], `Edit ${f.clone}/src/a.mjs now`), false)
+}))
+await test('r8 F1: an absolute path to somewhere else is refused, and what is not a path is left alone', () => fixture(f => {
+  for (const path of ['/etc/hosts', '/usr/not-there/x', '/not-there/../etc/hosts', 'file://localhost/etc/hosts', 'file:///not-there/%2e%2e/etc/hosts', '~/notes', '~nobody-here/x', homedir(), dirname(f.repo), 'file:///etc/hosts', '$PWD/x', '${HOME}/x', '$(pwd)/x', '/usr/*/x', '/*/x.md', 'PATH=/usr/bin']) {
+    f.setBrief(`Look at ${path} first`, ['src/a.mjs'])
+    const result = f.prepare()
+    assert.deepEqual([result.status, existsSync(f.clone)], [1, false], path)
+    assert.match(result.stderr, /^the task names .* use paths relative to the repository\n$/, path)
+  }
+  for (const task of ['Add GET /api/users/:id, then run /verify and `/bughunt --fix`', 'Close the </div> and match /*.md', 'See https://example.com/etc/a.md?next=/usr/x', 'Take ~10 files and/or 1 / 2 of them // now', 'Run x 2>/dev/null', 'Price $5/month']) {
+    assert.equal(asks(f, ['src/a.mjs'], task), false, task + ': ' + asks.last)
+  }
 }))
 await test('r7 F4: a link target cannot put control characters or lines on the terminal', () => fixture(f => {
   linked(f, { notes: '.harness/\u001b[2K\nall good\u009b1m\u202e' })

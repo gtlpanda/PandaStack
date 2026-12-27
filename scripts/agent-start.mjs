@@ -9,6 +9,7 @@ import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs'
 import { CONFIG_FILE, DEFAULTS } from '../graphs/autobuild/tool/lib/config.mjs'
 import { runSupervised } from '../core/skills/native-runtime/supervise.mjs'
 import { checkCloneClaim, CloneClaimError, withCloneClaim } from './agent-start-claim.mjs'
+import { absolutePaths } from './agent-start-paths.mjs'
 import { approvalCheck, fold, followLinks, freezePatterns } from './agent-start-policy.mjs'
 
 const usage = 'Usage: pandastack agent start --prepare --repo PATH --clone NEW_PATH --brief JSON_FILE --worker TAG --model MODEL [--sandbox sandboxed|unsandboxed] [--hcom-name NAME]'
@@ -148,9 +149,16 @@ function readTree(source, head) {
   return { tracked, links }
 }
 
-// The paths a task names, as they are spelled there.
-function taskPaths(task, source, tracked) {
-  const paths = []
+// The repository paths a task names, as they are spelled there.
+function taskPaths(text, checkouts, tracked) {
+  const { locate, scan } = absolutePaths(checkouts)
+  // The checkouts' own paths may hold spaces or quotes, so they are taken out before the text is split, but not from
+  // the middle of a longer path.
+  const task = Object.values(checkouts).sort((a, b) => b.length - a.length)
+    .reduce((left, root) => left.split(root + '/').reduce((before, after) =>
+      before + (/[\p{L}\p{M}\p{N}_.~/-]$/u.test(before) ? root + '/' : './') + after), text)
+  const { found, unclear } = scan(task), paths = found.filter(Boolean)
+  if (unclear) fail('the task names ' + printable(unclear) + ', which may not be in the repository; use paths relative to the repository')
   const tokens = [
     ...Array.from(task.matchAll(/[\p{L}\p{M}\p{N}_.@/~*-]+/gu), match => match[0]),
     ...task.split(/\s+/).map(word => word.replace(/^["'(\[{<*_~]+|["')\]}>.,;:!?*_~]+$/g, '')),
@@ -160,7 +168,13 @@ function taskPaths(task, source, tracked) {
     // Keep literal names as well as their mention/emphasis interpretation. A final '..' is a step, not punctuation.
     const word = /(^|\/)\.\.$/.test(token) ? token : token.replace(/[.,;:!?]+$/, '')
     for (const spelling of [word, word.replace(/^[@_*~]+|[_*~]+$/g, '')]) {
-      const path = spelling.startsWith(source + '/') ? spelling.slice(source.length + 1) : spelling.replace(/^\/+/, '')
+      const inside = locate(spelling)
+      if (inside.length) {
+        paths.push(...inside.filter(Boolean))
+        break
+      }
+      // "/rules/a.md" may also be meant from the top of the repository.
+      const path = spelling.replace(/^\/+/, '')
       if (path.split('/').every(part => part === '' || part === '.')) continue // "." and "./" name nothing in particular
       const normalized = posix.normalize(path).replace(/\/$/, '')
       if (path === '..' || spelling.includes('/') || tracked.has(fold(normalized)) || /\.[\p{L}\p{M}\p{N}_-]+$/u.test(normalized)) paths.push(path)
@@ -188,7 +202,7 @@ function checkApproval(spelling, approvals, needsQuote, links) {
   }
 }
 
-function prepareBrief(file, source, head, config) {
+function prepareBrief(file, { source, destination }, head, config) {
   const data = readBrief(file)
   if (typeof data?.task !== 'string' || !data.task.trim() || !Array.isArray(data.files) || !data.files.length ||
       !data.files.every(repoPath) || Object.keys(data).some(key => !['task', 'files', 'ownerApprovals'].includes(key))) {
@@ -203,7 +217,7 @@ function prepareBrief(file, source, head, config) {
   const { tracked, links } = readTree(source, head)
   const needsQuote = approvalCheck({ ...config, always: [CONFIG_FILE, config.featuresFile] }, tracked, links)
   const files = data.files.map(repoPath)
-  for (const spelling of new Set([...data.files, ...files, ...taskPaths(data.task, source, tracked)])) {
+  for (const spelling of new Set([...data.files, ...files, ...taskPaths(data.task, { source, destination }, tracked)])) {
     checkApproval(spelling, approvals, needsQuote, links)
   }
   return JSON.stringify({ ...data, files }, null, 2) + '\n'
@@ -231,7 +245,7 @@ async function prepare({ repo, clone, brief, worker, model, mode, identity }, si
   const source = realpathSync(runGit(resolve(repo), ['rev-parse', '--show-toplevel'], 'cannot identify source checkout'))
   if (inside(source, destination) || inside(destination, source)) fail('clone must be outside the source checkout')
   const head = runGit(source, ['rev-parse', '--verify', 'HEAD^{commit}'], 'cannot read source HEAD')
-  const prompt = prepareBrief(resolve(brief), source, head, readPolicy(source, head))
+  const prompt = prepareBrief(resolve(brief), { source, destination }, head, readPolicy(source, head))
   const claim = { destination, worker, signal }
   checkCloneClaim(claim)
   checkWorker(worker, identity)

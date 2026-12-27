@@ -5624,10 +5624,14 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Spelling of names (fail-open on macOS):** a frozen name with its accents stored the other way, or `AGENTſ.md` with a
   long s, opened the frozen file without a quote. All names are now compared in one folded form, tested against what
   the file system itself opens as one file. Accented names in plain task text are no longer split.
+- **Absolute paths in the task (fail-open):** only the source's exact path was recognized. Each absolute, `~` or
+  `file://` path is now located on this machine, where the worker runs, by the identity of its folders, and checked as
+  a repository path when it is in the source or the new checkout. One whose first folder does not exist (`/api/users`)
+  names no file and passes. Any other, and any that starts with a variable, is refused.
 - **Deadline:** a preparation is aborted after 10 minutes and killed 15 seconds later from a second thread, because
   no timer or signal handler runs while synchronous code is stuck.
 - **Limits:** a killed preparation leaves its folder for a person to remove. A launch that fails after the rename needs
   a new preparation. A bare `.` or `./` in the task is not checked, or `eslint .` would be
   refused; in the files list the root is always refused.
-- **Tests:** 15 in `agent-start-claim.test.mjs`, 55 in `agent-start.test.mjs` and 7 in `agent-start-reach.test.mjs`, on
-  macOS and Linux; removing any of 68 pieces of the change makes at least one fail.
+- **Tests:** 15 in `agent-start-claim.test.mjs`, 58 in `agent-start.test.mjs` and 7 in `agent-start-reach.test.mjs`, on
+  macOS and Linux; removing any of 89 pieces of the change makes at least one fail.
