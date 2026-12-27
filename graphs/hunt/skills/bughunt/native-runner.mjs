@@ -20,7 +20,7 @@ import { readHunt } from './land.mjs';
 import { huntGraphInput } from './intake.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { types } from 'node:util';
-import { readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
+import { DECLINED_NOTE, readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../../../..');
@@ -324,11 +324,23 @@ export async function runNativeHunt(options) {
   } finally { if (!owner.retained) rmSync(lock, { recursive: true }); }
 }
 
+// In a discover hunt these steps are independent requests: when the provider declines one, the rest still run.
+// Any other declined step stops the hunt, as does any decline in a repair hunt.
+const RECORDED_WHEN_DECLINED = new Set(['hunter', 'reproducer']);
+function recordDeclined(result, declined) {
+  if (!declined.length) return result;
+  const has = label => declined.includes(label);
+  return { ...result, declined: [...declined],
+    coverage: (result.coverage || []).map(c => has(`hunt: ${c.lens}`) ? { ...c, note: DECLINED_NOTE } : c),
+    findings: result.findings.map(f => has(`reproduce: ${f.finding_id}`)
+      ? { ...f, reproduction_artifact: { written: false, reason: DECLINED_NOTE } } : f) };
+}
+
 /** Run a prepared intake/fix worktree. Never launches Claude, pushes, or lands.
  * The caller retains the existing landHunt checks and full project test gate.
  */
 async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode = 'fix', fixBranch, config, elsewhere = {},
-  log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, lockToken }, publication) {
+  log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, lockToken, isolationProbe }, publication) {
   const { intakeFile, intakeBefore, intake } = prepared ?? readIntake(stateDir);
   const ledgerFile = join(stateDir, 'ledger.json');
   const prior = readLedger(ledgerFile, intake.key);
@@ -356,7 +368,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
   const deadline = Date.now() + config.limits.bughuntTimeoutMinutes * 60_000;
   const common = nativeCommonDirectory(repo), owner = ownerFor(repo, lockToken);
   let seq = 0, failure = null, refused = false, refusal = null, firstRefusal = null;
-  const leaves = [], dispatched = new WeakSet(), terminal = new WeakSet();
+  const declined = [], leaves = [], dispatched = new WeakSet(), terminal = new WeakSet();
   const refresh = (resultFile = null, result = null) => {
     if (!refusal || owner.refusalOutcome?.refusalSha256) return;
     try {
@@ -365,7 +377,11 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
     }
     catch { retainRefusalStop(owner); log('Provider refusal retained; partial status publication is unavailable; ownership stop retained for inspection.'); }
   };
-  const unavailable = () => stopped() || Date.now() >= deadline || failure !== null || refused;
+  // A decline stops the hunt unless it was recorded; one whose evidence could not be saved always does.
+  const halted = () => refused || owner.retained;
+  const unavailable = () => stopped() || Date.now() >= deadline || failure !== null || halted();
+  // Every exit after a decline names it, whatever else ended the run.
+  const ended = (code, ledger) => ({ code, ledger, ...(owner.refusalOutcome ? { outcome: owner.refusalOutcome } : {}) });
   const noteFailure = (code, message) => { failure ??= { code, message }; log(message); };
   const command = async (bin, argv, stem, extra = {}) => {
     const logFile = join(runDir, `${stem}.jsonl`);
@@ -411,8 +427,8 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
       const first = firstRefusal === null;
       firstRefusal ??= { leaf: { id: row.id, role: row.role, label: row.label },
         event: protocol.providerRefusal.event, line: protocol.providerRefusal.line };
-      refused = true;
       row.state = 'blocked';
+      let saved = false;
       owner.refusalOutcome ??= { kind: 'provider_refusal', retryable: false, refusalFile: join(common, 'native-hunt-refusal.json'), statusFile: join(runDir, 'status.json'), reportFile: join(runDir, 'partial-report.md') };
       try {
         row.protocol = nativeArtifactReference(common, ran.logFile);
@@ -423,7 +439,10 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
           refusal = entry.refusal;
           owner.refusalOutcome = entry.outcome;
         }
+        saved = true;
       } catch { if (!refusal) retainRefusalStop(owner); }
+      if (saved && mode === 'discover' && RECORDED_WHEN_DECLINED.has(row.role)) declined.push(row.label);
+      else refused = true;
       const outcome = owner.refusalOutcome;
       const detail = outcome.refusalSha256 ? `receipt=${outcome.refusalFile}` : `status=${outcome.statusFile}; report=${outcome.reportFile}`;
       log(`${refusalMessage} provider_refusal/nonretryable; ${refusal ? detail : 'receipt persistence uncertain; repository and run locks retained for inspection'}`);
@@ -471,7 +490,9 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
     for (const stage of stages) { try { value = await stage(value, item, i); } catch { return null; } }
     return value;
   }));
-  const input = huntGraphInput(intake, prior.findings);
+  // isolationProbe is for tests: it only decides whether reproductions are asked for. evidence.mjs makes its own
+  // check and still refuses to run one without isolation.
+  const input = huntGraphInput(intake, prior.findings, isolationProbe);
   const body = readFileSync(GRAPH, 'utf8').replace(/^export const meta/, 'const meta')
     .replace('const INJECTED_INPUT = null', () => `const INJECTED_INPUT = JSON.parse(${JSON.stringify(JSON.stringify(input))})`);
   const graph = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', body);
@@ -479,18 +500,18 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
   // elsewhere: lenses assigned to another provider by configuration before the hunt (lens-providers.mjs).
   const args = { repo, tree, configDir, stateDir, mode, fixBranch, leadAlone: true, provider: 'codex',
     ...(Object.keys(elsewhere).length ? { elsewhere } : {}) };
-  let result = await graph(agent, parallel, pipeline, name => log(`hunt phase: ${name}`), log, args, null);
+  let result = recordDeclined(await graph(agent, parallel, pipeline, name => log(`hunt phase: ${name}`), log, args, null), declined);
   const protectedChanged = gitControlChanges(cfg, control).length || git(cfg, ['rev-parse', 'HEAD']).output.trim() !== beforeHead
     || git({ ...cfg, root: tree }, ['status', '--porcelain']).output !== beforeTree
     || git({ ...cfg, root: tree }, ['rev-parse', 'HEAD']).output.trim() !== intake.target.head;
   if (readFileSync(intakeFile, 'utf8') !== intakeBefore || (existsSync(ledgerFile) ? readFileSync(ledgerFile, 'utf8') : null) !== ledgerBefore) {
     log('Native hunt changed host-owned intake or ledger; preserving state for inspection');
-    return { code: 4, ledger: null };
+    return ended(4, null);
   }
   if (protectedChanged) noteFailure(4, 'Native hunt changed protected git state or analysis tree');
   if (stopped()) noteFailure(130, 'Native hunt stopped');
   if (Date.now() >= deadline) noteFailure(12, 'Native hunt deadline exceeded');
-  if (failure || refused) result = { ...result, status: 'escalate', reason: refused ? refusalMessage : failure.message };
+  if (failure || halted()) result = { ...result, status: 'escalate', reason: halted() ? refusalMessage : failure.message };
   const resultFile = join(runDir, 'result.json');
   writeFileSync(resultFile, JSON.stringify(result, null, 2), { mode: 0o600 });
   chmodSync(resultFile, 0o600);
@@ -510,22 +531,22 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
     next.runs[next.runs.length - 1].reason = reason;
     writeLedger(ledgerFile, next);
   };
-  pending(refused ? refusalMessage : failure?.message || 'Host evidence recheck and report are pending');
-  if (refused) return { code: failure?.code === 4 ? 4 : 12, ledger: next, outcome: owner.refusalOutcome };
-  if (failure) return { code: failure.code, ledger: next };
+  pending(halted() ? refusalMessage : failure?.message || 'Host evidence recheck and report are pending');
+  if (halted()) return ended(failure?.code === 4 ? 4 : 12, next);
+  if (failure) return ended(failure.code, next);
   const checked = await command(process.execPath, [join(HERE, 'evidence.mjs'), 'recheck', stateDir], 'recheck');
   if (checked.code !== 0 || !/^RECHECK: (PASS|CORRECTED [0-9]+)$/.test(checked.stdout.trim().split('\n').pop())) {
     // Keep recheck corrections, and leave the covering run explicitly incomplete.
     const incomplete = readLedger(ledgerFile, intake.key);
     incomplete.reason = 'Native hunt evidence recheck did not complete';
     writeLedger(ledgerFile, incomplete);
-    return { code: stopped() ? 130 : 12, ledger: incomplete };
+    return ended(stopped() ? 130 : 12, incomplete);
   }
   if (stopped() || Date.now() >= deadline) {
     const incomplete = readLedger(ledgerFile, intake.key);
     incomplete.reason = stopped() ? 'Native hunt stopped after recheck' : 'Native hunt deadline exceeded after recheck';
     writeLedger(ledgerFile, incomplete);
-    return { code: stopped() ? 130 : 12, ledger: incomplete };
+    return ended(stopped() ? 130 : 12, incomplete);
   }
   const completed = readLedger(ledgerFile, intake.key);
   completed.status = result.status; completed.reason = result.reason;
@@ -539,7 +560,8 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
     publication.report = report;
   } catch (e) {
     log(`Native hunt report/publication failed: ${e.message}`);
-    return { code: 12, ledger: readLedger(ledgerFile, intake.key) };
+    return ended(12, readLedger(ledgerFile, intake.key));
   }
-  return { code: 0, ledger: completed };
+  // Finished, but a person decides about a declined step: never exit 0.
+  return ended(declined.length ? 12 : 0, completed);
 }

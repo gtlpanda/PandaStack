@@ -83,6 +83,13 @@ another hunt. See [the review handoff](../../docs/pr-first-delivery.md#hand-off-
 for the read-only status command and the distinction between the current and
 refused commits.
 
+In a native discover hunt, a declined hunter or reproducer is recorded as "not
+reviewed (provider declined)" and the other steps still finish, with their
+findings in the ledger and report. The declined request is never sent again,
+the hunt exits 12, its disposition is never `pass`, and the head stays blocked
+until a person decides. A declined impact map, skeptic or referee, any decline
+in a repair hunt, or a receipt that cannot be saved stops the hunt.
+
 **What "covers" means.** A ledger whose latest run finished at head H covers
 commit X when two things hold:
 - **The hunt saw everything.** Its range started no later than X's merge-base

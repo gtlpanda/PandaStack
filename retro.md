@@ -5606,3 +5606,14 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   graph-input never passes earlier findings); C7 (a fill row says acceptance-settled; the first leg's runs still gate).
 - **Tests:** 5, each failing on part d: save paths, two review-status reads, head on both result kinds, the mapper.
   `refusal-admission` saved a result from another head and expected a denial; it now expects the save refused.
+
+## 127. A declined hunt step is a recorded outcome, not a failed run (2026-12-26)
+
+- **What changed:** in a native discover hunt, a declined hunter or reproducer no longer stops the other steps. The
+  runner notes it on the lens or finding and lists its label in the ledger's `declined`; `disposition` then never
+  returns `pass`. The receipt, the block on that head and exit 12 are unchanged. Any other declined step, any decline
+  in a repair hunt, and an unsaved receipt or status still stop the hunt.
+- **Why:** 61 of 108 native hunts stopped on one declined step and lost the steps that had not run yet.
+- **Bug caught by the tests:** a declined reproduction of a LOW finding, with every lens covered, computed as `pass`.
+- **Tests:** 12 in `graphs/hunt/tests/declined-step.test.mjs`; the native-runner test that expected a security decline
+  to admit no other hunter now expects the others to run (owner-approved edit of a frozen file).
