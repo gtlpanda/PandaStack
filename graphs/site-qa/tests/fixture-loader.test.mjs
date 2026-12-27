@@ -11,12 +11,13 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { markerFor } from '../../hunt/skills/bughunt/evidence.mjs'
 import { probeFixture, renderFixtureTest } from '../optional/site-qa/fixture-browser.mjs'
+import { baseLine, headLine } from '../optional/site-qa/fixture-finding.mjs'
 import { loadFixture } from '../optional/site-qa/fixture-loader.mjs'
 const turn = () => new Promise(resolve => setImmediate(resolve))
 const marker = markerFor('F1'), executable = '/fixture/fake chromium'
 const expiry = { message: 'Fixture deadline expired' }
 const noLaunch = 'const chromium = { launches: 0, launch() { this.launches++; throw Error("unexpected launch") } }'
-const home = '<!doctype html><a href="/help">Help</a>', help = '<!doctype html><p>Help response</p>'
+const home = '<!doctype html><link rel="icon" href="data:,"><a href="/help">Help</a>', help = '<!doctype html><p>Help response</p>'
 const routes = [['/', 'GET', 200, home], ['/help', 'GET', 200, help], ['/help', 'GET', 404, help],
   ['/other', 'GET', 403, ''], ['/?q', 'GET', 403, ''], ['/help?q', 'GET', 403, ''], ['/help', 'POST', 405, '']]
 const keys = ['chromium', 'close', 'deadline', 'origin']
@@ -60,6 +61,21 @@ function child(cwd, args, code) {
   assert.deepEqual([status, signal, error?.code], [code, null, undefined], stdout + stderr + (error?.message ?? ''))
   return stdout + stderr
 }
+test('every fixture page declares an empty icon, so the browser requests nothing else', async t => {
+  // Chromium fetches /favicon.ico around the request policy when a page names no icon.
+  const root = workspace(t)
+  for (const [name, source, status] of [['base', baseLine, 200], ['regression', headLine, 404]]) {
+    process.chdir(fixture(root, name, { source: source + '\n' }))
+    const served = await loadFixture()
+    try {
+      for (const [path, expected] of [['/', 200], ['/help', status]]) {
+        const response = await fetch(served.origin + path), body = await response.text()
+        assert.deepEqual([response.status, response.headers.get('content-type')], [expected, 'text/html'], name + path)
+        assert.ok(body.startsWith('<!doctype html><link rel="icon" href="data:,">'), name + path + ': ' + body)
+      }
+    } finally { await served.close() }
+  }
+})
 test('setup rejects invalid fixture modules and listen failures, clearing its timer', async t => {
   const root = workspace(t), clock = timers(t), server = new EventEmitter(); fixture(root, '.')
   const imports = [], loaderUrl = new URL('../optional/site-qa/fixture-loader.mjs', import.meta.url).href

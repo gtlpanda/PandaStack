@@ -10,7 +10,7 @@ import { prepareHunt } from './land.mjs';
 import { huntAssignments, awaitingFill, readFillAttempts } from './lens-providers.mjs';
 import { loadConfig, codexProjectlessConfig } from '../../../autobuild/tool/lib/config.mjs';
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs';
-import { disposition } from '../../../../core/skills/findings/findings.mjs';
+import { declinedSteps, disposition } from '../../../../core/skills/findings/findings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export async function main(argv) {
@@ -54,7 +54,7 @@ export async function main(argv) {
     const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, elsewhere, lockToken, log: console.log, stopped: () => stopping });
     if (result.outcome?.kind === 'provider_refusal' || result.refusalCode === 'REFUSAL_STATE_INVALID')
       console.error('HUNT_REFUSAL_STOP: Inspect retained refusal evidence in the hunt log. Do not retry.');
-    if (result.ledger) console.log(`HUNT: ${result.ledger.status === 'done' && result.code === 0 ? disposition(result.ledger).disposition : 'incomplete'}; ledger=${join(stateDir, 'ledger.json')}`);
+    if (result.ledger) console.log(`HUNT: ${result.ledger.status === 'done' && (result.code === 0 || declinedSteps(result.ledger).length) ? disposition(result.ledger).disposition : 'incomplete'}; ledger=${join(stateDir, 'ledger.json')}`);
     if (result.code === 0) for (const line of awaitingFill(result.ledger, stateDir, readFillAttempts(stateDir))) console.log(line);
     return result.code || (disposition(result.ledger).disposition === 'pass' ? 0 : 12);
   } finally { process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop); }
