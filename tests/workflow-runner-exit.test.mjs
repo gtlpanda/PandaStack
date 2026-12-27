@@ -7,6 +7,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { REPO, test } from '../scripts/workflow-harness.mjs'
+import childProcess from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { syncBuiltinESMExports } from 'node:module'
+import { pathToFileURL } from 'node:url'
 
 const COPIED = ['scripts/test-workflow.mjs', 'scripts/workflow-pool.mjs', 'scripts/workflow-file-runner.mjs',
   'scripts/workflow-harness.mjs', 'graphs/autobuild/tool/lib/shard.mjs']
@@ -126,3 +130,36 @@ await test('r1 F3: a fixture whose setup fails removes what it made', () => {
   assert.deepEqual(made().filter(n => !before.has(n)), [], 'no partial fixture is left behind')
 })
 
+// r1 F2: a spawn the system refuses (EMFILE, ENFILE) is a failed file in the report, never a crash of the pool.
+// Measured on Node 25.9 under `ulimit -n 64`: the child has no pid and no stdio at all, and emits error later.
+await test('r1 F2: a child the system cannot spawn is one failed file; the run goes on, reports, and removes its state', async () => {
+  const own = mkdtempSync(join(realpathSync(tmpdir()), 'runner-exit-spawn-'))
+  const realSpawn = childProcess.spawn, realTmp = process.env.TMPDIR
+  // Only the child for /refused.test.mjs is refused; the pool picks its own order.
+  childProcess.spawn = (...args) => {
+    if (!args[1]?.includes('/refused.test.mjs')) return realSpawn(...args)
+    const refused = new EventEmitter()
+    for (const k of ['pid', 'stdout', 'stderr', 'stdio']) refused[k] = undefined
+    setImmediate(() => refused.emit('error', Object.assign(new Error('spawn EMFILE'), { code: 'EMFILE' })))
+    return refused
+  }
+  syncBuiltinESMExports()
+  process.env.TMPDIR = own
+  try {
+    const passing = fixture('harness-passes', PASSING['harness-passes'])
+    try {
+      let text = ''
+      const files = ['/refused.test.mjs', join(passing, 'tests', 'harness-passes.test.mjs')]
+      // The fixture's own copy of the pool, so its runner and the passing file share one harness.
+      const { runPool } = await import(pathToFileURL(join(passing, 'scripts', 'workflow-pool.mjs')).href)
+      const r = await runPool(files, { jobs: 1, cwd: passing, write: t => { text += t } })
+      assert.deepEqual([r.fail, r.pass], [1, 1], `${JSON.stringify({ fail: r.fail, pass: r.pass, skipped: r.skipped })}\n${text}`)
+      assert.match(text, /EMFILE/, 'the report names the refusal')
+      assert.deepEqual(readdirSync(own).filter(n => n.startsWith('workflow-tests-state-')), [], 'no state directory is left behind')
+    } finally { rmSync(passing, { recursive: true, force: true }) }
+  } finally {
+    childProcess.spawn = realSpawn; syncBuiltinESMExports()
+    if (realTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = realTmp
+    rmSync(own, { recursive: true, force: true })
+  }
+})
