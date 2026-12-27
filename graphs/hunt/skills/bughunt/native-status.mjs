@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { types } from 'node:util';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { nativeTargetPrIdentity, validRepositoryId } from "./refusal-scope.mjs";
+import { gitEnv } from './git-env.mjs';
 import { readdirSync, constants, openSync, closeSync, readSync, fstatSync, lstatSync, realpathSync,
   writeFileSync, renameSync, linkSync, unlinkSync, chmodSync } from 'node:fs';
 import { LENSES, MOVES, emptyLedger, ledgerProblems } from '../../../../core/skills/findings/findings.mjs';
@@ -63,7 +64,7 @@ function relativePath(v) {
 }
 export function nativeCommonDirectory(repo) {
   const result = spawnSync('git', ['-C', repo, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
-    'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', timeout: 15000 });
+    'rev-parse', '--path-format=absolute', '--git-common-dir'], { env: gitEnv(), encoding: 'utf8', timeout: 15000 });
   if (result.error || result.status !== 0) throw invalid();
   return realpathSync(result.stdout.trim());
 }
@@ -474,4 +475,15 @@ export function prepareRefusalAdoption({ repo, common, intakeFile, runDir, leaf,
     validateStatus(trial);
     return { intake, protocol, leaves, resultFile, result, candidate };
   } catch { throw Object.assign(new Error('Saved refusal evidence does not match the reviewed binding.'), { code: 'REFUSAL_ADOPTION_INVALID' }); }
+}
+
+// Preserve the exact receipt serialization, including legacy whitespace.
+export function retainedReceiptBytes(common, digest, primary) {
+  requireValue(hash(digest));
+  const bytes = readNativeArtifact(common, primary ? RECEIPT : extraName(digest), RECEIPT_LIMIT);
+  requireValue(nativeArtifactHash(bytes) === digest);
+  return bytes;
+}
+export function publishExclusiveArtifact(common, path, bytes) {
+  atomicWrite(common, path, bytes, true);
 }

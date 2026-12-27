@@ -27,13 +27,14 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/driver/hooks/guard-rules.mjs'
 import { reviewStatus, commitOf } from './review-status.mjs'
-import { mergeForceProblem, disablesAutoMerge, planApprovalProblem } from './merge-guards.mjs'
+import { mergeForceProblem, disablesAutoMerge, planApprovalProblem, namesPlanApproval } from './merge-guards.mjs'
+import { gitEnv } from './git-env.mjs'
 
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const OVERRIDE = 'A person can run it themselves in their own terminal (in Claude Code, `! <command>`), or start the agent (Claude Code or Codex) with PANDASTACK_REVIEW_GATE=0.'
 
 function git(dir, args) {
-  const r = spawnSync('git', ['-C', dir, ...SAFE_GIT, ...args], { encoding: 'utf8', timeout: 15_000 })
+  const r = spawnSync('git', ['-C', dir, ...SAFE_GIT, ...args], { env: gitEnv(), encoding: 'utf8', timeout: 15_000 }) // no inherited GIT_*
   return r.status === 0 ? (r.stdout || '').trim() : null
 }
 
@@ -117,6 +118,10 @@ function selectsDestination(flags, ghRepo, ghHost, target) {
 function prIdentity(value, number) {
   const m = /^(https:\/\/[A-Za-z0-9.:-]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(value)
   return m && (!number || m[2] === String(number)) ? repository(m[1]) : null
+}
+export function checkoutPrMatches(dir, url, number) {
+  const here = originIdentity(dir)
+  return Boolean(here && prIdentity(url, number) === here)
 }
 function wrongRepo(dir, flags, ghRepo, ghHost, target) {
   const explicit = flag(flags, '-R', '--repo')
@@ -228,7 +233,7 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   if (typeof pinned === 'string' && unexpanded(pinned)) return deny(`cannot tell which commit \`--match-head-commit ${pinned}\` is.`, LITERAL)
   // gh must answer: the PR's base decides what range the hunt had to cover.
   if (!Number.isSafeInteger(pr?.number) || pr.number <= 0 || !pr.headRefOid || !pr.baseRefName) return deny('could not read the PR (gh pr view failed).', 'Check gh auth and the PR number, then retry.')
-  if (selectsDestination(flags, ghRepo, ghHost, target) && prIdentity(pr.url, pr.number) !== originIdentity(dir)) {
+  if (selectsDestination(flags, ghRepo, ghHost, target) && !checkoutPrMatches(dir, pr.url, pr.number)) {
     return deny('The returned PR does not identify this checkout.', 'Check the selected repository and its origin.')
   }
   const head = typeof pinned === 'string' && pinned ? pinned : pr.headRefOid
@@ -290,6 +295,9 @@ function gitPush(dir, sub) {
   if (unexpanded(remote) || positional.slice(1).some(unexpanded)) return deny('cannot tell where this push goes.', LITERAL)
   const defaults = defaultBranches(dir, remote)
   const current = git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  // A fact the gate cannot read denies: git refusing the repository (it runs without the user's config, so a
+  // safe.directory entry is not read) leaves both the current branch and the default branch unknown.
+  if (current === null) return deny('cannot read this repository, so it cannot tell where this push goes.', 'Push from a checkout git reads without your config, or push in your own terminal.')
   const specs = positional.slice(1)
   const dsts = specs.length ? specs.map(spec => pushDestination(spec, current)) : [current]
   if (dsts.includes('*')) return deny('a pattern or "matching" push can update the default branch directly.', 'Push one branch by name.')
@@ -338,7 +346,7 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
   for (const c of simpleCommands(text)) {
     const { word, args } = c
     if (c.tooDeep || c.stdinScript) {
-      if (GATED_TEXT.test(text)) return deny(c.tooDeep ? 'a command nested too deeply to check.' : 'a script fed to a shell on its input cannot be checked.', 'Run the commands directly.')
+      if (GATED_TEXT.test(text) || namesPlanApproval(text)) return deny(c.tooDeep ? 'a command nested too deeply to check.' : 'a script fed to a shell on its input cannot be checked.', 'Run the commands directly.')
       continue
     }
     if (word === 'cd' || word === 'pushd') { dir = cdTo(dir, args); continue }

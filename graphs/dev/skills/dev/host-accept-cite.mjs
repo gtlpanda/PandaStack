@@ -3,9 +3,8 @@
 // an UNMET and appends only fixed wording plus path[:line], never project output. Inputs are never written.
 import { posix } from 'node:path'
 
-// A harness or node:test declaration line: `test(` or `await test(` at the start of the line.
+// The start of a harness declaration line, for its literal name: `test(` or `await test(` at the start of the line.
 const DECL = String.raw`^\s*(?:await\s+)?test\(`
-const DECL_RE = new RegExp(DECL)
 const NAME_RE = new RegExp(DECL + /\s*(?:'((?:[^'\\\n]|\\['"\\])*)'|"((?:[^"\\\n]|\\['"\\])*)"|`([^`\\\n]*)`)\s*(?:,|$)/.source)
 // Citations are resolved against the names git lists, never by tokenising the evidence, so a name may hold any
 // character (src/routes/[id].test.mjs, tests/a b.mjs, tests/ü.mjs). A name is cited where its exact bytes end at a
@@ -22,9 +21,10 @@ const SPACE = /\s/
 // The ASCII run scanner, kept only to catch an unlisted test-shaped name written without `:L` (rule R3 below).
 const RUN_RE = /[\w.\/@+-]+/g
 const JS_PREFIX_RE = /\.(?:mjs|cjs|js)(?!\w)/g
-const NODE_RE = /\bfrom\s*(['"])node:test\1|\b(?:require|import)\(\s*(['"])node:test\2\s*\)/
+const NODE_RE = /\bfrom\s*(['"])node:test\1|(?<![\w$.])(?:require|import)\s*\(\s*(['"])node:test\2\s*\)/
+const VITEST_RE = /\bfrom\s*(['"])vitest\1|(?<![\w$.])(?:require|import)\s*\(\s*(['"])vitest\2\s*\)/
 // One alternation on purpose: the \3 backreference counts groups across both branches. Use only with matchAll (g flag).
-const HARNESS_RE = /\bfrom\s*(['"])(\.\.?\/[^'"\n]*)\1|\b(?:require|import)\(\s*(['"])(\.\.?\/[^'"\n]*)\3\s*\)/g
+const HARNESS_RE = /\bfrom\s*(['"])(\.\.?\/[^'"\n]*)\1|(?<![\w$.])(?:require|import)\s*\(\s*(['"])(\.\.?\/[^'"\n]*)\3\s*\)/g
 
 // A name may start at `at` when nothing before it continues a path; a leading './' is allowed on the same terms.
 function startsAt(evidence, at) {
@@ -167,7 +167,10 @@ export function testKind(relPath, source) {
   const node = NODE_RE.test(source)
   const harness = [...source.matchAll(HARNESS_RE)]
     .some(m => posix.join(posix.dirname(relPath), m[2] ?? m[4]) === 'scripts/workflow-harness.mjs')
-  return node && harness ? 'mixed' : node ? 'node' : harness ? 'harness' : null
+  // node:test or the harness decides, exactly as before vitest support: a harness test that writes a vitest fixture as a
+  // string stays a harness test. Only a file importing neither runs under its package's vitest (host-accept-vitest.mjs).
+  if (node || harness) return node && harness ? 'mixed' : node ? 'node' : 'harness'
+  return VITEST_RE.test(source) ? 'vitest' : null
 }
 
 // The JS test-file shapes of node --test, jest, vitest, mocha, jasmine and playwright, plus named acceptance, e2e and
@@ -230,48 +233,53 @@ export function harnessStatus(stdout, name) {
 }
 
 const isObj = x => x !== null && typeof x === 'object'
-const usesCounts = kind => kind === 'harness' || kind === 'mixed'
+const harnessKind = kind => kind === 'harness' || kind === 'mixed'
 const failing = e => e.type === 'fail' && !e.skip && !e.todo // F3 todo and F4 skip failures do not fail
 
 // One served file's usable result, or null (NO_RESULT). F1: events null means no events.
+// A record runAcceptance marked with an error is no result, except a vitest file vitest did not collect, which keeps its
+// own code. A vitest result must carry its events: missing events are never read as an empty pass.
 function readResult({ kind, result: r }) {
-  if (!isObj(r) || !Number.isInteger(r.code) || (usesCounts(kind) && !isObj(r.counts))) return null
+  if (isObj(r) && kind === 'vitest' && r.error === 'HOST_ACCEPT_NOT_COLLECTED') return { error: r.error }
+  if (!isObj(r) || r.error !== undefined || !Number.isInteger(r.code) || (harnessKind(kind) && !isObj(r.counts))) return null
+  if (kind === 'vitest' && !Array.isArray(r.events)) return null
   const events = Array.isArray(r.events) ? r.events.filter(isObj) : [], counts = isObj(r.counts) ? r.counts : null
   return { events, counts, stdout: r.stdout, failed: r.code !== 0 || events.some(failing) || counts?.fail > 0 }
 }
 
-// One citation at its exact line: null when nothing matches, else { failed, skipped }. Never the nearest earlier
-// declaration: in host mode the auditor cites the declaration line, and a guess can credit the wrong test.
-// (a) reporter events at the line in this exact file (F2: a plain absolute path); (b) the harness line for a
-// literal name, no fallback; (c) whole-file counts.
+// One citation at its exact line: null when nothing matches, else { failed, skipped }. Only what the runner itself
+// reported at that line counts, never the source: (a) reporter events at the line in this exact file (F2: a plain
+// absolute path), which node:test and vitest report at a test's declaration line; (b) for a harness or mixed file, the
+// literal name declared on that line, found in the harness output. Never the nearest earlier declaration, an assertion
+// line or whole-file counts: none of them says that a test ran.
 function judge(entry, file, line) {
   const ev = file.events.filter(e => e.line === line && e.file === entry.abs)
   if (ev.length > 0) return { failed: ev.some(failing), skipped: ev.some(e => e.skip || e.todo) }
+  if (!harnessKind(entry.kind)) return null
   const text = typeof entry.source === 'string' ? entry.source.split('\n')[line - 1] : undefined
-  const name = harnessName(text), c = file.counts
-  let st = null
-  if (name !== null) st = harnessStatus(file.stdout, name)
-  else if (typeof text === 'string' && DECL_RE.test(text) && usesCounts(entry.kind) && c !== null) {
-    st = c.fail > 0 ? 'fail' : c.skipped > 0 ? 'skip' : c.pass >= 1 ? 'pass' : null
-  }
+  const name = harnessName(text), st = name === null ? null : harnessStatus(file.stdout, name)
   return st === null ? null : { failed: st === 'fail', skipped: st === 'skip' }
 }
 
 // The verdict for one MET criterion: { c } kept or changed, { c, code } escalated, { c, rework } downgraded.
+// Every cited line of a served test file needs its own runner report (judge); one without escalates
+// HOST_ACCEPT_CITE_DECLARATION, which tells the auditor to cite the test's declaration line, even when another cited
+// test passed, and even when the file failed (an unconfirmable citation never starts a rework).
 function verdict(c, byPath, names) {
   const cites = citations(c.evidence, names).filter(x => byPath.has(x.path))
   if (cites.length === 0) return { c }
   const files = new Map()
   for (const { path } of cites) if (!files.has(path)) files.set(path, readResult(byPath.get(path)))
   if ([...files.values()].includes(null)) return { c, code: 'HOST_ACCEPT_NO_RESULT' }
-  const matched = cites.map(x => ({ ...x, j: judge(byPath.get(x.path), files.get(x.path), x.line) }))
-    .filter(x => x.j !== null)
-  if (matched.length === 0) return { c, code: 'HOST_ACCEPT_UNMATCHED' }
-  const hit = matched.find(x => x.j.failed)
+  const uncollected = [...files.values()].find(f => f.error !== undefined)
+  if (uncollected) return { c, code: uncollected.error }
+  const judged = cites.map(x => ({ ...x, j: judge(byPath.get(x.path), files.get(x.path), x.line) }))
+  if (judged.some(x => x.j === null)) return { c, code: 'HOST_ACCEPT_CITE_DECLARATION' }
+  const hit = judged.find(x => x.j.failed)
   const where = hit ? hit.path + ':' + hit.line : [...files].find(([, f]) => f.failed)?.[0]
   if (where !== undefined) return { c: { ...c, status: 'UNMET', evidence: c.evidence + ' | host: UNMET, ' + where + ' failed on the host' }, rework: true }
-  if (matched.some(x => x.j.skipped)) return { c, code: 'HOST_ACCEPT_SKIPPED' }
-  return { c: { ...c, evidence: c.evidence + ' | host: ' + matched.length + ' cited test(s) passed on the host' } }
+  if (judged.some(x => x.j.skipped)) return { c, code: 'HOST_ACCEPT_SKIPPED' }
+  return { c: { ...c, evidence: c.evidence + ' | host: ' + judged.length + ' cited test(s) passed on the host' } }
 }
 
 // confirm(criteria, served, listed) -> { criteria, outcome: 'ok'|'rework'|'escalate', code }. A served entry is

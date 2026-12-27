@@ -71,13 +71,18 @@ await test('a trailer is not an authority: every merge gets the same answer with
   }, { change: { 'src/a.js': 'a\n' } })
 })
 
-await test('no code outside the tests reads a PandaStack-Merged-By trailer (P6c)', () => {
+// P7b: the policy merge writes the trailer, as a label, in exactly one line of release-native.mjs; nothing else names it.
+await test('no code outside the tests reads a PandaStack-Merged-By trailer; one line writes it (P6c, P7b)', () => {
   const root = fileURLToPath(new URL('../../../', import.meta.url))
   const files = spawnSync('git', ['ls-files', '-z', '--', '*.mjs', '*.js'], { cwd: root, env: ENV, encoding: 'utf8' }).stdout.split('\0').filter(Boolean)
   assert.ok(files.length > 100, `git ls-files listed ${files.length} files`)
-  const readers = files.filter(f => !/(^|\/)tests?\//.test(f) && !/\.test\.mjs$/.test(f))
-    .filter(f => readFileSync(join(root, f), 'utf8').split('\n').some(line => /merged-by/i.test(line) && !/^\s*\/\//.test(line)))
+  const naming = f => readFileSync(join(root, f), 'utf8').split('\n').filter(line => /merged-by/i.test(line) && !/^\s*\/\//.test(line))
+  const WRITER = 'graphs/release/skills/release-pr/release-native.mjs'
+  const readers = files.filter(f => !/(^|\/)tests?\//.test(f) && !/\.test\.mjs$/.test(f) && f !== WRITER).filter(f => naming(f).length > 0)
   assert.deepEqual(readers, [])
+  const written = naming(WRITER)
+  assert.equal(written.length, 1, written.join('\n'))
+  assert.match(written[0], /^const mergeBody = head => `[^`]*\\n\\nPandaStack-Merged-By: policy\/v1\\nPandaStack-Policy-Head: \$\{head\}\\n`$/)
 })
 
 await test('--admin and --auto are denied on every merge (P6)', () => prFixture(({ head, decide }) => {
@@ -112,3 +117,20 @@ await test('--disable-auto skips the hunt rule only when it really turns auto-me
   for (const d of DISABLE_TRUE) assert.equal(decide(`gh pr merge 7 ${d}`), null, `turns auto-merge off: ${d}`)
   for (const d of DISABLE_NOT_TRUE) assert.equal(decide(`gh pr merge 7 --squash ${d}`), plain, `asks for a merge: ${d}`)
 }, { change: { 'src/a.js': 'a\n' } }))
+
+// A script the gate cannot read (fed to a shell on its input, or nested past depth 5) is denied when its text names a
+// plan approval, as it is for gh and push (P6 hunt F6). nest(s): s inside six levels of `bash -c '...'`.
+const nest = s => { let c = s; for (let i = 0; i < 6; i += 1) c = `bash -c '${c.replace(/'/g, `'\\''`)}'`; return c }
+const APPROVALS = ['node scripts/pandastack.mjs approve 1f2e', 'node /x/PandaStack/graphs/hunt/skills/bughunt/plan-approval.mjs approve 1f2e --repo .',
+  'pandastack approve 1f2e', '/usr/local/bin/pandastack approve 1f2e']
+
+await test('a script the gate cannot read is denied when it names a plan approval (P6 hunt F6)', () => prFixture(({ decide }) => {
+  for (const a of APPROVALS) {
+    for (const command of [`echo '${a}' | bash`, `printf '%s\\n' '${a}' | sh -s`, `echo '${a}' | zsh -`])
+      assert.match(decide(command) ?? 'allowed', /a script fed to a shell on its input cannot be checked/, command)
+    assert.match(decide(nest(a)) ?? 'allowed', /a command nested too deeply to check/, nest(a))
+  }
+  assert.ok(nest('true').split('bash -c').length === 7, 'nest builds six levels')
+  for (const command of ["echo 'node scripts/pandastack.mjs request --plan p.md' | bash", "echo 'echo approve' | bash", "echo 'ls' | bash", nest('echo approve')])
+    assert.equal(decide(command), null, command)
+}))

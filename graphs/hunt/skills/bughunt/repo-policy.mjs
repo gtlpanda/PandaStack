@@ -38,7 +38,9 @@ function validatePolicy(policyText, defaultBranch) {
     if (unknown.length) fail(`${POLICY_FILE} has unknown keys: ${unknown.join(', ')}`)
     if (raw.version !== 1) fail(`${POLICY_FILE} version must be 1`)
     const config = { autoMerge: true, productionBranches: [defaultBranch], requiredChecks: [], protected: [], guarded: [], hashPins: [], mergeMethod: null, carryOver: true, ...raw }
-    for (const k of ['autoMerge', 'carryOver']) if (typeof config[k] !== 'boolean') fail(`${k} must be a boolean`)
+    // autoMerge: false (off), true (the conditional rule) or "all" (any PR an agent opens into a non-production branch).
+    if (![true, false, 'all'].includes(config.autoMerge)) fail('autoMerge must be true, false or "all"')
+    if (typeof config.carryOver !== 'boolean') fail('carryOver must be a boolean')
     for (const k of ['productionBranches', 'requiredChecks']) listOf(config[k], isText, k)
     for (const k of ['protected', 'guarded']) listOf(config[k], isRepoPath, k)
     const pin = e => isObject(e) && Object.keys(e).length === 2 && isFilePath(e.manifest) && isText(e.pathField)
