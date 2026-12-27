@@ -127,7 +127,7 @@ function ghJson(gh, args) {
   if (!r.ok) throw new Error(`gh ${args.join(' ')} failed: ${r.error}`)
   try { return JSON.parse(r.stdout) } catch { throw new Error(`gh ${args.join(' ')} printed no JSON`) }
 }
-const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,baseRefOid,url,isCrossRepository'
+const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,baseRefOid,url,isCrossRepository,body'
 
 // Branch protection's required checks plus the policy's own list: the policy can only add checks. When
 // GitHub says the branch is not protected (404) or cannot be read on this plan or token (403), the policy list
@@ -170,12 +170,15 @@ function checksOf(gh, pr) {
 // reviewStatus's answer as the facts' hunt: head is the commit the status was computed for (target), so a
 // hunt carried to the head by an exemption the gate accepts counts, and an unhunted head is null.
 // open lists the hunt's open findings by id; a hunted status without a readable list gives null, which is not
-// shaped as facts, so every rule refuses it.
+// shaped as facts, so every rule refuses it. because (the disposition's reasons) and openFindings (each open finding
+// in the ledger's words) serve listedFindings; either unreadable is null, and merge-policy.mjs checks their shape.
 export function huntFact(status) {
   const hunted = status?.hunted === true
   const open = !hunted ? [] : Array.isArray(status.open) && status.open.every(id => typeof id === 'string') ? status.open : null
+  const because = !hunted ? [] : Array.isArray(status.because) && status.because.every(r => typeof r === 'string') ? status.because : null
+  const openFindings = !hunted ? [] : Array.isArray(status.openFindings) ? status.openFindings : null
   return { hunted, docsOnly: status?.docsOnly === true, head: hunted && typeof status.target === 'string' ? status.target : null,
-    disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null, open }
+    disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null, open, because, openFindings }
 }
 // Whether PR pr's base requires a merge queue: GitHub's isMergeQueueEnabled, the field gh pr merge itself reads
 // (gh 2.89.0) to queue a PR instead of merging it. Anything but a boolean throws.
@@ -212,7 +215,7 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   const { files, commits } = gitFacts(repo, { baseOid: localBase, headOid: view.headRefOid, policy: classifyWith })
   const inCheckout = typeof view.url === 'string' && checkoutPrMatches(repo, view.url, view.number)
   const facts = {
-    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: null, inCheckout, isCrossRepository: view.isCrossRepository, isMergeQueueEnabled: mergeQueueOf(gh, loc) },
+    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: null, inCheckout, isCrossRepository: view.isCrossRepository, isMergeQueueEnabled: mergeQueueOf(gh, loc) , body: view.body },
     localBaseOid: localBase,
     hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc, prUrl: inCheckout ? view.url : null })),
     requiredChecks: requiredChecksOf(gh, loc, view.baseRefName, policy),

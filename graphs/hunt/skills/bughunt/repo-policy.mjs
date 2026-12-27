@@ -15,7 +15,7 @@ const POLICY_FILE = '.pandastack/merge-policy.json'
 const GUARD_PATHS = ['graphs/hunt/', 'graphs/release/', 'core/skills/findings/', 'install.sh', 'settings.json']
 const GUARDED = ['.github/', 'CODEOWNERS', 'docs/CODEOWNERS', '.pandastack/', '.claude/', '.codex/', '.githooks/', '.husky/', ...GUARD_PATHS]
 const PROTECTED = ['CLAUDE.md', 'AGENTS.md', CONFIG_FILE]
-const KEYS = ['version', 'autoMerge', 'productionBranches', 'requiredChecks', 'protected', 'guarded', 'hashPins', 'mergeMethod', 'carryOver']
+const KEYS = ['version', 'autoMerge', 'productionBranches', 'requiredChecks', 'protected', 'guarded', 'hashPins', 'mergeMethod', 'carryOver', 'listedFindings']
 const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x)
 const isText = x => typeof x === 'string' && x.length > 0
 // Every configured path is compared literally, as git lists paths (autobuild passes frozen entries to git
@@ -37,10 +37,12 @@ function validatePolicy(policyText, defaultBranch) {
     const unknown = Object.keys(raw).filter(k => !KEYS.includes(k))
     if (unknown.length) fail(`${POLICY_FILE} has unknown keys: ${unknown.join(', ')}`)
     if (raw.version !== 1) fail(`${POLICY_FILE} version must be 1`)
-    const config = { autoMerge: true, productionBranches: [defaultBranch], requiredChecks: [], protected: [], guarded: [], hashPins: [], mergeMethod: null, carryOver: true, ...raw }
+    const config = { autoMerge: true, productionBranches: [defaultBranch], requiredChecks: [], protected: [], guarded: [], hashPins: [], mergeMethod: null, carryOver: true, listedFindings: false, ...raw }
     // autoMerge: false (off), true (the conditional rule) or "all" (any PR an agent opens into a non-production branch).
     if (![true, false, 'all'].includes(config.autoMerge)) fail('autoMerge must be true, false or "all"')
     if (typeof config.carryOver !== 'boolean') fail('carryOver must be a boolean')
+    // listedFindings: a hunt that is not a pass may still merge when its open findings are all listed (merge-policy.mjs).
+    if (typeof config.listedFindings !== 'boolean') fail('listedFindings must be a boolean')
     for (const k of ['productionBranches', 'requiredChecks']) listOf(config[k], isText, k)
     for (const k of ['protected', 'guarded']) listOf(config[k], isRepoPath, k)
     const pin = e => isObject(e) && Object.keys(e).length === 2 && isFilePath(e.manifest) && isText(e.pathField)
@@ -107,8 +109,8 @@ export function buildPolicy(input) {
       return [...pinned, manifest]
     })
     const unique = list => [...new Set(list)]
-    const { autoMerge, productionBranches, requiredChecks, mergeMethod, carryOver } = config
-    return { ok: true, policy: { autoMerge, productionBranches, requiredChecks, mergeMethod, carryOver,
+    const { autoMerge, productionBranches, requiredChecks, mergeMethod, carryOver, listedFindings } = config
+    return { ok: true, policy: { autoMerge, productionBranches, requiredChecks, mergeMethod, carryOver, listedFindings,
       guarded: unique([...GUARDED, ...config.guarded]), protected: unique([...PROTECTED, ...config.protected, ...frozen, ...pins]) } }
   } catch (e) { return { ok: false, error: errorOf(e) } }
 }

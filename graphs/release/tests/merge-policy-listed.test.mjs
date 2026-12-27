@@ -4,13 +4,20 @@
 // autoMerge true (evaluate) and "all" (evaluateAll), whose other rules all pass here. Run by scripts/test-workflow.mjs.
 import assert from 'node:assert/strict'
 import { test } from '../../../scripts/workflow-harness.mjs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { evaluate, evaluateAll } from '../skills/release-pr/merge-policy.mjs'
+import { huntFact } from '../skills/release-pr/merge-facts.mjs'
+import { buildPolicy } from '../../hunt/skills/bughunt/repo-policy.mjs'
+import { reviewStatus } from '../../hunt/skills/bughunt/review-status.mjs'
 
 const H = c => c.repeat(40)
 const PLAN = 'd'.repeat(64)
 const FINDINGS = [
-  { id: 'F1', severity: 'MEDIUM', category: 'logic', title: 'The cache keeps a stale entry', description: 'A second read returns the old value.' },
-  { id: 'codex:F2', severity: 'LOW', category: 'errors', title: 'A retry message is vague', description: 'It names no file.' },
+  { id: 'F1', severity: 'MEDIUM', category: 'logic', title: 'The cache keeps a stale entry', description: 'A second read returns the old value.', also: [] },
+  { id: 'codex:F2', severity: 'LOW', category: 'errors', title: 'A retry message is vague', description: 'It names no file.', also: [] },
 ]
 const block = lines => `<!-- pandastack:known-findings -->\n${lines.join('\n')}\n<!-- /pandastack:known-findings -->`
 const LISTED = `Summary.\n\n${block(['- F1: The cache keeps a stale entry', '- codex:F2: A retry message is vague'])}\n`
@@ -124,4 +131,69 @@ await test('listedFindings row 9: off, absent or invalid', () => {
   // "all" with the option on is stricter than "all" off: an unlisted finding is a person.
   each('on, nothing listed', body(''), 'hunt')
   for (const value of ['yes', 1, null]) each(`listedFindings ${JSON.stringify(value)}`, f => f, 'policy', p => set(p, ['policy', 'listedFindings'], value))
+})
+
+await test('listedFindings: a finding another lens also reported as security, or whose other report says fail open, goes to a person', () => {
+  each('also reported by the security lens', finding(0, 'also', ['Token check skipped (security)']), 'hunt')
+  each('another report says it fails open', finding(0, 'also', ['The guard fails open on a timeout (errors)']), 'hunt')
+  each('also reported by another lens, not security', finding(0, 'also', ['Stale entry (concurrency)']), 'merge')
+  // Unknown is a person: a finding without its other reports is not shaped as facts.
+  each('no also list', f => { delete f.hunt.openFindings[0].also; return f }, 'facts')
+})
+
+await test('listedFindings facts: the hunt fact carries the disposition\'s reasons and each open finding, or null when unreadable', () => {
+  const at = { hunted: true, docsOnly: false, target: H('b'), disposition: 'changes_requested', open: ['F1'], because: ['F1', 'A1 acceptance test fails at the head'], openFindings: [FINDINGS[0]] }
+  const f = huntFact(at)
+  assert.deepEqual([f.because, f.openFindings], [at.because, at.openFindings])
+  for (const because of [undefined, null, 'F1', [5]]) assert.equal(huntFact({ ...at, because }).because, null, JSON.stringify(because))
+  for (const openFindings of [undefined, 'F1', {}]) assert.equal(huntFact({ ...at, openFindings }).openFindings, null, JSON.stringify(openFindings))
+  assert.equal(huntFact({ ...at, open: null, openFindings: null }).openFindings, null, 'not known in full')
+  assert.deepEqual([huntFact({ hunted: false }).because, huntFact({ hunted: false }).openFindings], [[], []], 'an unhunted head has none')
+})
+
+await test('listedFindings policy key: true or false, read at the base; anything else makes the policy invalid', () => {
+  const build = text => buildPolicy({ policyText: text, baseAutobuildText: null, headAutobuildText: null, manifestTexts: {}, defaultBranch: 'main' })
+  assert.equal(build(null).policy.listedFindings, false, 'off by default')
+  assert.equal(build(JSON.stringify({ version: 1 })).policy.listedFindings, false)
+  for (const v of [true, false]) assert.equal(build(JSON.stringify({ version: 1, listedFindings: v })).policy.listedFindings, v)
+  for (const v of ['true', 1, 0, null, 'yes', []]) {
+    const r = build(JSON.stringify({ version: 1, listedFindings: v }))
+    assert.equal(r.ok, false, JSON.stringify(v)); assert.match(r.error, /listedFindings must be a boolean/)
+  }
+})
+
+await test('listedFindings review status: each open finding with its own words, or null when the list is not known in full', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'listed-status-')))
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_') && !k.startsWith('GIT_CONFIG') && !k.startsWith('GIT_AUTHOR') && !k.startsWith('GIT_COMMITTER')) delete env[k]
+  const git = (...args) => { const r = spawnSync('git', args, { cwd: root, env, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim() }
+  try {
+    git('init', '-q', '-b', 'main'); writeFileSync(join(root, 'a.js'), 'a\n'); git('add', '-A'); git('commit', '-qm', 'base')
+    const base = git('rev-parse', 'HEAD')
+    git('switch', '-qc', 'feat'); writeFileSync(join(root, 'a.js'), 'b\n'); git('commit', '-qam', 'change')
+    const head = git('rev-parse', 'HEAD')
+    const one = (id, extra) => ({ finding_id: id, title: `${id} title`, description: `${id} words`, file_path: 'a.js', line_range: [1, 1], bug_category: 'logic', severity: 'MEDIUM', confidence: 90,
+      expected_behavior: 'e', actual_behavior: 'a', failure_scenario: { trigger: 't', path: 'p', observable: 'o' }, evidence: [{ file: 'a.js', line: 1, quote: 'q' }],
+      verification_status: 'confirmed', fix_status: 'none', head, history: [], test_results: [], ...extra })
+    const dir = join(root, '.git', 'bughunt', 'pr-7'); mkdirSync(dir, { recursive: true })
+    const save = extra => writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ version: 1, key: 'pr-7', target: { kind: 'pr', pr: 7, head, mergeBase: base, url: 'https://github.com/o/r/pull/7' },
+      findings: [one('F1', { also_reported_as: ['Stale (security)'] }), one('F2', { verification_status: 'refuted' })], coverage: [], routing: null, status: 'done', reason: null,
+      runs: [{ at: '2026-12-27T00:00:00Z', mode: 'discover', head, status: 'done' }], ...extra }))
+    save({})
+    const s = reviewStatus(root, head, { base: 'main' })
+    assert.deepEqual([s.hunted, s.disposition, s.open], [true, 'changes_requested', ['F1']], JSON.stringify(s))
+    assert.deepEqual(s.openFindings, [{ id: 'F1', severity: 'MEDIUM', category: 'logic', title: 'F1 title', description: 'F1 words', also: ['Stale (security)'] }])
+    save({ cappedHeads: [head] })
+    const capped = reviewStatus(root, head, { base: 'main' })
+    assert.deepEqual([capped.open, capped.openFindings], [null, null], JSON.stringify(capped))
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+await test('listedFindings: every way a hunter writes "fails open" goes to a person; words that only look alike do not', () => {
+  for (const t of ['The gate fails open', 'fail-open on timeout', 'It failed open', 'failing open when gh errs', 'FAIL OPEN', 'failopen path']) {
+    each(t, finding(0, 'description', t), 'hunt')
+  }
+  for (const t of ['The read may fail to open the file', 'An open failure is logged', 'failover opens a second socket', 'nonfail open']) {
+    each(t, finding(0, 'description', t), 'merge')
+  }
 })

@@ -18,7 +18,7 @@ const BASE = { policyText: null, baseAutobuildText: null, headAutobuildText: nul
 const GUARD_PATHS = ['graphs/hunt/', 'graphs/release/', 'core/skills/findings/', 'install.sh', 'settings.json']
 const GUARDED = ['.github/', 'CODEOWNERS', 'docs/CODEOWNERS', '.pandastack/', '.claude/', '.codex/', '.githooks/', '.husky/', ...GUARD_PATHS]
 const PROTECTED = ['CLAUDE.md', 'AGENTS.md', 'autobuild.json']
-const DEFAULTS = { autoMerge: true, productionBranches: ['main'], requiredChecks: [], mergeMethod: null, carryOver: true, guarded: GUARDED, protected: PROTECTED }
+const DEFAULTS = { autoMerge: true, productionBranches: ['main'], requiredChecks: [], mergeMethod: null, carryOver: true, listedFindings: false, guarded: GUARDED, protected: PROTECTED }
 const build = o => buildPolicy({ ...BASE, ...o })
 const policyOf = o => { const r = build(o); assert.equal(r.ok, true, r.error); return r.policy }
 // fn must not throw and must return { ok: false, error: <non-empty string> }.
@@ -31,8 +31,8 @@ await test('an absent or version-only policy gives the documented defaults (AC1)
   assert.deepEqual(build({ policyText: '{"version":1}' }), { ok: true, policy: DEFAULTS })
 })
 await test('every allowed policy key is honoured and lists follow the built-ins (AC2)', () => {
-  const policyText = P({ autoMerge: false, productionBranches: ['main', 'release'], requiredChecks: ['test'], protected: ['docs/', 'infra'], guarded: ['deploy/'], hashPins: [], mergeMethod: 'squash', carryOver: false })
-  assert.deepEqual(policyOf({ policyText }), { autoMerge: false, productionBranches: ['main', 'release'], requiredChecks: ['test'], mergeMethod: 'squash', carryOver: false, guarded: [...GUARDED, 'deploy/'], protected: [...PROTECTED, 'docs/', 'infra'] })
+  const policyText = P({ autoMerge: false, productionBranches: ['main', 'release'], requiredChecks: ['test'], protected: ['docs/', 'infra'], guarded: ['deploy/'], hashPins: [], mergeMethod: 'squash', carryOver: false, listedFindings: true })
+  assert.deepEqual(policyOf({ policyText }), { autoMerge: false, productionBranches: ['main', 'release'], requiredChecks: ['test'], mergeMethod: 'squash', carryOver: false, listedFindings: true, guarded: [...GUARDED, 'deploy/'], protected: [...PROTECTED, 'docs/', 'infra'] })
   // The switch's third setting (automerge-switch S1): exactly the string "all".
   for (const autoMerge of [true, false, 'all']) assert.equal(policyOf({ policyText: P({ autoMerge }) }).autoMerge, autoMerge, J(autoMerge))
   assert.equal(policyOf({ policyText: P({ mergeMethod: null }) }).mergeMethod, null)
@@ -53,7 +53,7 @@ await test('invalid policy text and mistyped inputs fail closed (AC3)', () => {
     ['manifest ./m.json', { policyText: P({ hashPins: [{ manifest: './m.json', pathField: 'path' }] }), manifestTexts: { './m.json': '{}' } }],
     ['hashPin without pathField', pins([{ manifest: 'm.json' }])],
     ['hashPin with an extra key', pins([{ manifest: 'm.json', pathField: 'path', extra: 1 }])],
-    ['mergeMethod rebase', { policyText: P({ mergeMethod: 'rebase' }) }], ['string carryOver', { policyText: P({ carryOver: 'no' }) }],
+    ['mergeMethod rebase', { policyText: P({ mergeMethod: 'rebase' }) }], ['string carryOver', { policyText: P({ carryOver: 'no' }) }], ['string listedFindings', { policyText: P({ listedFindings: 'true' }) }],
     ['undefined policyText', { policyText: undefined }], ['number policyText', { policyText: 5 }],
     ['undefined baseAutobuildText', { baseAutobuildText: undefined }], ['number headAutobuildText', { headAutobuildText: 5 }],
     ['empty defaultBranch', { defaultBranch: '' }], ['Map manifestTexts', { manifestTexts: new Map() }],

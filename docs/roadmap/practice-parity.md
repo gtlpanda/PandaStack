@@ -231,6 +231,24 @@ narrow slice, **M** several slices, **L** cross-system or host work.
   - `"all"` has its rule written, but nothing calls it yet.
   - A passing hunt carries over a base update only when the PR's own changes are identical by object ID and the
     base touched none of its files (#203).
+  - Under `"all"`, guarded paths merge without a person: the gate and merge code (`graphs/hunt/`,
+    `graphs/release/`, `core/skills/findings/`, `install.sh`, `settings.json`), the merge policy itself
+    (`.pandastack/`), the hook directories (`.claude/`, `.codex/`, `.githooks/`, `.husky/`) and `CODEOWNERS`.
+    So do protected files (`CLAUDE.md`, `AGENTS.md`, `autobuild.json`, frozen and hash-pinned files). Only a change
+    under `.github/` goes to a person. The policy is read at the base, so a PR's own policy edit applies only to
+    later PRs.
+  - `listedFindings: true` (default `false`) lets a hunt that is not a clean pass merge, under `true` or `"all"`,
+    when all of these hold. Anything else goes to a person.
+    - The hunt is complete: its last run finished, every routed lens was covered, nothing was dropped over the cap,
+      every split-hunt part was read, and every reason for the disposition is an open finding (no acceptance test
+      failing or not run, no declined step).
+    - Every open finding is MEDIUM or LOW, at any verification status.
+    - No open finding is in the security lens, was also reported by it, or says it fails open. That last test is a
+      word heuristic until findings carry a field for it.
+    - Every open finding is listed in the PR body's one `<!-- pandastack:known-findings -->` block as
+      `- <id>: <the ledger's title>`. The ledger decides; the body only discloses.
+  - Under `"all"`, `listedFindings: true` is stricter than off: off, `"all"` merges any finished hunt and only
+    records its open findings. Each policy merge's record lists the open findings it merged with.
   - The audit's deferral of autonomous release changes, below, still stands on this page. Wider use is the owner's
     decision.
 - **Worktree reclaim list (proposed, S).** A read-only list that joins worktrees to active ownership and merge

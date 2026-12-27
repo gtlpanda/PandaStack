@@ -38,7 +38,8 @@ await test('policy-merge merges a policy approval at its head, by url, with one 
   assert.deepEqual(read('merge.json'), { mergeSha: MERGE_SHA, targets }, 'verify runs as after land')
   const [record, ...others] = records()
   assert.equal(others.length, 0)
-  assert.deepEqual(Object.keys(record), ['v', 'url', 'pr', 'base', 'head', 'readySha', 'mergeSha', 'method', 'checkedAt', 'mergedAt', 'factsSha256'])
+  assert.deepEqual(Object.keys(record), ['v', 'url', 'pr', 'base', 'head', 'readySha', 'mergeSha', 'method', 'checkedAt', 'mergedAt', 'factsSha256', 'openFindings'])
+  assert.deepEqual(record.openFindings, [], 'the open findings it merged with: none for a docs-only PR')
   assert.deepEqual([record.v, record.url, record.pr, record.base, record.head, record.readySha, record.mergeSha, record.method, record.mergedAt],
     [1, PR_URL, 7, 'dev', head, bound, MERGE_SHA, 'squash', MERGED_AT])
   assert.ok(ISO(record.checkedAt) && SHA256.test(record.factsSha256), J(record))

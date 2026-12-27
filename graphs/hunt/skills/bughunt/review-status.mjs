@@ -542,7 +542,11 @@ function readReviewStatus(repo, head, { base = null, pr = null, prUrl = null, is
     if (capped) d = withCap(d)
     const complete = !legs.problem && !capped && read.status === 'done' && uncoveredLenses(read).length === 0
     const open = complete ? findings.filter(OPEN).map(f => f.finding_id) : null
-    covering.push({ key, ledger, head: h, exempt, d, open, fills: legs.fills || [] })
+    // openFindings: the same findings in the ledger's own words, for the merge policy's listedFindings; null exactly when
+    // open is. also: the titles other lenses reported it under, "<title> (<lens>)".
+    const openFindings = complete ? findings.filter(OPEN).map(f => ({ id: f.finding_id, severity: f.severity, category: f.bug_category,
+      title: f.title, description: f.description, also: [...(f.also_reported_as || [])] })) : null
+    covering.push({ key, ledger, head: h, exempt, d, open, openFindings, fills: legs.fills || [] })
   }
   // Last, after every ledger and fill the answer rests on. A pass found by branch also answers for its own pull request.
   for (const asked of new Set([pr, ...covering.map(c => c.ledger.target?.pr ?? null)])) {
@@ -558,7 +562,7 @@ function readReviewStatus(repo, head, { base = null, pr = null, prUrl = null, is
   const best = pool.reduce((a, b) => ((WORST[b.d.disposition] ?? 1) > (WORST[a.d.disposition] ?? 1) ? b : a))
   return {
     ...(block ? { kind: block.kind, resolvedReceipts: block.resolvedReceipts, reviewRequired: false } : {}),
-    hunted: true, docsOnly: false, key: best.key, head: best.head, target: sha, disposition: best.d.disposition, because: best.d.because, open: best.open,
+    hunted: true, docsOnly: false, key: best.key, head: best.head, target: sha, disposition: best.d.disposition, because: best.d.because, open: best.open, openFindings: best.openFindings,
     exempt: best.exempt.map(e => ({ commit: e.commit, because: e.because })),
     ...(best.fills.length ? { fills: best.fills } : {}),
   }

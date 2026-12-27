@@ -231,12 +231,19 @@ await test('the base is the branch tip on GitHub now, never gh pr view\'s baseRe
   }
 }))
 await test('the hunt fact maps reviewStatus: the target counts, an unhunted head is null (P5b)', () => {
-  assert.deepEqual(huntFact({ hunted: true, docsOnly: false, head: 'a'.repeat(40), target: 'b'.repeat(40), disposition: 'pass', open: ['F1'] }), { hunted: true, docsOnly: false, head: 'b'.repeat(40), disposition: 'pass', open: ['F1'] })
-  assert.deepEqual(huntFact({ hunted: false, docsOnly: true, head: 'a'.repeat(40) }), { hunted: false, docsOnly: true, head: null, disposition: null, open: [] })
-  for (const bad of [undefined, null, {}, { hunted: 'yes' }]) assert.deepEqual(huntFact(bad), { hunted: false, docsOnly: false, head: null, disposition: null, open: [] })
+  assert.deepEqual(huntFact({ hunted: true, docsOnly: false, head: 'a'.repeat(40), target: 'b'.repeat(40), disposition: 'pass', open: ['F1'] }), { hunted: true, docsOnly: false, head: 'b'.repeat(40), disposition: 'pass', open: ['F1'], because: null, openFindings: null })
+  assert.deepEqual(huntFact({ hunted: false, docsOnly: true, head: 'a'.repeat(40) }), { hunted: false, docsOnly: true, head: null, disposition: null, open: [], because: [], openFindings: [] })
+  for (const bad of [undefined, null, {}, { hunted: 'yes' }]) assert.deepEqual(huntFact(bad), { hunted: false, docsOnly: false, head: null, disposition: null, open: [], because: [], openFindings: [] })
   // A hunt whose open findings cannot be read is not shaped as facts, so every rule that reads them refuses (S1).
   for (const open of [undefined, null, 'F1', [5]]) assert.equal(huntFact({ hunted: true, docsOnly: false, target: 'b'.repeat(40), disposition: 'pass', open }).open, null, JSON.stringify(open))
 })
+await test('listedFindings: the facts carry the PR body, read in the same gh pr view as the head', () => prFixture(({ head, base, check }) => {
+  // gh prints only the fields it was asked for.
+  const all = { number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false, body: 'Known findings below.' }
+  const view = args => { const asked = args[args.indexOf('--json') + 1].split(','); return { ok: true, status: 0, error: '', stdout: J(Object.fromEntries(Object.entries(all).filter(([k]) => asked.includes(k)))) } }
+  const { code, verdict, said } = check({ 'pr view 7 --json number': view })
+  assert.equal(code, 0, said); assert.equal(verdict.facts.pr.body, 'Known findings below.')
+}))
 await test('bad usage is exit 2, also when run as a program (P5b)', () => {
   for (const argv of [[], ['check'], ['check', '--repo', '/x'], ['check', '--repo', '/x', '--pr', '0'], ['check', '--repo', '/x', '--pr', '7', '--pr', '8'], ['merge', '--repo', '/x', '--pr', '7']])
     assert.equal(checkMain(argv, { out() {}, err() {} }), 2, J(argv))

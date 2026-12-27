@@ -294,7 +294,7 @@ function judge(top, gh, { pr, head, base }) {
   if (facts.pr.headRefOid !== head || facts.pr.baseRefName !== base) throw refuse('HEAD_MISMATCH', 2)
   const verdict = evaluate(facts, policyResult)
   if (!verdict.eligible) throw refuse('NOT_ELIGIBLE', 2)
-  return { method: verdict.method, url: prUrl, factsSha256: sha256(JSON.stringify(facts)), checkedAt: new Date().toISOString(), facts }
+  return { method: verdict.method, url: prUrl, factsSha256: sha256(JSON.stringify(facts)), checkedAt: new Date().toISOString(), facts, openFindings: verdict.openFindings }
 }
 
 // The approval held now, or null when the file holds none that can be read (a policy approve then replaces it).
@@ -403,7 +403,7 @@ function policyMerge(top, dir, args) {
   const again = boundApproval(dir, args.pr).approval
   if (BOUND.some(k => again[k] !== approval[k])) throw refuse('BINDING_CHANGED', 2)
   const attempt = { url: approval.url, pr: args.pr, head: approval.head, base: approval.base, readySha: approval.readySha, by: 'policy',
-    method: verdict.method, factsSha256: verdict.factsSha256, checkedAt: verdict.checkedAt, at: new Date().toISOString(),
+    method: verdict.method, factsSha256: verdict.factsSha256, checkedAt: verdict.checkedAt, openFindings: verdict.openFindings, at: new Date().toISOString(),
     targets: Array.isArray(ready.targets) ? ready.targets : [] }
   // The head's one merge claim (merge-record.mjs), claimed first: whichever path holds it (auto-merge, land, this)
   // sends the merge, and no other path sends a second request for this head (S2a hunt r3 F3, r4 F7).
@@ -467,7 +467,7 @@ function settle(top, dir, gh, attempt, own) {
     if (own) {
       recorded = appendRecord(top, { v: 1, url: attempt.url, pr: attempt.pr, base: attempt.base, head: attempt.head, readySha: attempt.readySha,
         mergeSha, method: attempt.method, checkedAt: attempt.checkedAt, mergedAt: typeof pr.mergedAt === 'string' ? pr.mergedAt : null,
-        factsSha256: attempt.factsSha256 })
+        factsSha256: attempt.factsSha256, openFindings: Array.isArray(attempt.openFindings) ? attempt.openFindings : null })
     }
     if (!recorded) ledger.warnings.push(own ? 'the merge record could not be appended to pandastack/policy-merges.jsonl: this merge is not counted'
       : 'not recorded: gh failed or found the pull request already merged, or this is a rerun, so this merge is not counted as the policy\'s')

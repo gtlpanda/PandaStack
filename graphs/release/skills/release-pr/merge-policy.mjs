@@ -49,7 +49,7 @@ const huntShape = (v, at) => {
   if (why !== null) return why
   if (!Object.hasOwn(v, 'open')) return v.hunted ? `${at}.open is missing` : null
   // because and openFindings, when given, are shaped; without them a hunt that is not a pass never merges by its list.
-  const finding = shape({ id: text, severity: string, category: string, title: string, description: string })
+  const finding = shape({ id: text, severity: string, category: string, title: string, description: string, also: list(string) })
   return list(string)(v.open, `${at}.open`) ?? (Object.hasOwn(v, 'because') ? list(string)(v.because, `${at}.because`) : null)
     ?? (Object.hasOwn(v, 'openFindings') ? orNull(list(finding))(v.openFindings, `${at}.openFindings`) : null)
 }
@@ -138,8 +138,10 @@ function knownLines(body) {
   if (end < 0) return 'the PR body\'s known-findings block is never closed'
   return parts[1].slice(0, end).split('\n').map(l => /^- (\S+?): (.*)$/.exec(l)).filter(Boolean).map(m => ({ id: m[1], title: words(m[2]) }))
 }
-// A heuristic until findings carry a field for it (D2): the security lens, or text that says the code fails open.
-const FAIL_OPEN = /fail[\s-]?open/i
+// A heuristic until findings carry a field for it (D2): the security lens, or text that says the code fails open, in
+// the finding or in any other lens's report of it ("<title> (<lens>)").
+const FAIL_OPEN = /\bfail(?:s|ed|ing)?[\s-]?open/i
+const mayFailOpen = f => f.category === 'security' || [f.title, f.description, ...f.also].some(t => FAIL_OPEN.test(t)) || f.also.some(t => /\(security\)$/.test(t))
 // Why a hunt that is not a pass cannot merge by its list: open findings not known in full, a reason that is not an
 // open finding (acceptance, coverage), a finding not MEDIUM or LOW, one that may fail open, or one not listed by its
 // id and its own title. The ledger decides; the body only discloses.
@@ -153,7 +155,7 @@ function listedProblems(hunt, body) {
   const problems = because.filter(r => !ids.includes(r)).map(r => `the /bughunt is ${hunt.disposition} for a reason that is not an open finding: ${r}`)
   for (const f of found) {
     if (!['MEDIUM', 'LOW'].includes(f.severity)) problems.push(`finding ${f.id} is ${f.severity}: a person merges it`)
-    if (f.category === 'security' || FAIL_OPEN.test(f.title) || FAIL_OPEN.test(f.description)) problems.push(`finding ${f.id} may fail open (the security lens, or its text says so): a person merges it`)
+    if (mayFailOpen(f)) problems.push(`finding ${f.id} may fail open (the security lens, or its text says so): a person merges it`)
     if (Array.isArray(known) && !known.some(l => l.id === f.id && l.title === words(f.title))) problems.push(`finding ${f.id} is not listed as "- ${f.id}: ${words(f.title)}" in the PR body's known-findings block`)
   }
   if (!Array.isArray(known) && found.length) problems.push(`${known}: every open finding must be listed in it`)
