@@ -18,7 +18,7 @@ const TRAILER = head => mergeBody(head, 'automerge/v1')
 const ENV = { ...gitEnv(), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 const J = JSON.stringify
 const URL = 'https://github.com/o/r/pull/7'
-const TIP = 'api repos/{owner}/{repo}/branches/dev --jq .commit.sha'
+const TIP = 'api --hostname github.com repos/o/r/branches/dev --jq .commit.sha'
 const MERGE_SHA = 'c'.repeat(40)
 const FIRST = 'pr view 7 --json url,baseRefName,headRefOid'
 const UPDATE = 'api --hostname github.com -X PUT repos/o/r/pulls/7/update-branch'
@@ -49,7 +49,7 @@ function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' } } = {
       'pr view 7 --json headRefOid': J({ headRefOid: head }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
       [TIP]: `${base}\n`,
-      'api graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
+      'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
       api: J({ contexts: ['test'], checks: [] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
       [`pr view ${URL} --json url,state,headRefOid,baseRefName`]: J({ url: URL, state: 'OPEN', headRefOid: head, baseRefName: 'dev' }),
@@ -447,10 +447,30 @@ await test('F2: run through an installed (symlinked) skill directory, the CLI st
 })
 
 await test('F10: a base behind a merge queue is a person, and nothing is handed to GitHub', () => fixture(({ run, merges, puts, calls, view }) => {
-  const queued = { 'api graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: true } } } }) }
+  const queued = { 'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: true } } } }) }
   const out = run(queued)
   assert.deepEqual([out.status, out.code], ['person', 2], J(out)); assert.match(out.reasons.map(r => r.message).join(' '), /merge queue/)
-  assert.ok(calls.some(a => a[0] === 'api' && a[1] === 'graphql' && a.includes('number=7') && a.includes('owner={owner}') && a.includes('name={repo}')), 'read for this PR')
+  assert.ok(calls.some(a => a[0] === 'api' && a[1] === '--hostname' && a[2] === 'github.com' && a[3] === 'graphql' && a.includes('number=7') && a.includes('owner=o') && a.includes('name=r')), 'read for this PR')
   assert.equal(run({ ...queued, 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) }).status, 'person')
   assert.deepEqual(merges(), []); assert.deepEqual(puts(), [])
+}))
+
+await test('F2: every gh api call goes to the PR\'s own host and repository, a port included, never gh\'s default host', () => fixture(({ git, head, base, run, calls, merges, records }) => {
+  const GHE = 'https://ghe.example.com:8443/o/r/pull/7', H = 'api --hostname ghe.example.com:8443'
+  git('remote', 'set-url', 'origin', 'https://ghe.example.com:8443/o/r.git')
+  const out = run({
+    [FIRST]: J({ url: GHE, baseRefName: 'dev', headRefOid: head }),
+    'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', url: GHE, isCrossRepository: false }),
+    api: { fail: 'gh api without the PR\'s host' },
+    [`${H} repos/o/r/branches/dev --jq .commit.sha`]: `${base}\n`,
+    [`${H} repos/o/r/branches/dev/protection/required_status_checks`]: J({ contexts: ['test'], checks: [] }),
+    [`${H} graphql`]: J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
+    [`pr view ${GHE} --json url,state,headRefOid,baseRefName`]: J({ url: GHE, state: 'OPEN', headRefOid: head, baseRefName: 'dev' }),
+    [`pr view ${GHE} --json state,url,mergeCommit,mergedAt,headRefOid,baseRefName`]: J({ state: 'MERGED', url: GHE, mergeCommit: { oid: MERGE_SHA }, mergedAt: 'm', headRefOid: head, baseRefName: 'dev' }),
+  })
+  assert.deepEqual([out.status, out.code], ['merged', 0], J(out))
+  const apis = calls.filter(a => a[0] === 'api')
+  assert.ok(apis.length >= 3 && apis.every(a => a[1] === '--hostname' && a[2] === 'ghe.example.com:8443'), J(apis))
+  assert.ok(apis.filter(a => a[3] === 'graphql').every(a => a.includes('owner=o') && a.includes('name=r')), 'the queue read names the PR\'s repository')
+  assert.deepEqual(merges().map(a => a[2]), [GHE]); assert.equal(records()[0].url, GHE)
 }))

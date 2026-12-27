@@ -21,7 +21,7 @@ import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv } from '../../../build/skills/build-app/driver/proc.mjs'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
-import { liveBaseTip } from '../../../hunt/skills/bughunt/gate.mjs'
+import { liveBaseTip, prLocation } from '../../../hunt/skills/bughunt/gate.mjs'
 import { collectFacts, defaultGh, localBaseOid } from './merge-facts.mjs'
 import { evaluateAll } from './merge-policy.mjs'
 import { appendRecord, mergeBody, MERGED_BY, pandastackDir } from './merge-record.mjs'
@@ -52,11 +52,11 @@ const hasCommit = (repo, sha) => safeGit(repo, ['cat-file', '-e', `${sha}^{commi
 
 // The PR one round acts on: { url, pr, head, base } from the first read, plus the url's host, owner and repo. Every
 // later read (the facts, the last look, a marker, the read-back) must show the same key before anything is written.
-const PR_URL = /^https:\/\/([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/pull\/([1-9]\d{0,8})$/
+// host is the url's authority (a port included): every gh api call about the PR names it (S2a hunt r2 F2, F9).
 function keyOf(view, pr) {
-  const m = typeof view?.url === 'string' ? PR_URL.exec(view.url) : null
-  if (m === null || Number(m[4]) !== pr || !isBranch(view.baseRefName) || typeof view.headRefOid !== 'string' || !OID.test(view.headRefOid)) return null
-  return { url: view.url, pr, head: view.headRefOid, base: view.baseRefName, host: m[1], owner: m[2], name: m[3] }
+  const loc = prLocation(view?.url, pr)
+  if (loc === null || loc.number !== pr || !isBranch(view.baseRefName) || typeof view.headRefOid !== 'string' || !OID.test(view.headRefOid)) return null
+  return { url: view.url, pr, head: view.headRefOid, base: view.baseRefName, host: loc.authority, owner: loc.owner, name: loc.name }
 }
 const KEY = ['url', 'pr', 'head', 'base']
 const sameKey = (a, b) => KEY.every(k => a?.[k] === b?.[k])
@@ -77,7 +77,7 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   if (existsSync(mergeMarker)) return rerun({ gh, key, about, marker: mergeMarker, done, now })
 
   // Fetch only what is stale or missing. The facts below decide; a fetch that failed shows up there.
-  const tip = liveBaseTip(gh, '{owner}/{repo}', key.base)
+  const tip = liveBaseTip(gh, `${key.owner}/${key.name}`, key.base, key.host)
   let local
   try { local = localBaseOid(repo, key.base) } catch (e) { return done('unreadable', { ...about, error: e.message }) }
   const needHead = !hasCommit(repo, key.head)

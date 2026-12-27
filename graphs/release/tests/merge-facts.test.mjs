@@ -124,7 +124,7 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
       'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
       [TIP]: `${base}\n`, // before api: the branch read is matched first
-      'api graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }), // isMergeQueueEnabled, before api too
+      'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }), // isMergeQueueEnabled, before api too
       api: J({ contexts: ['test'], checks: [{ context: 'test' }] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
       'pr view 7 --json headRefOid': J({ headRefOid: head }),
@@ -132,7 +132,7 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
     const ghWith = answers => {
       const all = { ...replies, ...answers }
       return args => {
-        const line = args.join(' '), key = Object.keys(all).find(k => line.startsWith(k))
+        const line = args.join(' '), key = Object.keys(all).filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0]
         const a = key === undefined ? { fail: `unexpected gh ${line}` } : all[key]
         return typeof a === 'string' ? { ok: true, status: 0, stdout: a, error: '' } : a.fail ? { ok: false, status: 1, stdout: '', error: a.fail } : { ok: a.status === 0, ...a, stdout: a.out }
       }
@@ -143,7 +143,7 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
 }
 const J = JSON.stringify
 const PR_URL = 'https://github.com/o/r/pull/7'
-const TIP = 'api repos/{owner}/{repo}/branches/dev --jq .commit.sha' // liveBaseTip: the base branch's tip on GitHub now
+const TIP = 'api --hostname github.com repos/o/r/branches/dev --jq .commit.sha' // liveBaseTip: the base branch's tip on GitHub now
 const rules = v => v.reasons.map(r => r.rule)
 
 await test('a docs-only PR into a non-production base, green and unmoved, is eligible: exit 0 with the facts (P5b)', () => prFixture(({ head, base, check }) => {
@@ -157,13 +157,12 @@ await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)'
   const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false, ...more })
   for (const [want, answers] of [
     [['repo'], { 'pr view 7 --json number': view({ isCrossRepository: true }) }],
-    [['repo'], { 'api graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: true } } } }) }],
+    [['repo'], { 'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: true } } } }) }],
     [['facts'], { 'pr view 7 --json number': view({ isCrossRepository: undefined }) }],
     [['head'], { 'pr view 7 --json headRefOid': J({ headRefOid: 'e'.repeat(40) }) }],
-    // P7b: gh answered for another repository (GH_REPO, gh's default repo), for another PR, or did not say which.
-    [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }) }],
-    [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/r/pull/8' }) }],
-    [['repo'], { 'pr view 7 --json number': view({ url: undefined }) }],
+    // P7b: gh answered for another repository (GH_REPO, gh's default repo). Its facts are read on that repository (S2a
+    // hunt r2 F2), and the repo rule refuses it. A url of another PR, or none, is a fact not read (below).
+    [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }), 'api --hostname github.com repos/o/fork/branches/dev --jq .commit.sha': `${base}\n` }],
     [['state'], { 'pr view 7 --json number': view({ mergeStateStatus: 'BLOCKED' }) }],
     [['base'], { [TIP]: `${'e'.repeat(40)}\n` }],
     [['base'], { 'repo view': J({ defaultBranchRef: { name: 'dev' } }) }],
@@ -205,7 +204,9 @@ await test('a code PR with no hunt and no plan fails hunt and trace (P5b)', () =
 }, { docs: false }))
 await test('a fact that cannot be read is exit 1 with the reason, never a verdict (P5b)', () => prFixture(({ git, check }) => {
   for (const [answers, why] of [[{ 'pr view 7 --json number': { fail: 'HTTP 401' } }, /HTTP 401/], [{ 'repo view': J({}) }, /default branch/],
-    [{ 'pr view 7 --json number': J({ number: 7, headRefOid: 'f'.repeat(40), baseRefName: 'dev' }) }, /not in this clone/]]) {
+    [{ 'pr view 7 --json number': J({ number: 7, headRefOid: 'f'.repeat(40), baseRefName: 'dev', url: PR_URL }) }, /not in this clone/],
+    // No url, or another PR's: no host or repository to read its facts on (S2a hunt r2 F2).
+    ...[{ url: 'https://github.com/o/r/pull/8' }, {}, { url: 'https://github.com:0/o/r/pull/7' }].map(more => [{ 'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: 'f'.repeat(40), baseRefName: 'dev', isCrossRepository: false, ...more }) }, /gh pr view gave no url of PR 7/])]) {
     const { code, verdict, said } = check(answers)
     assert.equal(code, 1, said); assert.equal(verdict, null); assert.match(said, why)
   }
@@ -339,7 +340,7 @@ await test('whether the base requires a merge queue is read as gh pr merge reads
   assert.equal(check().verdict.facts.pr.isMergeQueueEnabled, false)
   for (const answer of [{ fail: 'HTTP 502' }, { status: 0, out: 'not json' }, J({ data: null }), J({ data: { repository: { pullRequest: { isMergeQueueEnabled: 'false' } } } }),
     J({ data: { repository: { pullRequest: {} } } }), J({ errors: [{ message: 'Could not resolve' }] })]) {
-    const r = check({ 'api graphql': answer })
+    const r = check({ 'api --hostname github.com graphql': answer })
     assert.equal(r.code, 1, J(answer)); assert.match(r.said, /cannot read whether PR 7 goes through a merge queue/, J(answer))
   }
 }, { docs: true }))

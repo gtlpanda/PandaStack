@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy, classifyPath, readRepoPolicy } from '../../../hunt/skills/bughunt/repo-policy.mjs'
 import { readApprovedPlan } from '../../../hunt/skills/bughunt/plan-approval.mjs'
-import { checkoutPrMatches, liveBaseTip } from '../../../hunt/skills/bughunt/gate.mjs'
+import { checkoutPrMatches, liveBaseTip, prLocation } from '../../../hunt/skills/bughunt/gate.mjs'
 import { mergesFromBase, reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
 import { isPlainDoc } from '../../../hunt/skills/bughunt/instruction-paths.mjs'
 import { evaluate } from './merge-policy.mjs'
@@ -133,9 +133,9 @@ const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,
 // GitHub says the branch is not protected (404) or cannot be read on this plan or token (403), the policy list
 // alone. Any other failure (a timeout, a 5xx, output that is not JSON) means the fact is unread: throw.
 // GitHub still enforces its own protection when the merge happens.
-function requiredChecksOf(gh, base, policy) {
+function requiredChecksOf(gh, loc, base, policy) {
   const own = policy ? policy.requiredChecks : []
-  const r = gh(['api', `repos/{owner}/{repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`])
+  const r = gh(['api', '--hostname', loc.authority, `repos/${loc.owner}/${loc.name}/branches/${encodeURIComponent(base)}/protection/required_status_checks`])
   let body = null
   try { body = JSON.parse(r.stdout) } catch { body = null }
   const isObject = body !== null && typeof body === 'object' && !Array.isArray(body)
@@ -180,8 +180,9 @@ export function huntFact(status) {
 // Whether PR pr's base requires a merge queue: GitHub's isMergeQueueEnabled, the field gh pr merge itself reads
 // (gh 2.89.0) to queue a PR instead of merging it. Anything but a boolean throws.
 const QUEUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isMergeQueueEnabled}}}'
-function mergeQueueOf(gh, pr) {
-  const r = gh(['api', 'graphql', '-f', `query=${QUEUE_QUERY}`, '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `number=${pr}`])
+function mergeQueueOf(gh, loc) {
+  const pr = loc.number
+  const r = gh(['api', '--hostname', loc.authority, 'graphql', '-f', `query=${QUEUE_QUERY}`, '-F', `owner=${loc.owner}`, '-F', `name=${loc.name}`, '-F', `number=${pr}`])
   let enabled
   try { enabled = r.ok ? JSON.parse(r.stdout)?.data?.repository?.pullRequest?.isMergeQueueEnabled : undefined } catch { enabled = undefined }
   if (typeof enabled !== 'boolean') throw new Error(`cannot read whether PR ${pr} goes through a merge queue: ${r.ok ? 'GitHub gave no isMergeQueueEnabled' : r.error}`)
@@ -193,11 +194,15 @@ function mergeQueueOf(gh, pr) {
 export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   const view = ghJson(gh, ['pr', 'view', String(pr), '--json', PR_FIELDS])
   if (typeof view?.headRefOid !== 'string' || !OID.test(view.headRefOid)) throw new Error('gh pr view gave no 40-hex head commit')
+  // Every gh api read below names the PR's own host and repository, from its url: never gh's default host, which is
+  // not the PR's on an Enterprise checkout (S2a hunt r2 F2).
+  const loc = prLocation(view.url, view.number)
+  if (loc === null || loc.number !== pr) throw new Error(`gh pr view gave no url of PR ${pr}`)
   const defaultBranch = ghJson(gh, ['repo', 'view', '--json', 'defaultBranchRef'])?.defaultBranchRef?.name
   if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('gh repo view gave no default branch')
   // The base is the branch's tip on GitHub now; view.baseRefOid is only the base at the PR's last push (am-carry r3 F5).
   // The base rule refuses a local origin/<base> that is not that tip, so the policy is never read at an old commit.
-  const baseTip = liveBaseTip(gh, '{owner}/{repo}', view.baseRefName)
+  const baseTip = liveBaseTip(gh, `${loc.owner}/${loc.name}`, view.baseRefName, loc.authority)
   if (baseTip === null) throw new Error(`cannot read the tip of ${view.baseRefName} on GitHub`)
   const localBase = localBaseOid(repo, view.baseRefName)
   if (localBase === null) throw new Error(`origin/${view.baseRefName} is not fetched: run git fetch origin ${view.baseRefName}`)
@@ -209,10 +214,10 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   const { files, commits } = gitFacts(repo, { baseOid: localBase, headOid: view.headRefOid, policy: classifyWith })
   const inCheckout = typeof view.url === 'string' && checkoutPrMatches(repo, view.url, view.number)
   const facts = {
-    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: baseTip, inCheckout, isCrossRepository: view.isCrossRepository, isMergeQueueEnabled: mergeQueueOf(gh, view.number) },
+    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: baseTip, inCheckout, isCrossRepository: view.isCrossRepository, isMergeQueueEnabled: mergeQueueOf(gh, loc) },
     localBaseOid: localBase,
     hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc, prUrl: inCheckout ? view.url : null })),
-    requiredChecks: requiredChecksOf(gh, view.baseRefName, policy),
+    requiredChecks: requiredChecksOf(gh, loc, view.baseRefName, policy),
     checks: checksOf(gh, view.number),
     files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),
   }

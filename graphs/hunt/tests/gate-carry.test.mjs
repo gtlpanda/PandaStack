@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../skills/bughunt/git-env.mjs'
-import { gateDecision } from '../skills/bughunt/gate.mjs'
+import { gateDecision, prLocation } from '../skills/bughunt/gate.mjs'
 import { reviewStatus } from '../skills/bughunt/review-status.mjs'
 import { disposition, emptyLedger, findingsCapped, ledgerProblems, readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { archiveLedger, residualDisposition } from '../skills/bughunt/land.mjs'
@@ -215,3 +215,19 @@ await test('archiving writes the cap-only ledger before the old one leaves: a fa
     assert.deepEqual(readLedger(ledgerFile, 'pr-7').cappedHeads, [A]); assert.ok(existsSync(join(dir, 'ledger-s2.json')))
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+await test('one parser of PR urls: the authority keeps its port; anything that is not exactly a PR url is null (S2a hunt r2 F9)', () => {
+  assert.deepEqual(prLocation('https://github.com/o/r/pull/7', 7), { authority: 'github.com', owner: 'o', name: 'r', number: 7, url: 'https://github.com/o/r/pull/7' })
+  assert.deepEqual(prLocation('https://ghe.example.com:8443/o/r.js/pull/12'), { authority: 'ghe.example.com:8443', owner: 'o', name: 'r.js', number: 12, url: 'https://ghe.example.com:8443/o/r.js/pull/12' })
+  for (const bad of ['http://github.com/o/r/pull/7', 'https://github.com/o/r/pull/7/files', 'https://github.com/../r/pull/7', 'https://github.com/o/r/pull/07',
+    'https://github.com:/o/r/pull/7', 'https://github.com:0/o/r/pull/7', 'https://user@github.com/o/r/pull/7', 'https://github.com/o/r/pull/7?x', ' https://github.com/o/r/pull/7', 7, null, undefined]) {
+    assert.equal(prLocation(bad), null, String(bad))
+  }
+  assert.equal(prLocation('https://github.com/o/r/pull/7', 8), null, 'another number')
+})
+
+await test('a PR url with an explicit port carries: the tip is read on that authority (S2a hunt r2 F9)', () => fixture(({ head, base, ledger, decide }) => {
+  const PORTED = 'https://ghe.example.com:8443/o/r/pull/7'
+  ledger({ target: { kind: 'pr', pr: 7, head, mergeBase: base, url: PORTED } })
+  assert.equal(decide({ url: PORTED }), null, 'carried: read on ghe.example.com:8443')
+}))

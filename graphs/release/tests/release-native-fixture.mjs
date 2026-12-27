@@ -57,9 +57,11 @@ export function fixture(work, { method = 'squash' } = {}) {
       'pr view 7 --json state': J({ state: 'MERGED', mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev' }),
       'pr merge': '',
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
-      'api repos/{owner}/{repo}/branches/dev --jq .commit.sha': `${base}\n`, // liveBaseTip: origin/dev and origin/main are base
-      'api repos/{owner}/{repo}/branches/main --jq .commit.sha': `${base}\n`,
-      'api graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
+      'api --hostname github.com repos/o/r/branches/dev --jq .commit.sha': `${base}\n`, // liveBaseTip: origin/dev and origin/main are base
+      'api --hostname github.com repos/o/r/branches/main --jq .commit.sha': `${base}\n`,
+      // A row where gh answers for another repository: its facts are read there (S2a hunt r2 F2), and the repo rule refuses it.
+      'api --hostname github.com repos/o/fork/branches/dev --jq .commit.sha': `${base}\n`,
+      'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
       api: J({ contexts: ['test'], checks: [] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
     }

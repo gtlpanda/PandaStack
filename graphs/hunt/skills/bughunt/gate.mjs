@@ -115,9 +115,20 @@ function originIdentity(dir) {
 function selectsDestination(flags, ghRepo, ghHost, target) {
   return flag(flags, '-R', '--repo') !== undefined || ghRepo || ghHost || target?.includes('://')
 }
+// The one parser of a PR url: { authority, owner, name, number, url } for exactly https://<host>[:<port>]/<owner>/<name>/
+// pull/<n>[/], or null (credentials, a query, another path, a '.' or '..' segment, a leading zero, a port of 0 or past
+// 65535). authority is lower case with the default port dropped: the host every gh call about this PR names
+// (--hostname), and the authority the checkout's origin is compared on. number, when given, must be the url's.
+const PR_LOCATION = /^https:\/\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::([1-9]\d{0,4}))?\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/pull\/([1-9]\d{0,8})\/?$/
+export function prLocation(url, number) {
+  const m = typeof url === 'string' ? PR_LOCATION.exec(url) : null
+  if (m === null || (m[2] !== undefined && Number(m[2]) > 65535) || (number && String(number) !== m[5])) return null
+  const port = m[2] === undefined || m[2] === '443' ? '' : `:${m[2]}`
+  return { authority: m[1].toLowerCase() + port, owner: m[3], name: m[4], number: Number(m[5]), url }
+}
 function prIdentity(value, number) {
-  const m = /^(https:\/\/[A-Za-z0-9.:-]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(value)
-  return m && (!number || m[2] === String(number)) ? repository(m[1]) : null
+  const loc = prLocation(value, number)
+  return loc && repository(`https://${loc.authority}/${loc.owner}/${loc.name}`)
 }
 // The commit base points at on GitHub now, read from the branch, or null when it cannot be read: gh(args) returns
 // { ok, stdout }, and slug is 'owner/repo' (or gh's '{owner}/{repo}'). Never gh pr view's baseRefOid: that is the base
@@ -258,8 +269,8 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   // Read only when a merge after the hunt needs it.
   let current = null
   const carry = () => {
-    const [, host, slug] = /^https:\/\/([A-Za-z0-9.-]+)\/([\w.-]+\/[\w.-]+)\/pull\/[1-9]\d*\/?$/.exec(typeof pr.url === 'string' ? pr.url : '') ?? []
-    const tip = slug ? liveBaseTip(gh, slug, pr.baseRefName, host) : null
+    const loc = prLocation(pr.url, pr.number)
+    const tip = loc ? liveBaseTip(gh, `${loc.owner}/${loc.name}`, pr.baseRefName, loc.authority) : null
     current = tip !== null && commitOf(dir, `refs/remotes/origin/${pr.baseRefName}`) === tip
     return current
   }
