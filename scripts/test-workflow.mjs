@@ -53,12 +53,20 @@ function saveTimings(timings) {
 // Children inherit this through the environment.
 process.env.TMPDIR = realpathSync(tmpdir())
 
+// process.exit() drops output still queued for a pipe: a failing run read through a pipe (as /verify reads it) lost
+// its FAIL lines and its TEST-WORKFLOW line, while the exit code stayed right. Exit only once stdout and stderr
+// have taken every earlier write: a stream calls back on a write only after the writes before it.
+async function exitAfterOutput(code) {
+  await Promise.all([process.stdout, process.stderr].map(stream => new Promise(resolve => stream.write('', resolve))))
+  process.exit(code)
+}
+
 let jobs, fileTimeoutMs, shard
 try {
   shard = parseShard(process.env.AUTOBUILD_SHARD, 'AUTOBUILD_SHARD')
   jobs = positiveSetting('PANDASTACK_TEST_JOBS', process.env.PANDASTACK_TEST_JOBS, availableParallelism())
   fileTimeoutMs = positiveSetting('PANDASTACK_TEST_FILE_TIMEOUT_MS', process.env.PANDASTACK_TEST_FILE_TIMEOUT_MS, DEFAULT_FILE_TIMEOUT_MS, MAX_TIMER_MS)
-} catch (e) { console.log(`TEST-WORKFLOW: 0 passed, 1 failed (${e.message})`); process.exit(1) }
+} catch (e) { console.log(`TEST-WORKFLOW: 0 passed, 1 failed (${e.message})`); await exitAfterOutput(1) }
 
 const allFiles = testFiles()
 await test('at least one workflow test file exists', () => {
@@ -80,4 +88,4 @@ for (const d of entryDirs('workflows')) {
 const own = summary()
 const pass = own.pass + pooled.pass, fail = own.fail + pooled.fail, skipped = own.skipped + pooled.skipped
 console.log(`\nTEST-WORKFLOW: ${pass} passed, ${fail} failed${skipped ? `, ${skipped} skipped` : ''}`)
-process.exit(fail === 0 ? 0 : 1)
+await exitAfterOutput(fail === 0 ? 0 : 1)

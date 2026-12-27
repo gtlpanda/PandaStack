@@ -29,7 +29,7 @@ const PASSING = {
 }
 
 // What each fixture's own run prints: its presence shows the child ran that file, not something else.
-const MARKER = { 'node-test-fails': 'boom', 'harness-fails': 'boom', 'load-fails': 'cannot load', 'dual-mode-fails': 'boom' }
+const MARKER = { 'node-test-fails': 'boom', 'harness-fails': 'boom', 'load-fails': 'cannot load', 'dual-mode-fails': 'boom', 'loud-fails': 'line 0 ' }
 const markerOf = name => MARKER[name] ?? 'passes'
 
 // r1 F3: a setup that fails part way removes the directory it made.
@@ -163,3 +163,19 @@ await test('r1 F2: a child the system cannot spawn is one failed file; the run g
     rmSync(own, { recursive: true, force: true })
   }
 })
+
+// The runner's own report reaches a pipe whole, however much the files print: process.exit() used to drop what
+// was still queued for the pipe (measured: 1,029,066 bytes to a file, 65,611 through a pipe, no TEST-WORKFLOW
+// line and no FAIL line, though the exit code was right). /verify reads the runner through a pipe.
+const LOUD = `${HARNESS}for (let i = 0; i < 20000; i++) console.log('line ' + i + ' ' + 'x'.repeat(40))\nawait test('fails at the end', () => { throw new Error('boom') })\n`
+for (const jobs of [1, 2]) {
+  await test(`PANDASTACK_TEST_JOBS=${jobs}: a file that prints a megabyte and then fails is reported whole through a pipe`, () => {
+    const root = fixture('loud-fails', LOUD)
+    try {
+      const r = runner(root, jobs, 'loud-fails')
+      assert.notEqual(r.status, 0)
+      assert.match(r.out, /^ {2}FAIL fails at the end$/m, `the failing test's line reached the pipe (${r.out.length} bytes)`)
+      assert.match(r.out, /^TEST-WORKFLOW: \d+ passed, 1 failed/m, 'the summary reached the pipe')
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+}
