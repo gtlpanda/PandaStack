@@ -1,0 +1,81 @@
+// Validate and identify reviewed browser journeys from committed enrollment files.
+import { basename } from 'node:path'
+import { canonical, sha } from '../../../core/skills/native-runtime/boundary.mjs'
+import { safeGit } from '../../hunt/skills/bughunt/git-env.mjs'
+import { validate } from '../../site-qa/optional/site-qa/plan.mjs'
+
+const testIdPattern = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)*\.v[1-9][0-9]*$/
+const revisionPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+const valueActions = ['fill', 'text', 'value', 'press', 'select']
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+function requireKeys(value, field, allowed) {
+  if (!isObject(value)) throw new Error(`${field} must be an object`)
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) throw new Error(`Unknown ${field} key: ${key}`)
+  }
+}
+
+export function parseEnrollment(text) {
+  if (typeof text !== 'string') throw new Error('enrollment must be JSON text')
+  let data
+  try {
+    data = JSON.parse(text)
+  } catch {
+    throw new Error('enrollment must be valid JSON')
+  }
+  requireKeys(data, 'enrollment', ['testId', 'fixtureId', 'journey', 'report'])
+  const { testId, fixtureId, journey, report } = data
+  if (typeof testId !== 'string' || !testIdPattern.test(testId)) throw new Error('Invalid testId')
+  if (typeof fixtureId !== 'string' || !fixtureId.length) throw new Error('Invalid fixtureId')
+  if (report !== undefined && !isObject(report)) throw new Error('report must be an object')
+  try {
+    planOf(journey, 'http://127.0.0.1:1')
+  } catch (error) {
+    if (error.code === 'ERR_INVALID_URL') throw new Error('Invalid journey.path')
+    throw error
+  }
+  return { testId, fixtureId, journey, report: report ?? null }
+}
+
+export function planOf(journey, origin) {
+  requireKeys(journey, 'journey', ['name', 'path', 'steps'])
+  if (!Array.isArray(journey.steps)) throw new Error('journey.steps must be an array')
+  for (const step of journey.steps) {
+    const keys = ['action']
+    if (step?.action !== 'reload') keys.push('selector')
+    if (valueActions.includes(step?.action)) keys.push('value')
+    requireKeys(step, 'journey.steps', keys)
+  }
+  const plan = { environment: 'disposable', origin, journeys: [journey] }
+  validate(plan)
+  return plan
+}
+
+export function journeyDigest(journey) {
+  return sha(canonical(journey))
+}
+
+function git(repo, args, field) {
+  const result = safeGit(repo, args)
+  if (!result.ok) throw new Error(`Cannot read enrollment ${field}`)
+  return result.stdout
+}
+
+export function readEnrollmentAt(repo, revision, path) {
+  if (typeof revision !== 'string' || !revisionPattern.test(revision)) throw new Error('Invalid revision')
+  if (typeof path !== 'string' || !path || path.startsWith('/') || path.startsWith('-') ||
+      /[\\\0]/.test(path) || path.split('/').includes('..')) throw new Error('Invalid enrollment path')
+  // Equality also rules out hex refnames, abbreviations in SHA-256 repos and peeled tags.
+  const commit = git(repo, ['rev-parse', '--verify', revision + '^{commit}'], 'revision').trim()
+  if (commit !== revision) throw new Error('revision must be a full commit ID')
+  const entry = git(repo, ['ls-tree', '-z', revision, '--', path], 'path')
+  const header = /^100(?:644|755) blob ([a-f0-9]+)\t/.exec(entry)
+  if (!header || entry.slice(header[0].length) !== path + '\0') throw new Error('path must name a regular file')
+  const blob = header[1]
+  const size = Number(git(repo, ['cat-file', '-s', blob], 'size'))
+  if (size > 64 * 1024) throw new Error('enrollment size exceeds 64 KiB')
+  const data = parseEnrollment(git(repo, ['cat-file', 'blob', blob], 'path'))
+  if (basename(path) !== data.testId + '.json') throw new Error('testId must match the enrollment file name')
+  return { ...data, revision, path, digest: journeyDigest(data.journey) }
+}
