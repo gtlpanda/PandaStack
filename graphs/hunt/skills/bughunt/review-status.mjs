@@ -29,7 +29,7 @@ import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome 
 import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
 import { gitEnv, safeGit } from './git-env.mjs'
-import { readLedger, disposition, findingsCapped, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, disposition, findingsCapped, OPEN, uncoveredLenses, withCap } from '../../../../core/skills/findings/findings.mjs'
 import { fillLedgerPath } from './lens-providers.mjs'
 import { readRepoPolicy } from './repo-policy.mjs'
 
@@ -426,7 +426,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     // finished run at this head dropped findings over its cap (findingsCapped). A capped list is never a pass: the
     // dropped findings were never verified (am-carry r3 F4).
     const capped = legs.truncated || findingsCapped(read, h)
-    if (capped) d = { disposition: d.disposition === 'pass' ? 'manual_review' : d.disposition, because: [...d.because, 'findings over the cap were dropped at this head'] }
+    if (capped) d = withCap(d)
     const complete = !legs.problem && !capped && read.status === 'done' && uncoveredLenses(read).length === 0
     const open = complete ? findings.filter(OPEN).map(f => f.finding_id) : null
     covering.push({ key, ledger, head: h, exempt, d, open, fills: legs.fills || [] })

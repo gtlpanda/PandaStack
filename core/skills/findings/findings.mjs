@@ -436,9 +436,23 @@ export const OPEN = f => !f.stale && f.verification_status !== 'refuted' && f.ve
 // over its cap (the ledger's cappedHeads, or a run row). A later run at the same head clears nothing, because it may not hunt the lens that lost them (its
 // routing can be narrower). A run that did not finish saved no findings. A capped marker of any value but false counts.
 export function findingsCapped(ledger, head) {
-  if (Array.isArray(ledger?.cappedHeads) && ledger.cappedHeads.includes(head)) return true
+  return typeof head === 'string' && cappedHeadsOf(ledger).includes(head)
+}
+
+// Every head at which a finished run dropped findings over its cap: the ledger's cappedHeads list, and the heads of its
+// finished capped run rows (a ledger from before the list has only those). The one reader of caps.
+export function cappedHeadsOf(ledger) {
+  const listed = Array.isArray(ledger?.cappedHeads) ? ledger.cappedHeads.filter(h => typeof h === 'string') : []
   const runs = Array.isArray(ledger?.runs) ? ledger.runs : []
-  return runs.some(r => r !== null && typeof r === 'object' && r.status === 'done' && r.head === head && r.capped !== undefined && r.capped !== false)
+  const fromRuns = runs.filter(r => r !== null && typeof r === 'object' && r.status === 'done' && typeof r.head === 'string' && r.capped !== undefined && r.capped !== false).map(r => r.head)
+  return [...new Set([...listed, ...fromRuns])]
+}
+
+// A disposition whose finding list was capped: never a pass, since the dropped findings were never verified. Said once.
+export const CAPPED_BECAUSE = 'findings over the cap were dropped at this head'
+export function withCap(d) {
+  if (d.because.includes(CAPPED_BECAUSE)) return d
+  return { disposition: d.disposition === 'pass' ? 'manual_review' : d.disposition, because: [...d.because, CAPPED_BECAUSE] }
 }
 
 // The lenses a hunt did not fully cover: every coverage row not 'covered', and every lens the hunt routed (run here
@@ -455,7 +469,14 @@ export function uncoveredLenses(ledger) {
 // confirmed or reproduced bug above LOW is still open or acceptance failed; manual_review when a
 // HIGH or CRITICAL one is unsettled, a lens was not fully covered, or acceptance has not passed; pass
 // otherwise.
+// The disposition of a hunt, with the cap at its hunted head (target.head) held: a capped hunt is never a pass, in its
+// report, its CLI line or after its fixes land (S2a hunt r1 F8).
 export function disposition(ledger) {
+  const d = uncappedDisposition(ledger)
+  return findingsCapped(ledger, ledger?.target?.head) ? withCap(d) : d
+}
+
+function uncappedDisposition(ledger) {
   if (ledger.status && ledger.status !== 'done') return { disposition: 'manual_review', because: [`the last run stopped: ${ledger.reason || ledger.status}`] }
   const open = (ledger.findings || []).filter(OPEN)
   const actionable = open.filter(f => ['confirmed', 'reproduced'].includes(f.verification_status) && f.severity !== 'LOW')

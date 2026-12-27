@@ -162,6 +162,9 @@ try {
       ['a capped run, then a clean finished retry (r2 F3)', leg({ runs: [{ status: 'done', head, capped: true }, { status: 'done', head }] }), fill()],
     ]
     for (const [why, first, second] of unknown) assert.equal(hunt(first, second).open, null, why)
+    // S2a hunt r1 F8: a capped fill (a leg disposition() alone never sees) is never a pass either, and its cap is said once.
+    const cappedFill = hunt(leg(), fill({ runs: [{ status: 'done', head, capped: true, fill: { lenses: ['security'], provider: 'claude' } }] }))
+    assert.deepEqual([cappedFill.disposition, cappedFill.because.filter(b => /over the cap/.test(b)).length], ['manual_review', 1], JSON.stringify(cappedFill.because))
     assert.deepEqual(hunt(leg(), fill()).open, [], 'a complete split hunt: the combined list')
     // am-carry F2/F3: only the cap truncates the saved list. A node that returned nothing (incomplete), a failed attempt
     // that never finished, or a cap at another head leave the list known.

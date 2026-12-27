@@ -13,8 +13,8 @@ import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../skills/bughunt/git-env.mjs'
 import { gateDecision } from '../skills/bughunt/gate.mjs'
 import { reviewStatus } from '../skills/bughunt/review-status.mjs'
-import { emptyLedger, findingsCapped, ledgerProblems, readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
-import { archiveLedger } from '../skills/bughunt/land.mjs'
+import { disposition, emptyLedger, findingsCapped, ledgerProblems, readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
+import { archiveLedger, residualDisposition } from '../skills/bughunt/land.mjs'
 import { existsSync, readFileSync } from 'node:fs'
 
 const ENV = { ...gitEnv(), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
@@ -96,6 +96,7 @@ await test('a hunt that dropped findings over its cap is never a pass, at its ow
     const s = reviewStatus(repo, sha, { base: 'main' })
     assert.deepEqual([s.hunted, s.disposition, s.open], [true, 'manual_review', null], sha === head ? 'at H' : 'carried to M')
     assert.ok(s.because.some(b => /cap/.test(b)), J(s.because))
+    assert.equal(s.because.filter(b => /cap/.test(b)).length, 1, `the cap is said once: ${J(s.because)}`)
   }
   assert.match(String(decide()), /manual_review/, 'the merge hook needs a person')
 }))
@@ -144,5 +145,38 @@ await test('a new hunt in the same state directory keeps the heads the earlier l
     assert.equal(existsSync(join(dir, 'ledger-s3.json')), false)
     writeFileSync(ledgerFile, '{'); archiveLedger(dir, 's4', 'pr-7')
     assert.equal(readFileSync(join(dir, 'ledger-s4.json'), 'utf8'), '{'); assert.equal(existsSync(ledgerFile), false)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+await test('a capped hunt is never a pass: disposition holds the cap at the hunted head, so the report, the CLI and autobuild agree (S2a hunt r1 F8)', () => {
+  const [A, B] = ['a'.repeat(40), 'b'.repeat(40)]
+  const at = head => ({ key: 'pr-7', target: { head, label: 'x' } })
+  const CAP = 'findings over the cap were dropped at this head'
+  const capped = saveRun(emptyLedger('pr-7'), at(A), { status: 'done', findings: [], capped: true }, 't0')
+  assert.deepEqual(disposition(capped), { disposition: 'manual_review', because: [CAP] })
+  assert.deepEqual(residualDisposition(capped), { disposition: 'manual_review', because: [CAP] }, 'autobuild\'s fresh path')
+  const legacy = { ...capped }; delete legacy.cappedHeads
+  assert.deepEqual(disposition(legacy).disposition, 'manual_review', 'a legacy ledger: the capped row alone')
+  const fixed = { ...capped, findings: [{ ...REFUTED(A), verification_status: 'reproduced', fix_status: 'verified' }] }
+  assert.equal(residualDisposition(fixed).disposition, 'manual_review', 'landed fixes do not lift the cap')
+  const blocked = { ...capped, findings: [{ ...REFUTED(A), verification_status: 'reproduced' }] }
+  assert.deepEqual(disposition(blocked), { disposition: 'changes_requested', because: ['F1', CAP] })
+  // A hunt at B is judged at B: A's cap is A's.
+  const atB = saveRun(capped, at(B), { status: 'done', findings: [] }, 't1')
+  assert.deepEqual(disposition(atB), { disposition: 'pass', because: [] })
+  assert.deepEqual(disposition({ ...emptyLedger('k'), status: 'done', cappedHeads: [A] }), { disposition: 'pass', because: [] }, 'no target head: nothing to hold')
+})
+
+await test('archiving a legacy ledger keeps the cap of its finished capped rows, not only its cappedHeads list (S2a hunt r1 F7)', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gate-carry-legacy-')))
+  const [A, B] = ['a'.repeat(40), 'b'.repeat(40)]
+  try {
+    const ledgerFile = join(dir, 'ledger.json')
+    const l = saveRun(saveRun(emptyLedger('pr-7'), { key: 'pr-7', target: { head: A, label: 'x' } }, { status: 'done', findings: [], capped: true }, 't0'),
+      { key: 'pr-7', target: { head: B, label: 'x' } }, { status: 'escalate', findings: [], capped: true }, 't1')
+    delete l.cappedHeads
+    writeLedger(ledgerFile, l)
+    archiveLedger(dir, 's1', 'pr-7')
+    assert.deepEqual(readLedger(ledgerFile, 'pr-7').cappedHeads, [A], 'the finished capped row is kept; the unfinished one is not')
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

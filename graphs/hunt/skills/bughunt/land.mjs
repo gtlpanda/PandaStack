@@ -14,7 +14,7 @@ import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
-import { readLedger, disposition, emptyLedger, writeLedger } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, disposition, emptyLedger, writeLedger, cappedHeadsOf } from '../../../../core/skills/findings/findings.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -37,7 +37,7 @@ export function archiveLedger(stateDir, stamp, key) {
   const file = join(stateDir, 'ledger.json')
   if (!existsSync(file)) return
   let cappedHeads = []
-  try { cappedHeads = readLedger(file, key).cappedHeads || [] } catch { cappedHeads = [] }
+  try { cappedHeads = cappedHeadsOf(readLedger(file, key)) } catch { cappedHeads = [] } // the list and legacy capped rows (S2a hunt r1 F7)
   renameSync(file, join(stateDir, `ledger-${stamp}.json`))
   if (cappedHeads.length) writeLedger(file, { ...emptyLedger(key), cappedHeads })
 }
