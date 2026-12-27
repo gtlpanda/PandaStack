@@ -130,12 +130,21 @@ function fixtureParent(parent, repo = checkout, query = gitRead, owned = ownedTe
 export function installedEntry(cwd) {
   return fs.realpathSync(createRequire(join(cwd, 'help.mjs')).resolve('./node_modules/playwright/'))
 }
+// Chromium keeps a lock socket under TMPDIR and exits when its path does not fit a Linux socket
+// address: 107 bytes. LONGEST_TMP is the longest TMPDIR that a live browser gets below the live root.
+export const LIVE_ROOT = 'sqa-', LONGEST_TMP = 'site-qa-fixture-XXXXXX/sample-4/tmp'
+export function checkSocketPath(root) {
+  const bytes = Buffer.byteLength(join(root, LONGEST_TMP, 'org.chromium.Chromium.XXXXXX/SingletonSocket'))
+  assert.ok(bytes <= 107, `Browser socket path is ${bytes} bytes, over the limit of 107. Use a shorter TMPDIR`)
+}
+export const diagnosticDir = parent => fs.mkdtempSync(join(parent, 'c0-'))
 export async function liveCase(name, diagnostic, signal) {
   const saved = process.env.TMPDIR; let root
   try {
     const kit = await preflight(process.platform, process.getuid?.(), () => {
       const tmp = fixtureParent(tmpdir())
-      process.env.TMPDIR = root = fs.mkdtempSync(join(tmp, 'site-qa-live-'))
+      checkSocketPath(join(tmp, LIVE_ROOT + 'XXXXXX'))
+      process.env.TMPDIR = root = fs.mkdtempSync(join(tmp, LIVE_ROOT))
       return withFixtureDiscovery({ mode: 'healthy' }, async ({ headCwd }) => {
         const entry = installedEntry(headCwd)
         return { entry, nodeModules: fs.realpathSync(join(headCwd, 'node_modules')), executablePath: resolveChromium(entry, headCwd) }
@@ -256,7 +265,7 @@ async function audit(name, kit, diagnostic, signal) {
     [promoteFixtureFinding(baseline, expected, output.result.snapshots), ledger, REPRODUCED_CONFIDENCE])
 }
 function isolatedDiagnostics(parent, { nodeModules, executablePath }) {
-  const cwd = fs.mkdtempSync(join(parent, 'diagnostic-')), timeoutMs = 45_000
+  const cwd = diagnosticDir(parent), timeoutMs = 45_000
   const program = `import { diagnostics } from ${JSON.stringify(import.meta.url)}; console.log(JSON.stringify(await diagnostics(...process.argv.slice(1))))`
   try {
     const argv = [process.execPath, '--unhandled-rejections=strict', '--input-type=module', '--eval', program, '--', nodeModules, executablePath]

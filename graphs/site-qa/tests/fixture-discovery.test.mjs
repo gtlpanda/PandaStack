@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { UNREPRODUCED_CAP } from '../../../core/skills/findings/findings.mjs'
 import { sandboxEnv } from '../../hunt/skills/bughunt/evidence.mjs'
+import { LONGEST_TMP } from './fixture-live-support.mjs'
 import { withFixtureDiscovery, withFixtureSamples } from '../optional/site-qa/fixture-discovery.mjs'
-const base = 'export default (_request, response) => response.writeHead(200).end()'
-const regression = "export default (_request, response) => response.writeHead(404, { 'Content-Type': 'text/html' }).end('<!doctype html><p>Not found</p>')"
+const base = "export default (_request, response) => response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><link rel=\"icon\" href=\"data:,\"><p>Help</p>')"
+const regression = "export default (_request, response) => response.writeHead(404, { 'Content-Type': 'text/html' }).end('<!doctype html><link rel=\"icon\" href=\"data:,\"><p>Not found</p>')"
 const manifest = '{"private":true,"type":"module"}\n'
 const lock = JSON.parse(readFileSync(new URL('../optional/site-qa/package-lock.json', import.meta.url))).packages
 const packages = ['playwright', 'playwright-core']
@@ -201,6 +202,7 @@ await test('samples four isolated revisions and awaits the measured fixture hand
       const sample = join(seed, 'sample-' + (i + 1)), HOME = join(sample, 'home'), TMPDIR = join(sample, 'tmp')
       assert.deepEqual(launch.opts, { cwd: join(seed, arm), env: { PATH: sandboxEnv({ PATH: process.env.PATH ?? '' }).PATH, HOME, TMPDIR, LANG: 'C', CI: 'true', NO_COLOR: '1' }, stdio: ['ignore', 'pipe', 'pipe'], shell: false })
       for (const path of [sample, HOME, TMPDIR]) assert.equal(statSync(path).mode & 0o777, 0o700)
+      assert.ok(TMPDIR.length - dirname(seed).length - 1 <= LONGEST_TMP.length, 'browser socket path is longer than the live check assumes')
       const blobs = ['help.mjs', 'package.json'].map(file => execFileSync('git', ['-C', join(seed, 'repo'), 'cat-file', 'blob', (arm === 'head' ? 'HEAD:' : 'HEAD^:') + file], { env: { ...process.env, TMPDIR: seed } }))
       assert.deepEqual([launch.files, blobs], Array(2).fill([(arm === 'head' && headStatus === 404 ? regression : base) + '\n', manifest].map(value => Buffer.from(value))))
       finish(launch, record(arm === 'head' ? headStatus : 200))
