@@ -10,7 +10,7 @@ const cli = join(root, 'scripts/pandastack.mjs')
 const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { env: baseEnv, encoding: 'utf8' }).trim()
 
-function fixture(run) {
+async function fixture(run) {
   const dir = mkdtempSync(join(root, '.agent-start-test-'))
   const repo = join(dir, 'source')
   const brief = join(dir, 'brief.json')
@@ -20,6 +20,14 @@ function fixture(run) {
   const census = join(dir, 'sessions.json')
   const setBrief = (task, files, ownerApprovals = {}) =>
     writeFileSync(brief, JSON.stringify({ task, files, ownerApprovals }))
+  const commit = () => {
+    git(repo, 'add', '.')
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture')
+  }
+  const setPolicy = policy => {
+    writeFileSync(join(repo, 'autobuild.json'), JSON.stringify(policy))
+    commit()
+  }
   const options = {
     '--repo': repo, '--clone': clone, '--brief': brief, '--worker': 'builder-a',
     '--model': 'gpt-test', '--hcom-name': 'owner',
@@ -41,15 +49,14 @@ function fixture(run) {
     mkdirSync(join(repo, 'rules'))
     writeFileSync(join(repo, 'rules/pinned.md'), 'pinned')
     writeFileSync(join(repo, 'rules/writable.md'), 'writable')
-    git(repo, 'add', '.')
-    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'initial')
+    commit()
     writeFileSync(census, '[]')
     writeFileSync(join(bin, 'hcom'), `#!/bin/sh
 printf '%s\\n' "$*" >> "$FIXTURE_CALLS"
 [ "$*" = 'list --json --name owner' ] || exit 38
 cat "$FIXTURE_CENSUS"
 `, { mode: 0o755 })
-    run({ dir, repo, clone, brief, census, setBrief, prepare, calls })
+    await run({ dir, repo, clone, brief, census, setBrief, setPolicy, prepare, calls })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -133,6 +140,80 @@ await test('requires prepare, model and a new isolated destination outside eithe
     assert.equal(result.stdout, '')
   }
   assert.equal(existsSync(f.calls), false)
+}))
+
+const claimFile = '.pandastack-prepare.json'
+
+await test('task path hints normalize mentions, markup, punctuation and relative segments', () => fixture(f => {
+  for (const hint of ['@protected.md', '_protected.md_', '`scripts/../protected.md`.', '[protected](./protected.md)']) {
+    f.setBrief('Reference ' + hint + ' in the summary.', ['src/fixture.mjs'])
+    const result = f.prepare()
+    assert.equal(result.status, 1, hint)
+    assert.match(result.stderr, /approval.*protected\.md/i)
+    assert.equal(existsSync(f.clone), false)
+  }
+}))
+
+await test('the authoritative files list requires approval for a directory containing a frozen path', () => fixture(f => {
+  f.setPolicy({ frozen: ['rules/pinned.md'] })
+  f.setBrief('Summarize the fixture.', ['./rules'])
+  const result = f.prepare()
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /approval.*rules/i)
+  assert.equal(existsSync(f.clone), false)
+}))
+
+await test('the Codex policy includes implicit protection and autobuild writable defaults', () => fixture(f => {
+  f.setPolicy({ frozen: ['PROGRESS.md'], backend: 'claude' })
+  for (const file of ['features.json', '.harness/run.json', 'AGENTS.md', '.codex/run.toml']) {
+    f.setBrief('Summarize the fixture.', [file])
+    const result = f.prepare()
+    assert.equal(result.status, 1, file)
+    assert.ok(result.stderr.includes('missing quoted owner approval for ' + file), result.stderr)
+  }
+  f.setBrief('Summarize the fixture.', ['PROGRESS.md'])
+  assert.equal(f.prepare().status, 0)
+}))
+
+await test('an ordinary task word does not count as an absent file path', () => fixture(f => {
+  f.setPolicy({ frozen: ['acceptance'] })
+  f.setBrief('Summarize the acceptance criteria.', ['src/fixture.mjs'])
+  const result = f.prepare()
+  assert.equal(result.status, 0, result.stderr)
+}))
+
+await test('a retry reclaims its stale marked fixture and leaves an active claim intact', () => fixture(f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  mkdirSync(f.clone, { mode: 0o700 })
+  const file = join(f.clone, claimFile)
+  const claim = { version: 1, destination: f.clone, source: f.repo, worker: 'builder-a',
+    pid: process.pid, childPid: null, nonce: '11111111-1111-4111-8111-111111111111' }
+  writeFileSync(file, JSON.stringify(claim), { mode: 0o600 })
+  const sentinel = join(f.clone, 'interrupted-checkout')
+  writeFileSync(sentinel, 'fixture')
+  assert.throws(() => process.kill(2147483647, 0), { code: 'ESRCH' })
+  const active = f.prepare()
+  assert.equal(active.status, 1, active.stderr)
+  assert.ok(existsSync(sentinel))
+  writeFileSync(file, JSON.stringify({ ...claim, pid: 2147483647 }))
+  const recovered = f.prepare()
+  assert.equal(recovered.status, 0, recovered.stderr)
+  assert.equal(existsSync(sentinel), false)
+  assert.equal(existsSync(file), false)
+}))
+
+await test('an aborted preparation cleans its own marked fixture without launching a child', () => fixture(async f => {
+  const { withCloneClaim } = await import('../scripts/agent-start-claim.mjs')
+  const controller = new AbortController()
+  await assert.rejects(withCloneClaim({
+    destination: f.clone, source: f.repo, worker: 'builder-a', signal: controller.signal,
+  }, async ({ stage }) => {
+    assert.ok(existsSync(join(f.clone, claimFile)))
+    mkdirSync(stage)
+    writeFileSync(join(stage, 'partial-file'), 'fixture')
+    controller.abort()
+  }), /interrupted/)
+  assert.equal(existsSync(f.clone), false)
 }))
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = summary().fail ? 1 : 0

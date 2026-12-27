@@ -1,9 +1,12 @@
 import { spawnSync } from 'node:child_process'
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync,
-  realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readSync,
+  realpathSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { gitEnv } from '../graphs/hunt/skills/bughunt/git-env.mjs'
 import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs'
+import { CONFIG_FILE, resolveManagedConfig } from '../graphs/autobuild/tool/lib/config.mjs'
+import { runSupervised } from '../core/skills/native-runtime/supervise.mjs'
+import { checkCloneClaim, CloneClaimError, withCloneClaim } from './agent-start-claim.mjs'
 
 const usage = 'Usage: pandastack agent start --prepare --repo PATH --clone NEW_PATH --brief JSON_FILE --worker TAG --model MODEL [--sandbox sandboxed|unsandboxed] [--hcom-name NAME]'
 const sandboxModes = new Map([['sandboxed', 'workspace-write'], ['unsandboxed', 'danger-full-access']])
@@ -58,7 +61,6 @@ function cloneDestination(requested) {
   if ([fromCwd, canonical].some(path => ['/tmp', '/private/tmp'].some(temp => inside(temp, path)))) {
     fail('clone must be outside /tmp and /private/tmp')
   }
-  if (existsSync(canonical)) fail('clone destination already exists')
   return canonical
 }
 
@@ -90,16 +92,45 @@ function repoPath(path) {
 
 function readPolicy(source, head) {
   try {
-    const text = runGit(source, ['show', head + ':autobuild.json'], 'cannot read committed autobuild.json')
-    const config = JSON.parse(text)
+    const text = runGit(source, ['show', head + ':' + CONFIG_FILE], 'cannot read committed autobuild.json')
+    const raw = JSON.parse(text)
     const paths = list => Array.isArray(list) && list.every(entry => repoPath(entry) === entry)
-    if (!paths(config.frozen) || !paths(config.writable ?? []) ||
-        (config.featuresFile !== undefined && repoPath(config.featuresFile) !== config.featuresFile)) throw Error()
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+        (raw.frozen !== undefined && !paths(raw.frozen)) ||
+        (raw.writable !== undefined && !paths(raw.writable))) throw Error()
+    const config = resolveManagedConfig({ project: raw, root: source, overrides: { backend: 'codex' } })
+    if (!paths(config.frozen) || !paths(config.writable)) throw Error()
     return config
   } catch { fail('cannot read the frozen paths in committed autobuild.json') }
 }
 
-function prepareBrief(file, source, config) {
+function taskPaths(task, source, tracked) {
+  const paths = new Set()
+  const tokens = [
+    ...Array.from(task.matchAll(/[a-zA-Z0-9_.@/~*-]+/g), match => match[0]),
+    ...Array.from(task.matchAll(/`([^`\n]+)`/g), match => match[1]),
+  ]
+  for (const token of tokens) {
+    const plain = token.replace(/[.,;:!?]+$/, '')
+    // Keep literal names as well as their mention/emphasis interpretation.
+    for (const spelling of [plain, plain.replace(/^[@_*~]+|[_*~]+$/g, '')]) {
+      const path = repoPath(spelling.startsWith(source + '/') ? spelling.slice(source.length + 1) : spelling)
+      if (path && (tracked.has(path.toLowerCase()) || spelling.includes('/') || /\.[a-zA-Z0-9_-]+$/.test(path))) paths.add(path)
+    }
+  }
+  return paths
+}
+
+function requiresApproval(path, config) {
+  const covers = (entry, file) => file.toLowerCase() === entry.toLowerCase() ||
+    file.toLowerCase().startsWith(entry.toLowerCase() + '/')
+  const overlaps = entry => covers(entry, path) || covers(path, entry)
+  if ([CONFIG_FILE, config.featuresFile].some(overlaps)) return true
+  const writable = file => config.writable.some(entry => covers(entry, file))
+  return !writable(path) && config.frozen.some(entry => overlaps(entry) && !writable(entry))
+}
+
+function prepareBrief(file, source, head, config) {
   const data = readBrief(file)
   if (typeof data?.task !== 'string' || !data.task.trim() || !Array.isArray(data.files) || !data.files.length ||
       !data.files.every(repoPath) || Object.keys(data).some(key => !['task', 'files', 'ownerApprovals'].includes(key))) {
@@ -111,19 +142,11 @@ function prepareBrief(file, source, config) {
     fail('ownerApprovals must map each repository-relative path to an owner quote')
   }
 
-  const named = new Set(data.files.map(repoPath))
-  for (const match of data.task.matchAll(/[a-zA-Z0-9_.@/-]+/g)) {
-    const token = match[0].replace(/\.+$/, '')
-    const path = repoPath(token.startsWith(source + '/') ? token.slice(source.length + 1) : token)
-    if (path) named.add(path)
-  }
-  const covers = (entry, path) => path.toLowerCase() === entry.toLowerCase() ||
-    path.toLowerCase().startsWith(entry.toLowerCase() + '/')
-  const alwaysProtected = ['autobuild.json', config.featuresFile].filter(Boolean)
+  const tracked = new Set(runGit(source, ['ls-tree', '-rzt', '--full-tree', '--name-only', head],
+    'cannot list the selected source tree').toLowerCase().split('\0'))
+  const named = new Set([...data.files.map(repoPath), ...taskPaths(data.task, source, tracked)])
   for (const path of named) {
-    const protectedPath = alwaysProtected.some(entry => covers(entry, path)) ||
-      (config.frozen.some(entry => covers(entry, path)) && !(config.writable ?? []).some(entry => covers(entry, path)))
-    if (protectedPath && !Object.hasOwn(approvals, path)) fail('missing quoted owner approval for ' + path)
+    if (requiresApproval(path, config) && !Object.hasOwn(approvals, path)) fail('missing quoted owner approval for ' + path)
   }
   return JSON.stringify({ ...data, files: data.files.map(repoPath) }, null, 2) + '\n'
 }
@@ -144,41 +167,55 @@ function checkWorker(worker, identity) {
 
 const shellQuote = word => "'" + word.replace(/'/g, "'\\''") + "'"
 
-function prepare({ repo, clone, brief, worker, model, mode, identity }) {
+async function prepare({ repo, clone, brief, worker, model, mode, identity }, signal) {
   const destination = cloneDestination(clone)
   const source = realpathSync(runGit(resolve(repo), ['rev-parse', '--show-toplevel'], 'cannot identify source checkout'))
-  if (inside(source, destination)) fail('clone must be outside the source checkout')
+  if (inside(source, destination) || inside(destination, source)) fail('clone must be outside the source checkout')
   const head = runGit(source, ['rev-parse', '--verify', 'HEAD^{commit}'], 'cannot read source HEAD')
-  const prompt = prepareBrief(resolve(brief), source, readPolicy(source, head))
+  const prompt = prepareBrief(resolve(brief), source, head, readPolicy(source, head))
+  const claim = { destination, source, worker, signal }
+  checkCloneClaim(claim)
   checkWorker(worker, identity)
 
-  // Claim a fresh path before cloning so a second prepare cannot reuse the directory.
-  mkdirSync(destination, { mode: 0o700 })
-  let ready = false
-  const savedBrief = join(destination, '.git', 'pandastack-worker-brief.json')
-  try {
-    runGit(dirname(destination), [
+  await withCloneClaim(claim, async ({ stage, logFile, onSpawn }) => {
+    const run = async (cwd, args, failure) => {
+      const status = await runSupervised('git', [...SAFE_GIT, '--no-replace-objects', ...args],
+        { cwd, env: gitEnv(), signal, logFile, onSpawn, timeoutMs: 180000, graceMs: 1000 })
+      if (status !== 0) fail(failure)
+    }
+    await run(dirname(destination), [
       '-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always',
-      'clone', '--no-local', '--reject-shallow', '--no-checkout', '--template=', '--', source, destination,
+      'clone', '--no-local', '--reject-shallow', '--no-checkout', '--template=', '--', source, stage,
     ], 'could not make a full local clone')
-    runGit(destination, ['checkout', '--detach', head], 'could not check out the selected source commit')
-    writeFileSync(savedBrief, prompt, { mode: 0o600, flag: 'wx' })
-    ready = true
-  } finally {
-    if (!ready) rmSync(destination, { recursive: true, force: true })
-  }
+    await run(stage, ['checkout', '--detach', head], 'could not check out the selected source commit')
+    writeFileSync(join(stage, '.git', 'pandastack-worker-brief.json'), prompt, { mode: 0o600, flag: 'wx' })
+  })
 
+  const savedBrief = join(destination, '.git', 'pandastack-worker-brief.json')
   const command = ['hcom', '1', 'codex', '--name', identity, '--tag', worker, '--dir', destination,
     '--model', model, '--sandbox', sandboxModes.get(mode), '--hcom-prompt'].map(shellQuote).join(' ')
   return 'sandbox: ' + mode + '\nHCOM_CODEX_ARGS= ' + command + ' "$(cat < ' + shellQuote(savedBrief) + ')"'
 }
 
-export function agentStartMain(args) {
+export async function agentStartMain(args) {
+  const controller = new AbortController()
+  const interrupt = () => controller.abort(130)
+  const terminate = () => controller.abort(143)
+  process.on('SIGINT', interrupt)
+  process.on('SIGTERM', terminate)
   try {
-    console.log(prepare(parseArgs(args)))
+    console.log(await prepare(parseArgs(args), controller.signal))
     return 0
   } catch (error) {
-    console.error(error instanceof PreparationError ? error.message : 'agent start: could not prepare the worker checkout')
+    if (controller.signal.aborted) {
+      console.error('worker prepare interrupted')
+      return controller.signal.reason
+    }
+    console.error(error instanceof PreparationError || error instanceof CloneClaimError
+      ? error.message : 'agent start: could not prepare the worker checkout')
     return 1
+  } finally {
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', terminate)
   }
 }
