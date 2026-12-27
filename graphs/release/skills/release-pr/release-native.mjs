@@ -38,11 +38,10 @@ import { fileURLToPath } from 'node:url'
 import { runGraphHost } from '../../../../core/skills/native-runtime/graph-host.mjs'
 import { createCodexProvider } from '../../../../core/skills/native-runtime/codex-provider.mjs'
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
-import { collectFacts, defaultGh } from './merge-facts.mjs'
-import { liveBaseTip, prLocation } from '../../../hunt/skills/bughunt/gate.mjs'
+import { collectFacts, defaultGh, unmoved } from './merge-facts.mjs'
 import { writeOnce } from '../../../hunt/skills/bughunt/opened-record.mjs'
 import { evaluate } from './merge-policy.mjs'
-import { appendRecord, mergeBody, MERGED_BY, pandastackDir } from './merge-record.mjs' // the authoritative record of the merges this code made
+import { appendRecord, CLAIMED_BY, mergeBody, mergeClaimFile, MERGED_BY, pandastackDir, pandastackIn } from './merge-record.mjs' // the authoritative record of the merges this code made
 import { gitEnv } from '../../../hunt/skills/bughunt/git-env.mjs'
 
 const WORKFLOW_ID = 'release-flow'
@@ -212,12 +211,21 @@ function claimMergeAttempt(dir, record) {
   try { return writeOnce(join(dir, FILES.attempt), `${JSON.stringify(record)}\n`) === 'created' } catch { return false }
 }
 
-// Wraps the Codex provider so the merger leaf is dispatched only if it wins the marker.
+// The head's one merge claim for land, taken before its own marker (S2a hunt r4 F7): held by auto-merge or a
+// policy-merge, no merger runs. git is asked only with rev-parse (cp-08). False when held or not writable.
+function claimLandMerge(top, attempt) {
+  try {
+    const common = gitOut(top, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    return writeOnce(mergeClaimFile(pandastackIn(common), attempt.pr, attempt.head), `${JSON.stringify({ ...attempt, by: CLAIMED_BY.land })}\n`) === 'created'
+  } catch { return false }
+}
+
+// Wraps the Codex provider so the merger leaf is dispatched only if it wins the head's merge claim and the marker.
 // A refused dispatch is a failed leaf the graph turns into an escalation; nothing is spawned.
-function mergeGuardedProvider(inner, dir, attempt) {
+function mergeGuardedProvider(inner, top, dir, attempt) {
   return Object.freeze({
     async runLeaf(request) {
-      if (request?.agentType === MERGER_ROLE && !claimMergeAttempt(dir, attempt)) {
+      if (request?.agentType === MERGER_ROLE && !(claimLandMerge(top, attempt) && claimMergeAttempt(dir, attempt))) {
         return failedCompletion({ selection: request.selection, code: 'MERGE_ALREADY_ATTEMPTED', invocationId: `release:${request.callId}` })
       }
       return inner.runLeaf(request)
@@ -251,7 +259,7 @@ async function runStage(verb, top, dir, args, workflowArgs, attempt) {
     inner = createCodexProvider({ codexBin: args.codexBin, cwd: top, env: args.env, runDir: join(runDir, 'provider') })
   } catch { throw refuse('INVALID_ARGS', 1) }
   ensureDir(join(dir, FILES.runs))
-  const provider = attempt === null ? inner : mergeGuardedProvider(inner, dir, attempt)
+  const provider = attempt === null ? inner : mergeGuardedProvider(inner, top, dir, attempt)
   const outcome = await runHost({ installationRoot: args.installationRoot, workflowId: WORKFLOW_ID, offeringId: OFFERING_ID,
     invocationId, args: { repo: top, pr: args.pr, stage: verb, ...workflowArgs }, runDir, timeoutMs: args.timeoutMs,
     maxConcurrentSubagents: 1, provider })
@@ -286,7 +294,7 @@ function judge(top, gh, { pr, head, base }) {
   if (facts.pr.headRefOid !== head || facts.pr.baseRefName !== base) throw refuse('HEAD_MISMATCH', 2)
   const verdict = evaluate(facts, policyResult)
   if (!verdict.eligible) throw refuse('NOT_ELIGIBLE', 2)
-  return { method: verdict.method, url: prUrl, factsSha256: sha256(JSON.stringify(facts)), checkedAt: new Date().toISOString(), baseOid: facts.pr.baseRefOid }
+  return { method: verdict.method, url: prUrl, factsSha256: sha256(JSON.stringify(facts)), checkedAt: new Date().toISOString(), facts }
 }
 
 // The approval held now, or null when the file holds none that can be read (a policy approve then replaces it).
@@ -373,10 +381,11 @@ function readPr(gh, url, fields) {
 }
 
 // The policy's merge (merge-policy P7b, P7b1c). Rule 1: it acts only on the tuple the approval was made for. The
-// approval and the ready reading are read, the policy judges the PR again, both are read again, and GitHub is asked
-// once more by url just before the marker; any difference refuses, and a refusal deletes nothing (land refuses a
-// policy approval, and this verb always judges again). Then the marker is claimed and gh merges that url at that
-// head. GitHub cannot pin the base of a merge: a retarget after the last look is caught only by the read-back.
+// approval and the ready reading are read, the policy judges the PR again, both are read again, and what GitHub does
+// not pin is read again (merge-facts.mjs unmoved: base tip, required checks, then the PR, last); any difference
+// refuses, and a refusal deletes nothing (land refuses a policy approval, and this verb always judges again). Then the
+// head's merge claim and the marker are claimed and gh merges that url at that head. GitHub cannot pin the base of a
+// merge: a retarget after the last look is caught only by the read-back.
 function policyMerge(top, dir, args) {
   const gh = defaultGh(top)
   const attempted = readState(dir, FILES.attempt)
@@ -385,26 +394,20 @@ function policyMerge(top, dir, args) {
   const verdict = judge(top, gh, approval)
   const again = boundApproval(dir, args.pr).approval
   if (verdict.url !== approval.url || BOUND.some(k => again[k] !== approval[k])) throw refuse('BINDING_CHANGED', 2)
-  const now = readPr(gh, approval.url, 'url,state,headRefOid,baseRefName')
-  if (now === null) throw refuse('POLICY_UNREADABLE', 3)
-  if (now.url !== approval.url || now.state !== 'OPEN' || now.headRefOid !== approval.head || now.baseRefName !== approval.base) {
-    throw refuse('BINDING_CHANGED', 2)
-  }
-  // The policy was read at the base's tip when the facts were read: a base that moved since may hold another policy.
-  // Refuse; the next policy-merge judges again (S2a hunt r2 F1).
-  const loc = prLocation(approval.url, args.pr)
-  const tip = loc === null ? null : liveBaseTip(gh, `${loc.owner}/${loc.name}`, approval.base, loc.authority)
-  if (tip === null) throw refuse('POLICY_UNREADABLE', 3)
-  if (tip !== verdict.baseOid) throw refuse('BINDING_CHANGED', 2)
+  // A base that moved may hold another policy, a required check that changed another verdict, a retargeted PR another
+  // base: refuse, and the next policy-merge judges again (S2a hunt r2 F1, r4 F1, F9).
+  const moved = unmoved(gh, { url: approval.url, pr: args.pr, facts: verdict.facts })
+  if (moved?.what === 'unreadable') throw refuse('POLICY_UNREADABLE', 3)
+  if (moved !== null) throw refuse('BINDING_CHANGED', 2)
   const attempt = { url: approval.url, pr: args.pr, head: approval.head, base: approval.base, readySha: approval.readySha, by: 'policy',
     method: verdict.method, factsSha256: verdict.factsSha256, checkedAt: verdict.checkedAt, at: new Date().toISOString(),
     targets: Array.isArray(ready.targets) ? ready.targets : [] }
-  // The marker the auto-merge verb claims for this head (auto-merge.mjs), claimed first: whichever path holds it merges,
-  // and the other only reads that merge back. Never a second merge request for one head (S2a hunt r3 F3).
+  // The head's one merge claim (merge-record.mjs), claimed first: whichever path holds it (auto-merge, land, this)
+  // sends the merge, and no other path sends a second request for this head (S2a hunt r3 F3, r4 F7).
   let shared
   try {
-    shared = writeOnce(join(pandastackDir(top), 'automerge', loc.authority, loc.owner, loc.name, String(args.pr), `${attempt.head}.json`),
-      `${JSON.stringify({ url: attempt.url, pr: attempt.pr, head: attempt.head, base: attempt.base, at: attempt.at, method: attempt.method, by: 'release' })}\n`)
+    shared = writeOnce(mergeClaimFile(pandastackDir(top), args.pr, attempt.head),
+      `${JSON.stringify({ url: attempt.url, pr: attempt.pr, head: attempt.head, base: attempt.base, at: attempt.at, method: attempt.method, by: CLAIMED_BY.policy })}\n`)
   } catch { throw refuse('IO_ERROR', 3) }
   if (shared !== 'created' || !claimMergeAttempt(dir, attempt)) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
   const merge = gh(['pr', 'merge', attempt.url, '--match-head-commit', attempt.head, `--${attempt.method}`, '--body', mergeBody(attempt.head, MERGED_BY.policy)])

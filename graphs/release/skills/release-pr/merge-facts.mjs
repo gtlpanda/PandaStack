@@ -226,6 +226,35 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   return { facts, policyResult, prUrl: inCheckout ? view.url : null }
 }
 
+// Every row of each required check, by name, as gh printed them: the part of the checks a verdict rests on.
+const requiredRows = (checks, names) => JSON.stringify([...new Set(names)].sort().map(name => [name, checks.filter(c => c.name === name).map(c => c.bucket).sort()]))
+
+// The one rule of every merge path (S2a hunt r4): judge on one snapshot (facts), then, right before any write, read
+// again what GitHub does not pin and stop on any difference. The base's tip, every row of each required check (F9),
+// then, last, the PR by url: url, state, head, base (F1: a retarget during the tip read is seen). null when nothing
+// moved; else { what: 'tip' | 'checks' | 'pr' | 'unreadable', message }. The required names are not read again: the
+// base tip pins the policy's, and GitHub enforces its own. Honest limit: GitHub pins only the head, so a change after
+// this last read and before GitHub merges is seen only by the caller's read-back.
+export function unmoved(gh, { url, pr, facts }) {
+  const loc = prLocation(url, pr)
+  if (loc === null) return { what: 'unreadable', message: `${url} is not the url of PR ${pr}` }
+  const base = facts.pr.baseRefName
+  const tip = liveBaseTip(gh, `${loc.owner}/${loc.name}`, base, loc.authority)
+  if (tip === null) return { what: 'unreadable', message: `cannot read the tip of ${base} on GitHub again before writing` }
+  if (tip !== facts.pr.baseRefOid) return { what: 'tip', message: `the base ${base} moved from ${facts.pr.baseRefOid.slice(0, 12)} to ${tip.slice(0, 12)} while it was judged` }
+  let checks
+  try { checks = checksOf(gh, pr) } catch (e) { return { what: 'unreadable', message: e.message } }
+  if (requiredRows(checks, facts.requiredChecks.names) !== requiredRows(facts.checks, facts.requiredChecks.names)) {
+    return { what: 'checks', message: 'a required check changed while it was judged' }
+  }
+  let look
+  try { look = ghJson(gh, ['pr', 'view', url, '--json', 'url,state,headRefOid,baseRefName']) } catch (e) { return { what: 'unreadable', message: `the last look at the pull request failed: ${e.message}` } }
+  if (look?.url !== url || look.state !== 'OPEN' || look.headRefOid !== facts.pr.headRefOid || look.baseRefName !== base) {
+    return { what: 'pr', message: 'the PR changed while it was judged' }
+  }
+  return null
+}
+
 // `check --repo DIR --pr N`: prints { eligible, reasons, facts } as JSON. Exit 0 eligible, 3 not eligible,
 // 1 when a fact cannot be read, 2 on bad usage.
 export function checkMain(argv, { gh, out = s => process.stdout.write(s), err = s => process.stderr.write(s) } = {}) {

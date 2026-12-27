@@ -70,9 +70,15 @@ export function fixture(work, { method = 'squash' } = {}) {
     // and stderr and exits status.
     let cliCalls = 0
     const cli = (verb, args, answers = {}, env = {}) => {
-      writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\nconst fs = require('node:fs')\nconst all = ${J({ ...replies, ...answers })}\n` +
+      writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\nconst fs = require('node:fs')\nconst given = ${J({ ...replies, ...answers })}\n` +
         `const argv = process.argv.slice(2), line = argv.join(' ')\n` +
         `fs.appendFileSync(${J(log)}, JSON.stringify({ argv, marker: fs.existsSync(${J(marker)}) }) + '\\n')\n` +
+        // FAKE_GH_FLIP {on, nth, answers}: once the nth call starting with `on` was answered, every later call is answered
+        // from `answers` first (GitHub changing between two reads), counted per cli call.
+        `const flip = process.env.FAKE_GH_FLIP ? JSON.parse(process.env.FAKE_GH_FLIP) : null, flipFile = ${J(`${log}.flip.${cliCalls + 1}`)}\n` +
+        `const seen = fs.existsSync(flipFile) ? Number(fs.readFileSync(flipFile, 'utf8')) : 0\n` +
+        `const all = flip !== null && seen >= flip.nth ? { ...given, ...flip.answers } : given\n` +
+        `if (flip !== null && line.startsWith(flip.on)) fs.writeFileSync(flipFile, String(seen + 1))\n` +
         // FAKE_GH_WRITE {on, file, text}: a gh call starting with `on` writes text to file first (something else
         // changing state while gh runs).
         `const hook = process.env.FAKE_GH_WRITE ? JSON.parse(process.env.FAKE_GH_WRITE) : null\n` +

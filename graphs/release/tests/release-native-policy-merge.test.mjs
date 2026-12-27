@@ -16,8 +16,10 @@ const policyApproval = (stateDir, head, read, more = {}) => writeFileSync(join(s
 const readback = json => ({ [READBACK]: json, 'pr view 7 --json state': json })
 const mergedAs = (head, more = {}) => J({ state: 'MERGED', url: PR_URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev', ...more })
 const SHA256 = /^[0-9a-f]{64}$/
-// The auto-merge verb's marker for PR 7 at head (auto-merge.mjs): the one file both merge paths claim before merging.
-const autoMarker = (repo, head) => join(realpathSync(join(repo, '.git')), 'pandastack', 'automerge', 'github.com', 'o', 'r', '7', `${head}.json`)
+// The one merge claim of PR 7 at head in this clone (merge-record.mjs): auto-merge, policy-merge and land each create it
+// immediately before sending a merge; one held already means no merge is sent (S2a hunt r4 F7).
+const autoMarker = (repo, head) => join(realpathSync(join(repo, '.git')), 'pandastack', 'merge-claims', '7', `${head}.json`)
+const TIP = 'api --hostname github.com repos/o/r/branches/dev --jq .commit.sha'
 const ISO = s => typeof s === 'string' && new Date(s).toISOString() === s
 
 await test('policy-merge merges a policy approval at its head, by url, with one fixed gh call, then records it (P7b)', () => fixture(({ head, cli, read, merges, records, stateDir, targets }) => {
@@ -298,7 +300,6 @@ await test('policy-merge merges, records and keeps its state in this checkout, w
 }))
 
 await test('policy-merge reads the base tip again just before the marker: a base that moved is BINDING_CHANGED, nothing merged (S2a hunt r2 F1)', () => fixture(({ base, head, cli, approval, merges, read, stateDir }) => {
-  const TIP = 'api --hostname github.com repos/o/r/branches/dev --jq .commit.sha'
   policyApproval(stateDir, head, read)
   const moved = cli('policy-merge', {}, { [TIP]: { seq: [`${base}\n`, `${'e'.repeat(40)}\n`] } })
   assert.deepEqual([moved.exit, moved.error, merges(), read('merge-attempt.json')], [2, 'BINDING_CHANGED', [], null], J(moved))
@@ -307,10 +308,10 @@ await test('policy-merge reads the base tip again just before the marker: a base
   assert.deepEqual([unread.exit, unread.error, merges(), read('merge-attempt.json')], [3, 'POLICY_UNREADABLE', [], null], J(unread))
 }))
 
-await test('S2a hunt r3 F3: policy-merge claims the auto-merge marker of the head first; a marker another run holds refuses it, nothing merged', () => fixture(({ repo, head, cli, merges, read, stateDir }) => {
+await test('S2a hunt r3 F3, r4 F7: policy-merge claims the merge claim of the head first; a claim another path holds refuses it, nothing merged', () => fixture(({ repo, head, cli, merges, read, stateDir }) => {
   policyApproval(stateDir, head, read)
   mkdirSync(join(autoMarker(repo, head), '..'), { recursive: true })
-  writeFileSync(autoMarker(repo, head), J({ url: PR_URL, pr: 7, head, base: 'dev', at: new Date().toISOString(), method: 'squash' }))
+  writeFileSync(autoMarker(repo, head), J({ url: PR_URL, pr: 7, head, base: 'dev', at: new Date().toISOString(), method: 'squash', by: 'auto-merge' }))
   const held = cli('policy-merge', {})
   assert.deepEqual([held.exit, held.error], [2, 'MERGE_ALREADY_ATTEMPTED'])
   assert.deepEqual([merges().length, existsSync(join(stateDir, 'merge-attempt.json'))], [0, false])
@@ -318,7 +319,7 @@ await test('S2a hunt r3 F3: policy-merge claims the auto-merge marker of the hea
   assert.equal(cli('policy-merge', {}).exit, 0)
   assert.equal(merges().length, 1)
   const claimed = JSON.parse(readFileSync(autoMarker(repo, head), 'utf8'))
-  assert.deepEqual([claimed.url, claimed.pr, claimed.head, claimed.base, claimed.by], [PR_URL, 7, head, 'dev', 'release'], 'a sweep now only reads this merge back')
+  assert.deepEqual([claimed.url, claimed.pr, claimed.head, claimed.base, claimed.by], [PR_URL, 7, head, 'dev', 'policy-merge'], 'auto-merge now leaves this head to it')
 }))
 
 await test('S2a hunt r3 F3: a shared head marker that cannot be written refuses before any merge (IO_ERROR, exit 3)', () => fixture(({ repo, head, cli, merges, read, stateDir }) => {
@@ -326,4 +327,34 @@ await test('S2a hunt r3 F3: a shared head marker that cannot be written refuses 
   writeFileSync(join(repo, '.git', 'pandastack'), 'not a directory\n')
   const r = cli('policy-merge', {})
   assert.deepEqual([r.exit, r.error, merges().length, existsSync(join(stateDir, 'merge-attempt.json'))], [3, 'IO_ERROR', 0, false])
+}))
+
+await test('S2a hunt r4 F1: the PR is read after the base tip, last before the claim: retargeted during the tip read is BINDING_CHANGED, nothing merged', () => fixture(({ head, cli, approval, merges, read, stateDir, view, calls }) => {
+  policyApproval(stateDir, head, read)
+  // GitHub reports the PR on main from the moment the second read of the dev tip (the one after judging) was answered.
+  const flip = { FAKE_GH_FLIP: J({ on: TIP, nth: 2, answers: { [LOOK]: view({ baseRefName: 'main' }) } }) }
+  const r = cli('policy-merge', {}, {}, flip)
+  assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'], J(r))
+  const order = calls().map(c => c.argv.join(' ')).map(l => l.startsWith(TIP) ? 'tip' : l.startsWith('pr checks') ? 'checks' : l.startsWith(LOOK) ? 'look' : null).filter(Boolean)
+  assert.deepEqual(order.slice(-3), ['tip', 'checks', 'look'], 'the base tip, the checks, then the PR, last')
+}))
+
+await test('S2a hunt r4 F9: a required check that changed after the policy judged is BINDING_CHANGED, nothing merged; another check changing is not', () => fixture(({ head, cli, merges, read, stateDir }) => {
+  const checksBecome = rows => ({ FAKE_GH_FLIP: J({ on: 'pr checks', nth: 1, answers: { 'pr checks': rows } }) })
+  for (const [rows, why] of [
+    [J([{ name: 'test', bucket: 'pending' }]), 'the required check is pending now'],
+    [J([{ name: 'test', bucket: 'fail' }]), 'the required check failed now'],
+    [J([{ name: 'test', bucket: 'pass' }, { name: 'test', bucket: 'fail' }]), 'a second run of the required check failed'],
+    [J([]), 'the required check is gone'],
+  ]) {
+    policyApproval(stateDir, head, read)
+    const r = cli('policy-merge', {}, {}, checksBecome(rows))
+    assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json')], [2, 'BINDING_CHANGED', [], null], `${why}: ${J(r)}`)
+  }
+  policyApproval(stateDir, head, read)
+  const unread = cli('policy-merge', {}, {}, checksBecome(null))
+  assert.deepEqual([unread.exit, unread.error, merges()], [3, 'POLICY_UNREADABLE', []], J(unread))
+  policyApproval(stateDir, head, read)
+  const other = cli('policy-merge', {}, {}, checksBecome(J([{ name: 'test', bucket: 'pass' }, { name: 'lint', bucket: 'pending' }])))
+  assert.deepEqual([other.exit, merges().length], [0, 1], `a check the policy does not require: ${other.error}`)
 }))

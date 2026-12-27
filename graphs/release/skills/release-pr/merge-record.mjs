@@ -21,7 +21,13 @@ export function mergeBody(head, by) {
 export function pandastackDir(top) {
   const r = safeGit(top, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   if (!r.ok || !r.stdout.endsWith('\n') || r.stdout.length < 2) return null
-  const dir = join(r.stdout.slice(0, -1), 'pandastack')
+  return pandastackIn(r.stdout.slice(0, -1))
+}
+
+// <common>/pandastack, for a caller that asked git for the common directory itself (release-native.mjs runs only
+// `git rev-parse`, never safeGit's options before it). Made 0700; null when it is not a directory.
+export function pandastackIn(common) {
+  const dir = join(common, 'pandastack')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   if (!lstatSync(dir).isDirectory()) return null
   chmodSync(dir, 0o700)
@@ -43,6 +49,13 @@ export function appendRecord(top, line) {
   }
 }
 
+// The one merge claim of PR pr at head in this clone (S2a hunt r4 F7). Every path that sends a merge creates it with
+// writeOnce immediately before sending, after its last read of GitHub: auto-merge, /release-pr's policy-merge and its
+// person-approved land. Held already means another path sent, or is sending, this merge: no second request is sent.
+// by names the path; never removed by code (a person deletes it after checking the PR).
+export const CLAIMED_BY = Object.freeze({ automerge: 'auto-merge', policy: 'policy-merge', land: 'land' })
+export const mergeClaimFile = (pandastack, pr, head) => join(pandastack, 'merge-claims', String(pr), `${head}.json`)
+
 // The first /release-pr merge attempt of PR pr left in any worktree of this clone (release-native.mjs writes
 // <git-dir>/harness-release/<pr>/merge-attempt.json, per worktree), in words, or null when there is none.
 export function releaseAttempt(repo, pr) {
@@ -54,7 +67,7 @@ export function releaseAttempt(repo, pr) {
   for (const gitDir of [common, ...worktrees]) {
     const file = join(gitDir, 'harness-release', String(pr), 'merge-attempt.json')
     try { lstatSync(file) } catch (e) { if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') continue; return `${file} cannot be read: ${e.message}` }
-    return `${file}: a /release-pr merge of PR ${pr} is unresolved. Check the PR; a person deletes that file to let it merge here`
+    return `${file}: a /release-pr merge of PR ${pr} is unresolved. Check the PR; to let it merge here a person deletes that file and ${join(common, 'pandastack', 'merge-claims', String(pr))}`
   }
   return null
 }

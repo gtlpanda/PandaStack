@@ -83,9 +83,10 @@ function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' }, open
     const run = (answers = {}, more = {}) => { calls.length = 0; fetches.length = 0; return autoMerge({ repo, pr: 7, gh: ghWith(answers), fetch: (...a) => { fetches.push(a); return true }, ...more }) }
     const merges = () => calls.filter(a => a[0] === 'pr' && a[1] === 'merge')
     const records = () => { const f = join(repo, '.git', 'pandastack', 'policy-merges.jsonl'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [] }
-    const markerDir = join(repo, '.git', 'pandastack', 'automerge', 'github.com', 'o', 'r', '7')
-    const markers = () => existsSync(markerDir) ? readdirSync(markerDir).sort() : []
-    work({ root, repo, git, commit, base, head, run, calls, fetches, merges, records, markers, markerDir, ghWith, view, puts: () => calls.filter(a => a.includes('PUT')) })
+    const markerDir = join(repo, '.git', 'pandastack', 'automerge', 'github.com', 'o', 'r', '7') // update markers
+    const claimDir = join(repo, '.git', 'pandastack', 'merge-claims', '7') // the one merge claim per head (S2a hunt r4 F7)
+    const markers = () => [markerDir, claimDir].flatMap(d => existsSync(d) ? readdirSync(d) : []).sort()
+    work({ root, repo, git, commit, base, head, run, calls, fetches, merges, records, markers, markerDir, claimDir, ghWith, view, puts: () => calls.filter(a => a.includes('PUT')) })
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
@@ -184,28 +185,28 @@ await test('after the merge call: a failed merge keeps its marker; unknown keeps
   assert.deepEqual([run({ [back]: open }).status, merges()], ['pending', []], 'within 5 minutes: pending, no second merge')
   const later = run({ [back]: open }, { now: () => Date.now() + 6 * 60_000 })
   assert.deepEqual([later.status, merges()], ['person', []], J(later)); assert.match(later.reasons[0].message, /did not merge/)
-  rmSync(join(repo, '.git', 'pandastack', 'automerge'), { recursive: true })
+  rmSync(join(repo, '.git', 'pandastack', 'merge-claims'), { recursive: true })
   const unknown = run({ [back]: { fail: 'HTTP 502' } })
   assert.deepEqual([unknown.status, unknown.code], ['escalate', 3]); assert.deepEqual(markers(), [`${head}.json`]); assert.equal(records().length, 0)
-  rmSync(join(repo, '.git', 'pandastack', 'automerge'), { recursive: true })
+  rmSync(join(repo, '.git', 'pandastack', 'merge-claims'), { recursive: true })
   const elsewhere = run({ [back]: J({ state: 'MERGED', url: URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: 'm', headRefOid: head, baseRefName: 'main' }) })
   assert.deepEqual([elsewhere.status, elsewhere.code], ['escalate', 3]); assert.match(elsewhere.reason, /landed on main, not dev/)
   assert.deepEqual(records().map(r => [r.base, r.judgedBase]), [['main', 'dev']], 'a merge that happened is recorded, with both bases')
-  rmSync(join(repo, '.git', 'pandastack', 'automerge'), { recursive: true })
+  rmSync(join(repo, '.git', 'pandastack', 'merge-claims'), { recursive: true })
   const theirs = run({ 'pr merge': { status: 0, out: '', error: '! Pull request o/r#7 was already merged' } })
   assert.deepEqual([theirs.status, theirs.recorded], ['merged', false], 'gh found it already merged: someone else merged it')
   assert.equal(records().length, 1)
   void merges
 }))
 
-await test('a marker for this head: merged is done, a fresh one is pending, an old one is a person naming the file', () => fixture(({ head, run, merges, markers, markerDir }) => {
+await test('a marker for this head: merged is done, a fresh one is pending, an old one is a person naming the file', () => fixture(({ head, run, merges, markers, claimDir }) => {
   const back = `pr view ${URL} --json state,url,mergeCommit,mergedAt,headRefOid,baseRefName`
   run({ [back]: { fail: 'HTTP 502' } })
   assert.deepEqual(markers(), [`${head}.json`])
   const open = J({ state: 'OPEN', url: URL, headRefOid: head, baseRefName: 'dev' })
   const fresh = run({ [back]: open })
   assert.deepEqual([fresh.status, fresh.code], ['pending', 0]); assert.deepEqual(merges(), [])
-  const file = join(markerDir, `${head}.json`)
+  const file = join(claimDir, `${head}.json`)
   const old = new Date(Date.now() - 6 * 60_000); utimesSync(file, old, old)
   const elsewhere = run({ [back]: J({ state: 'MERGED', url: URL, mergeCommit: { oid: MERGE_SHA }, headRefOid: 'e'.repeat(40), baseRefName: 'dev' }) })
   assert.deepEqual([elsewhere.status, elsewhere.code], ['escalate', 3], 'merged, but at another head: not this attempt\'s merge')
@@ -367,23 +368,18 @@ await test('F3: a rerun reads the base the marker judged: landed on another base
   })
 })
 
-await test('F6: markers live under the PR\'s own host, owner and repo; one holding another PR\'s url is never read as this PR\'s', () => fixture(({ repo, head, run, markerDir, calls }) => {
+await test('F6: a merge claim of this PR and head holding another PR\'s url is never read as this PR\'s', () => fixture(({ head, run, claimDir, calls }) => {
   const OTHER = 'https://github.com/o/s/pull/7'
-  const otherDir = join(repo, '.git', 'pandastack', 'automerge', 'github.com', 'o', 's', '7')
-  mkdirSync(otherDir, { recursive: true }); writeFileSync(join(otherDir, `${head}.json`), J({ url: OTHER, pr: 7, head, base: 'dev' }))
-  assert.equal(run().status, 'merged', 'o/s\'s marker is not o/r\'s')
-  assert.ok(!calls.some(a => a.includes(OTHER)), 'never read back')
-  rmSync(join(repo, '.git', 'pandastack', 'automerge'), { recursive: true })
-  mkdirSync(markerDir, { recursive: true }); writeFileSync(join(markerDir, `${head}.json`), J({ url: OTHER, pr: 7, head, base: 'dev' }))
+  mkdirSync(claimDir, { recursive: true }); writeFileSync(join(claimDir, `${head}.json`), J({ url: OTHER, pr: 7, head, base: 'dev', by: 'auto-merge' }))
   const foreign = run()
   assert.deepEqual([foreign.status, foreign.code], ['escalate', 3], J(foreign)); assert.match(foreign.reason, /holds another pull request/)
   assert.ok(!calls.some(a => a.includes(OTHER)))
 }))
 
-await test('F4: a marker that cannot be written is unreadable, naming it, and nothing is merged', () => fixture(({ run, merges, markerDir }) => {
-  mkdirSync(join(markerDir, '..'), { recursive: true }); writeFileSync(markerDir, 'a file where the directory goes')
+await test('F4: a marker that cannot be written is unreadable, naming it, and nothing is merged', () => fixture(({ run, merges, claimDir }) => {
+  mkdirSync(join(claimDir, '..'), { recursive: true }); writeFileSync(claimDir, 'a file where the directory goes')
   const out = run()
-  assert.deepEqual([out.status, out.code], ['unreadable', 3], J(out)); assert.ok(out.error.includes(markerDir), out.error)
+  assert.deepEqual([out.status, out.code], ['unreadable', 3], J(out)); assert.ok(out.error.includes(claimDir), out.error)
   assert.deepEqual(merges(), [])
 }))
 
@@ -451,23 +447,23 @@ await test('the head GitHub reports after the facts were read must be the key\'s
   assert.deepEqual(puts(), [])
 }))
 
-await test('F4: a marker directory that refuses the file (not an existing claim) is unreadable, never pending', () => fixture(({ run, merges, markerDir }) => {
+await test('F4: a marker directory that refuses the file (not an existing claim) is unreadable, never pending', () => fixture(({ run, merges, claimDir }) => {
   // S2a hunt r2 F5: a file where a directory must be refuses the marker for root too (root ignores 0500).
-  mkdirSync(join(markerDir, '..', '..'), { recursive: true })
-  writeFileSync(join(markerDir, '..'), 'not a directory\n', { flag: 'wx' }) // .../o/r is a file, so .../o/r/7 cannot be made
+  mkdirSync(join(claimDir, '..', '..'), { recursive: true })
+  writeFileSync(join(claimDir, '..'), 'not a directory\n', { flag: 'wx' }) // .../merge-claims is a file, so .../merge-claims/7 cannot be made
   const notDir = run()
   assert.deepEqual([notDir.status, notDir.code], ['unreadable', 3], J(notDir)); assert.match(notDir.error, /cannot write the marker .*ENOTDIR/)
   assert.deepEqual(merges(), [])
 }))
 
-await test('F4: a marker directory without write permission is unreadable (skipped as root, which writes anyway)', () => fixture(({ run, merges, markerDir }) => {
+await test('F4: a marker directory without write permission is unreadable (skipped as root, which writes anyway)', () => fixture(({ run, merges, claimDir }) => {
   if (process.getuid?.() === 0) { console.log('  skip: running as root, which writes past 0500 (S2a hunt r2 F5)'); return }
-  mkdirSync(markerDir, { recursive: true }); chmodSync(markerDir, 0o500)
+  mkdirSync(claimDir, { recursive: true }); chmodSync(claimDir, 0o500)
   try {
     const out = run()
     assert.deepEqual([out.status, out.code], ['unreadable', 3], J(out)); assert.match(out.error, /cannot write the marker .*EACCES/)
     assert.deepEqual(merges(), [])
-  } finally { chmodSync(markerDir, 0o700) }
+  } finally { chmodSync(claimDir, 0o700) }
 }))
 
 await test('F2: run through an installed (symlinked) skill directory, the CLI still runs: bad usage is exit 1 with the usage line', () => {
@@ -622,11 +618,11 @@ await test('S2a hunt r3 F7: an update whose outcome is unknown keeps its marker 
   assert.equal(refused.status, 'person'); assert.deepEqual(markers(), [], 'a refusal clears it')
 }))
 
-await test('S2a hunt r3 F9: the PR is the last thing read before a write, and an update that landed on another base is a person', () => fixture(({ run, calls, view, markerDir }) => {
+await test('S2a hunt r3 F9: the PR is the last thing read before a write, and an update that landed on another base is a person', () => fixture(({ run, calls, view, markerDir, claimDir }) => {
   const order = () => calls.map(a => a.join(' ')).map(l => l.startsWith(LOOK) ? 'look' : l.startsWith(TIP) ? 'tip' : l.includes('PUT') ? 'put' : l.startsWith('pr merge') ? 'merge' : null).filter(Boolean)
   assert.equal(run().status, 'merged')
   assert.deepEqual(order().slice(-3), ['tip', 'look', 'merge'], 'base tip, then the PR, then the merge')
-  rmSync(markerDir, { recursive: true })
+  rmSync(claimDir, { recursive: true })
   const behind = { 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) }
   assert.equal(run(behind).status, 'updated')
   assert.deepEqual(order().slice(-3), ['tip', 'look', 'put'])
@@ -634,4 +630,35 @@ await test('S2a hunt r3 F9: the PR is the last thing read before a write, and an
   const moved = run({ ...behind, [`pr view ${URL} --json baseRefName,headRefOid`]: J({ baseRefName: 'main', headRefOid: 'f'.repeat(40) }) })
   assert.deepEqual([moved.status, moved.code], ['person', 2], J(moved))
   assert.match(moved.reasons[0].message, /now targets main/)
+}))
+
+await test('S2a hunt r4 F9: a required check that changed after the facts were read is pending, never merged; another check changing merges', () => fixture(({ run, merges, markers }) => {
+  const checksBecome = rows => { let n = 0; return () => (++n === 1 ? J([{ name: 'test', bucket: 'pass' }]) : rows) }
+  for (const [rows, why] of [
+    [J([{ name: 'test', bucket: 'pending' }]), 'the required check is pending now'],
+    [J([{ name: 'test', bucket: 'fail' }]), 'the required check failed now'],
+    [J([{ name: 'test', bucket: 'pass' }, { name: 'test', bucket: 'fail' }]), 'a second run of the required check failed'],
+  ]) {
+    const r = run({ 'pr checks': checksBecome(rows) })
+    assert.deepEqual([r.status, r.code, merges(), markers()], ['pending', 0, [], []], `${why}: ${J(r)}`)
+    assert.match(r.next, /required check/)
+  }
+  const unread = run({ 'pr checks': checksBecome({ fail: 'HTTP 502' }) })
+  assert.deepEqual([unread.status, unread.code, merges()], ['unreadable', 3, []], J(unread))
+  const other = run({ 'pr checks': checksBecome(J([{ name: 'test', bucket: 'pass' }, { name: 'lint', bucket: 'pending' }])) })
+  assert.deepEqual([other.status, merges().length], ['merged', 1], J(other))
+}))
+
+await test('S2a hunt r4 F7: a merge claim of this head by /release-pr (land or policy-merge) is a person naming the file; nothing is merged', () => fixture(({ head, run, merges, records, claimDir }) => {
+  const file = join(claimDir, `${head}.json`)
+  for (const record of [{ pr: 7, head, base: 'dev', at: new Date().toISOString(), by: 'land' },
+    { url: URL, pr: 7, head, base: 'dev', at: new Date().toISOString(), method: 'merge', by: 'policy-merge' }]) {
+    mkdirSync(claimDir, { recursive: true }); writeFileSync(file, J(record))
+    const r = run()
+    assert.deepEqual([r.status, r.code, merges(), records()], ['person', 2, [], []], J(r))
+    assert.ok(r.reasons[0].message.includes(file) && r.reasons[0].message.includes(record.by), r.reasons[0].message)
+    rmSync(file)
+  }
+  assert.equal(run().status, 'merged')
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).by, 'auto-merge', 'its own claim names it')
 }))

@@ -23,9 +23,9 @@ import { buildEnv } from '../../../build/skills/build-app/driver/proc.mjs'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { liveBaseTip, prLocation } from '../../../hunt/skills/bughunt/gate.mjs'
 import { notBoundToAgent, writeOnce } from '../../../hunt/skills/bughunt/opened-record.mjs'
-import { collectFacts, defaultGh, localBaseOid } from './merge-facts.mjs'
+import { collectFacts, defaultGh, localBaseOid, unmoved } from './merge-facts.mjs'
 import { evaluateAll } from './merge-policy.mjs'
-import { appendRecord, mergeBody, MERGED_BY, pandastackDir, releaseAttempt } from './merge-record.mjs'
+import { appendRecord, CLAIMED_BY, mergeBody, mergeClaimFile, MERGED_BY, pandastackDir, releaseAttempt } from './merge-record.mjs'
 
 const CODES = { merged: 0, pending: 0, updated: 0, person: 2, 'needs-hunt': 2, 'not-merged': 3, escalate: 3, unreadable: 3 }
 const OID = /^[0-9a-f]{40}$/
@@ -73,9 +73,13 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   const { headRefName: branch, id: nodeId } = json(viewed) ?? {}
   if (key === null) return done('unreadable', { error: viewed.ok ? `gh pr view gave no url of PR ${pr}, base branch and head commit` : `gh pr view failed: ${viewed.error}` })
   const about = { url: key.url, head: key.head, base: key.base }
-  let markers
-  try { markers = join(pandastackDir(repo), 'automerge', key.host, key.owner, key.name, String(pr)) } catch (e) { return done('unreadable', { ...about, error: `the marker directory: ${e.message}` }) }
-  const mergeMarker = join(markers, `${key.head}.json`)
+  // Update markers live under the PR's repository; the merge marker is the head's one merge claim (S2a hunt r4 F7).
+  let markers, mergeMarker
+  try {
+    const own = pandastackDir(repo)
+    markers = join(own, 'automerge', key.host, key.owner, key.name, String(pr))
+    mergeMarker = mergeClaimFile(own, pr, key.head)
+  } catch (e) { return done('unreadable', { ...about, error: `the marker directory: ${e.message}` }) }
   if (existsSync(mergeMarker)) return rerun({ gh, key, about, marker: mergeMarker, done, now })
 
   // Fetch only what is stale or missing. The facts below decide; a fetch that failed shows up there.
@@ -106,20 +110,15 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   if (attempt !== null) return done('person', { ...about, reasons: [{ rule: 'release', message: attempt }] })
   if (verdict.action === 'pending') return done('pending', { ...about, disposition: verdict.disposition, openFindings: verdict.openFindings })
 
-  // The policy was read at the base's tip when the facts were read. A base that moved since may hold another policy:
-  // judge again next round, never write on the old one (S2a hunt r2 F1). gh merge cannot pin the base, so a push after
-  // this read and before GitHub merges is not seen (strict protection makes GitHub refuse it as BEHIND).
-  const tipNow = liveBaseTip(gh, `${key.owner}/${key.name}`, key.base, key.host)
-  if (tipNow === null) return done('unreadable', { ...about, error: `cannot read the tip of ${key.base} on GitHub again before writing` })
-  if (tipNow !== facts.pr.baseRefOid) return done('pending', { ...about, next: `the base ${key.base} moved from ${facts.pr.baseRefOid.slice(0, 12)} to ${tipNow.slice(0, 12)} while it was judged: judged again next round` })
-  // The last look, by url, the last read before any write: the PR written to must be the PR judged, at its base too
-  // (S2a hunt r3 F9: a retarget after this read is caught only by the read-back after the write).
-  const look = json(gh(['pr', 'view', key.url, '--json', 'url,state,headRefOid,baseRefName']))
-  if (look === null) return done('unreadable', { ...about, error: 'the last look at the pull request failed' })
-  if (!sameKey({ url: look.url, pr, head: look.headRefOid, base: look.baseRefName }, key) || look.state !== 'OPEN') return done('person', { ...about, reasons: [changed] })
+  // Nothing the verdict rests on moved: base tip, required checks, then the PR, last before any write (merge-facts.mjs
+  // unmoved, S2a hunt r4). A moved base or check is judged again next round; a changed PR is a person.
+  const moved = unmoved(gh, { url: key.url, pr, facts })
+  if (moved?.what === 'unreadable') return done('unreadable', { ...about, error: moved.message })
+  if (moved?.what === 'pr') return done('person', { ...about, reasons: [changed] })
+  if (moved !== null) return done('pending', { ...about, next: `${moved.message}: judged again next round` })
   if (verdict.action === 'update') return updateBranch({ gh, key, about, file: join(markers, `${key.head}.update.json`), done, now })
 
-  const claimed = claim(mergeMarker, { ...keyRecord(key), at: new Date(now()).toISOString(), method: verdict.method })
+  const claimed = claim(mergeMarker, { ...keyRecord(key), at: new Date(now()).toISOString(), method: verdict.method, by: CLAIMED_BY.automerge })
   if (claimed === 'exists') return done('pending', about)
   if (claimed !== 'claimed') return done('unreadable', { ...about, error: claimed })
   const merge = gh(['pr', 'merge', key.url, '--match-head-commit', key.head, `--${verdict.method}`, '--body', mergeBody(key.head, MERGED_BY.automerge)])
@@ -238,8 +237,13 @@ export function renewMarker(file, held, record, now = Date.now) {
   }
 }
 
-// A merge marker exists for this head: never a second merge. GitHub says what happened, read by the marker's own key.
+// This head's merge claim exists: never a second merge. Another path's is a person's to check; ours is read back by its key.
 function rerun({ gh, key, about, marker, done, now }) {
+  let by = null
+  try { by = JSON.parse(readFileSync(marker, 'utf8'))?.by } catch { /* readMarker below says it cannot be read */ }
+  if (by === CLAIMED_BY.land || by === CLAIMED_BY.policy) {
+    return done('person', { ...about, reasons: [{ rule: 'release', message: `/release-pr's ${by} claimed this head (${marker}): it merges it, or a person checks the PR, then deletes that file` }] })
+  }
   const held = readMarker(marker)
   if (held === null) return done('escalate', { ...about, reason: `${marker} cannot be read; ${UNKNOWN}` })
   if (held.url !== key.url || held.pr !== key.pr || held.head !== key.head) return done('escalate', { ...about, reason: `${marker} holds another pull request (${held.url}); ${UNKNOWN}` })
