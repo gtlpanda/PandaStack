@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
@@ -260,7 +260,7 @@ async function stubPreflight(f, gitTree, hcom) {
 
 await test('Git tree preflight accepts listings above 2 MiB and identifies buffer exhaustion', () => fixture(async f => {
   f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
-  const listing = Array.from({ length: 25000 }, (_, i) => 'module/'.padEnd(90, 'x') + i + '\0').join('')
+  const listing = Array.from({ length: 25000 }, (_, i) => '100644 blob ' + '0'.repeat(40) + '\tmodule/'.padEnd(90, 'x') + i + '\0').join('')
   const overflow = { status: null, error: { code: 'ENOBUFS' } }
   const invalidCensus = () => ({ status: 0, stdout: '{}' })
   const supported = await stubPreflight(f, options =>
@@ -347,97 +347,99 @@ await test('an ordinary task word does not count as an absent file path', () => 
   assert.equal(result.status, 0, result.stderr)
 }))
 
-await test('a retry reclaims its stale marked fixture and leaves an active claim intact', () => fixture(f => {
+const linked = (f, links, policy) => {
+  for (const [path, target] of Object.entries(links)) {
+    mkdirSync(dirname(join(f.repo, path)), { recursive: true })
+    symlinkSync(target, join(f.repo, path))
+  }
+  f.setPolicy(policy ?? { frozen: ['rules'], writable: ['rules/writable.md'] })
+}
+const asks = (f, files, task = 'Summarize the fixture.') => {
+  f.setBrief(task, files)
+  const result = f.prepare()
+  if (result.status === 0) { rmSync(f.clone, { recursive: true }); return false }
+  assert.match(result.stderr, /missing quoted owner approval/, String(files))
+  assert.equal(existsSync(f.clone), false)
+  return true
+}
+
+await test('r5 F2: a path that reaches a frozen file through committed links needs approval, named with its target', () => fixture(f => {
+  linked(f, { 'docs/accent': '\u00e9t\u00e9', 'docs/link': '../rules', 'docs/chain': 'link', 'docs/file.md': '../rules/pinned.md', 'docs/upper': '../RULES', 'plain/link': '../src' })
+  for (const path of ['docs/link/pinned.md', 'docs/link/new.md', 'docs/link', 'docs/chain/pinned.md', 'docs/file.md', 'docs/upper/pinned.md', 'DOCS/Link/pinned.md', 'docs']) {
+    assert.equal(asks(f, [path]), true, path)
+  }
+  for (const path of ['docs/other.md', 'docs/linked/pinned.md', 'plain/link/a.mjs', 'plain', 'docs/link/writable.md']) assert.equal(asks(f, [path]), false, path)
+  f.setBrief('Summarize the fixture.', ['docs/link/pinned.md'])
+  assert.match(f.prepare().stderr, /approval for docs\/link\/pinned\.md.*rules\/pinned\.md/)
+  f.setBrief('Summarize the fixture.', ['docs/link/pinned.md'], { 'docs/link/pinned.md': 'I approve editing the pinned rules.' })
+  assert.equal(f.prepare().status, 0)
+}))
+await test('r5 F2: a link named in the task is followed as it is spelled', () => fixture(f => {
+  mkdirSync(join(f.repo, 'rules/deep')); writeFileSync(join(f.repo, 'rules/deep/a.md'), 'a')
+  linked(f, { link: 'rules/deep', plain: 'src/deep' })
+  assert.equal(asks(f, ['src/a.mjs'], 'Edit link/a.md too.'), true)
+  assert.equal(asks(f, ['src/a.mjs'], 'Edit link/../pinned.md too.'), true)
+  assert.equal(asks(f, ['src/a.mjs'], 'Edit src/../pinned.md too.'), false)
+  assert.equal(asks(f, ['src/a.mjs'], 'Edit plain/../AGENTS.md too.'), true, 'read without the link it is frozen')
+}))
+await test('r5 F2: a link that cannot be resolved inside the repository needs approval', () => fixture(f => {
+  linked(f, { abs: '/etc', out: '../elsewhere', loop: 'loop', here: '.', fine: 'src' })
+  for (const path of ['abs/hosts', 'out/a', 'loop', 'loop/a', 'here']) assert.equal(asks(f, [path]), true, path)
+  assert.equal(asks(f, ['fine/a.mjs']), false)
+  // Two links that differ only by case, which one checkout may not be able to hold.
+  for (const [path, target] of [['Dup', 'rules'], ['dup', 'src']]) {
+    const id = execFileSync('git', ['-C', f.repo, 'hash-object', '-w', '--stdin'], { env: baseEnv, input: target, encoding: 'utf8' }).trim()
+    git(f.repo, 'update-index', '--add', '--cacheinfo', `120000,${id},${path}`)
+  }
+  git(f.repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'case')
+  assert.equal(asks(f, ['dup/a.mjs']), true)
+}))
+await test('r5 F2: the real file behind a frozen link is frozen too', () => fixture(f => {
+  linked(f, { 'AGENTS.md': 'GUIDE.md', 'rules/alias.md': '../src/real.md' })
+  for (const path of ['GUIDE.md', 'src/real.md', 'src']) assert.equal(asks(f, [path]), true, path)
+  assert.equal(asks(f, ['src/other.md']), false)
+}))
+
+await test('an existing destination stops the command with its path and claim, and nothing in it changes', () => fixture(f => {
   f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
-  mkdirSync(f.clone, { mode: 0o700 })
-  const file = join(f.clone, claimFile)
-  const claim = { version: 1, destination: f.clone, source: f.repo, worker: 'builder-a',
-    pid: process.pid, childPid: null, nonce: '11111111-1111-4111-8111-111111111111' }
-  writeFileSync(file, JSON.stringify(claim), { mode: 0o600 })
-  const sentinel = join(f.clone, '.pandastack-checkout')
-  writeFileSync(sentinel, 'fixture')
-  assert.throws(() => process.kill(2147483647, 0), { code: 'ESRCH' })
-  const active = f.prepare()
-  assert.equal(active.status, 1, active.stderr)
-  assert.ok(existsSync(sentinel))
-  writeFileSync(file, JSON.stringify({ ...claim, pid: 2147483647 }))
-  const recovered = f.prepare()
-  assert.equal(recovered.status, 0, recovered.stderr)
-  assert.equal(existsSync(sentinel), false)
-  assert.equal(existsSync(file), false)
+  mkdirSync(f.clone)
+  writeFileSync(join(f.clone, claimFile), JSON.stringify({ worker: 'builder-a', pid: 2147483647, host: 'box', time: '2026-12-27T00:00:00.000Z' }))
+  const result = f.prepare()
+  assert.equal(result.status, 1)
+  assert.equal(result.stderr.trim().split('\n').length, 1)
+  for (const part of [f.clone, 'process 2147483647', 'box', '2026-12-27', 'remove it']) assert.ok(result.stderr.includes(part), result.stderr)
+  assert.deepEqual(fs.readdirSync(f.clone), [claimFile])
 }))
-
-await test('a dead recovery owner frees the claim while a live recovery keeps it', () => fixture(async f => {
-  const { withCloneClaim } = await import('../scripts/agent-start-claim.mjs')
-  const options = { destination: f.clone, source: f.repo, worker: 'builder-a' }
-  const nonce = '11111111-1111-4111-8111-111111111111'
-  const dead = 2147483647
-  assert.throws(() => process.kill(dead, 0), { code: 'ESRCH' })
-  mkdirSync(f.clone, { mode: 0o700 })
-  writeFileSync(join(f.clone, claimFile), JSON.stringify({
-    ...options, version: 1, pid: dead, childPid: null, nonce,
-  }), { mode: 0o600 })
-  const lock = join(f.clone, '.pandastack-reclaim-' + nonce)
-  mkdirSync(lock, { mode: 0o700 })
-  const ownerNonce = '22222222-2222-4222-8222-222222222222'
-  const holder = pid => join(lock, 'owner-' + pid + '-' + ownerNonce)
-  writeFileSync(holder(process.pid), '', { mode: 0o600 })
-  const stage = ({ stage }) => { mkdirSync(stage); writeFileSync(join(stage, 'fixture'), 'ready') }
-  await assert.rejects(withCloneClaim(options, stage), /already being recovered/)
-  assert.equal(existsSync(holder(process.pid)), true)
-  rmSync(holder(process.pid))
-  writeFileSync(holder(dead), '', { mode: 0o600 })
-  await withCloneClaim(options, stage)
-  assert.equal(readFileSync(join(f.clone, 'fixture'), 'utf8'), 'ready')
-  assert.equal(existsSync(lock), false)
-}))
-
-await test('an aborted preparation cleans its own marked fixture without launching a child', () => fixture(async f => {
-  const { withCloneClaim } = await import('../scripts/agent-start-claim.mjs')
-  const controller = new AbortController()
-  await assert.rejects(withCloneClaim({
-    destination: f.clone, source: f.repo, worker: 'builder-a', signal: controller.signal,
-  }, async ({ stage }) => {
-    assert.ok(existsSync(join(f.clone, claimFile)))
-    mkdirSync(stage)
-    writeFileSync(join(stage, 'partial-file'), 'fixture')
-    controller.abort()
-  }), /interrupted/)
-  assert.equal(existsSync(f.clone), false)
-}))
-
-await test('publication rejects a filename colliding with the prepare marker on case-insensitive storage', () => fixture(async f => {
-  const { withCloneClaim } = await import('../scripts/agent-start-claim.mjs')
-  const options = { destination: f.clone, source: f.repo, worker: 'builder-a' }
-  await assert.rejects(withCloneClaim(options, ({ stage }) => {
-    mkdirSync(stage)
-    writeFileSync(join(stage, '.PandaStack-Prepare.json'), 'tracked fixture')
-  }), /reserved prepare path/)
-  assert.equal(existsSync(f.clone), false)
-}))
-
-await test('a partial initial claim write leaves the destination available for retry', () => fixture(async f => {
-  const { withCloneClaim } = await import('../scripts/agent-start-claim.mjs')
-  const options = { destination: f.clone, source: f.repo, worker: 'builder-a' }
-  const original = fs.writeFileSync
-  fs.writeFileSync = (file, data, mode) => {
-    if (file === join(f.clone, claimFile) || typeof file === 'number') {
-      original(file, '{', mode)
-      throw Object.assign(new Error('fixture short write'), { code: 'ENOSPC' })
-    }
-    return original(file, data, mode)
+// Runs a real preparation whose Git, once the clone is made, finds what `act` put in the destination.
+const during = (f, act) => {
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+  writeFileSync(join(f.dir, 'bin', 'git'), `#!/bin/sh\ncase " $* " in *" checkout "*) ${act} ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 })
+  return f.prepare()
+}
+await test('a file or folder someone else put in the destination is never overwritten or removed', () => fixture(f => {
+  writeFileSync(join(f.repo, 'worker-b'), 'tracked'); f.setPolicy({ frozen: [] })
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  for (const [act, path] of [['echo theirs > worker-b', 'worker-b'], ['echo worker-b > .gitignore; echo theirs > worker-b', 'worker-b'], ['mkdir worker-b; echo theirs > worker-b/edited', 'worker-b/edited']]) {
+    const result = during(f, act)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /left in place[\s\S]*could not check out/)
+    assert.equal(readFileSync(join(f.clone, path), 'utf8'), 'theirs\n')
+    rmSync(f.clone, { recursive: true })
   }
-  syncBuiltinESMExports()
-  const prepare = ({ stage }) => { mkdirSync(stage); writeFileSync(join(stage, 'file'), 'ready') }
-  try {
-    await assert.rejects(withCloneClaim(options, prepare), { code: 'ENOSPC' })
-    assert.equal(existsSync(f.clone), false)
-  } finally {
-    fs.writeFileSync = original
-    syncBuiltinESMExports()
-  }
-  await withCloneClaim(options, prepare)
-  assert.equal(readFileSync(join(f.clone, 'file'), 'utf8'), 'ready')
+}))
+await test('a clone that fails leaves the destination free, and a tracked file with the claim name is refused', () => fixture(f => {
+  f.setBrief('Summarize the fixture.', ['src/fixture.mjs'])
+  const objects = join(f.repo, '.git/objects'), aside = join(f.dir, 'objects')
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+  writeFileSync(join(f.dir, 'bin', 'git'), `#!/bin/sh\ncase " $* " in *" clone "*) mv '${objects}' '${aside}' ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 })
+  const failed = f.prepare()
+  assert.match(failed.stderr, /could not make a full local clone/)
+  assert.equal(existsSync(f.clone), false)
+  fs.renameSync(aside, objects); rmSync(join(f.dir, 'bin', 'git'))
+  writeFileSync(join(f.repo, claimFile), 'tracked'); f.setPolicy({ frozen: [] })
+  const clash = f.prepare()
+  assert.equal(clash.status, 1)
+  assert.equal(JSON.parse(readFileSync(join(f.clone, claimFile), 'utf8')).worker, 'builder-a')
 }))
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = summary().fail ? 1 : 0

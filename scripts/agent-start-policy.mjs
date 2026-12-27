@@ -1,6 +1,6 @@
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const normalize = path => path.toLowerCase()
-const covers = (dir, file) => file === dir || file.startsWith(dir + '/')
+export const covers = (dir, file) => file === dir || file.startsWith(dir + '/')
 
 function bracket(token) {
   const inner = token.slice(1, -1)
@@ -65,4 +65,36 @@ export function frozenPath(path, patterns, writable, tracked) {
     }
     return false
   })
+}
+
+// The real path behind a repository path, following the committed links (a Map of lowercase path to target), or null
+// when it leaves the repository, loops, or two links differ only by case. '' is the repository root.
+export function resolveLinks(path, links) {
+  const at = [], rest = path.split('/')
+  let hops = 0
+  while (rest.length) {
+    const part = rest.shift()
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (!at.length) return null
+      at.pop()
+      continue
+    }
+    at.push(part)
+    const key = normalize(at.join('/'))
+    if (!links.has(key)) continue
+    const target = links.get(key)
+    if (target === null || target.startsWith('/') || ++hops > 40) return null
+    at.pop()
+    rest.unshift(...target.split('/'))
+  }
+  return at.join('/')
+}
+
+// The patterns plus the real file behind each frozen link, and the links that lead to something frozen.
+export function freezeThroughLinks(patterns, writable, tracked, links) {
+  const real = [...links.keys()].map(link => [link, resolveLinks(link, links)]).filter(([, path]) => path)
+  const frozen = [...patterns, ...real.filter(([link]) => frozenPath(link, patterns, writable, tracked))
+    .map(([, path]) => ({ literal: normalize(path) }))]
+  return { frozen, leading: real.filter(([, path]) => frozenPath(path, frozen, writable, tracked)).map(([link]) => link) }
 }

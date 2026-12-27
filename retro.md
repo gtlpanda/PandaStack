@@ -5607,17 +5607,16 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests:** 5, each failing on part d: save paths, two review-status reads, head on both result kinds, the mapper.
   `refusal-admission` saved a result from another head and expected a denial; it now expects the save refused.
 
-## 132. `agent start --prepare`: a failed or retried preparation removes only what it made (2026-12-27)
+## 132. `agent start --prepare` never deletes what it cannot show to be its own, and follows links to frozen files (2026-12-27)
 
-- **Bug (critical, from the hunt on this branch):** a worker could be prepared inside a folder still being prepared.
-  When the outer one failed, or a retry recovered its stale claim, its whole folder was deleted, the finished inner
-  checkout and its edits included.
-- **What changed:** a destination inside a folder being prepared is refused. Cleanup and recovery remove only the names
-  a preparation makes, then `rmdir`; anything else stays and is named. The checkout takes its final name in one rename,
-  so nothing is ever half published and a file someone else put there is not overwritten.
-- **Also:** the claim marker is written before the destination appears, so a kill at that point no longer blocks
-  retries; paths too long for the marker are refused before anything is created.
-- **Trap:** the first version told its own published files by inode and change time. Linux reused both at once.
-- **Limit:** a killed preparation can leave a hidden `.pandastack-claim-*`, `-publish-*` or `-recover-*` folder beside
-  the destination. It blocks nothing; a person removes it.
-- **Tests:** 13 in `agent-start-claim.test.mjs`, on macOS and Linux; removing any of sixteen pieces fails at least one.
+- **Bugs (critical, five hunts on one family):** cleanup after a failure, and recovery of a stale claim, could delete
+  another worker's checkout or unrelated files. Each narrower check left another way in.
+- **What changed:** recovery is gone, because no scan proves that a folder is unused. The destination is taken only by
+  creating it. One that exists stops the command with its path and claim (worker, process, host, time) for a person to
+  remove. After a failure the command unlinks its own two files and runs `rmdir`; if anything else is there, all of it
+  stays. Git clones into a folder with a random name, and `git checkout` refuses to overwrite foreign files.
+- **Also (fail-open):** the brief's paths are followed through the commit's links. A path that reaches a frozen file, a
+  folder with a link to one, the file behind a frozen link, and a link that leaves the repository all need a quote.
+- **Limit:** a killed preparation leaves its folder, and the next one asks a person to remove it.
+- **Tests:** 12 in `agent-start-claim.test.mjs` and 7 in `agent-start.test.mjs`, on macOS and Linux; removing any of
+  28 pieces of the change makes at least one fail.

@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { closeSync, constants, fstatSync, openSync, readSync,
-  realpathSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, renameSync, rmdirSync,
+  writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { setImmediate as yieldImmediate } from 'node:timers/promises'
 import { gitEnv } from '../graphs/hunt/skills/bughunt/git-env.mjs'
@@ -8,7 +9,7 @@ import { SAFE_GIT } from '../graphs/autobuild/tool/lib/proc.mjs'
 import { CONFIG_FILE, DEFAULTS } from '../graphs/autobuild/tool/lib/config.mjs'
 import { runSupervised } from '../core/skills/native-runtime/supervise.mjs'
 import { checkCloneClaim, CloneClaimError, withCloneClaim } from './agent-start-claim.mjs'
-import { freezePatterns, frozenPath } from './agent-start-policy.mjs'
+import { covers, freezePatterns, freezeThroughLinks, frozenPath, resolveLinks } from './agent-start-policy.mjs'
 
 const usage = 'Usage: pandastack agent start --prepare --repo PATH --clone NEW_PATH --brief JSON_FILE --worker TAG --model MODEL [--sandbox sandboxed|unsandboxed] [--hcom-name NAME]'
 const sandboxModes = new Map([['sandboxed', 'workspace-write'], ['unsandboxed', 'danger-full-access']])
@@ -54,9 +55,9 @@ function parseArgs(args) {
   return { repo, clone, brief, worker, model, mode, identity }
 }
 
-function runGit(cwd, args, failure) {
+function runGit(cwd, args, failure, options = {}) {
   const result = spawnSync('git', [...SAFE_GIT, '--no-replace-objects', ...args], {
-    cwd, env: gitEnv(), encoding: 'utf8', timeout: 180000, maxBuffer: 256 * 1024 ** 2,
+    cwd, env: gitEnv(), encoding: 'utf8', timeout: 180000, maxBuffer: 256 * 1024 ** 2, ...options,
   })
   checkChildInterrupt(result)
   if (result.error?.code === 'ENOBUFS') fail(failure + ': Git output exceeded the buffer limit')
@@ -122,8 +123,34 @@ function readPolicy(source, head) {
   } catch { fail('cannot read the frozen paths in committed autobuild.json') }
 }
 
+// Every path in the commit, lowercase, and its links as lowercase path -> target (null when two differ only by case).
+function readTree(source, head) {
+  const tracked = new Set(), found = []
+  for (const row of runGit(source, ['ls-tree', '-rzt', '--full-tree', head], 'cannot list the selected source tree').split('\0')) {
+    const [, mode, id, path] = /^(\d+) \w+ ([0-9a-f]+)\t([^]+)$/.exec(row) ?? []
+    if (!path) continue
+    tracked.add(path.toLowerCase())
+    if (mode === '120000') found.push({ id, path: path.toLowerCase() })
+  }
+  const links = new Map()
+  if (!found.length) return { tracked, links }
+  // latin1 keeps one character per byte, which is what the sizes in the reply count.
+  const reply = runGit(source, ['cat-file', '--batch'], 'cannot read the links in the selected source tree',
+    { input: found.map(({ id }) => id + '\n').join(''), encoding: 'latin1' })
+  let at = 0
+  for (const { id, path } of found) {
+    const header = reply.slice(at, reply.indexOf('\n', at)), size = Number(header.split(' ')[2])
+    if (header !== id + ' blob ' + size) fail('cannot read the links in the selected source tree')
+    at += header.length + 1
+    links.set(path, links.has(path) ? null : Buffer.from(reply.slice(at, at + size), 'latin1').toString('utf8'))
+    at += size + 1
+  }
+  return { tracked, links }
+}
+
+// The paths a task names, each with every spelling used: a link in a spelling is followed before its '..'.
 function taskPaths(task, source, tracked) {
-  const paths = new Set()
+  const paths = []
   const tokens = [
     ...Array.from(task.matchAll(/[a-zA-Z0-9_.@/~*-]+/g), match => match[0]),
     ...Array.from(task.matchAll(/`([^`\n]+)`/g), match => match[1]),
@@ -134,16 +161,15 @@ function taskPaths(task, source, tracked) {
     for (const spelling of [plain, plain.replace(/^[@_*~]+|[_*~]+$/g, '')]) {
       const relativeSpelling = spelling.startsWith(source + '/') ? spelling.slice(source.length + 1) : spelling.replace(/^\/+/, '')
       const path = repoPath(relativeSpelling)
-      if (path && (tracked.has(path.toLowerCase()) || spelling.includes('/') || /\.[a-zA-Z0-9_-]+$/.test(path))) paths.add(path)
+      if (path && (tracked.has(path.toLowerCase()) || spelling.includes('/') || /\.[a-zA-Z0-9_-]+$/.test(path))) paths.push([path, relativeSpelling])
     }
   }
   return paths
 }
 
 function requiresApproval(path, config, tracked) {
-  const covers = (entry, file) => file.toLowerCase() === entry.toLowerCase() ||
-    file.toLowerCase().startsWith(entry.toLowerCase() + '/')
-  const overlaps = entry => covers(entry, path) || covers(path, entry)
+  const file = path.toLowerCase()
+  const overlaps = entry => covers(entry.toLowerCase(), file) || covers(file, entry.toLowerCase())
   if ([CONFIG_FILE, config.featuresFile].some(overlaps)) return true
   return frozenPath(path, config.frozen, config.writable, tracked)
 }
@@ -160,13 +186,19 @@ function prepareBrief(file, source, head, config) {
     fail('ownerApprovals must map each repository-relative path to an owner quote')
   }
 
-  const tracked = new Set(runGit(source, ['ls-tree', '-rzt', '--full-tree', '--name-only', head],
-    'cannot list the selected source tree').toLowerCase().split('\0'))
-  const named = new Set([...data.files.map(repoPath), ...taskPaths(data.task, source, tracked)])
-  for (const path of named) {
-    if (requiresApproval(path, config, tracked) && !Object.hasOwn(approvals, path)) fail('missing quoted owner approval for ' + path)
+  const { tracked, links } = readTree(source, head)
+  const { frozen, leading } = freezeThroughLinks(config.frozen, config.writable, tracked, links)
+  const policy = { ...config, frozen }
+  const files = data.files.map(repoPath)
+  for (const [path, spelling] of [...files.map(file => [file, file]), ...taskPaths(data.task, source, tracked)]) {
+    if (Object.hasOwn(approvals, path)) continue
+    const real = resolveLinks(spelling, links)
+    if (real && !requiresApproval(path, policy, tracked) && !requiresApproval(real, policy, tracked) &&
+        !leading.some(link => covers(path.toLowerCase(), link))) continue
+    fail('missing quoted owner approval for ' + path + (real === null ? ' (it leads out of the repository or cannot be resolved)'
+      : real === path ? '' : ' (it leads to ' + (real || 'the repository root') + ')'))
   }
-  return JSON.stringify({ ...data, files: data.files.map(repoPath) }, null, 2) + '\n'
+  return JSON.stringify({ ...data, files }, null, 2) + '\n'
 }
 
 function checkWorker(worker, identity) {
@@ -192,24 +224,29 @@ async function prepare({ repo, clone, brief, worker, model, mode, identity }, si
   if (inside(source, destination) || inside(destination, source)) fail('clone must be outside the source checkout')
   const head = runGit(source, ['rev-parse', '--verify', 'HEAD^{commit}'], 'cannot read source HEAD')
   const prompt = prepareBrief(resolve(brief), source, head, readPolicy(source, head))
-  const claim = { destination, source, worker, signal }
+  const claim = { destination, worker, signal }
   checkCloneClaim(claim)
   checkWorker(worker, identity)
   // Process any signal queued while synchronous preflight was in progress.
   await yieldImmediate()
 
-  await withCloneClaim(claim, async ({ stage, logFile, onSpawn }) => {
+  await withCloneClaim(claim, async ({ logFile }) => {
+    // Git makes this folder and removes it again if the clone fails. Nobody else can know its name.
+    const stage = join(destination, '.pandastack-clone-' + randomUUID())
     const run = async (cwd, args, failure) => {
       const status = await runSupervised('git', [...SAFE_GIT, '--no-replace-objects', ...args],
-        { cwd, env: gitEnv(), signal, logFile, onSpawn, timeoutMs: 180000, graceMs: 1000 })
+        { cwd, env: gitEnv(), signal, logFile, oneLog: true, timeoutMs: 180000, graceMs: 1000 })
       if (status !== 0) fail(failure)
     }
     await run(dirname(destination), [
       '-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always',
       'clone', '--no-local', '--reject-shallow', '--no-checkout', '--template=', '--', source, stage,
     ], 'could not make a full local clone')
-    await run(stage, ['checkout', '--detach', head], 'could not check out the selected source commit')
-    writeFileSync(join(stage, '.git', 'pandastack-worker-brief.json'), prompt, { mode: 0o600, flag: 'wx' })
+    renameSync(join(stage, '.git'), join(destination, '.git'))
+    rmdirSync(stage)
+    // Refuses to overwrite a file or folder that someone else put in the destination.
+    await run(destination, ['checkout', '--no-overwrite-ignore', '--detach', head], 'could not check out the selected source commit')
+    writeFileSync(join(destination, '.git', 'pandastack-worker-brief.json'), prompt, { mode: 0o600, flag: 'wx' })
   })
 
   const savedBrief = join(destination, '.git', 'pandastack-worker-brief.json')
