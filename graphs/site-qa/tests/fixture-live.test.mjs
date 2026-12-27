@@ -161,7 +161,8 @@ const construction = [
     assert.equal(liveSupport.whileActive(undefined, value => value + 1)(1), 2)
     for (const runner of ['test-workflow.mjs', 'workflow-file-runner.mjs']) {
       const entry = fileURLToPath(new URL('../../../scripts/' + runner, import.meta.url))
-      const output = runChild(process.execPath, ['--input-type=module', '--eval', caseProgram, '--', entry], { env: {} })
+      // Two of its cases fail, so the child exits non-zero in harness mode too, as under node:test (below).
+      const output = runChild(process.execPath, ['--input-type=module', '--eval', caseProgram, '--', entry], { env: {} }, true)
       assert.deepEqual(JSON.parse(output.split('\n').find(line => line.startsWith('{'))), { pass: 1, fail: 2, skipped: 0 })
       assert.match(output, /^# fixture diagnostic$/m)
       assert.deepEqual(output.match(/^  (?:ok  |FAIL) controlled fixture .+$/gm),
@@ -173,7 +174,7 @@ const construction = [
       const alias = join(root, 'scripts')
       fs.symlinkSync(fileURLToPath(new URL('../../../scripts', import.meta.url)), alias, 'dir')
       for (const runner of ['test-workflow.mjs', 'workflow-file-runner.mjs']) {
-        const output = runChild(process.execPath, ['--input-type=module', '--eval', caseProgram, '--', join(alias, runner)], { env: {} })
+        const output = runChild(process.execPath, ['--input-type=module', '--eval', caseProgram, '--', join(alias, runner)], { env: {} }, true)
         assert.deepEqual(JSON.parse(output.split('\n').find(line => line.startsWith('{'))), { pass: 1, fail: 2, skipped: 0 })
       }
     })
