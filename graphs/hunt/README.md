@@ -97,9 +97,12 @@ damaged ledgers count too, and so does a decline that a shallow or partial clone
 cannot place. To clear it, a person resolves the receipt for that head; if the
 receipt is lost, they put it back or move that ledger out of the Git directory.
 `node scripts/pandastack.mjs refusal list` also shows a decline whose receipt is not
-in its place (`receipt_missing`): the commit, the steps, the ledger and, when the
+in its place (`receipt_missing`): the commit, the steps, the ledgers and, when the
 unchanged receipt is in `<git common dir>/bughunt/incidents/`, that file and the name
-to copy it back to. Copy back the ones it lists together. It writes nothing.
+to copy it back to. Copy back the ones it lists together. An additional receipt
+(`native-hunt-refusal-<sha256>.json`) is recognised only while its file name still
+holds that hash. Records that cannot be read are listed as `record_unreadable`. It
+writes nothing.
 A declined impact map, skeptic or referee, any decline in a repair hunt, or a
 receipt that cannot be saved stops the hunt.
 

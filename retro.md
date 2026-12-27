@@ -5705,8 +5705,10 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **What changed:** only the owner's decision on a receipt releases a declined hunt. When the receipt had been moved, the
   branch stayed held, `pandastack refusal list` printed `[]`, and nothing said why. The list now shows such a decline as
   `receipt_missing`, with the archived file and the name to copy it back to, and the hold reason points at the list.
-- **Rules:** a file is offered only when its bytes are the ones the hunt published. Nothing is written, decided or released.
-  `refusal-cli.mjs` run directly now works; it printed nothing, for any repository.
+- **Rules:** a file is offered only when its bytes are the ones the hunt published, it is not in its place already, and the
+  name offered is one the store accepts. Records that cannot be read never hide a receipt that can. Nothing is written,
+  decided or released. The hold reason prints a full command that works from any folder; `refusal-cli.mjs` run directly
+  printed nothing before.
 - **Not covered:** when the first receipt is moved while a second stays, the store counts as damaged and the list stops with
   that error, as before.
-- **Tests:** 2 new in `declined-step.test.mjs`, one covering two moved receipts, an altered file, a link and a pipe.
+- **Tests:** 7 new in `declined-step.test.mjs`.

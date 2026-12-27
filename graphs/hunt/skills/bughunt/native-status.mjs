@@ -150,6 +150,8 @@ function validateRefusal(r, common, additional = false) {
   requireValue(Buffer.byteLength(JSON.stringify(r)) <= RECEIPT_LIMIT);
   return r;
 }
+// A receipt read from anywhere, checked as the first receipt of `common` or as an additional one. Throws when it is not one.
+export const parseRefusal = (common, bytes, additional) => validateRefusal(parse(bytes), common, additional);
 function receiptBytes(common) { return readNativeArtifact(common, RECEIPT, RECEIPT_LIMIT, { absent: true }); }
 export function readRefusalAtCommon(common) {
   const bytes = receiptBytes(common);

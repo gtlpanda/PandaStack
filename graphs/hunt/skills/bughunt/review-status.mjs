@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
 import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
-import { gitEnv, safeGit } from './git-env.mjs'
+import { gitEnv, safeGit, shellQuote } from './git-env.mjs'
 import { readLedger, readRegularFile, declinedSteps, disposition, findingsCapped, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
 import { fillLedgerPath } from './lens-providers.mjs'
 import { readRepoPolicy } from './repo-policy.mjs'
@@ -293,7 +293,9 @@ export function declineBlock(repo, common, target) {
   const held = declines.find(holds)
   if (!held) return null
   // Blocked and not retryable: the gate prints the reason as it is, and no caller starts another hunt.
-  const missing = held.problem || hasReceipt(inventory, held) ? '' : '. Its receipt is missing: see `node scripts/pandastack.mjs refusal list`'
+  // The gate prints this in any project, so the command names both the script and the repository by their full paths.
+  const list = ['node', shellQuote(fileURLToPath(new URL('./refusal-cli.mjs', import.meta.url))), 'list', '--repo', shellQuote(resolve(repo))].join(' ')
+  const missing = held.problem || hasReceipt(inventory, held) ? '' : `. Its receipt is missing: see \`${list}\``
   const what = held.problem ?? `the hunt at ${held.head.slice(0, 12)} is incomplete`
   return { blocked: true, retryable: false, kind: 'declined_steps',
     reason: `${what}${held.steps.length ? `: the provider declined ${held.steps.join(', ')}` : ''} (${held.file}). A person decides${missing}` }
@@ -622,6 +624,7 @@ async function main(argv) {
   }
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+// An import never runs this, whatever argv holds.
+if (import.meta.main ?? (existsSync(process.argv[1] ?? '') && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)))) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code })
 }
