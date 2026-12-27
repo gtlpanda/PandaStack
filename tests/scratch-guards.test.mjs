@@ -1,8 +1,9 @@
-// The checks around the ignored .dev-native-projects-* folders: the one-copy guard of graphs/build/tests/limits.test.mjs
-// only reads the checkout and never reaches a remote, and a setup error in dev-project-scratch.test.mjs leaves no worker.
+// The ignored .dev-native-projects-* folders four suites make in the checkout root. A stopped run leaves its folder
+// there, and nothing removes another run's folder: no scan can prove that no process still uses it. So the one-copy
+// guard of graphs/build/tests/limits.test.mjs must pass beside one, only read the checkout, and never reach a remote.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -42,16 +43,32 @@ await test('the one-copy guard skips a scratch folder in the checkout root, and 
   const copy = to => { mkdirSync(dirname(join(repo, to)), { recursive: true }); copyFileSync(join(repo, LIMITS), join(repo, to)) }
   copy('.dev-native-projects-abc123/kit/limits.mjs')
   assert.match(run(), PASSES)
-  for (const other of ['graphs/copy.mjs', 'graphs/.dev-native-projects-abc123/copy.mjs', '.dev-native-other/copy.mjs']) {
+  for (const other of ['graphs/copy.mjs', '.dev-native-projects-copy.mjs', 'graphs/.dev-native-projects-abc123/copy.mjs', '.dev-native-other/copy.mjs']) {
     copy(other)
     assert.match(run(), FAILS, other)
     rmSync(join(repo, other))
   }
 }))
 
-await test('the one-copy guard passes in a checkout it cannot write to', () => inCheckout(({ repo, run }) => {
+// Root, or a process with CAP_DAC_OVERRIDE, writes to a read-only folder all the same, so ask instead of assuming.
+const probe = realpathSync(mkdtempSync(join(tmpdir(), 'scratch-guards-probe-')))
+chmodSync(probe, 0o500)
+const denied = spawnSync(process.execPath, ['--eval', 'fs.mkdirSync("made")'], { cwd: probe, encoding: 'utf8' })
+const writable = existsSync(join(probe, 'made')) ? 'this account can write to a read-only folder' : false
+chmodSync(probe, 0o700); rmSync(probe, { recursive: true, force: true })
+
+await test('the one-copy guard passes in a checkout it cannot write to', { skip: writable }, () => inCheckout(({ repo, run }) => {
+  assert.match(denied.stderr, /EACCES/)
   chmodSync(repo, 0o500)
+  assert.throws(() => mkdirSync(join(repo, 'made')), { code: 'EACCES' })
   assert.match(run(), PASSES)
+}))
+
+await test('the one-copy guard writes nothing to the checkout, whoever runs it', () => inCheckout(({ repo, run }) => {
+  const changed = () => ['', 'core', 'graphs', 'graphs/build/tests', dirname(LIMITS), '.git'].map(dir => statSync(join(repo, dir), { bigint: true }).mtimeNs)
+  const before = changed()
+  assert.match(run(), PASSES)
+  assert.deepEqual(changed(), before)
 }))
 
 await test('the one-copy guard never contacts a remote, even when a sparse partial clone lacks a tracked .gitignore', () => inCheckout(({ repo, git, run }) => {
@@ -69,14 +86,5 @@ await test('the one-copy guard never contacts a remote, even when a sparse parti
   assert.equal(existsSync(contacted), false, 'the remote was contacted')
   assert.match(said, PASSES)
 }))
-
-await test('a setup error after the first worker starts ends the scratch test promptly', () => {
-  const failing = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'
-    fs.mkdtempSync = () => { throw Object.assign(new Error('quota'), { code: 'EDQUOT' }) }; syncBuiltinESMExports()`
-  const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(failing)}`, join(ROOT, 'tests/dev-project-scratch.test.mjs')],
-    { cwd: ROOT, encoding: 'utf8', timeout: 45_000 })
-  assert.equal(r.error, undefined, 'it still had to be stopped')
-  assert.match(r.stdout + r.stderr, /FAIL later dev fixtures[\s\S]*quota/)
-})
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = summary().fail ? 1 : 0

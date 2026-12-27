@@ -5607,14 +5607,13 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests:** 5, each failing on part d: save paths, two review-status reads, head on both result kinds, the mapper.
   `refusal-admission` saved a result from another head and expected a denial; it now expects the save refused.
 
-## 130. Test scratch folders: interrupted runs clean up, and no run deletes another's live folder (2026-12-27)
+## 130. A scratch folder left by a stopped test run no longer fails the one-copy guard (2026-12-27)
 
-- **What changed:** tests only. The `.dev-native-projects-*` folders four suites make in the checkout go away on exit,
-  SIGINT and SIGTERM. After a SIGKILL the next run reclaims one only when its marker matches, its owner is dead and
-  nothing holds it. The one-copy guard skips those folders in the checkout root.
-- **Bugs caught in review, each by a test that failed first:** a process number from another container looked dead, so
-  its live folder was deleted (the marker now names the boot and PID namespace; unknown means keep); PID 1 left its
-  folder behind; a failed marker write stranded one; the guard wrote to the checkout and could make Git contact a
-  remote (it reads the disk again, without Git); a setup error left a worker running.
-- **Limit:** a folder left from before a reboot, or by a container that is gone, stays until a person removes it.
-- **Tests:** 10 in `dev-project-scratch.test.mjs` and `scratch-guards.test.mjs`, on macOS and Linux.
+- **Bug:** four suites keep whole copies of the kit in ignored `.dev-native-projects-*` folders of the checkout root. A
+  stopped run left one behind, and the guard in `limits.test.mjs` then reported its copy of `limits.mjs`.
+- **What changed:** the guard skips those folders, only in the checkout root and only when they are folders.
+- **Tried and dropped:** removing leftovers on a signal or in the next run. Two hunts found ways to delete a folder in
+  use: a holder in another container or on the host is invisible, and a CLI that uses absolute paths holds nothing
+  open. No scan proves that a folder is unused, so nothing removes another run's folder.
+- **Limit:** a stopped run's folder (a few MB, ignored by Git) stays until a person deletes it.
+- **Tests:** 4 in `scratch-guards.test.mjs`, on macOS and Linux.

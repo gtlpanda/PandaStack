@@ -12,11 +12,11 @@ import { pathToFileURL } from 'node:url'
 import { test, summary } from '../scripts/workflow-harness.mjs'
 import { digest, outsideTempRoots, readNoLinks } from '../graphs/dev/skills/dev/host-verify.mjs'
 import { candidates, listFiles } from '../graphs/dev/skills/dev/host-accept.mjs'
-import { makeDevProjectScratch } from './dev-project-scratch.mjs'
 
 const SOURCE = realpathSync(resolve(import.meta.dirname, '..'))
 // A project outside the system temp roots, as in tests/dev-native.test.mjs; .gitignore covers the prefix.
-const BOX = makeDevProjectScratch(SOURCE)
+const BOX = mkdtempSync(join(SOURCE, '.dev-native-projects-'))
+process.on('exit', () => rmSync(BOX, { recursive: true, force: true }))
 
 await test('outsideTempRoots is false inside each system temp root and true for the box and prefix siblings', () => {
   for (const root of ['/tmp', '/private/tmp', realpathSync('/tmp'), realpathSync(tmpdir())]) {

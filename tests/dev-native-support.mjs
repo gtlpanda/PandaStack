@@ -12,14 +12,14 @@ import { pathToFileURL } from 'node:url'
 import { readAgentConfig } from '../scripts/agent-config.mjs'
 import { devAnswer, plan, review } from '../acceptance/native-runtime/nr-02-runtime-support.mjs'
 import { endpointTree } from './endpoint-support.mjs'
-import { makeDevProjectScratch } from './dev-project-scratch.mjs'
 
 const SOURCE = realpathSync(resolve(import.meta.dirname, '..'))
 const FAKE_CODEX = join(SOURCE, 'acceptance/codex-parity/cp-02f-fake-codex.cjs')
 const CATALOG = 'spec/offering-capabilities.json'
 const WORK = realpathSync(mkdtempSync(join(tmpdir(), 'dev-native-')))
 // Model a real project outside the temp roots. Keep the installed kit in WORK.
-const PROJECTS = makeDevProjectScratch(SOURCE)
+const PROJECTS = mkdtempSync(join(SOURCE, '.dev-native-projects-'))
+process.on('exit', () => rmSync(PROJECTS, { recursive: true, force: true }))
 process.on('exit', () => rmSync(WORK, { recursive: true, force: true }))
 
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))

@@ -11,12 +11,12 @@ import { test, summary } from '../scripts/workflow-harness.mjs'
 import { runAcceptance } from '../graphs/dev/skills/dev/host-accept.mjs'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { makeDevProjectScratch } from './dev-project-scratch.mjs'
 
 const SOURCE = realpathSync(resolve(import.meta.dirname, '..'))
 const DEV = join(SOURCE, 'graphs/dev/skills/dev')
 // A project outside the system temp roots, as in tests/dev-native.test.mjs; .gitignore covers the prefix.
-const BOX = makeDevProjectScratch(SOURCE)
+const BOX = mkdtempSync(join(SOURCE, '.dev-native-projects-'))
+process.on('exit', () => rmSync(BOX, { recursive: true, force: true }))
 const REPO = join(BOX, 'repo'), RUN = join(BOX, 'run')
 for (const dir of ['scripts', 'tests', 'bin']) mkdirSync(join(REPO, dir), { recursive: true })
 mkdirSync(RUN)
