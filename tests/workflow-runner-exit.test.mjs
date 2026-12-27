@@ -1,8 +1,8 @@
 // workflow-runner-exit.test.mjs — every way of running workflow tests ends with one rule: a failed
 // test, a child that exits non-zero or is killed, or a file that cannot load is a non-zero exit.
 // Each case builds a fixture repository holding copies of the runner scripts and one test file.
-import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
@@ -63,9 +63,28 @@ for (const jobs of [1, 2]) {
   }
 }
 
-// Not a guard: only proves the fixture files run at all outside the runner.
-await test('the fixture files run standalone', () => {
-  const root = fixture('harness-passes', PASSING['harness-passes'])
-  try { execFileSync(process.execPath, [join(root, 'tests', 'harness-passes.test.mjs')], { encoding: 'utf8' }) }
-  finally { rmSync(root, { recursive: true, force: true }) }
-})
+// A file run by hand, at its real path and through a symlinked directory. A dual-mode file picks the
+// harness when argv[1] (the link) differs from import.meta.url (the resolved path).
+const DUAL = "import nodeTest from 'node:test'\nimport { pathToFileURL } from 'node:url'\n" +
+  "import { test as workflowTest } from '../scripts/workflow-harness.mjs'\n" +
+  "const test = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url ? nodeTest : workflowTest\n"
+const BY_HAND = { ...FAILING, 'dual-mode-fails': `${DUAL}await test('fails', () => { throw new Error('boom') })\n` }
+const BY_HAND_PASSING = { ...PASSING, 'dual-mode-passes': `${DUAL}await test('passes', () => {})\n` }
+function byHand(root, name) {
+  symlinkSync(root, `${root}-link`)
+  try {
+    return ['', '-link'].map(at => spawnSync(process.execPath, [join(`${root}${at}`, 'tests', `${name}.test.mjs`)], { encoding: 'utf8', timeout: 60_000 }).status)
+  } finally { rmSync(`${root}-link`, { force: true }) }
+}
+for (const [cases, expectFail] of [[BY_HAND, true], [BY_HAND_PASSING, false]]) {
+  for (const [name, source] of Object.entries(cases)) {
+    await test(`run by hand at its real path and through a symlink: ${name} exits ${expectFail ? 'non-zero' : 'zero'}`, () => {
+      const root = fixture(name, source)
+      try {
+        const [real, linked] = byHand(root, name)
+        if (expectFail) assert.ok(real !== 0 && linked !== 0, `real ${real}, through a symlink ${linked}`)
+        else assert.deepEqual([real, linked], [0, 0])
+      } finally { rmSync(root, { recursive: true, force: true }) }
+    })
+  }
+}
