@@ -174,7 +174,10 @@ function configure(input, instructions, cwd) {
 // is looked up where the worker will run. An unclear setting keeps the sandbox on; a gate that is not trusted stops the
 // worker. Either way the run directory says why.
 const builderGate = file => async ({ signal, timeoutMs }) => {
-  const note = (name, text) => writeFileSync(join(file.runDir, name), `${text}\n`, { mode: 0o600 })
+  // A reason that cannot be saved is printed: it never changes what happens to the worker.
+  const note = (name, text) => {
+    try { writeFileSync(join(file.runDir, name), `${text}\n`, { mode: 0o600 }) } catch (error) { console.error(`${text} (${name} could not be written: ${error.message})`) }
+  }
   try {
     const { builderSandbox, reason } = readBuilderSandbox({ env: process.env })
     if (reason) note('builder-sandbox.txt', reason)

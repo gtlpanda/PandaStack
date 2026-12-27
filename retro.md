@@ -5684,7 +5684,13 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   crashes blocks. `codexExecArgs` refuses every unsandboxed launch without it, whoever the caller is.
 - **Also fixed:** a gate installed in a custom skills directory was not found (it is now read from `hooks.json`), and a
   stalled check ignored the worker's deadline and cancel (its app-server is now stopped, by force if needed).
+- **Second hunt round:** a `hooks.json` that is a named pipe stopped the whole process, its deadline included (it is now
+  opened without blocking, and only a regular file is read); an older gate entry that cannot be used hid the trusted one;
+  an explicit `CODEX_HOME` was refused without a `HOME`; a cancel during a check that succeeded reported the token count
+  of an earlier attempt, on the audit launcher's path too; a warning that could not be saved stopped a sandboxed worker.
+  None of them let a worker run without its gate.
 - **Checked on the real Codex 0.180.0** with a stand-in for the model: with the hook entry removed after the check, and
   with the entry and the gate file removed, the worker's command was blocked. Without `|| exit 2` it ran.
 - **Limits:** a hook that runs into its 30-second timeout was not tested. The gate covers shell commands only, as before.
-- **Tests:** 11 in `codex-worker-gate.test.mjs`, 1 in `native-codex-provider.test.mjs`. Seven of the 12 fail on the old code.
+- **Tests:** 15 in `codex-worker-gate.test.mjs`, 2 in `native-codex-provider.test.mjs`, 1 in
+  `native-codex-source-only-provider.test.mjs`.

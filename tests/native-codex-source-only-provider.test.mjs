@@ -78,6 +78,16 @@ await test('a wire answer that is not exactly {json: string} is INVALID_WIRE, an
   }
 })
 
+await test('a cancel while the launcher works ends the leaf without a spawn, releases the resource, and reads no earlier log', async () => {
+  const c = makeCase('{}', { exit: 1 }), stop = new AbortController(), released = [], launch = launcherFor(c, released), req = await request({ signal: stop.signal })
+  await (await make(c, launch)).runLeaf(req)
+  mkdirSync(c.runDir, { recursive: true })
+  writeFileSync(join(c.runDir, `${req.callId}.log.jsonl`), JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 7 } }) + '\n')
+  const envelope = await (await make(c, async a => { stop.abort(); return launch(a) })).runLeaf(req)
+  assert.deepEqual([envelope.outcome, envelope.code, envelope.usage], ['failed', 'EXIT_NONZERO', null])
+  assert.deepEqual([spawns(c).length, released.length], [1, 2])
+})
+
 await test('a launcher that refuses fails the leaf with its code and no spawn; one that throws is IO_ERROR; a release that throws changes nothing', async () => {
   const c = makeCase('{}')
   const refused = await (await make(c, async () => ({ code: 'PROFILE_UNSUPPORTED' }))).runLeaf(await request())

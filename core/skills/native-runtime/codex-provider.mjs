@@ -168,14 +168,12 @@ async function runValidLeaf(config, leaf) {
       let reviewGate = null
       if (leaf.profile === 'build-workspace' && config.builderGate !== null) {
         const asked = config.nowMs()
-        const left = () => timeoutMs - Math.ceil(config.nowMs() - asked)
-        try { reviewGate = await config.builderGate({ signal: leaf.signal, timeoutMs }) } catch (error) {
-          if (leaf.signal.aborted) return failed(CODES.EXIT_NONZERO)
-          if (left() < 1) return failed(CODES.TIMEOUT)
-          throw error
-        }
-        timeoutMs = left()
+        let refusal = null
+        try { reviewGate = await config.builderGate({ signal: leaf.signal, timeoutMs }) } catch (error) { refusal = { error } }
+        if (leaf.signal.aborted) return failed(CODES.EXIT_NONZERO)
+        timeoutMs -= Math.ceil(config.nowMs() - asked)
         if (timeoutMs < 1) return failed(CODES.TIMEOUT)
+        if (refusal) throw refusal.error
       }
       launch = { cwd: config.cwd, env: config.env, release: null,
         args: codexExecArgs({ sandbox, networkAccess: NETWORK_PROFILES.includes(leaf.profile),
@@ -186,6 +184,7 @@ async function runValidLeaf(config, leaf) {
       launch = await launcher({ callId: leaf.callId, model: leaf.receipt.model, effort: leaf.receipt.effort, files, signal: leaf.signal })
       if (typeof launch?.code === 'string' && CODES[launch.code] !== undefined) return failed(launch.code)
       check(Array.isArray(launch?.args) && absolutePath(launch.cwd))
+      if (leaf.signal.aborted) return failed(CODES.EXIT_NONZERO) // as above: the launcher took time
     }
     const exitCode = await runCodexExec(config.codexBin, launch.args, { cwd: launch.cwd, env: launch.env, input: leaf.prompt,
       logFile: files.logFile, timeoutMs: Math.min(timeoutMs, Number.MAX_SAFE_INTEGER), graceMs: config.graceMs,

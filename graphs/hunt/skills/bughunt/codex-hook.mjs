@@ -25,7 +25,7 @@
 //
 // --codex-home defaults to $CODEX_HOME, then $HOME/.codex. PANDASTACK_CODEX_BIN names the
 // codex binary (default: codex on PATH). Exit 0 on success, 1 on any failure, 2 on bad usage.
-import { readFileSync, writeFileSync, renameSync, rmSync, existsSync, realpathSync, statSync, lstatSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, isAbsolute } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
@@ -105,10 +105,18 @@ export function unmergeHooks(config, gate) {
   return { config: out, removed, shifted }
 }
 
+// The hooks file parsed, or null when there is none. Opened without blocking: a plain read of a named pipe would wait for a
+// writer and stop the whole process, its deadline included.
 function readHooksFile(file) {
-  if (!existsSync(file)) return null
-  let text
-  try { text = readFileSync(file, 'utf8') } catch (e) { throw new HookFileError(`cannot read ${file}: ${e.message}`) }
+  let fd, text
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK)
+    if (!fstatSync(fd).isFile()) throw new Error('not a regular file')
+    text = readFileSync(fd, 'utf8')
+  } catch (e) {
+    if (e.code === 'ENOENT') return null
+    throw new HookFileError(`cannot read ${file}: ${e.message}`)
+  } finally { if (fd !== undefined) closeSync(fd) }
   return parseHooksFile(text)
 }
 
@@ -244,34 +252,52 @@ function registeredGates(config) {
   return commands.flatMap(c => /^node "(\/[^"$`\\\n\r]*\/bughunt\/gate\.mjs)"$/.exec(typeof c === 'string' ? c : '')?.[1] ?? [])
 }
 
-// The gate a session about to run in `env` must carry on its command line, as {key, command, hash}, only when Codex itself reports the installed one trusted and it is exactly the entry install adds. Throws the reason
-// otherwise: the caller must not start that session. The session never reads hooks.json for it, so an uninstall after this
-// check cannot take the gate away; once the gate file is gone, the carried hook blocks every command. `gateArgs` is core's
-// reviewGateArgs (codex-exec.mjs), which the session's own arguments are built with too; the caller passes it, because this
-// skill does not declare core's native-runtime as an install dependency.
+// The gate a session about to run in `env` must carry on its command line, as {key, command, hash}, only when Codex itself
+// reports an installed one trusted and it is exactly the entry install adds. Throws the reason otherwise: the caller must
+// not start that session. The session never reads hooks.json for it, so an uninstall after this check cannot take the gate
+// away; once the gate file is gone, the carried hook blocks every command. `gateArgs` is core's reviewGateArgs
+// (codex-exec.mjs), which the session's own arguments are built with too; the caller passes it, because this skill does not
+// declare core's native-runtime as an install dependency.
 export async function trustedReviewGate({ codexBin, env, gateArgs, signal, timeoutMs = APP_SERVER_TIMEOUT_MS }) {
   for (const name of ['PANDASTACK_REVIEW_GATE', 'PANDASTACK_GATE_GH']) {
     if (env[name] !== undefined) throw new Error(`the review gate cannot be relied on: the session's environment sets ${name}`)
   }
-  if (typeof env.HOME !== 'string' || !isAbsolute(env.HOME)) throw new Error('the review gate cannot be found: the session has no absolute HOME')
-  const codexHome = env.CODEX_HOME || join(env.HOME, '.codex')
+  const home = typeof env.HOME === 'string' && isAbsolute(env.HOME) ? env.HOME : null
+  if (!env.CODEX_HOME && home === null) throw new Error('the review gate cannot be found: the session has no CODEX_HOME and no absolute HOME')
+  const codexHome = env.CODEX_HOME || join(home, '.codex')
   if (!isAbsolute(codexHome)) throw new Error(`CODEX_HOME must be an absolute path: ${codexHome}`)
-  const hooksFile = join(codexHome, 'hooks.json')
-  const gates = registeredGates(readHooksFile(hooksFile))
-  const usual = join(env.PANDASTACK_CODEX_SKILLS_DIR || join(env.HOME, '.agents', 'skills'), 'bughunt', 'gate.mjs')
-  const gate = gates.includes(usual) ? usual : gates.at(-1)
-  if (gate === undefined) throw new Error(`the review gate is missing in ${codexHome}. Run ./install.sh --codex`)
-  if (!statSync(gate, { throwIfNoEntry: false })?.isFile()) throw new Error(`the review gate is not installed: no file at ${gate}. Run ./install.sh --codex`)
+  // An install in another directory leaves the earlier entry in place, so one that cannot be used does not end the search.
+  const ends = Date.now() + Math.min(timeoutMs, APP_SERVER_TIMEOUT_MS)
+  const refused = []
+  for (const gate of gatesInOrder(readHooksFile(join(codexHome, 'hooks.json')), env, home)) {
+    const checked = await checkGate({ gate, codexHome, codexBin, env, gateArgs, signal, timeoutMs: Math.max(1, ends - Date.now()) })
+    if (checked.refused === undefined) return checked
+    refused.push(checked.refused)
+  }
+  throw new Error(refused.join(' Also: ') || `the review gate is missing in ${codexHome}. Run ./install.sh --codex`)
+}
+
+// The registered gates, each once: the one in the usual skills directory first, then the latest added.
+function gatesInOrder(config, env, home) {
+  const skills = env.PANDASTACK_CODEX_SKILLS_DIR || (home === null ? null : join(home, '.agents', 'skills'))
+  const usual = skills === null ? null : join(skills, 'bughunt', 'gate.mjs')
+  const gates = [...new Set(registeredGates(config).reverse())]
+  return [...gates.filter(g => g === usual), ...gates.filter(g => g !== usual)]
+}
+
+// One registered gate: what the session must carry, or {refused: the reason}. Throws when Codex could not be asked.
+async function checkGate({ gate, codexHome, codexBin, env, gateArgs, signal, timeoutMs }) {
+  if (!statSync(gate, { throwIfNoEntry: false })?.isFile()) return { refused: `the review gate is not installed: no file at ${gate}. Run ./install.sh --codex` }
   const carried = `${gateCommand(gate)} || exit 2`
   const listed = await withAppServer(codexHome, call => call('hooks/list', { cwds: [codexHome] }),
-    { bin: codexBin, env, signal, timeoutMs: Math.min(timeoutMs, APP_SERVER_TIMEOUT_MS), args: gateArgs({ command: carried }) })
+    { bin: codexBin, env, signal, timeoutMs, args: gateArgs({ command: carried }) })
   const hook = findOurHook(listed, hooksFileNames(codexHome), gateCommand(gate))
-  if (hook?.trustStatus !== 'trusted') throw new Error(`the review gate is ${hook ? hook.trustStatus : 'missing'} in ${codexHome}. Run ./install.sh --codex`)
-  if (!entryIsExactlyOurs(readHooksFile(hooksFile), hook.key, hooksFileNames(codexHome), gate)) {
-    throw new Error(`the review gate at ${hook.key} is not exactly the entry install adds`)
+  if (hook?.trustStatus !== 'trusted') return { refused: `the review gate is ${hook ? hook.trustStatus : 'missing'} in ${codexHome}. Run ./install.sh --codex` }
+  if (!entryIsExactlyOurs(readHooksFile(join(codexHome, 'hooks.json')), hook.key, hooksFileNames(codexHome), gate)) {
+    return { refused: `the review gate at ${hook.key} is not exactly the entry install adds` }
   }
   const own = listedHooks(listed).find(h => h.source === 'sessionFlags' && h.command === carried && h.matcher === MATCHER)
-  if (typeof own?.currentHash !== 'string' || !own.currentHash) throw new Error('Codex did not accept the review gate as a hook of the session')
+  if (typeof own?.currentHash !== 'string' || !own.currentHash) return { refused: 'Codex did not accept the review gate as a hook of the session' }
   return { key: own.key, command: carried, hash: own.currentHash }
 }
 

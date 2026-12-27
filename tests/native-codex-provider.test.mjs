@@ -82,6 +82,14 @@ try {
       assert.equal(spawns(c), 0)
     }
   })
+  await test('a cancel during a gate check that succeeds ends the leaf without a spawn, and an earlier log is not read', async () => {
+    const c = makeCase(), stop = new AbortController(), req = await request({ signal: stop.signal })
+    const first = await (await provider(c, [{ exit: 1 }])).runLeaf(req)
+    assert.ok(first.usage, 'the earlier attempt left a log with usage')
+    const again = await (await provider(c, [{}], { builderGate: async () => { stop.abort(); return null } })).runLeaf(req)
+    assertFailed(again, 'EXIT_NONZERO')
+    assert.deepEqual([again.usage, spawns(c)], [null, 1])
+  })
   await test('a symlink at the schema name is removed, never followed; the new file is 0600', async () => {
     const c = makeCase()
     const req = await request()

@@ -3,8 +3,9 @@
 // checked by hand on Codex 0.180.0 (retro 129).
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test } from '../scripts/workflow-harness.mjs'
 import { codexExecArgs, reviewGateArgs } from '../core/skills/native-runtime/codex-exec.mjs'
 import { MODE_FILE } from '../core/skills/native-runtime/codex-mode.mjs'
@@ -39,8 +40,8 @@ await test('a gate that is malformed, or on a sandboxed launch, is rejected', ()
 })
 
 // A home with our hook installed, and a codex whose app-server reports it with `hook` changes; any other call is the fake codex.
-// Codex lists the hook given with -c as the session's own. `stall` makes the listing hang, and even ignore a polite stop.
-function install(dir, codex, hook = {}, { skills = '.agents/skills', session = {}, stall = false } = {}) {
+// `before` is code to run ahead of the fake codex. Codex lists the hook given with -c as the session's own. `stall` makes the listing hang, and even ignore a polite stop.
+function install(dir, codex, hook = {}, { skills = '.agents/skills', session = {}, stall = false, before = '' } = {}) {
   const home = join(dir, 'home'), gate = join(home, skills, 'bughunt/gate.mjs'), hooksFile = join(home, '.codex/hooks.json')
   for (const file of [gate, hooksFile, codex]) mkdirSync(dirname(file), { recursive: true })
   writeFileSync(gate, '')
@@ -48,7 +49,7 @@ function install(dir, codex, hook = {}, { skills = '.agents/skills', session = {
   const listed = { key: `${hooksFile}:pre_tool_use:0:0`, source: 'user', command: ourHook(gate).command, trustStatus: 'trusted', currentHash: 'sha256:' + 'a'.repeat(64), ...hook }
   rmSync(codex, { force: true })
   writeFileSync(codex, `#!${process.execPath}
-if (process.argv[2] !== 'app-server') require(${JSON.stringify(FAKE_CODEX)})
+if (process.argv[2] !== 'app-server') { ${before}; require(${JSON.stringify(FAKE_CODEX)}) }
 else {
   const given = /command=("(?:[^"\\\\]|\\\\.)*")/.exec(process.argv.join(' '))
   const own = given ? [{ key: ${JSON.stringify(KEY)}, source: 'sessionFlags', matcher: 'Bash', command: JSON.parse(given[1]), currentHash: ${JSON.stringify(GATE.hash)}, ...${JSON.stringify(session)} }] : []
@@ -71,6 +72,42 @@ await test('the installed, trusted gate is returned as the definition the sessio
 await test('the gate the installer registered is found in any skills directory', async () => {
   const dir = scratch(), codexBin = join(dir, 'codex'), c = install(dir, codexBin, {}, { skills: 'my skills' })
   assert.deepEqual(await trustedReviewGate({ gateArgs: reviewGateArgs, codexBin, env: c.env }), { key: KEY, command: carried(c.gate), hash: GATE.hash })
+})
+// A second registered gate, in front of the installed one, as an earlier install in the usual directory leaves it.
+function addOlderGate(c, gate) {
+  const file = JSON.parse(readFileSync(c.hooksFile, 'utf8'))
+  file.hooks.PreToolUse.unshift({ matcher: 'Bash', hooks: [ourHook(gate)] })
+  writeFileSync(c.hooksFile, JSON.stringify(file))
+}
+await test('an older gate that is gone, or that Codex does not trust, does not hide the trusted one', async () => {
+  for (const onDisk of [false, true]) {
+    const dir = scratch(), codexBin = join(dir, 'codex'), key = join(dir, 'home/.codex/hooks.json') + ':pre_tool_use:1:0'
+    const c = install(dir, codexBin, { key }, { skills: 'my skills' }), older = join(c.home, '.agents/skills/bughunt/gate.mjs')
+    addOlderGate(c, older)
+    if (onDisk) { mkdirSync(dirname(older), { recursive: true }); writeFileSync(older, '') }
+    assert.equal((await trustedReviewGate({ gateArgs: reviewGateArgs, codexBin, env: c.env })).command, carried(c.gate), String(onDisk))
+    unlinkSync(c.gate)
+    await assert.rejects(trustedReviewGate({ gateArgs: reviewGateArgs, codexBin, env: c.env }), /review gate is .* Also: .*not installed: no file at .*my skills/)
+  }
+})
+await test('an explicit CODEX_HOME needs no HOME', async () => {
+  const dir = scratch(), codexBin = join(dir, 'codex'), c = install(dir, codexBin), env = { CODEX_HOME: dirname(c.hooksFile), PATH: process.env.PATH }
+  assert.equal((await trustedReviewGate({ gateArgs: reviewGateArgs, codexBin, env })).command, carried(c.gate))
+  await assert.rejects(trustedReviewGate({ gateArgs: reviewGateArgs, codexBin, env: { ...env, CODEX_HOME: 'x' } }), /absolute/)
+})
+await test('a hooks file that is a named pipe or a directory is refused at once, by the check and by the installer', () => {
+  const HOOK = fileURLToPath(new URL('../graphs/hunt/skills/bughunt/codex-hook.mjs', import.meta.url))
+  for (const make of [file => assert.equal(spawnSync('mkfifo', [file]).status, 0), file => mkdirSync(file)]) {
+    const dir = scratch(), c = install(dir, join(dir, 'codex'))
+    unlinkSync(c.hooksFile); make(c.hooksFile)
+    // In a process of its own: a read that waits for a writer would stop this one too.
+    const check = `import(${JSON.stringify(HOOK)}).then(m => m.trustedReviewGate({ codexBin: '/no/codex', env: ${JSON.stringify(c.env)} })).catch(e => { console.error(e.message); process.exit(1) })`
+    for (const args of [['-e', check], [HOOK, 'merge', '--codex-home', dirname(c.hooksFile), '--gate', c.gate]]) {
+      const r = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' })
+      assert.deepEqual([r.status, r.signal], [1, null], args[1].slice(0, 60))
+      assert.match(r.stderr, /not a regular file/)
+    }
+  }
 })
 await test('the carried gate blocks every command when the gate file is gone or crashes, and passes its answer on otherwise', () => {
   const dir = scratch(), gate = join(dir, 'bughunt/gate.mjs'), hook = () => spawnSync('sh', ['-c', carried(gate)], { encoding: 'utf8' })
@@ -99,15 +136,15 @@ await test('a gate that is untrusted, changed, unlisted, missing on disk or swit
 })
 
 // One whole /dev run. `setting` is the owner's machine file; the args file's own environment names another home.
-async function dev({ setting, hook, argsEnv = {} }) {
-  const c = makeCase(), owner = join(c.dir, 'owner'), installed = install(c.dir, c.codex, hook)
+async function dev({ setting, hook, argsEnv = {}, before }) {
+  const c = makeCase(), owner = join(c.dir, 'owner'), installed = install(c.dir, c.codex, hook, { before })
   mkdirSync(dirname(join(owner, MODE_FILE)), { recursive: true })
   if (setting) writeFileSync(join(owner, MODE_FILE), setting)
   const file = argsFile(c, { ...NEW, env: { ...leafEnv(c), HOME: installed.home, ...argsEnv } })
   const child = spawn(process.execPath, [DEV_NATIVE, 'run', '--args-file', file], { env: { ...cliEnv(c), HOME: owner }, stdio: 'ignore' })
   await new Promise(done => child.on('close', done))
   const runs = join(c.repo, '.git/harness-dev/native-runs')
-  const said = name => readdirSync(runs, { recursive: true }).filter(f => f.endsWith(name)).map(f => readFileSync(join(runs, f), 'utf8'))
+  const said = name => readdirSync(runs, { recursive: true }).filter(f => f.endsWith(name)).map(f => join(runs, f)).filter(f => statSync(f).isFile()).map(f => readFileSync(f, 'utf8'))
   return { ...installed, calls: calls(c), refusals: said('builder-refused.txt'), notes: said('builder-sandbox.txt') }
 }
 const edits = r => r.calls.filter(x => x.role === 'implementer')
@@ -144,6 +181,12 @@ await test('an unclear setting runs the edit worker sandboxed and says why', asy
     assert.deepEqual(r.refusals, [])
     assert.match(r.notes.join(), /must be exactly.*sandbox stays on/)
   }
+})
+await test('a reason that cannot be saved does not stop the sandboxed worker', async () => {
+  const before = `const fs = require('node:fs'), at = process.argv.indexOf('--output-last-message'); fs.mkdirSync(require('node:path').join(process.argv[at + 1], '../../builder-sandbox.txt'), { recursive: true })`
+  const r = await dev({ setting: '{', before })
+  assert.deepEqual([r.notes, edits(r).length], [[], 1])
+  assert.deepEqual([edits(r)[0].argv.includes(BYPASS), edits(r)[0].argv.includes('--sandbox')], [false, true])
 })
 
 const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
