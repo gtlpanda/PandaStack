@@ -57,6 +57,27 @@ The job logs the tested revision and observations. It validates capture hashes
 before cleanup and uploads no artifacts. The skeptic is a deterministic mock.
 These controls provide no live model evaluation or approval for a production site.
 
+## Mac VM check
+
+[lima-fixture.py](tools/lima-fixture.py) runs the same four controls inside the Lima guest, in the
+container that `autobuild mac run --site-qa-browser` would create. The real supervisor builds the
+arguments. The tool changes only the command after the image, uses a pod without a network, and
+stops on any AI tool, login or key. It does not prove the launcher or a full autobuild run.
+
+Run it by hand in the guest. It needs two clones at the reviewed commit, one for the tool and one
+with the site QA packages installed, and a local image built once from this recipe:
+
+```dockerfile
+FROM localhost/autobuild-node24:1
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
+RUN npx --yes playwright@1.62.1 install --with-deps chromium && chmod -R a+rX,go-w /opt/browsers
+```
+
+```sh
+podman build --pull=never -t localhost/site-qa-browser:1 - < Containerfile
+python3 -I -B graphs/site-qa/tools/lima-fixture.py --project <clone> --commit <full sha>
+```
+
 ## Browser helper
 
 Use only disposable local fixtures. Copy [example.json](optional/site-qa/example.json)
