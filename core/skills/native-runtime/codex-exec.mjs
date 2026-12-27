@@ -1,6 +1,7 @@
 // Shared Codex `exec` launcher (spec/contracts/codex-parity-cp-02a.md): how a
 // child is built, run in its own process group, and classified. Callers own the
 // environment, the prompt, the role-to-sandbox mapping and any retry decision.
+import { rmSync, writeFileSync } from 'node:fs'
 import { readCodexResult } from './codex-result.mjs'
 import { TIMEOUT_EXIT, runSupervised } from './supervise.mjs'
 import { classifyOutcome } from './limits.mjs'
@@ -9,6 +10,7 @@ import { exact, fail, fields, record } from './boundary.mjs'
 
 const INPUT = 'INVALID_CODEX_EXEC_INPUT'
 const SANDBOXES = ['read-only', 'workspace-write']
+const BYPASS = '--dangerously-bypass-approvals-and-sandbox'
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/
 const EFFORT = /^[a-z]+$/
 const DEFAULT_GRACE_MS = 5000
@@ -65,9 +67,13 @@ export function codexExecArgs(input) {
   // Network access is a workspace-write setting only; it is never a way to widen read-only.
   check(optional(o.networkAccess, value => typeof value === 'boolean'))
   check(o.networkAccess !== true || o.sandbox === 'workspace-write')
+  // The owner's machine setting (codex-mode.mjs), for builder steps only: a read-only or network step never loses its sandbox.
+  check(optional(o.unsandboxed, value => typeof value === 'boolean'))
+  check(o.unsandboxed !== true || (o.sandbox === 'workspace-write' && o.networkAccess !== true))
   // Built before any argv, so a bad endpoint rejects like every other bad input.
   const endpoint = o.endpoint === undefined ? [] : endpointProviderArgs(o.endpoint)
-  const args = ['exec', '--json', '--color', 'never', '--sandbox', o.sandbox]
+  const args = ['exec', '--json', '--color', 'never',
+    ...(o.unsandboxed === true ? [BYPASS] : ['--sandbox', o.sandbox])]
   if (o.ignoreUserConfig !== false) args.push('--ignore-user-config')
   if (o.skipGitRepoCheck === true) args.push('--skip-git-repo-check')
   args.push('-c', 'approval_policy="never"', '--model', o.model,
@@ -108,7 +114,18 @@ function runOptions(bin, args, input) {
  * the Claude launcher.
  */
 export async function runCodexExec(bin, args, input) {
-  return runSupervised(bin, args, { ...runOptions(bin, args, input), group: true })
+  const o = runOptions(bin, args, input)
+  if (!o.signal?.aborted) recordMode(args, o.logFile)
+  return runSupervised(bin, args, { ...o, group: true })
+}
+
+// The record of a launch without a sandbox: `<log>.unsandboxed` beside its log, read from the arguments. It is saved
+// before the session starts, and one that cannot be saved stops the launch. No marker means the launch was sandboxed.
+function recordMode(args, logFile) {
+  const marker = `${logFile}.unsandboxed`
+  rmSync(marker, { force: true })
+  const open = args.includes(BYPASS) || args.some((arg, i) => args[i - 1] === '--sandbox' && arg === 'danger-full-access')
+  if (open) writeFileSync(marker, `${new Date().toISOString()}\n`, { mode: 0o600, flag: 'wx' })
 }
 
 // Provider text is bounded and kept on one line so it cannot forge log lines.
