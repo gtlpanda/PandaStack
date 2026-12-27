@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { getEventListeners } from 'node:events'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
+import { performance } from 'node:perf_hooks'
 import { test, NO_LINUX_STORES } from '../scripts/workflow-harness.mjs'
 import { createDecisionQueue } from '../core/skills/decisions/queue.mjs'
 import { waitForDecision } from '../core/skills/decisions/routing.mjs'
@@ -53,6 +55,74 @@ await test('wait rejects pending wrong/stale recipients, missing requests, cance
   await assert.rejects(waitForDecision({ ...opts, id: 'expired' }), code('EXPIRED'))
   queue.close()
   await assert.rejects(waitForDecision(opts), code('IO_ERROR'))
+}))
+
+async function withWaitClock(work) {
+  const timers = createRequire(import.meta.url)('node:timers/promises')
+  const delay = timers.setTimeout
+  const now = Object.getOwnPropertyDescriptor(performance, 'now')
+  let elapsed = 0, release
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => elapsed })
+  timers.setTimeout = ms => {
+    assert.equal(ms, 5)
+    assert.equal(release, undefined)
+    return new Promise(resolve => { release = resolve })
+  }
+  syncBuiltinESMExports()
+  try {
+    await work({
+      set(ms) { elapsed = ms },
+      wake() {
+        assert.equal(typeof release, 'function')
+        const resolve = release
+        release = undefined
+        resolve()
+      },
+    })
+  } finally {
+    timers.setTimeout = delay
+    syncBuiltinESMExports()
+    if (now) Object.defineProperty(performance, 'now', now)
+    else delete performance.now
+  }
+}
+
+await test('wait checks cancellation once more when the first pending read exhausts the deadline', { skip: NO_LINUX_STORES }, () => fixture(async queue => {
+  queue.request(request())
+  await withWaitClock(async clock => {
+    let calls = 0
+    const observed = { deliver(...args) {
+      try { return queue.deliver(...args) }
+      finally { if (++calls === 1) clock.set(101) }
+    } }
+    const waiting = waitForDecision({ queue: observed, id: 'choice', recipient: recipient(), pollMs: 5, timeoutMs: 100 })
+    queue.cancel('choice', { reason: 'No longer needed' })
+    await assert.rejects(waiting, code('CANCELLED'))
+    assert.equal(calls, 2)
+  })
+}))
+
+await test('late wake reads durable changes once, times out if still pending, and honors abort', { skip: NO_LINUX_STORES }, () => fixture(async queue => {
+  for (const [id, outcome] of [['cancel', 'CANCELLED'], ['answer', 'delivered'], ['pending', 'TIMEOUT'], ['abort', 'CANCELLED']]) {
+    queue.request(request({ id }))
+    await withWaitClock(async clock => {
+      const controller = new AbortController()
+      let calls = 0
+      const observed = { deliver(...args) { calls++; return queue.deliver(...args) } }
+      const waiting = waitForDecision({ queue: observed, id, recipient: recipient(),
+        pollMs: 5, timeoutMs: 100, signal: controller.signal })
+      assert.equal(calls, 1)
+      clock.set(1)
+      if (id === 'cancel') queue.cancel(id, { reason: 'No longer needed' })
+      if (id === 'answer') queue.answer(id, reply)
+      if (id === 'abort') controller.abort()
+      clock.set(101)
+      clock.wake()
+      if (outcome === 'delivered') assert.equal((await waiting).state, 'delivered')
+      else await assert.rejects(waiting, code(outcome))
+      assert.equal(calls, id === 'abort' ? 1 : 2)
+    })
+  }
 }))
 
 await test('wait bounds timeout independently of poll interval and removes abort listeners', { skip: NO_LINUX_STORES }, () => fixture(async queue => {

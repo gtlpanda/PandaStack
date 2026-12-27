@@ -25,11 +25,9 @@ function options(input) {
 export async function waitForDecision(input) {
   const { queue, id, recipient, signal, pollMs, timeoutMs } = options(input)
   const deadline = performance.now() + timeoutMs
-  let first = true
   for (;;) {
     if (signal?.aborted) throw queueError('CANCELLED')
-    if (!first && performance.now() >= deadline) throw queueError('TIMEOUT')
-    first = false
+    const final = performance.now() >= deadline
     try {
       // A single transactional operation checks identity and live state on every
       // poll, including pending requests. Only NOT_READY is safe to retry.
@@ -37,8 +35,13 @@ export async function waitForDecision(input) {
     } catch (error) {
       if (error.code !== 'NOT_READY') throw error
     }
+    if (final) throw queueError('TIMEOUT')
     const remaining = deadline - performance.now()
-    if (remaining <= 0) throw queueError('TIMEOUT')
+    if (remaining <= 0) {
+      // Let the caller finish its synchronous work before the final read.
+      await Promise.resolve()
+      continue
+    }
     try { await delay(Math.min(pollMs, remaining), undefined, { signal }) }
     catch { throw queueError(signal?.aborted ? 'CANCELLED' : 'IO_ERROR') }
   }
