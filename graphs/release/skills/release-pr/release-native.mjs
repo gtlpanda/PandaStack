@@ -392,13 +392,16 @@ function policyMerge(top, dir, args) {
   if (attempted !== null) return rerun(top, dir, gh, attempted, args.pr)
   const { approval, ready } = boundApproval(dir, args.pr)
   const verdict = judge(top, gh, approval)
-  const again = boundApproval(dir, args.pr).approval
-  if (verdict.url !== approval.url || BOUND.some(k => again[k] !== approval[k])) throw refuse('BINDING_CHANGED', 2)
+  if (verdict.url !== approval.url) throw refuse('BINDING_CHANGED', 2)
   // A base that moved may hold another policy, a required check that changed another verdict, a retargeted PR another
-  // base: refuse, and the next policy-merge judges again (S2a hunt r2 F1, r4 F1, F9).
+  // base: refuse, and the next policy-merge judges again (S2a hunt r2 F1, r4 F1, F9, r5 F3).
   const moved = unmoved(gh, { url: approval.url, pr: args.pr, facts: verdict.facts })
   if (moved?.what === 'unreadable') throw refuse('POLICY_UNREADABLE', 3)
   if (moved !== null) throw refuse('BINDING_CHANGED', 2)
+  // The approval and the ready reading, read again after the last GitHub read: a ready run or approval written while
+  // GitHub was read supersedes this one (S2a hunt r5 F10). Nothing but the claim comes after this.
+  const again = boundApproval(dir, args.pr).approval
+  if (BOUND.some(k => again[k] !== approval[k])) throw refuse('BINDING_CHANGED', 2)
   const attempt = { url: approval.url, pr: args.pr, head: approval.head, base: approval.base, readySha: approval.readySha, by: 'policy',
     method: verdict.method, factsSha256: verdict.factsSha256, checkedAt: verdict.checkedAt, at: new Date().toISOString(),
     targets: Array.isArray(ready.targets) ? ready.targets : [] }

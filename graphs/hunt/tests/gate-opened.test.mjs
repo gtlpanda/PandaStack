@@ -55,7 +55,7 @@ function fixture(work) {
     const hook = (event, command, more = {}) => {
       const input = { ...(event ? { hook_event_name: event } : {}), tool_name: 'Bash', tool_input: { command }, cwd: repo, tool_use_id: more.id ?? 'toolu_A',
         transcript_path: 'transcript' in more ? more.transcript : transcript,
-        ...(event === 'PostToolUse' ? { tool_response: { stdout: more.stdout ?? urlOf(7), stderr: '' }, ...(more.duration === null ? {} : { duration_ms: more.duration ?? 4000 }) } : {}),
+        ...(event === 'PostToolUse' ? { tool_response: { stdout: more.stdout ?? urlOf(7), stderr: '' }, ...(more.duration === undefined ? {} : { duration_ms: more.duration }) } : {}),
         ...(event === 'PostToolUseFailure' ? { error: 'Exit code 1' } : {}) }
       const r = spawnSync(process.execPath, [GATE], { input: J(input), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: config, PANDASTACK_REVIEW_GATE: '1', PANDASTACK_GATE_GH: fakeGh, ...more.env } })
       assert.equal(r.status, 0, r.stderr)
@@ -138,9 +138,9 @@ await test('C: a failed create kills its intent; a post hook that never ran leav
 await test('C: GitHub must show this call created this PR: one that already existed, or any other mismatch, binds nothing', () => fixture(({ base, github, create, intents, bound }) => {
   const at = ms => new Date(NOW - ms).toISOString()
   for (const [why, answer, more] of [
-    ['created before the command started', { pr: { created_at: at(4000 + 5000 + 1000) } }],
+    ['created before the command started', { pr: { created_at: at(30_000) } }],
     ['created after GitHub\'s own time', { pr: { created_at: at(-2000) } }],
-    ['older than 60 s by GitHub\'s clock', { pr: { created_at: at(61_000) } }, { duration: 120_000 }],
+    ['older than 60 s by GitHub\'s clock', { pr: { created_at: at(61_000) } }],
     ['created_at not a time', { pr: { created_at: 'soon' } }],
     ['no Date header', { date: null }],
     ['a Date header that is not a date', { date: 'soon' }],
@@ -152,7 +152,6 @@ await test('C: GitHub must show this call created this PR: one that already exis
     ['another number in the body', { pr: { number: 8 } }],
     ['a second open PR on the branch', { open: [{ number: 7 }, { number: 6 }] }],
     ['open PRs unreadable', { open: null }],
-    ['no duration', {}, { duration: null }],
     ['two url lines', {}, { stdout: `${urlOf(7)}\n${urlOf(7)}` }],
     ['the url is not the last line', {}, { stdout: `${urlOf(7)}\nmore` }],
     ['another repository', {}, { stdout: 'https://github.com/x/y/pull/7' }],
@@ -190,3 +189,12 @@ await test('writeOnce: a file appears complete or not at all, and an existing on
     assert.equal(writeOnce(join(dir, 'b', 'm.json'), 'x'), 'exists', 'a directory in the way is a name already taken')
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+await test('S2a hunt r5 F1: a create binds with or without duration_ms (Claude Code 2.1.354 sends it; older versions may not): the bound is the intent\'s own time', () => fixture(({ github, create, bound }) => {
+  github()
+  create()
+  assert.equal(bound()?.pr, 7, 'no duration_ms: bound')
+  github({ number: 8 })
+  create({ id: 'toolu_C', stdout: urlOf(8), duration: 445 })
+  assert.equal(bound(8)?.pr, 8, 'with duration_ms: bound the same way')
+}))

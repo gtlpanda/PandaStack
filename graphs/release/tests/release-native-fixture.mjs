@@ -19,6 +19,9 @@ export const MERGED_AT = '2026-12-25T22:00:00Z'
 // What policy-merge reads by the PR's url: the last look before the merge, and the read-back after it.
 export const LOOK = `pr view ${PR_URL} --json url`
 export const READBACK = `pr view ${PR_URL} --json state`
+// The last read before a merge (merge-facts.mjs unmoved): the PR and its base's tip in one GraphQL answer.
+export const LAST = 'api --hostname github.com graphql -f query=query LastLook'
+export const lastLook = ({ url = PR_URL, state = 'OPEN', head, base = 'dev', oid }) => JSON.stringify({ data: { repository: { pullRequest: { url, state, headRefOid: head, baseRefName: base, baseRef: { target: { oid } } } } } })
 // The ready reading an approval is bound to: sha256 of the ready ledger's JSON.
 export const readySha = ledger => createHash('sha256').update(J(ledger)).digest('hex')
 
@@ -61,6 +64,7 @@ export function fixture(work, { method = 'squash' } = {}) {
       'api --hostname github.com repos/o/r/branches/main --jq .commit.sha': `${base}\n`,
       // A row where gh answers for another repository: its facts are read there (S2a hunt r2 F2), and the repo rule refuses it.
       'api --hostname github.com repos/o/fork/branches/dev --jq .commit.sha': `${base}\n`,
+      [LAST]: lastLook({ head, oid: base }),
       'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
       api: J({ contexts: ['test'], checks: [] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
@@ -79,10 +83,10 @@ export function fixture(work, { method = 'squash' } = {}) {
         `const seen = fs.existsSync(flipFile) ? Number(fs.readFileSync(flipFile, 'utf8')) : 0\n` +
         `const all = flip !== null && seen >= flip.nth ? { ...given, ...flip.answers } : given\n` +
         `if (flip !== null && line.startsWith(flip.on)) fs.writeFileSync(flipFile, String(seen + 1))\n` +
-        // FAKE_GH_WRITE {on, file, text}: a gh call starting with `on` writes text to file first (something else
-        // changing state while gh runs).
-        `const hook = process.env.FAKE_GH_WRITE ? JSON.parse(process.env.FAKE_GH_WRITE) : null\n` +
-        `if (hook && line.startsWith(hook.on)) fs.writeFileSync(hook.file, hook.text)\n` +
+        // FAKE_GH_WRITE {on, file, text, nth?}: a gh call starting with `on` (only the nth such call, when nth is given)
+        // writes text to file first (something else changing state while gh runs).
+        `const hook = process.env.FAKE_GH_WRITE ? JSON.parse(process.env.FAKE_GH_WRITE) : null, hookFile = ${J(`${log}.hook.${cliCalls + 1}`)}\n` +
+        `if (hook && line.startsWith(hook.on)) { const n = (fs.existsSync(hookFile) ? Number(fs.readFileSync(hookFile, 'utf8')) : 0) + 1; fs.writeFileSync(hookFile, String(n)); if (hook.nth === undefined || n === hook.nth) fs.writeFileSync(hook.file, hook.text) }\n` +
         `const key = Object.keys(all).filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0]\nif (key === undefined || all[key] === null) { process.stderr.write('no answer for ' + line); process.exit(1) }\n` +
         // { seq: [...] }: the n-th call with this key gets the n-th answer (the last one after that), counted per cli call.
         `let a = typeof all[key] === 'string' ? { out: all[key] } : all[key]\n` +
@@ -106,6 +110,6 @@ export function fixture(work, { method = 'squash' } = {}) {
     // Another checkout, with another origin: what an inherited GIT_DIR (a hook's) would point at.
     const other = join(root, 'other')
     mkdirSync(other); spawnSync('git', ['init', '-q', other], { env: ENV }); spawnSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/x/y.git'], { env: ENV })
-    work({ root, other, repo, git, head, base, cli, approval, read, calls, merges, records, stateDir, marker, targets, view })
+    work({ root, other, repo, git, head, base, cli, approval, read, calls, merges, records, stateDir, marker, targets, view, last: more => lastLook({ head, oid: base, ...more }) })
   } finally { rmSync(root, { recursive: true, force: true }) }
 }

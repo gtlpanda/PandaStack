@@ -5,8 +5,10 @@
 //    Claude Code session, it writes a note { state: 'intent' } keyed by the call's tool_use_id. It authorises nothing.
 // 2. bind (gate.mjs, PostToolUse of the same tool_use_id): the call succeeded. Its stdout names the PR (a hint only);
 //    GitHub must then say that PR is open, from this repository and branch, at a head the gate checked, the only open
-//    PR on the branch, and created while this call ran: at or after GitHub's time minus the call's duration minus 5 s,
-//    at or before GitHub's time, and within 60 s of it (all GitHub's clock, from the Date header of the same answer).
+//    PR on the branch, and created while this call ran: at or after the intent's own time on GitHub's clock (the
+//    intent's local time plus GitHub's Date header minus the local time that answer arrived) minus 5 s, at or before
+//    GitHub's time, and within 60 s of it. No duration_ms is read: Claude Code 2.1.354 sends it, older versions may
+//    not (S2a hunt r5 F1).
 //    The record is created once (bound/<host>/<owner>/<name>/<number>.json) and never replaced.
 // 3. PostToolUseFailure, a refusal, or no post hook: the note says why; nothing binds.
 //
@@ -109,16 +111,20 @@ function judgeBinding(note, input, gh) {
   if (`${hint[1]}/${hint[2]}/${hint[3]}`.toLowerCase() !== note.repoId) return `the PR url is not in ${note.repoId}`
   const number = Number(hint[4])
   const raw = ghRead(gh, ['api', '-i', '--hostname', authority, `repos/${owner}/${name}/pulls/${number}`])
+  const arrived = Date.now()
   const [head, ...rest] = (raw ?? '').split(/\r?\n\r?\n/)
   const date = Date.parse(/^date:\s*(.+)$/im.exec(head)?.[1] ?? '')
   let pr
   try { pr = /^HTTP\/\S+ 200\b/.test(head) ? JSON.parse(rest.join('\n\n')) : null } catch { pr = null }
   if (pr === null || !Number.isFinite(date)) return `GitHub gave no readable answer for PR ${number}`
-  const created = Date.parse(pr.created_at), took = input.duration_ms
+  const created = Date.parse(pr.created_at), intended = Date.parse(note.at)
   if (pr.number !== number || typeof pr.node_id !== 'string' || !pr.node_id || pr.state !== 'open') return `PR ${number} is not open as read`
   if (pr.head?.ref !== note.branch || pr.head?.repo?.full_name?.toLowerCase() !== `${owner}/${name}`.toLowerCase() || !note.heads.includes(pr.head?.sha)) return `PR ${number} is not from ${note.branch} at a head the gate checked`
-  if (typeof took !== 'number' || !Number.isFinite(took) || took < 0 || !Number.isFinite(created)) return 'the call\'s duration or the PR\'s creation time is unknown'
-  if (created > date || created < date - took - MARGIN_MS || created < date - WINDOW_MS) return `PR ${number} was not created while this call ran (created ${pr.created_at}, GitHub time ${new Date(date).toISOString()})`
+  if (!Number.isFinite(intended) || !Number.isFinite(created)) return 'the intent\'s time or the PR\'s creation time is unknown'
+  // The intent on GitHub's clock. date - arrived is at most the true offset (GitHub answered before it arrived), so this
+  // is never later than the true start; 5 s covers the second-rounded Date and created_at.
+  const started = intended + (date - arrived)
+  if (created > date || created < started - MARGIN_MS || created < date - WINDOW_MS) return `PR ${number} was not created while this call ran (created ${pr.created_at}, GitHub time ${new Date(date).toISOString()})`
   const open = ghRead(gh, ['api', '--hostname', authority, `repos/${owner}/${name}/pulls?state=open&head=${encodeURIComponent(`${owner}:${note.branch}`)}`])
   let list
   try { list = JSON.parse(open) } catch { list = null }

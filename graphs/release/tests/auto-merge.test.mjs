@@ -22,6 +22,9 @@ const URL = 'https://github.com/o/r/pull/7'
 const TIP = 'api --hostname github.com repos/o/r/branches/dev --jq .commit.sha'
 const MERGE_SHA = 'c'.repeat(40)
 const FIRST = 'pr view 7 --json url,baseRefName,headRefOid'
+// The last read before a write (merge-facts.mjs unmoved): the PR and its base's tip in one GraphQL answer (S2a hunt r5 F3).
+const LAST = 'api --hostname github.com graphql -f query=query LastLook'
+const lastOf = ({ url = URL, state = 'OPEN', head, base = 'dev', oid }) => J({ data: { repository: { pullRequest: { url, state, headRefOid: head, baseRefName: base, baseRef: { target: { oid } } } } } })
 const UPDATE = 'api --hostname github.com -X PUT repos/o/r/pulls/7/update-branch'
 const ALL = J({ version: 1, autoMerge: 'all', productionBranches: [] })
 
@@ -63,7 +66,7 @@ function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' }, open
       'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
       api: J({ contexts: ['test'], checks: [] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
-      [`pr view ${URL} --json url,state,headRefOid,baseRefName`]: J({ url: URL, state: 'OPEN', headRefOid: head, baseRefName: 'dev' }),
+      [LAST]: lastOf({ head, oid: base }),
       'pr merge': '',
       [`pr view ${URL} --json baseRefName,headRefOid`]: J({ baseRefName: 'dev', headRefOid: 'f'.repeat(40) }), // read back after an update
       [`pr view ${URL} --json state,url,mergeCommit,mergedAt,headRefOid,baseRefName`]: J({ state: 'MERGED', url: URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: '2026-12-27T00:00:00Z', headRefOid: head, baseRefName: 'dev' }),
@@ -86,7 +89,8 @@ function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' }, open
     const markerDir = join(repo, '.git', 'pandastack', 'automerge', 'github.com', 'o', 'r', '7') // update markers
     const claimDir = join(repo, '.git', 'pandastack', 'merge-claims', '7') // the one merge claim per head (S2a hunt r4 F7)
     const markers = () => [markerDir, claimDir].flatMap(d => existsSync(d) ? readdirSync(d) : []).sort()
-    work({ root, repo, git, commit, base, head, run, calls, fetches, merges, records, markers, markerDir, claimDir, ghWith, view, puts: () => calls.filter(a => a.includes('PUT')) })
+    const last = more => lastOf({ head, oid: base, ...more })
+    work({ root, repo, git, commit, base, head, run, calls, fetches, merges, records, markers, markerDir, claimDir, ghWith, view, last, puts: () => calls.filter(a => a.includes('PUT')) })
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
@@ -164,13 +168,12 @@ await test('the base is fetched when origin/<base> is not its tip on GitHub, and
   }
 }))
 
-await test('the last look: a head, base or state that moved after judging is a person, with no marker and no merge', () => fixture(({ head, run, merges, markers }) => {
-  const look = `pr view ${URL} --json url,state,headRefOid,baseRefName`
-  for (const moved of [{ headRefOid: 'e'.repeat(40) }, { baseRefName: 'main' }, { state: 'CLOSED' }, { url: 'https://github.com/o/r/pull/8' }]) {
-    const out = run({ [look]: J({ url: URL, state: 'OPEN', headRefOid: head, baseRefName: 'dev', ...moved }) })
+await test('the last look: a head, base or state that moved after judging is a person, with no marker and no merge', () => fixture(({ run, merges, markers, last }) => {
+  for (const moved of [{ head: 'e'.repeat(40) }, { base: 'main' }, { state: 'CLOSED' }, { url: 'https://github.com/o/r/pull/8' }]) {
+    const out = run({ [LAST]: last(moved) })
     assert.deepEqual([out.status, out.code], ['person', 2], J(moved)); assert.match(out.reasons[0].message, /changed while it was judged/)
   }
-  const unreadable = run({ [look]: { fail: 'HTTP 502' } })
+  const unreadable = run({ [LAST]: { fail: 'HTTP 502' } })
   assert.deepEqual([unreadable.status, unreadable.code], ['unreadable', 3])
   assert.deepEqual(merges(), []); assert.deepEqual(markers(), [])
 }))
@@ -336,11 +339,10 @@ await test('the CLI takes --wait 0 to 120 minutes on run, and sweep takes --repo
 // ---------- One key for the PR acted on (S2a hunt r1 F1, F3, F4, F6): its url, number, head and base, from the first read
 
 const BACK = `pr view ${URL} --json state,url,mergeCommit,mergedAt,headRefOid,baseRefName`
-const LOOK = `pr view ${URL} --json url,state,headRefOid,baseRefName`
 
-await test('F1: the facts and the last look must show the base of the first read: a verdict for another base never merges', () => fixture(({ run, merges, markers, view, puts }) => {
+await test('F1: the facts and the last look must show the base of the first read: a verdict for another base never merges', () => fixture(({ run, merges, markers, view, puts, last }) => {
   // The first read sees main; the facts see dev (eligible); the last look sees main again.
-  const swap = run({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'main', headRefOid: JSON.parse(view()).headRefOid }), [LOOK]: J({ url: URL, state: 'OPEN', headRefOid: JSON.parse(view()).headRefOid, baseRefName: 'main' }) })
+  const swap = run({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'main', headRefOid: JSON.parse(view()).headRefOid }), [LAST]: last({ base: 'main' }) })
   assert.deepEqual([swap.status, swap.code], ['person', 2], J(swap)); assert.match(swap.reasons[0].message, /changed while it was judged/)
   const behind = run({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'main', headRefOid: JSON.parse(view()).headRefOid }), 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) })
   assert.equal(behind.status, 'person', 'nor is the branch updated')
@@ -383,7 +385,7 @@ await test('F4: a marker that cannot be written is unreadable, naming it, and no
   assert.deepEqual(merges(), [])
 }))
 
-await test('an update is asked once per head: a branch GitHub has not updated yet is pending, then asked again after 5 minutes', () => fixture(({ head, run, puts, markers, markerDir }) => {
+await test('an update is asked once per head: a branch GitHub has not updated yet is pending, then asked again after 5 minutes', () => fixture(({ head, run, puts, markers, markerDir, last }) => {
   const V = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'BEHIND', headRefOid: head, baseRefName: 'dev', url: URL, isCrossRepository: false, ...more })
   assert.equal(run({ 'pr view 7 --json number': V() }).status, 'updated')
   assert.deepEqual(markers(), [`${head}.update.json`]); assert.equal(puts().length, 1)
@@ -394,7 +396,7 @@ await test('an update is asked once per head: a branch GitHub has not updated ye
   rmSync(join(markerDir, `${head}.update.json`))
   const refused = run({ 'pr view 7 --json number': V(), [UPDATE]: { fail: 'HTTP 422: expected head sha didn\'t match current head ref' } })
   assert.equal(refused.status, 'person'); assert.deepEqual(markers(), [], 'a refused update leaves no marker')
-  const moved = run({ 'pr view 7 --json number': V(), [LOOK]: J({ url: URL, state: 'OPEN', headRefOid: 'e'.repeat(40), baseRefName: 'dev' }) })
+  const moved = run({ 'pr view 7 --json number': V(), [LAST]: last({ head: 'e'.repeat(40) }) })
   assert.deepEqual([moved.status, puts().length], ['person', 0], 'the last look comes before the update too')
 }))
 
@@ -413,10 +415,10 @@ await test('no update unless every other rule passed: policy off or true, a fork
   }
 })
 
-await test('--wait across an update: behind, then the new head with checks pending, then merged', () => fixture(({ commit, head, run, merges }) => {
+await test('--wait across an update: behind, then the new head with checks pending, then merged', () => fixture(({ commit, head, run, merges, last }) => {
   const after = commit({ 'docs/more.md': 'm\n' })
   const at = (h, more) => ({ [FIRST]: J({ url: URL, id: 'PR_node7', headRefName: 'pr', baseRefName: 'dev', headRefOid: h }), 'pr view 7 --json headRefOid': J({ headRefOid: h }),
-    [LOOK]: J({ url: URL, state: 'OPEN', headRefOid: h, baseRefName: 'dev' }),
+    [LAST]: last({ head: h }),
     [BACK]: J({ state: 'MERGED', url: URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: 'm', headRefOid: h, baseRefName: 'dev' }), ...more })
   const V = (h, more) => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: h, baseRefName: 'dev', url: URL, isCrossRepository: false, ...more })
   const script = [
@@ -498,7 +500,7 @@ await test('F2: every gh api call goes to the PR\'s own host and repository, a p
     [`${H} repos/o/r/branches/dev --jq .commit.sha`]: `${base}\n`,
     [`${H} repos/o/r/branches/dev/protection/required_status_checks`]: J({ contexts: ['test'], checks: [] }),
     [`${H} graphql`]: J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
-    [`pr view ${GHE} --json url,state,headRefOid,baseRefName`]: J({ url: GHE, state: 'OPEN', headRefOid: head, baseRefName: 'dev' }),
+    [`${H} graphql -f query=query LastLook`]: lastOf({ url: GHE, head, oid: base }),
     [`pr view ${GHE} --json state,url,mergeCommit,mergedAt,headRefOid,baseRefName`]: J({ state: 'MERGED', url: GHE, mergeCommit: { oid: MERGE_SHA }, mergedAt: 'm', headRefOid: head, baseRefName: 'dev' }),
   })
   assert.deepEqual([out.status, out.code], ['merged', 0], J(out))
@@ -508,16 +510,13 @@ await test('F2: every gh api call goes to the PR\'s own host and repository, a p
   assert.deepEqual(merges().map(a => a[2]), [GHE]); assert.equal(records()[0].url, GHE)
 }))
 
-await test('S2a hunt r2 F1: a base that moves between the judgment and the merge is judged again, never merged on the old policy', () => fixture(({ base, run, merges, markers, records }) => {
-  let reads = 0
-  const moving = () => { reads += 1; return reads <= 2 ? `${base}\n` : `${'e'.repeat(40)}\n` } // the verb's fetch read, the facts', then the last look
-  const out = run({ [TIP]: moving })
+await test('S2a hunt r2 F1, r5 F3: a base that moves between the judgment and the merge is judged again, never merged on the old policy', () => fixture(({ run, merges, markers, records, last }) => {
+  // The tip reads before the last look all say base; the last look, after the checks read, sees dev at a newer commit.
+  const out = run({ [LAST]: last({ oid: 'e'.repeat(40) }) })
   assert.deepEqual([out.status, out.code], ['pending', 0], J(out)); assert.match(out.next, /base .* moved/)
   assert.deepEqual([merges(), markers(), records()], [[], [], []])
-  assert.equal(reads, 3, 'the tip is read again at the last look')
-  for (const unread of [{ fail: 'HTTP 502' }, 'not a sha\n']) {
-    reads = 0
-    const r = run({ [TIP]: () => (reads += 1) <= 2 ? `${base}\n` : unread })
+  for (const unread of [{ fail: 'HTTP 502' }, last({ oid: 'not a sha' }), J({ data: { repository: { pullRequest: null } } })]) {
+    const r = run({ [LAST]: unread })
     assert.deepEqual([r.status, merges(), markers()], ['unreadable', [], []], J(r))
   }
 }))
@@ -619,13 +618,13 @@ await test('S2a hunt r3 F7: an update whose outcome is unknown keeps its marker 
 }))
 
 await test('S2a hunt r3 F9: the PR is the last thing read before a write, and an update that landed on another base is a person', () => fixture(({ run, calls, view, markerDir, claimDir }) => {
-  const order = () => calls.map(a => a.join(' ')).map(l => l.startsWith(LOOK) ? 'look' : l.startsWith(TIP) ? 'tip' : l.includes('PUT') ? 'put' : l.startsWith('pr merge') ? 'merge' : null).filter(Boolean)
+  const order = () => calls.map(a => a.join(' ')).map(l => l.startsWith(LAST) ? 'look' : l.startsWith('pr checks') ? 'checks' : l.includes('PUT') ? 'put' : l.startsWith('pr merge') ? 'merge' : null).filter(Boolean)
   assert.equal(run().status, 'merged')
-  assert.deepEqual(order().slice(-3), ['tip', 'look', 'merge'], 'base tip, then the PR, then the merge')
+  assert.deepEqual(order().slice(-3), ['checks', 'look', 'merge'], 'the checks, then the PR with its base tip, then the merge')
   rmSync(claimDir, { recursive: true })
   const behind = { 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) }
   assert.equal(run(behind).status, 'updated')
-  assert.deepEqual(order().slice(-3), ['tip', 'look', 'put'])
+  assert.deepEqual(order().slice(-3), ['checks', 'look', 'put'])
   for (const marker of readdirSync(markerDir)) rmSync(join(markerDir, marker))
   const moved = run({ ...behind, [`pr view ${URL} --json baseRefName,headRefOid`]: J({ baseRefName: 'main', headRefOid: 'f'.repeat(40) }) })
   assert.deepEqual([moved.status, moved.code], ['person', 2], J(moved))
@@ -661,4 +660,12 @@ await test('S2a hunt r4 F7: a merge claim of this head by /release-pr (land or p
   }
   assert.equal(run().status, 'merged')
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).by, 'auto-merge', 'its own claim names it')
+}))
+
+await test('S2a hunt r5 F3: a push to the base during the last checks read is seen by the last look, which reads the PR and its base tip at once', () => fixture(({ run, merges, markers, records, last }) => {
+  let checks = 0
+  const pushedDuringChecks = () => (checks >= 2 ? last({ oid: 'e'.repeat(40) }) : last({}))
+  const out = run({ 'pr checks': () => { checks += 1; return J([{ name: 'test', bucket: 'pass' }]) }, [LAST]: pushedDuringChecks })
+  assert.equal(checks, 2, 'the checks are read again after judging')
+  assert.deepEqual([out.status, out.code, merges(), markers(), records()], ['pending', 0, [], [], []], J(out))
 }))

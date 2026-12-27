@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { fixture, J, MERGE_SHA, MERGED_AT, PR_URL, LOOK, READBACK, readySha } from './release-native-fixture.mjs'
+import { fixture, J, LAST, MERGE_SHA, MERGED_AT, PR_URL, READBACK, readySha } from './release-native-fixture.mjs'
 
 // A policy approval bound to the ready reading now in the state directory.
 const policyApproval = (stateDir, head, read, more = {}) => writeFileSync(join(stateDir, 'approval.json'),
@@ -19,7 +19,6 @@ const SHA256 = /^[0-9a-f]{64}$/
 // The one merge claim of PR 7 at head in this clone (merge-record.mjs): auto-merge, policy-merge and land each create it
 // immediately before sending a merge; one held already means no merge is sent (S2a hunt r4 F7).
 const autoMarker = (repo, head) => join(realpathSync(join(repo, '.git')), 'pandastack', 'merge-claims', '7', `${head}.json`)
-const TIP = 'api --hostname github.com repos/o/r/branches/dev --jq .commit.sha'
 const ISO = s => typeof s === 'string' && new Date(s).toISOString() === s
 
 await test('policy-merge merges a policy approval at its head, by url, with one fixed gh call, then records it (P7b)', () => fixture(({ head, cli, read, merges, records, stateDir, targets }) => {
@@ -101,9 +100,9 @@ await test('policy-merge judges again: unreadable facts (exit 3) or a refusal (e
   assert.deepEqual([cli('policy-merge', {}).error, merges(), read('merge-attempt.json')], ['POLICY_UNREADABLE', [], null], 'an unfetched base')
 }))
 
-await test('F1: a base changed just before the merge refuses it; a merge read back on another base escalates loudly, no record (P7b1b hunt F1)', () => fixture(({ head, cli, approval, merges, records, read, stateDir, view }) => {
+await test('F1: a base changed just before the merge refuses it; a merge read back on another base escalates loudly, no record (P7b1b hunt F1)', () => fixture(({ head, cli, approval, merges, records, read, stateDir, view, last }) => {
   policyApproval(stateDir, head, read)
-  const retargeted = cli('policy-merge', {}, { [LOOK]: view({ baseRefName: 'main' }) })
+  const retargeted = cli('policy-merge', {}, { [LAST]: last({ base: 'main' }) })
   assert.deepEqual([retargeted.exit, retargeted.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'])
   // Retargeted between the last look and the merge: GitHub merged into main. Nothing is recorded, verify cannot run,
   // and the reason names where the merge landed.
@@ -299,12 +298,12 @@ await test('policy-merge merges, records and keeps its state in this checkout, w
   assert.equal(existsSync(join(other, '.git', 'pandastack')), false, 'nothing written in the other checkout')
 }))
 
-await test('policy-merge reads the base tip again just before the marker: a base that moved is BINDING_CHANGED, nothing merged (S2a hunt r2 F1)', () => fixture(({ base, head, cli, approval, merges, read, stateDir }) => {
+await test('policy-merge reads the base tip again just before the marker: a base that moved is BINDING_CHANGED, nothing merged (S2a hunt r2 F1)', () => fixture(({ head, cli, approval, merges, read, stateDir, last }) => {
   policyApproval(stateDir, head, read)
-  const moved = cli('policy-merge', {}, { [TIP]: { seq: [`${base}\n`, `${'e'.repeat(40)}\n`] } })
+  const moved = cli('policy-merge', {}, { [LAST]: last({ oid: 'e'.repeat(40) }) })
   assert.deepEqual([moved.exit, moved.error, merges(), read('merge-attempt.json')], [2, 'BINDING_CHANGED', [], null], J(moved))
   assert.ok(approval(), 'kept: the next policy-merge judges again on the new base')
-  const unread = cli('policy-merge', {}, { [TIP]: { seq: [`${base}\n`, null] } })
+  const unread = cli('policy-merge', {}, { [LAST]: null })
   assert.deepEqual([unread.exit, unread.error, merges(), read('merge-attempt.json')], [3, 'POLICY_UNREADABLE', [], null], J(unread))
 }))
 
@@ -329,14 +328,31 @@ await test('S2a hunt r3 F3: a shared head marker that cannot be written refuses 
   assert.deepEqual([r.exit, r.error, merges().length, existsSync(join(stateDir, 'merge-attempt.json'))], [3, 'IO_ERROR', 0, false])
 }))
 
-await test('S2a hunt r4 F1: the PR is read after the base tip, last before the claim: retargeted during the tip read is BINDING_CHANGED, nothing merged', () => fixture(({ head, cli, approval, merges, read, stateDir, view, calls }) => {
-  policyApproval(stateDir, head, read)
-  // GitHub reports the PR on main from the moment the second read of the dev tip (the one after judging) was answered.
-  const flip = { FAKE_GH_FLIP: J({ on: TIP, nth: 2, answers: { [LOOK]: view({ baseRefName: 'main' }) } }) }
-  const r = cli('policy-merge', {}, {}, flip)
-  assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'], J(r))
-  const order = calls().map(c => c.argv.join(' ')).map(l => l.startsWith(TIP) ? 'tip' : l.startsWith('pr checks') ? 'checks' : l.startsWith(LOOK) ? 'look' : null).filter(Boolean)
-  assert.deepEqual(order.slice(-3), ['tip', 'checks', 'look'], 'the base tip, the checks, then the PR, last')
+await test('S2a hunt r4 F1, r5 F3: the PR and its base tip are one read, last before the claim: a retarget or a base push during the checks read is BINDING_CHANGED', () => fixture(({ head, cli, approval, merges, read, stateDir, calls, last }) => {
+  // From the moment the second checks read (the one after judging) was answered, GitHub reports the PR on main, or dev
+  // at a newer commit (a push that may carry another policy).
+  for (const [now, why] of [[last({ base: 'main' }), 'retargeted'], [last({ oid: 'e'.repeat(40) }), 'the base moved']]) {
+    policyApproval(stateDir, head, read)
+    const r = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: 'pr checks', nth: 2, answers: { [LAST]: now } }) })
+    assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'], `${why}: ${J(r)}`)
+  }
+  const order = calls().map(c => c.argv.join(' ')).map(l => l.startsWith('pr checks') ? 'checks' : l.startsWith(LAST) ? 'look' : null).filter(Boolean)
+  assert.deepEqual(order.slice(-2), ['checks', 'look'], 'the checks, then the PR with its base tip, last')
+}))
+
+await test('S2a hunt r5 F10: a new ready run or approval during the last reads refuses: the approval and ready reading are read again after them', () => fixture(({ head, cli, merges, read, stateDir }) => {
+  const newer = J({ ...read('ledger.json'), targets: [] })
+  for (const [file, text, why] of [
+    [join(stateDir, 'ledger.json'), newer, 'a new ready reading'],
+    [join(stateDir, 'approval.json'), J({ pr: 7, head, base: 'dev' }), 'a person approval in its place'],
+    [join(stateDir, 'approval.json'), J({ pr: 7, head: 'e'.repeat(40), base: 'dev', by: 'policy', url: PR_URL, readySha: 'x' }), 'another approval'],
+  ]) {
+    const ready = read('ledger.json')
+    policyApproval(stateDir, head, read)
+    const r = cli('policy-merge', {}, {}, { FAKE_GH_WRITE: J({ on: 'pr checks', nth: 2, file, text }) })
+    assert.deepEqual([r.exit, merges(), read('merge-attempt.json')], [2, [], null], `${why}: ${J(r)}`)
+    writeFileSync(join(stateDir, 'ledger.json'), J(ready))
+  }
 }))
 
 await test('S2a hunt r4 F9: a required check that changed after the policy judged is BINDING_CHANGED, nothing merged; another check changing is not', () => fixture(({ head, cli, merges, read, stateDir }) => {

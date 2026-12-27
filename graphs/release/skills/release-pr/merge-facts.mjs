@@ -229,28 +229,37 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
 // Every row of each required check, by name, as gh printed them: the part of the checks a verdict rests on.
 const requiredRows = (checks, names) => JSON.stringify([...new Set(names)].sort().map(name => [name, checks.filter(c => c.name === name).map(c => c.bucket).sort()]))
 
-// The one rule of every merge path (S2a hunt r4): judge on one snapshot (facts), then, right before any write, read
-// again what GitHub does not pin and stop on any difference. The base's tip, every row of each required check (F9),
-// then, last, the PR by url: url, state, head, base (F1: a retarget during the tip read is seen). null when nothing
-// moved; else { what: 'tip' | 'checks' | 'pr' | 'unreadable', message }. The required names are not read again: the
-// base tip pins the policy's, and GitHub enforces its own. Honest limit: GitHub pins only the head, so a change after
-// this last read and before GitHub merges is seen only by the caller's read-back.
+// The last read before a write: the PR and its base branch's live tip in one GraphQL answer, so the PR's target and
+// the commit its policy was read at are one snapshot (S2a hunt r5 F3).
+const LAST_LOOK = 'query LastLook($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){url state headRefOid baseRefName baseRef{target{oid}}}}}'
+
+// The one rule of every merge path (S2a hunt r4, r5): judge on one snapshot (facts), then, right before any write, read
+// again what GitHub does not pin and stop on any difference. Every row of each required check (F9), then, last and in
+// one read, the PR (url, state, head, base) with its base's tip, which must still be the commit the policy was read
+// at (r4 F1, r5 F3: a retarget or a push during the checks read is seen). null when nothing moved; else
+// { what: 'tip' | 'checks' | 'pr' | 'unreadable', message }. The required names are not read again: the base tip pins
+// the policy's, and GitHub enforces its own. Honest limit: GitHub pins only the head, so a change after this last read
+// and before GitHub merges is seen only by the caller's read-back.
 export function unmoved(gh, { url, pr, facts }) {
   const loc = prLocation(url, pr)
   if (loc === null) return { what: 'unreadable', message: `${url} is not the url of PR ${pr}` }
-  const base = facts.pr.baseRefName
-  const tip = liveBaseTip(gh, `${loc.owner}/${loc.name}`, base, loc.authority)
-  if (tip === null) return { what: 'unreadable', message: `cannot read the tip of ${base} on GitHub again before writing` }
-  if (tip !== facts.pr.baseRefOid) return { what: 'tip', message: `the base ${base} moved from ${facts.pr.baseRefOid.slice(0, 12)} to ${tip.slice(0, 12)} while it was judged` }
   let checks
   try { checks = checksOf(gh, pr) } catch (e) { return { what: 'unreadable', message: e.message } }
   if (requiredRows(checks, facts.requiredChecks.names) !== requiredRows(facts.checks, facts.requiredChecks.names)) {
     return { what: 'checks', message: 'a required check changed while it was judged' }
   }
   let look
-  try { look = ghJson(gh, ['pr', 'view', url, '--json', 'url,state,headRefOid,baseRefName']) } catch (e) { return { what: 'unreadable', message: `the last look at the pull request failed: ${e.message}` } }
-  if (look?.url !== url || look.state !== 'OPEN' || look.headRefOid !== facts.pr.headRefOid || look.baseRefName !== base) {
+  try {
+    look = ghJson(gh, ['api', '--hostname', loc.authority, 'graphql', '-f', `query=${LAST_LOOK}`, '-f', `owner=${loc.owner}`, '-f', `name=${loc.name}`, '-F', `number=${pr}`])?.data?.repository?.pullRequest
+  } catch (e) { return { what: 'unreadable', message: `the last look at the pull request failed: ${e.message}` } }
+  const tip = look?.baseRef?.target?.oid
+  if (typeof tip !== 'string' || !OID.test(tip)) return { what: 'unreadable', message: `the last look gave no tip of the base of PR ${pr}` }
+  const base = facts.pr.baseRefName
+  if (look.url !== url || look.state !== 'OPEN' || look.headRefOid !== facts.pr.headRefOid || look.baseRefName !== base) {
     return { what: 'pr', message: 'the PR changed while it was judged' }
+  }
+  if (tip !== facts.pr.baseRefOid || tip !== facts.localBaseOid) {
+    return { what: 'tip', message: `the base ${base} moved from ${facts.localBaseOid.slice(0, 12)} (its policy) to ${tip.slice(0, 12)} while it was judged` }
   }
   return null
 }
