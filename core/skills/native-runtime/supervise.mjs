@@ -3,21 +3,16 @@
 // options before calling. Exit codes: the child's code, 1 when it ended on a signal, 124 on timeout, 130 on
 // abort, 127 when it could not start.
 import { spawn } from 'node:child_process'
-import { closeSync, fchmodSync, openSync, rmSync } from 'node:fs'
+import { closeSync, fchmodSync, openSync } from 'node:fs'
 
 export const TIMEOUT_EXIT = 124
 export const ABORT_EXIT = 130
 export const SPAWN_FAILED_EXIT = 127
 
-// Private log files: the mode is forced whatever the umask, and even when the file already existed. When it cannot be,
-// a file this call created ('wx') is removed again; one that may have been there before is left.
+// Private log files: the mode is forced whatever the umask, and even when the file already existed.
 export function openPrivateLog(file, flag = 'w') {
   const fd = openSync(file, flag, 0o600)
-  try { fchmodSync(fd, 0o600) } catch (error) {
-    closeSync(fd)
-    if (flag === 'wx') rmSync(file, { force: true })
-    throw error
-  }
+  try { fchmodSync(fd, 0o600) } catch (error) { closeSync(fd); throw error }
   return fd
 }
 
