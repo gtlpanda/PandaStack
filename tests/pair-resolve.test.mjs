@@ -74,6 +74,22 @@ test('returns no for a side commit in complete history and accepts an explicit m
   assert.deepEqual(resolvePair({ repo, reported: side, main: 'refs/heads/main' }), success(side, main, 'no'))
 })
 
+test('pins the remote-tracking main even when a tag shadows origin/main', t => {
+  const { repo, git, older, main, side } = fixture(t)
+  git('update-ref', 'refs/tags/origin/main', side)
+  assert.deepEqual(resolvePair({ repo, reported: older }), success(older, main, 'yes'))
+})
+
+test('peels main without replacement objects and uses the same Git helper for every read', t => {
+  const { repo, git, older, main, side } = fixture(t)
+  git(...identity, '-c', 'tag.gpgSign=false', 'tag', '-am', 'Original main', 'qa-main', main)
+  git(...identity, '-c', 'tag.gpgSign=false', 'tag', '-am', 'Replacement main', 'qa-replacement', side)
+  git('replace', 'refs/tags/qa-main', 'refs/tags/qa-replacement')
+  const reads = observeGit(t)
+  assert.deepEqual(resolvePair({ repo, reported: older, main: 'refs/tags/qa-main' }), success(older, main, 'yes'))
+  assert.ok(reads.length > 0 && reads.every(args => args.includes('--no-replace-objects')))
+})
+
 test('returns unknown for unrelated shallow tips and refuses a missing commit without fetching', t => {
   const { repo, older, main, side } = fixture(t)
   writeFileSync(join(repo, '.git', 'shallow'), main + '\n' + side + '\n')
@@ -83,11 +99,11 @@ test('returns unknown for unrelated shallow tips and refuses a missing commit wi
   problem(resolvePair({ repo, reported: older }), 'UNKNOWN_REPORTED_BUILD', /reported/i)
 })
 
-test('keeps positive ancestry in shallow history and with a grafts file present', t => {
+test('withholds positive ancestry in shallow history and keeps existing graft handling', t => {
   const { repo, older, main, side } = fixture(t)
   const shallow = join(repo, '.git', 'shallow')
   writeFileSync(shallow, older + '\n')
-  assert.deepEqual(resolvePair({ repo, reported: older }), success(older, main, 'yes'))
+  assert.deepEqual(resolvePair({ repo, reported: older }), success(older, main, 'unknown'))
   rmSync(shallow)
   mkdirSync(join(repo, '.git', 'info'), { recursive: true })
   writeFileSync(join(repo, '.git', 'info', 'grafts'), older + '\n')
@@ -96,6 +112,31 @@ test('keeps positive ancestry in shallow history and with a grafts file present'
   rmSync(join(repo, '.git', 'info'), { recursive: true })
   writeFileSync(join(repo, '.git', 'info'), 'Unreadable grafts directory')
   assert.deepEqual(resolvePair({ repo, reported: side }), success(side, main, 'unknown'))
+})
+
+test('withholds ancestry when a shallow boundary disappears after the walk', t => {
+  const { repo, older, main } = fixture(t)
+  const shallow = join(repo, '.git', 'shallow')
+  writeFileSync(shallow, main + '\n')
+  observeGit(t, (args, spawn) => {
+    if (!args.includes('--is-ancestor')) return
+    const result = spawn()
+    rmSync(shallow)
+    return result
+  })
+  assert.deepEqual(resolvePair({ repo, reported: older }), success(older, main, 'unknown'))
+})
+
+test('withholds ancestry when a shallow boundary appears after the walk', t => {
+  const { repo, older, main } = fixture(t)
+  const shallow = join(repo, '.git', 'shallow')
+  observeGit(t, (args, spawn) => {
+    if (!args.includes('--is-ancestor')) return
+    const result = spawn()
+    writeFileSync(shallow, main + '\n')
+    return result
+  })
+  assert.deepEqual(resolvePair({ repo, reported: older }), success(older, main, 'unknown'))
 })
 
 test('gives no negative ancestry conclusion when a required Git history check fails', t => {
@@ -153,9 +194,11 @@ test('refuses tree, blob and annotated tag IDs', t => {
 })
 
 test('refuses comparisons to the same commit or to a missing main ref', t => {
-  const { repo, git, older, main } = fixture(t)
+  const { repo, git, older, main, side } = fixture(t)
   problem(resolvePair({ repo, reported: main }), 'INCONCLUSIVE', /same commit/i)
   git('update-ref', '-d', defaultMain)
+  git('update-ref', 'refs/tags/origin/main', side)
+  git('update-ref', 'refs/tags/' + defaultMain, side)
   problem(resolvePair({ repo, reported: older }), 'INCONCLUSIVE', /origin\/main/)
 })
 
@@ -166,7 +209,7 @@ test('reads main once and uses the pinned ID after the ref moves', t => {
   git('update-ref', defaultMain, next)
   let mainReads = 0
   observeGit(t, (args, spawn) => {
-    if (!args.includes('origin/main^{commit}')) return
+    if (!args.includes('show-ref') || !args.includes(defaultMain)) return
     const response = spawn()
     mainReads++
     if (mainReads === 1) assert.ok(safeGit(repo, ['update-ref', defaultMain, side]).ok)
