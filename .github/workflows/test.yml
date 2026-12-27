@@ -1,7 +1,8 @@
 # Runs the full configured gate (scripts/test.sh's suites and the acceptance steps) on each PR
 # and main, as parallel shards: `autobuild check --phase full --shard i/n`, one job per shard,
-# whose union is the whole gate. Branch protection on main requires the "test" job, which
-# passes only when every shard passed.
+# whose union is the whole gate, plus the site QA browser controls when their files changed.
+# Branch protection on main requires the "test" job, which passes only when every shard and
+# the site QA fixture job passed.
 name: test
 on:
   pull_request:
@@ -53,17 +54,93 @@ jobs:
           '
       - name: Full PR gate, one shard (regressions and passing acceptance)
         run: node graphs/autobuild/tool/lib/cli.mjs check --phase full --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
-  # The required check. It runs even when a shard failed or was cancelled, and passes only when
-  # every shard succeeded; a skipped, failed or cancelled shard fails it.
+  # Site QA's live browser controls. The job runs on every PR and push, so its result always reaches
+  # the required check. It skips the controls only when the comparison proves no site QA path changed.
+  fixture:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Find site QA changes
+        id: changes
+        env:
+          # A PR is checked out as a merge, so its first parent is the base branch.
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+        shell: bash
+        run: |
+          code=0
+          git diff --quiet "$BASE" HEAD -- graphs/site-qa .github/workflows/test.yml || code=$?
+          case "$code" in
+            0) changed=false ;;
+            1) changed=true ;;
+            *) echo "::error::Cannot compare HEAD with ${BASE:-an empty base}" >&2; exit 1 ;;
+          esac
+          echo "Site QA paths changed since $BASE: $changed"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        if: steps.changes.outputs.changed != 'false'
+        with:
+          node-version: '24.24.0'
+      - name: Check tools and record versions
+        if: steps.changes.outputs.changed != 'false'
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          missing=()
+          for pair in git:git ip:iproute2 unshare:util-linux setpriv:util-linux timeout:coreutils; do
+            command -v "${pair%%:*}" >/dev/null || missing+=("${pair%%:*} (${pair##*:})")
+          done
+          if ((${#missing[@]})); then
+            echo "::error::Missing required tools: ${missing[*]}" >&2
+            exit 1
+          fi
+          tested=$(git rev-parse --verify HEAD^{commit}) || exit 1
+          test -n "$tested" || exit 1
+          echo "$GITHUB_REF head=$PR_HEAD tested=$tested"
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo "Image $ImageOS $ImageVersion"
+          node --version
+          git --version
+      - name: Check fixture construction
+        if: steps.changes.outputs.changed != 'false'
+        run: env -u SITE_QA_FIXTURE_LIVE node --test graphs/site-qa/tests/fixture-live.test.mjs
+      - name: Install pinned Chromium
+        if: steps.changes.outputs.changed != 'false'
+        shell: bash
+        run: |
+          browsers=$(mktemp -d "$RUNNER_TEMP/site-qa.XXXXXXXX")
+          export PLAYWRIGHT_BROWSERS_PATH="$browsers"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$browsers" >> "$GITHUB_ENV"
+          npm ci --prefix graphs/site-qa/optional/site-qa --ignore-scripts --no-audit --no-fund
+          version=$(node -p "require('./graphs/site-qa/optional/site-qa/node_modules/playwright/package.json').version")
+          echo "Playwright $version"
+          test "$version" = 1.62.1
+          node graphs/site-qa/optional/site-qa/node_modules/playwright/cli.js install chromium
+      - name: Require all live controls
+        if: steps.changes.outputs.changed != 'false'
+        shell: bash
+        run: |
+          set -eo pipefail
+          tap=$(mktemp "$RUNNER_TEMP/site-qa-tap.XXXXXXXX")
+          SITE_QA_FIXTURE_LIVE=1 node --test --unhandled-rejections=strict --test-reporter=tap graphs/site-qa/tests/fixture-live.test.mjs | tee "$tap"
+          node graphs/site-qa/tests/fixture-tap.mjs < "$tap"
+  # The required check. It runs even when a job failed or was cancelled, and passes only when
+  # every shard and the fixture succeeded; a skipped, failed or cancelled one fails it.
   test:
-    needs: shard
+    needs: [shard, fixture]
     if: always()
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
-      - name: Every gate shard passed
+      - name: Every gate shard and the site QA fixture passed
         env:
           SHARDS: ${{ needs.shard.result }}
+          FIXTURE: ${{ needs.fixture.result }}
         run: |
           if [ "$SHARDS" != success ]; then echo "gate shards: $SHARDS"; exit 1; fi
-          echo "all gate shards passed"
+          if [ "$FIXTURE" != success ]; then echo "site QA fixture: $FIXTURE"; exit 1; fi
+          echo "all gate shards and the site QA fixture passed"

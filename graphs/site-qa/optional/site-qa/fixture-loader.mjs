@@ -28,7 +28,7 @@ export async function loadFixture() {
       async function dispatch(req, res) {
         if (!serving) return req.destroy()
         if (req.method !== 'GET') return res.writeHead(405).end()
-        if (req.url === '/') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><a href="/help">Help</a>')
+        if (req.url === '/') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><link rel="icon" href="data:,"><a href="/help">Help</a>')
         if (req.url !== '/help') return res.writeHead(403).end()
         try { await handleHelp(req, res) }
         catch {
