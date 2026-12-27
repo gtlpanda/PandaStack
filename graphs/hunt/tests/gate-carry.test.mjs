@@ -57,7 +57,7 @@ function fixture(work) {
       const gh = join(root, 'gh')
       const answer = J({ number: 7, headRefOid: merged, headRefName: 'feat', baseRefName: 'main', baseRefOid: tip, url: 'https://github.com/o/r/pull/7', ...view })
       writeFileSync(gh, `#!/usr/bin/env node\nconst line = process.argv.slice(2).join(' ')\nif (line.startsWith('pr view')) { process.stdout.write(${J(answer)}); process.exit(0) }\n` +
-        `if (line === 'api repos/o/r/branches/main --jq .commit.sha' && ${J(live)} !== null) { process.stdout.write(${J(live)} + '\\n'); process.exit(0) }\n` +
+        `if (line === 'api --hostname ' + ${J(new globalThis.URL(JSON.parse(answer).url).host)} + ' repos/o/r/branches/main --jq .commit.sha' && ${J(live)} !== null) { process.stdout.write(${J(live)} + '\\n'); process.exit(0) }\n` +
         `process.stderr.write('no answer for ' + line); process.exit(1)\n`)
       chmodSync(gh, 0o755)
       return gateDecision(`gh pr merge 7 --merge --match-head-commit ${merged}`, repo, { env: { ...process.env, PANDASTACK_REVIEW_GATE: '', GH_REPO: '', PANDASTACK_GATE_GH: gh } })
@@ -180,3 +180,10 @@ await test('archiving a legacy ledger keeps the cap of its finished capped rows,
     assert.deepEqual(readLedger(ledgerFile, 'pr-7').cappedHeads, [A], 'the finished capped row is kept; the unfinished one is not')
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+await test('the base tip is read on the PR\'s own GitHub host, never gh\'s default one (S2a hunt r1 F9)', () => fixture(({ head, base, merged, ledger, decide }) => {
+  const GHE = 'https://ghe.example.com/o/r/pull/7'
+  ledger({ target: { kind: 'pr', pr: 7, head, mergeBase: base, url: GHE } })
+  assert.equal(decide({ url: GHE }), null, 'carried: the tip was read on ghe.example.com')
+  void merged
+}))

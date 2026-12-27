@@ -122,9 +122,10 @@ function prIdentity(value, number) {
 // The commit base points at on GitHub now, read from the branch, or null when it cannot be read: gh(args) returns
 // { ok, stdout }, and slug is 'owner/repo' (or gh's '{owner}/{repo}'). Never gh pr view's baseRefOid: that is the base
 // as of the PR's last push, and stays there while the branch moves on (am-carry r3 F5). The gate, merge-facts and the
-// auto-merge verb read the base this one way.
-export function liveBaseTip(gh, slug, base) {
-  const r = gh(['api', `repos/${slug}/branches/${encodeURIComponent(base)}`, '--jq', '.commit.sha'])
+// auto-merge verb read the base this one way. host, when given, is the GitHub host the PR lives on: without it gh asks
+// its default host (GH_HOST, else github.com), not the PR's (S2a hunt r1 F9).
+export function liveBaseTip(gh, slug, base, host = null) {
+  const r = gh(['api', ...(host === null ? [] : ['--hostname', host]), `repos/${slug}/branches/${encodeURIComponent(base)}`, '--jq', '.commit.sha'])
   const out = r.ok && typeof r.stdout === 'string' ? r.stdout : ''
   return /^[0-9a-f]{40}\n?$/.test(out) ? out.slice(0, 40) : null
 }
@@ -257,8 +258,8 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   // Read only when a merge after the hunt needs it.
   let current = null
   const carry = () => {
-    const slug = /^https:\/\/[^/]+\/([\w.-]+\/[\w.-]+)\/pull\/[1-9]\d*\/?$/.exec(typeof pr.url === 'string' ? pr.url : '')?.[1]
-    const tip = slug ? liveBaseTip(gh, slug, pr.baseRefName) : null
+    const [, host, slug] = /^https:\/\/([A-Za-z0-9.-]+)\/([\w.-]+\/[\w.-]+)\/pull\/[1-9]\d*\/?$/.exec(typeof pr.url === 'string' ? pr.url : '') ?? []
+    const tip = slug ? liveBaseTip(gh, slug, pr.baseRefName, host) : null
     current = tip !== null && commitOf(dir, `refs/remotes/origin/${pr.baseRefName}`) === tip
     return current
   }
