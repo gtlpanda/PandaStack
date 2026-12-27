@@ -29,17 +29,15 @@ export function parseEnrollment(text) {
   if (typeof testId !== 'string' || !testIdPattern.test(testId)) throw new Error('Invalid testId')
   if (typeof fixtureId !== 'string' || !fixtureId.length) throw new Error('Invalid fixtureId')
   if (report !== undefined && !isObject(report)) throw new Error('report must be an object')
-  try {
-    planOf(journey, 'http://127.0.0.1:1')
-  } catch (error) {
-    if (error.code === 'ERR_INVALID_URL') throw new Error('Invalid journey.path')
-    throw error
-  }
+  planOf(journey, 'http://127.0.0.1:1')
   return { testId, fixtureId, journey, report: report ?? null }
 }
 
 export function planOf(journey, origin) {
   requireKeys(journey, 'journey', ['name', 'path', 'steps'])
+  // URL parsing strips tabs and newlines and treats backslashes as slashes in the authority.
+  const path = typeof journey.path === 'string' ? journey.path.replace(/[\t\n\r]/g, '') : ''
+  if (!/^\/(?![/\\])/.test(path)) throw new Error('journey.path must be origin-relative')
   if (!Array.isArray(journey.steps)) throw new Error('journey.steps must be an array')
   for (const step of journey.steps) {
     const keys = ['action']
@@ -56,8 +54,8 @@ export function journeyDigest(journey) {
   return sha(canonical(journey))
 }
 
-function git(repo, args, field) {
-  const result = safeGit(repo, args)
+function git(repo, args, field, options) {
+  const result = safeGit(repo, args, options)
   if (!result.ok) throw new Error(`Cannot read enrollment ${field}`)
   return result.stdout
 }
@@ -75,7 +73,8 @@ export function readEnrollmentAt(repo, revision, path) {
   const blob = header[1]
   const size = Number(git(repo, ['cat-file', '-s', blob], 'size'))
   if (size > 64 * 1024) throw new Error('enrollment size exceeds 64 KiB')
-  const data = parseEnrollment(git(repo, ['cat-file', 'blob', blob], 'path'))
+  const bytes = git(repo, ['cat-file', 'blob', blob], 'path', { raw: true })
+  const data = parseEnrollment(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes))
   if (basename(path) !== data.testId + '.json') throw new Error('testId must match the enrollment file name')
-  return { ...data, revision, path, digest: journeyDigest(data.journey) }
+  return { ...data, revision, path, digest: journeyDigest(data.journey), enrollmentDigest: sha(bytes) }
 }

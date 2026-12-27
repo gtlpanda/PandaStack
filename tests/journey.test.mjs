@@ -1,6 +1,7 @@
 // Exercise journey enrollment validation, identity and committed Git reads.
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
@@ -25,6 +26,7 @@ const enrollment = {
 }
 const parse = data => parseEnrollment(JSON.stringify(data))
 const origin = 'http://127.0.0.1:1'
+const hash = text => createHash('sha256').update(text).digest('hex')
 const path = 'journeys/note.persist.v1.json'
 
 test('canonical identity includes every journey field and keeps array order', () => {
@@ -95,15 +97,15 @@ test('malformed enrollment, journey and steps produce named errors', () => {
   const { journey } = enrollment
   for (const [change, key] of [
     [{ name: '' }, /name/],
-    [{ path: '//other.test/x' }, /path/],
-    [{ path: '//[' }, /path/],
+    ...['//127.0.0.1:1/notes', '//other.test/x', '//[', '/\\127.0.0.1:1/notes', '/\t/127.0.0.1:1/notes']
+      .map(path => [{ path }, /path/]),
     [{ steps: null }, /steps/],
     [{ steps: [] }, /steps/],
     [{ steps: [journey.steps[0]] }, /assertion/],
     [{ steps: [{ action: 'open' }, journey.steps.at(-1)] }, /action/]
   ]) {
     assert.throws(() => parse({ ...enrollment, journey: { ...journey, ...change } }), { name: 'Error', message: key })
-    if (change.path === '//other.test/x') assert.throws(() => planOf({ ...journey, ...change }, origin), key)
+    if ('path' in change) assert.throws(() => planOf({ ...journey, ...change }, origin), key)
   }
 })
 
@@ -131,15 +133,21 @@ function repository(t, format = 'sha1') {
 test('reads only the specified commit and returns its identity', t => {
   const { repo, write, commit } = repository(t)
   const old = commit()
-  const data = { ...enrollment, fixtureId: 'notes-populated', report: { details: [] } }
-  write(path, JSON.stringify(data))
+  const data = { ...enrollment, fixtureId: 'notes-populated', report: { details: ['Café'] } }
+  const text = JSON.stringify(data, null, 2) + '\n'
+  write(path, text)
   write('untracked.v1.json', JSON.stringify({ ...enrollment, testId: 'untracked.v1' }))
-  const expected = { ...parse(enrollment), revision: old, path, digest: journeyDigest(enrollment.journey) }
+  const expected = { ...parse(enrollment), revision: old, path,
+    digest: journeyDigest(enrollment.journey), enrollmentDigest: hash(JSON.stringify(enrollment)) }
   assert.deepEqual(readEnrollmentAt(repo, old, path), expected)
   assert.throws(() => readEnrollmentAt(repo, old, 'untracked.v1.json'), /path/)
   const latest = commit()
-  assert.deepEqual(readEnrollmentAt(repo, latest, path), { ...expected, ...data, revision: latest })
+  assert.deepEqual(readEnrollmentAt(repo, latest, path), {
+    ...expected, ...data, revision: latest, enrollmentDigest: hash(text)
+  })
   assert.deepEqual(readEnrollmentAt(repo, old, path), expected)
+  write(path, Buffer.from(JSON.stringify(enrollment).replace('Test note', 'Café'), 'latin1'))
+  assert.throws(() => readEnrollmentAt(repo, commit(), path), /UTF-8/i)
 })
 
 test('rejects file name mismatches, invalid paths, non-regular entries and non-commit revisions', t => {
