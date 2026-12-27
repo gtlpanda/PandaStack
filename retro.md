@@ -5633,3 +5633,14 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   `gc-tree` and `gc-activity`; the native-runner test that expected a security decline
   to admit no other hunter now expects the others to run, and so does the one in `acceptance/security-audit/
   provider-refusal.test.mjs` (owner-approved edits of two frozen files).
+
+## 129. A PR held by a declined step says which step, and that a person decides (2026-12-27)
+
+- **What changed:** the merge check dropped the reason a hunt record holds a PR and said "no finished /bughunt covers
+  this PR", which reads as "hunt it again". `merge-facts.mjs` now keeps the reason (`held`) and both rule sets of
+  `merge-policy.mjs` print it. The verdict is the same: such a PR is never merged.
+- **Also:** a refusal receipt's reason named only an internal step id. It now names every step declined at that head
+  (the receipt's own, then those the ledgers list, since only a hunt's first decline gets a receipt) and says that a
+  person decides. The PR gates print the same text.
+- **Not covered:** nothing here unblocks a head; only the owner's resolution does.
+- **Tests:** 3 new and 1 extended; removing any of eleven pieces of the change makes at least one fail.

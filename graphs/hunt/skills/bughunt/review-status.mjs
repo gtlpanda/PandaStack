@@ -277,6 +277,14 @@ function huntedHead(ledger) {
   return last.head
 }
 
+// The steps declined at `head`, for a person to read: the receipt's own, then the others its ledgers list (only the first
+// decline of a hunt gets a receipt). Ledgers that cannot be read add nothing; the receipt already blocks.
+function declinedAt(common, head, step) {
+  let recorded = []
+  try { recorded = recordedDeclines(common).filter(d => d.head === head).flatMap(d => d.steps) } catch { /* the receipt's step is enough */ }
+  return [...new Set([step, ...recorded])].join(', ')
+}
+
 // Only project validated metadata for the selected receipt into the
 // handoff. Never open model transcripts or treat a partial report as a pass.
 function reviewBlock(repo, common, resolveTarget) {
@@ -308,7 +316,7 @@ function reviewBlock(repo, common, resolveTarget) {
       coverage: partial.status.coverage, findings: partial.status.provisionalFindings,
       counts: partial.status.counts,
     } : null,
-    reason: `Provider refusal at ${target.head.slice(0, 12)} (${leaf.id}). Do not retry. Preserve the receipt for separate review.${detail}`,
+    reason: `Provider refusal at ${target.head.slice(0, 12)} (${leaf.id}): the provider declined ${declinedAt(common, target.head, leaf.label)}. A person decides. Do not retry. Preserve the receipt for separate review.${detail}`,
   }
 }
 

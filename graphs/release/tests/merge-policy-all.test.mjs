@@ -195,3 +195,19 @@ await test('the conditional rule (evaluate) reads "all" as on: it judges the PR 
   assert.deepEqual(evaluate(conditional, POLICY), on)
   assert.deepEqual(evaluate(FACTS, POLICY).reasons.map(r => r.rule), evaluate(FACTS, change(POLICY, [['policy', 'autoMerge'], true])).reasons.map(r => r.rule))
 })
+
+await test('a PR the hunt records hold: both settings give the reason in place of "no finished /bughunt", and never merge it', () => {
+  const unhunted = { hunted: false, docsOnly: false, head: null, disposition: null, open: [] }
+  const said = 'the provider declined hunt: security. A person decides'
+  const conditional = change(POLICY, [['policy', 'autoMerge'], true])
+  const hunts = (facts, reasons) => reasons.filter(r => r.rule === 'hunt').map(r => r.message)
+  for (const [held, want] of [[{ held: said }, said], [{}, 'no finished /bughunt covers this PR']]) {
+    const facts = change(FACTS, [['hunt'], { ...unhunted, ...held }])
+    assert.deepEqual(hunts(facts, person(['hunt'], facts).reasons), [want])
+    const v = evaluate(facts, conditional)
+    assert.equal(v.eligible, false); assert.deepEqual(hunts(facts, v.reasons), [want])
+  }
+  // A reason that is not text, or one beside a finished hunt, is not shaped as facts.
+  for (const held of [null, '', 5, ['x']]) person(['facts'], change(FACTS, [['hunt'], { ...unhunted, held }]), POLICY, JSON.stringify(held))
+  person(['facts'], change(FACTS, [['hunt', 'held'], said]), POLICY, 'a hunted fact')
+})

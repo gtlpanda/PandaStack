@@ -291,6 +291,20 @@ function gates(f) {
   const env = { ...process.env, PANDASTACK_GATE_GH: gh }
   return ['gh pr create --base main --title x --body y', 'gh pr merge 7 --squash'].map(cmd => gateDecision(cmd, f.repo, { env }))
 }
+await test('with its receipts, a declined hunt names every declined step and says a person decides, at both PR gates too', withFixture(async f => {
+  await hunt(f, { decline: ['hunt: security', 'hunt: regression'] })
+  // A decline at another head is not this one's.
+  const other = join(f.repo, '.git', 'bughunt', 'other')
+  mkdirSync(other, { recursive: true })
+  writeFileSync(join(other, 'ledger.json'), JSON.stringify({ runs: [{ head: 'f'.repeat(40), at: '2026-12-27T00:00:00Z', declined: ['hunt: logic'] }] }))
+  for (const said of [reviewStatus(f.repo, 'HEAD', { base: 'main' }).reason, ...gates(f)]) {
+    assert.match(said, /the provider declined (hunt: security, hunt: regression|hunt: regression, hunt: security)\. A person decides/)
+    assert.doesNotMatch(said, /Run `|no finished/)
+  }
+  // Without the ledgers, the receipt still names its own step.
+  rmSync(join(f.prep.stateDir, 'ledger.json'))
+  assert.match(reviewStatus(f.repo, 'HEAD', { base: 'main' }).reason, /the provider declined hunt: (security|regression)\. A person decides/)
+}))
 for (const [what, decline] of [['finished', ['hunt: security']], ['unfinished', ['impact map']]]) {
   await test(`with no receipt, both PR gates send a declined, ${what} hunt to a person and never ask for another hunt`, withFixture(async f => {
     await hunt(f, { decline })
