@@ -124,6 +124,7 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
       'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
       [TIP]: `${base}\n`, // before api: the branch read is matched first
+      'api graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }), // isMergeQueueEnabled, before api too
       api: J({ contexts: ['test'], checks: [{ context: 'test' }] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
       'pr view 7 --json headRefOid': J({ headRefOid: head }),
@@ -156,6 +157,7 @@ await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)'
   const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false, ...more })
   for (const [want, answers] of [
     [['repo'], { 'pr view 7 --json number': view({ isCrossRepository: true }) }],
+    [['repo'], { 'api graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: true } } } }) }],
     [['facts'], { 'pr view 7 --json number': view({ isCrossRepository: undefined }) }],
     [['head'], { 'pr view 7 --json headRefOid': J({ headRefOid: 'e'.repeat(40) }) }],
     // P7b: gh answered for another repository (GH_REPO, gh's default repo), for another PR, or did not say which.
@@ -332,3 +334,12 @@ await test("the facts are this checkout's, whatever GIT_* the caller inherited (
     rmSync(other, { recursive: true, force: true })
   }
 }))
+
+await test('whether the base requires a merge queue is read as gh pr merge reads it; an answer that is not a boolean is unreadable (S2a hunt r1 F10)', () => prFixture(({ check }) => {
+  assert.equal(check().verdict.facts.pr.isMergeQueueEnabled, false)
+  for (const answer of [{ fail: 'HTTP 502' }, { status: 0, out: 'not json' }, J({ data: null }), J({ data: { repository: { pullRequest: { isMergeQueueEnabled: 'false' } } } }),
+    J({ data: { repository: { pullRequest: {} } } }), J({ errors: [{ message: 'Could not resolve' }] })]) {
+    const r = check({ 'api graphql': answer })
+    assert.equal(r.code, 1, J(answer)); assert.match(r.said, /cannot read whether PR 7 goes through a merge queue/, J(answer))
+  }
+}, { docs: true }))

@@ -59,6 +59,7 @@ export function fixture(work, { method = 'squash' } = {}) {
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
       'api repos/{owner}/{repo}/branches/dev --jq .commit.sha': `${base}\n`, // liveBaseTip: origin/dev and origin/main are base
       'api repos/{owner}/{repo}/branches/main --jq .commit.sha': `${base}\n`,
+      'api graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
       api: J({ contexts: ['test'], checks: [] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
     }

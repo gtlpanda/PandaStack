@@ -177,6 +177,16 @@ export function huntFact(status) {
   return { hunted, docsOnly: status?.docsOnly === true, head: hunted && typeof status.target === 'string' ? status.target : null,
     disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null, open }
 }
+// Whether PR pr's base requires a merge queue: GitHub's isMergeQueueEnabled, the field gh pr merge itself reads
+// (gh 2.89.0) to queue a PR instead of merging it. Anything but a boolean throws.
+const QUEUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isMergeQueueEnabled}}}'
+function mergeQueueOf(gh, pr) {
+  const r = gh(['api', 'graphql', '-f', `query=${QUEUE_QUERY}`, '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `number=${pr}`])
+  let enabled
+  try { enabled = r.ok ? JSON.parse(r.stdout)?.data?.repository?.pullRequest?.isMergeQueueEnabled : undefined } catch { enabled = undefined }
+  if (typeof enabled !== 'boolean') throw new Error(`cannot read whether PR ${pr} goes through a merge queue: ${r.ok ? 'GitHub gave no isMergeQueueEnabled' : r.error}`)
+  return enabled
+}
 
 // { facts, policyResult } for PR number pr of the work tree at repo (absolute, its root). Throws when a fact
 // cannot be read: the base or head not fetched, gh or git failing. Read-only.
@@ -199,7 +209,7 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   const { files, commits } = gitFacts(repo, { baseOid: localBase, headOid: view.headRefOid, policy: classifyWith })
   const inCheckout = typeof view.url === 'string' && checkoutPrMatches(repo, view.url, view.number)
   const facts = {
-    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: baseTip, inCheckout, isCrossRepository: view.isCrossRepository },
+    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: baseTip, inCheckout, isCrossRepository: view.isCrossRepository, isMergeQueueEnabled: mergeQueueOf(gh, view.number) },
     localBaseOid: localBase,
     hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc, prUrl: inCheckout ? view.url : null })),
     requiredChecks: requiredChecksOf(gh, view.baseRefName, policy),

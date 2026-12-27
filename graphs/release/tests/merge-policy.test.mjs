@@ -10,7 +10,7 @@ const PLAN = 'd'.repeat(64)
 // One eligible PR: base main (not a production branch), hunted at its head, required check green, a protected
 // CLAUDE.md change covered by an approved plan traced from its only commit.
 const FACTS = Object.freeze({
-  pr: { state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: H('a'), headRefOidAfter: H('a'), baseRefName: 'main', baseRefOid: H('b'), inCheckout: true, isCrossRepository: false },
+  pr: { state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: H('a'), headRefOidAfter: H('a'), baseRefName: 'main', baseRefOid: H('b'), inCheckout: true, isCrossRepository: false, isMergeQueueEnabled: false },
   localBaseOid: H('b'),
   hunt: { hunted: true, docsOnly: false, head: H('a'), disposition: 'pass', open: [] },
   requiredChecks: { source: 'branch-protection', names: ['test'] },
@@ -40,7 +40,7 @@ const problem = (fn, input, want, why) => {
 
 // Every documented facts field: it must be present (own) and of its type.
 const FIELDS = [
-  ['pr'], ['pr', 'state'], ['pr', 'isDraft'], ['pr', 'mergeStateStatus'], ['pr', 'headRefOid'], ['pr', 'headRefOidAfter'], ['pr', 'baseRefName'], ['pr', 'baseRefOid'], ['pr', 'inCheckout'], ['pr', 'isCrossRepository'],
+  ['pr'], ['pr', 'state'], ['pr', 'isDraft'], ['pr', 'mergeStateStatus'], ['pr', 'headRefOid'], ['pr', 'headRefOidAfter'], ['pr', 'baseRefName'], ['pr', 'baseRefOid'], ['pr', 'inCheckout'], ['pr', 'isCrossRepository'], ['pr', 'isMergeQueueEnabled'],
   ['localBaseOid'], ['hunt'], ['hunt', 'hunted'], ['hunt', 'docsOnly'], ['hunt', 'head'], ['hunt', 'disposition'], ['hunt', 'open'],
   ['requiredChecks'], ['requiredChecks', 'source'], ['requiredChecks', 'names'], ['requiredChecks', 'names', 0],
   ['checks'], ['checks', 0], ['checks', 0, 'name'], ['checks', 0, 'bucket'],
@@ -127,7 +127,7 @@ await test('the baseline is eligible, and the accepted variants stay eligible (P
 })
 await test('each failing fact fails exactly its own rule (P4b)', () => {
   const rows = [
-    ['repo', [['pr', 'inCheckout'], false]], ['repo', [['pr', 'isCrossRepository'], true]],
+    ['repo', [['pr', 'inCheckout'], false]], ['repo', [['pr', 'isCrossRepository'], true]], ['repo', [['pr', 'isMergeQueueEnabled'], true]],
     ...['BEHIND', 'BLOCKED', 'DIRTY', 'UNSTABLE', 'UNKNOWN', 'DRAFT', 'whatever'].map(v => ['state', [['pr', 'mergeStateStatus'], v]]),
     ['state', [['pr', 'isDraft'], true]], ['state', [['pr', 'state'], 'CLOSED']], ['state', [['pr', 'state'], 'MERGED']],
     ['head', [['pr', 'headRefOidAfter'], H('e')]],

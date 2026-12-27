@@ -49,6 +49,7 @@ function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' } } = {
       'pr view 7 --json headRefOid': J({ headRefOid: head }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
       [TIP]: `${base}\n`,
+      'api graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
       api: J({ contexts: ['test'], checks: [] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
       [`pr view ${URL} --json url,state,headRefOid,baseRefName`]: J({ url: URL, state: 'OPEN', headRefOid: head, baseRefName: 'dev' }),
@@ -444,3 +445,12 @@ await test('F2: run through an installed (symlinked) skill directory, the CLI st
     }
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+await test('F10: a base behind a merge queue is a person, and nothing is handed to GitHub', () => fixture(({ run, merges, puts, calls, view }) => {
+  const queued = { 'api graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: true } } } }) }
+  const out = run(queued)
+  assert.deepEqual([out.status, out.code], ['person', 2], J(out)); assert.match(out.reasons.map(r => r.message).join(' '), /merge queue/)
+  assert.ok(calls.some(a => a[0] === 'api' && a[1] === 'graphql' && a.includes('number=7') && a.includes('owner={owner}') && a.includes('name={repo}')), 'read for this PR')
+  assert.equal(run({ ...queued, 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) }).status, 'person')
+  assert.deepEqual(merges(), []); assert.deepEqual(puts(), [])
+}))
