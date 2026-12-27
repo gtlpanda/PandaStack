@@ -1,13 +1,15 @@
 // The machine setting that lets the owner run Codex builder sessions without its sandbox, and the one launch option it
-// turns into. Anything short of a clear "off" in the machine file keeps the sandbox on or stops with an error.
+// turns into. Anything short of a clear "off" in the machine file keeps the sandbox on.
 import { test } from '../scripts/workflow-harness.mjs'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MODE_FILE, readBuilderSandbox } from '../core/skills/native-runtime/codex-mode.mjs'
 import { codexExecArgs } from '../core/skills/native-runtime/codex-exec.mjs'
 
+const MODE_URL = new URL('../core/skills/native-runtime/codex-mode.mjs', import.meta.url).href
 const BYPASS = '--dangerously-bypass-approvals-and-sandbox'
 const BASE = { sandbox: 'workspace-write', model: 'm', reasoningEffort: 'high' }
 function withHome(content, fn) {
@@ -34,29 +36,60 @@ await test('the machine file turns the sandbox off, or on', () => {
     withHome(JSON.stringify({ builderSandbox: value }), ({ env }) => assert.deepEqual(readBuilderSandbox({ env }), { builderSandbox: value, source: 'machine' }))
   }
 })
-await test('a machine file that is not exactly right stops with an error naming the file', () => {
+// Anything unclear keeps the sandbox on, and says why.
+const keptOn = (got, source, why) => {
+  assert.deepEqual([got.builderSandbox, got.source], ['on', source])
+  assert.match(got.reason, why)
+}
+await test('a machine file that is not exactly right keeps the sandbox on and says why, naming the file', () => {
   for (const bad of ['', '{', 'null', '[]', '"off"', '{}', '{"builderSandbox":false}', '{"builderSandbox":"OFF"}', '{"builderSandbox":"off "}',
-    '{"builderSandbox":["off"]}', '{"buildersandbox":"off"}', '{"builderSandbox":"off","hunt":"off"}']) {
-    withHome(bad, ({ env, file }) => assert.throws(() => readBuilderSandbox({ env }),
-      e => e.code === 'INVALID_CODEX_MODE' && e.message.includes(file), bad))
+    '{"builderSandbox":["off"]}', '{"buildersandbox":"off"}', '{"builderSandbox":"off","hunt":"off"}', '{"builderSandbox":"off"} x', '\ufeff{"builderSandbox":"off"}',
+    // Repeated keys, in either order and however they are spelled: JSON.parse keeps only the last one.
+    '{"builderSandbox":"on","builderSandbox":"off"}', '{"builderSandbox":"off","builderSandbox":"on"}', '{"builderSandbox":"off","builderSandbox":"off"}',
+    '{"\\u0062uilderSandbox":"on","builderSandbox":"off"}', `{"builderSandbox":"off"}${' '.repeat(5000)}`]) {
+    withHome(bad, ({ env, file }) => {
+      const got = readBuilderSandbox({ env })
+      keptOn(got, 'machine', /must be exactly|larger than/)
+      assert.ok(got.reason.includes(file), bad.slice(0, 80))
+    })
   }
 })
-await test('a machine path that cannot be read as a file stops with an error, never off', () => {
-  withHome(null, ({ env, file }) => { mkdirSync(file); assert.throws(() => readBuilderSandbox({ env }), { code: 'INVALID_CODEX_MODE' }) })
+await test('ordinary spacing is fine, and a clear setting gives no reason', () => {
+  for (const good of ['{ "builderSandbox" : "off" }\n', '{\r\n\t"builderSandbox": "off"\r\n}\r\n']) {
+    withHome(good, ({ env }) => assert.deepEqual(readBuilderSandbox({ env }), { builderSandbox: 'off', source: 'machine' }))
+  }
+})
+await test('a machine path that is not a readable regular file keeps the sandbox on and says why', () => {
+  withHome(null, ({ env, file }) => { mkdirSync(file); keptOn(readBuilderSandbox({ env }), 'machine', /not a regular file/) })
+  withHome(null, ({ env, file }) => { symlinkSync('/dev/zero', file); keptOn(readBuilderSandbox({ env }), 'machine', /not a regular file/) })
+  if (process.getuid?.() !== 0) withHome('{"builderSandbox":"off"}', ({ env, file }) => { chmodSync(file, 0); keptOn(readBuilderSandbox({ env }), 'machine', /EACCES/) })
   withHome(null, ({ env, file, home }) => {
     symlinkSync(join(home, 'missing'), file)
     assert.deepEqual(readBuilderSandbox({ env }), { builderSandbox: 'on', source: 'default' })
   })
+  withHome(null, ({ env, file, home }) => {
+    writeFileSync(join(home, 'real.json'), '{"builderSandbox":"off"}'); symlinkSync(join(home, 'real.json'), file)
+    assert.deepEqual(readBuilderSandbox({ env }), { builderSandbox: 'off', source: 'machine' })
+  })
 })
+await test('a named pipe at the machine path answers at once, sandbox on', () => withHome(null, ({ home, file }) => {
+  assert.equal(spawnSync('mkfifo', [file]).status, 0)
+  // In a child with a deadline, so a reader that blocks fails this test instead of hanging the suite.
+  const code = `import { readBuilderSandbox as read } from ${JSON.stringify(MODE_URL)}
+    console.log(JSON.stringify([undefined, 'on'].map(repoValue => read({ env: { HOME: ${JSON.stringify(home)} }, repoValue }))))`
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 10_000 })
+  assert.equal(r.status, 0, r.stderr || String(r.signal))
+  const [plain, forced] = JSON.parse(r.stdout)
+  keptOn(plain, 'machine', /not a regular file/)
+  keptOn(forced, 'repository', /not a regular file/)
+}))
 await test('a repository can force the sandbox on and can never turn it off', () => withHome('{"builderSandbox":"off"}', ({ env }) => {
   assert.deepEqual(readBuilderSandbox({ env, repoValue: 'on' }), { builderSandbox: 'on', source: 'repository' })
   assert.deepEqual(readBuilderSandbox({ env, repoValue: undefined }), { builderSandbox: 'off', source: 'machine' })
-  for (const repoValue of ['off', '', null, false, 'ON', {}]) {
-    assert.throws(() => readBuilderSandbox({ env, repoValue }), { code: 'INVALID_CODEX_MODE' }, JSON.stringify(repoValue))
-  }
+  for (const repoValue of ['off', '', null, false, 'ON', {}]) keptOn(readBuilderSandbox({ env, repoValue }), 'repository', /can only set/)
 }))
-await test('a broken machine file is reported even when the repository forces the sandbox on', () => {
-  withHome('{', ({ env }) => assert.throws(() => readBuilderSandbox({ env, repoValue: 'on' }), { code: 'INVALID_CODEX_MODE' }))
+await test('a broken machine file is still named when the repository forces the sandbox on', () => {
+  withHome('{', ({ env }) => keptOn(readBuilderSandbox({ env, repoValue: 'on' }), 'repository', /must be exactly/))
 })
 
 await test('unsandboxed swaps the sandbox flag for the bypass flag and changes nothing else', () => {

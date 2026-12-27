@@ -2,9 +2,9 @@
 // child is built, run in its own process group, and classified. Callers own the
 // environment, the prompt, the role-to-sandbox mapping and any retry decision.
 import { randomBytes } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { closeSync, rmSync, writeFileSync } from 'node:fs'
 import { readCodexResult } from './codex-result.mjs'
-import { TIMEOUT_EXIT, runSupervised } from './supervise.mjs'
+import { TIMEOUT_EXIT, openPrivateLog, runSupervised } from './supervise.mjs'
 import { classifyOutcome } from './limits.mjs'
 import { ENDPOINT_NAME, codexConcurrencyArgs, endpointUrlOk } from '../../../scripts/agent-config.mjs'
 import { exact, fail, fields, record } from './boundary.mjs'
@@ -12,6 +12,7 @@ import { exact, fail, fields, record } from './boundary.mjs'
 const INPUT = 'INVALID_CODEX_EXEC_INPUT'
 const SANDBOXES = ['read-only', 'workspace-write']
 const BYPASS = '--dangerously-bypass-approvals-and-sandbox'
+const BYPASS_ALIAS = '--yolo' // hidden in Codex's help, but accepted
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/
 const EFFORT = /^[a-z]+$/
 const DEFAULT_GRACE_MS = 5000
@@ -48,6 +49,30 @@ export function endpointProviderArgs(endpoint) {
   return ['-c', `model_provider=${JSON.stringify(id)}`, '-c', `${key}.name=${JSON.stringify(id)}`,
     '-c', `${key}.base_url=${JSON.stringify(e.baseUrl)}`, '-c', `${key}.wire_api="responses"`,
     '-c', `${key}.requires_openai_auth=false`]
+}
+
+/**
+ * Whether Codex would run these arguments without its sandbox: a bypass flag, or a sandbox mode other than the two
+ * known ones, in any spelling Codex accepts (`--sandbox x`, `--sandbox=x`, `-s x`, `-s=x`, `-sx`, or `sandbox_mode` in a
+ * `-c` override). An unknown or missing mode counts, so the answer errs towards true. After `--` all is prompt text.
+ * It reads the arguments only: a mode set in the user's own Codex config is not seen.
+ */
+export function runsUnsandboxed(args) {
+  const end = args.indexOf('--'), own = end === -1 ? args : args.slice(0, end)
+  // The value of an option with a long and a short name at `own[i]`, or null when that argument is not the option.
+  const valueAt = (i, long, short) => {
+    const arg = own[i]
+    if (arg === long || arg === short) return own[i + 1] ?? ''
+    if (arg.startsWith(`${long}=`)) return arg.slice(long.length + 1)
+    return arg.startsWith(short) ? arg.slice(short.length).replace(/^=/, '') : null
+  }
+  return own.some((arg, i) => {
+    if (arg === BYPASS || arg === BYPASS_ALIAS) return true
+    const mode = valueAt(i, '--sandbox', '-s')
+    if (mode !== null) return !SANDBOXES.includes(mode)
+    const setting = /^\s*(?:.*\.)?["']?sandbox_mode["']?\s*=\s*(.*?)\s*$/s.exec(valueAt(i, '--config', '-c') ?? '')
+    return setting !== null && !SANDBOXES.includes(setting[1].replace(/^(["'])(.*)\1$/s, '$2'))
+  })
 }
 
 /**
@@ -88,6 +113,7 @@ export function codexExecArgs(input) {
   const schema = o.schemaFile !== undefined ? ['--output-schema', o.schemaFile] : []
   args.push(...(o.outputSchemaFirst === true ? [...schema, ...last] : [...last, ...schema]))
   args.push('-')
+  check(runsUnsandboxed(args) === (o.unsandboxed === true)) // the launch is recorded by the same reading
   return args
 }
 
@@ -123,12 +149,14 @@ export async function runCodexExec(bin, args, input) {
 // The record of one launch without a sandbox: a new file `<log>.<time>-<id>.unsandboxed` beside its log, read from the
 // arguments. It is saved before the session starts, and one that cannot be saved stops the launch with the log untouched.
 // Nothing that is already there is ever changed or removed: a log path used again keeps its earlier records, so a record
-// says that an unsandboxed launch used this path at that time, not that the latest one did. No record: always sandboxed.
+// says that an unsandboxed launch used this path at that time, not that the latest one did.
 function recordMode(args, logFile) {
-  const open = args.includes(BYPASS) || args.some((arg, i) => args[i - 1] === '--sandbox' && arg === 'danger-full-access')
-  if (!open) return
-  const at = new Date()
-  writeFileSync(`${logFile}.${at.getTime()}-${randomBytes(4).toString('hex')}.unsandboxed`, `${at.toISOString()}\n`, { mode: 0o600, flag: 'wx' })
+  if (!runsUnsandboxed(args)) return
+  const at = new Date(), file = `${logFile}.${at.getTime()}-${randomBytes(4).toString('hex')}.unsandboxed`
+  const fd = openPrivateLog(file, 'wx')
+  try { writeFileSync(fd, `${at.toISOString()}\n`) }
+  catch (error) { rmSync(file, { force: true }); throw error } // its own new file, never an earlier one
+  finally { closeSync(fd) }
 }
 
 // Provider text is bounded and kept on one line so it cannot forge log lines.
