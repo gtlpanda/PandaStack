@@ -10,7 +10,7 @@
 //   landHunt      the checks, then a fast-forward onto the branch, then cleanup
 //   bughuntLine   one paragraph on what was found, fixed, and left open
 import { spawn } from 'node:child_process'
-import { copyFileSync, existsSync, readFileSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
@@ -32,21 +32,37 @@ const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 //   {error: 'worktree', branch}             git refused the fix worktree
 //   {stateDir, key, branch, fixDir, head}   ready for the session
 // Sets an earlier hunt's ledger aside as ledger-<stamp>.json. The heads it capped go into a new ledger: a head whose
-// findings were capped stays capped for every later hunt (am-carry r3 F2). An unsound ledger is set aside as it is.
+// findings were capped stays capped for every later hunt (am-carry r3 F2).
 export function archiveLedger(stateDir, stamp, key) {
   const file = join(stateDir, 'ledger.json')
   if (!existsSync(file)) return
-  // A ledger that cannot be read may hold the only copy of its caps: stop, leaving it where the next hunt reads it
-  // (S2a hunt r3 F8). One that reads but is unsound is set aside as it is.
-  try { readFileSync(file) } catch (e) { throw new Error(`cannot read ${file} (${e.code || e.message}): its capped heads must be read before a new hunt`) }
-  let cappedHeads = []
-  try { cappedHeads = cappedHeadsOf(readLedger(file, key)) } catch { cappedHeads = [] } // the list and legacy capped rows (S2a hunt r1 F7)
+  // One read decides, and its bytes are what is archived (S2a hunt r6 F7): a second read that fails or sees other
+  // content never decides. A ledger that cannot be read, or whose caps cannot be told, may hold the only copy of its
+  // caps: stop, leaving it where the next hunt reads it (S2a hunt r3 F8).
+  let text
+  try { text = readFileSync(file, 'utf8') } catch (e) { throw new Error(`cannot read ${file} (${e.code || e.message}): its capped heads must be read before a new hunt`) }
+  const cappedHeads = capsOf(text)
+  if (cappedHeads === null) throw new Error(`${file}'s capped heads cannot be told: check it, then move it aside before a new hunt`)
   const archive = join(stateDir, `ledger-${stamp}.json`)
   if (!cappedHeads.length) { renameSync(file, archive); return }
-  // The caps stay in ledger.json at every step: the old ledger is copied aside, then replaced in one rename by the cap-only
-  // one. A copy or a write that fails throws with ledger.json as it was (S2a hunt r2 F8).
-  copyFileSync(file, archive)
+  // The caps stay in ledger.json at every step: the old ledger is written aside, then replaced in one rename by the
+  // cap-only one. A write that fails throws with ledger.json as it was (S2a hunt r2 F8).
+  writeFileSync(archive, text, { flag: 'wx' })
   writeLedger(file, { ...emptyLedger(key), cappedHeads })
+}
+
+// The heads a ledger's text says were capped (the list and legacy capped rows, S2a hunt r1 F7), even from an unsound
+// ledger; null when that cannot be told: not JSON, not an object, a malformed list or runs, or a finished capped run
+// with no head.
+function capsOf(text) {
+  let l
+  try { l = JSON.parse(text) } catch { return null }
+  if (l === null || typeof l !== 'object' || Array.isArray(l)) return null
+  if (l.cappedHeads !== undefined && (!Array.isArray(l.cappedHeads) || !l.cappedHeads.every(h => typeof h === 'string'))) return null
+  if (l.runs !== undefined && !Array.isArray(l.runs)) return null
+  const finishedCapped = r => r !== null && typeof r === 'object' && r.status === 'done' && r.capped !== undefined && r.capped !== false
+  if ((l.runs || []).some(r => finishedCapped(r) && typeof r.head !== 'string')) return null
+  return cappedHeadsOf(l)
 }
 
 export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {

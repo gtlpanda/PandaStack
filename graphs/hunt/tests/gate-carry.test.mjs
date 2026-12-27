@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, chmodSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../skills/bughunt/git-env.mjs'
 import { gateDecision, prLocation } from '../skills/bughunt/gate.mjs'
@@ -138,13 +138,14 @@ await test('a new hunt in the same state directory keeps the heads the earlier l
     const fresh = readLedger(ledgerFile, 'pr-7')
     assert.deepEqual([fresh.runs, fresh.findings, fresh.cappedHeads], [[], [], [A]])
     assert.equal(findingsCapped(saveRun(fresh, { key: 'pr-7', target: { head: A, label: 'x' } }, { status: 'done', findings: [] }, 't1'), A), true, 'a clean new hunt at A')
-    // Nothing capped: no new file. No old ledger: nothing happens. An unsound one is set aside as it was.
+    // Nothing capped: no new file. No old ledger: nothing happens. An unsound one whose caps can be read (none here) is
+    // set aside as it was; one whose caps cannot be told stays (S2a hunt r6 F7, below).
     writeLedger(ledgerFile, emptyLedger('pr-7')); archiveLedger(dir, 's2', 'pr-7')
     assert.equal(existsSync(ledgerFile), false)
     archiveLedger(dir, 's3', 'pr-7')
     assert.equal(existsSync(join(dir, 'ledger-s3.json')), false)
-    writeFileSync(ledgerFile, '{'); archiveLedger(dir, 's4', 'pr-7')
-    assert.equal(readFileSync(join(dir, 'ledger-s4.json'), 'utf8'), '{'); assert.equal(existsSync(ledgerFile), false)
+    writeFileSync(ledgerFile, J({ key: 'not a slug', runs: [] })); archiveLedger(dir, 's4', 'pr-7')
+    assert.equal(readFileSync(join(dir, 'ledger-s4.json'), 'utf8'), J({ key: 'not a slug', runs: [] })); assert.equal(existsSync(ledgerFile), false)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
@@ -263,3 +264,36 @@ await test('a PR url with an explicit port carries: the tip is read on that auth
   ledger({ target: { kind: 'pr', pr: 7, head, mergeBase: base, url: PORTED } })
   assert.equal(decide({ url: PORTED }), null, 'carried: read on ghe.example.com:8443')
 }))
+
+// S2a hunt r6 F7: the caps are decided from one read, and a ledger whose caps cannot be told is held, never set aside.
+await test('archiving decides from one read: a ledger that changes between reads, or whose caps cannot be told, keeps its caps (S2a hunt r6 F7)', async () => {
+  const A = 'a'.repeat(40)
+  const capped = J(saveRun(emptyLedger('pr-7'), { key: 'pr-7', target: { head: A, label: 'x' } }, { status: 'done', findings: [], capped: true }, 't0'))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gate-carry-archive-once-')))
+  const ledgerFile = join(dir, 'ledger.json')
+  try {
+    // A FIFO answers the first read with the capped ledger and any second read with '{' (an error on a second read).
+    assert.equal(spawnSync('mkfifo', [ledgerFile]).status, 0)
+    writeFileSync(join(dir, 'capped.json'), capped)
+    const writer = spawn('sh', ['-c', `cat capped.json > ledger.json; printf '{' > ledger.json`], { cwd: dir, stdio: 'ignore' })
+    try { archiveLedger(dir, 's1', 'pr-7') } finally { writer.kill('SIGKILL') }
+    assert.deepEqual(readLedger(ledgerFile, 'pr-7').cappedHeads, [A], 'the cap the one read saw stays active')
+    assert.equal(readFileSync(join(dir, 'ledger-s1.json'), 'utf8'), capped, 'the archive holds what was judged')
+    // Unsound, but its caps can be read: kept.
+    writeFileSync(ledgerFile, J({ ...JSON.parse(capped), key: 'Not A Slug' })); archiveLedger(dir, 's2', 'pr-7')
+    assert.deepEqual(readLedger(ledgerFile, 'pr-7').cappedHeads, [A], 'an unsound ledger\'s caps are kept')
+    // Caps that cannot be told: held, ledger.json as it was, nothing archived.
+    for (const [why, text] of [
+      ['not JSON', '{'],
+      ['not an object', '[1]'],
+      ['cappedHeads not a list of commits', J({ ...emptyLedger('pr-7'), cappedHeads: A })],
+      ['runs not a list', J({ ...emptyLedger('pr-7'), runs: { 0: { status: 'done', head: A, capped: true } } })],
+      ['a finished capped run with no head', J({ ...emptyLedger('pr-7'), runs: [{ status: 'done', capped: true }] })],
+    ]) {
+      writeFileSync(ledgerFile, text)
+      assert.throws(() => archiveLedger(dir, `s-${why}`, 'pr-7'), /capped heads cannot be told/, why)
+      assert.equal(readFileSync(ledgerFile, 'utf8'), text, `${why}: ledger.json stays`)
+      assert.equal(existsSync(join(dir, `ledger-s-${why}.json`)), false, `${why}: nothing archived`)
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
