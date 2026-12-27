@@ -7,7 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runNativeHunt, withNativeRepoLock } from './native-runner.mjs';
 import { prepareHunt } from './land.mjs';
-import { chooseAssignments, awaitingFill, readFillAttempts } from './lens-providers.mjs';
+import { assertWholeReview, chooseAssignments, awaitingFill, readFillAttempts } from './lens-providers.mjs';
+import { automationBlock, commitOf } from './review-status.mjs';
 import { loadConfig, codexProjectlessConfig } from '../../../autobuild/tool/lib/config.mjs';
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs';
 import { declinedSteps, disposition } from '../../../../core/skills/findings/findings.mjs';
@@ -30,6 +31,10 @@ export async function main(argv) {
   // Checked before intake, so a malformed assignment stops the hunt before any work.
   const { elsewhere, note } = chooseAssignments(config.bughuntLensProviders, { env: process.env, provider: 'codex', mode });
   if (note) console.log(`note: ${note}`);
+  if (Object.keys(elsewhere).length) {
+    const head = commitOf(repo, 'HEAD');
+    assertWholeReview(elsewhere, automationBlock(repo, head), { head, base });
+  }
   let stateDir, fixBranch;
   if (mode === 'discover') {
     const p = spawnSync(process.execPath, [join(HERE, 'intake.mjs'), repo, '--base', base], { encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });

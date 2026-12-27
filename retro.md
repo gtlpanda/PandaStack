@@ -5709,4 +5709,7 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   intake. Only this process's HOME counts, never the project's `env.vars`. `propose` and `fix` hunts ignore both.
 - **Not covered:** starting the fill by itself, and any change of provider after a decline: a hunt with a retained
   refusal still stops, whatever the file says.
-- **Tests:** 11 in `lens-default.test.mjs`; removing any of fourteen pieces of the change makes at least one fail.
+- **From the review:** the file is opened once and read into a bounded buffer; escaped JSON is accepted and a repeated key,
+  however spelled, is not; a path that cannot hold the file means no file; the printed note is conditional; and after the
+  owner's decision on a declined hunt, a hunt that would leave a lens out stops, because it could never count.
+- **Tests:** 15 in `lens-default.test.mjs`.

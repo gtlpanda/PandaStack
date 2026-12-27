@@ -1,13 +1,16 @@
 // lens-default.test.mjs - the owner's own lens assignments for every repository on a machine:
 // ~/.config/pandastack/hunt.json, read by a Codex discover hunt when the repository sets no bughuntLensProviders.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { chooseAssignments, OWNER_FILE } from '../skills/bughunt/lens-providers.mjs'
+import { publishNativeRefusal } from '../skills/bughunt/native-status.mjs'
+import { resolveIncident } from './owner-terminal.mjs'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'bughunt', 'native-cli.mjs')
 const SECURITY = '{"lensProviders":{"security":"claude"}}'
@@ -29,7 +32,7 @@ await test('a HOME that is missing, empty or relative names no owner file', () =
 await test('the owner file assigns the lens when the repository is silent, and the note says where that came from', () => withHome(` ${SECURITY.replace(':', ' :\n ')}\n`, ({ file, choose }) => {
   const { elsewhere, note } = choose(undefined)
   assert.deepEqual(elsewhere, { security: 'claude' })
-  assert.ok(note.startsWith(`security left to claude by ${file}`), note)
+  assert.ok(note.startsWith(`security is left to claude when the change needs it, set in ${file}`), note)
   assert.deepEqual(choose(undefined, 'discover', 'claude'), OFF, 'a lens assigned to the provider that hunts stays with it')
 }))
 await test("the repository's own setting wins, an empty one included, and the owner file is not read", () => withHome('not json', ({ choose }) => {
@@ -44,7 +47,7 @@ await test('a malformed owner file is refused by name, never ignored', async () 
   for (const text of ['', 'not json', 'null', '[]', '"x"', '{}', '{"lensProviders":null}', '{"lensProviders":[]}', '{"lensProviders":"claude"}',
     '{"lensProviders":{"security":"gemini"}}', '{"lensProviders":{"secrets":"claude"}}', '{"lensProviders":{"secu rity":"claude"}}',
     '{"lensProviders":{"__proto__":"claude"}}', '{"lensProviders":{"security":"claude"},"more":1}',
-    '{"lensProviders":{"security":"claude","security":"codex"}}', '{"lensProviders":{},"lensProviders":{"security":"claude"}}',
+    '{"lensProviders":{"security":"claude","security":"codex"}}', '{"lensProviders":{"security":"codex","\\u0073ecurity":"claude"}}', '{"lensProviders":{"security":"claude","security":"claude"}}', '{"lensProviders":{},"lensProviders":{"security":"claude"}}',
     SECURITY + ' '.repeat(5000)]) {
     await withHome(text, ({ file, choose }) => assert.throws(() => choose(undefined), e => e.message.includes(file) && !e.message.includes('bughuntLensProviders'), text.slice(0, 80)))
   }
@@ -56,9 +59,33 @@ await test('an owner file that cannot be read is refused: a folder, a named pipe
   symlinkSync(join(dirname(file), 'gone.json'), file); refused('dangling link')
 }))
 
+await test('the file is judged by what it says, not by how its JSON is spelled', () => withHome('{"lensPro\\u0076iders":\t{"\\u0073ecurity":"cl\\u0061ude"}}\r\n', ({ choose }) => {
+  assert.deepEqual(choose(undefined).elsewhere, { security: 'claude' })
+}))
+await test('a path where the file cannot exist means no owner file', () => withHome(null, ({ file, choose }) => {
+  rmSync(dirname(file), { recursive: true }); writeFileSync(dirname(file), 'a file, not a folder')
+  assert.deepEqual(choose(undefined), OFF)
+}))
+await test('the file is opened once: one that replaces it after the checks is never read', () => withHome(SECURITY, ({ file, choose }) => {
+  const real = { statSync: fs.statSync, fstatSync: fs.fstatSync }
+  let replaced = false
+  for (const name of Object.keys(real)) fs[name] = (...args) => {
+    const found = real[name](...args)
+    if (!replaced && found?.isFile() && found.size === SECURITY.length) {
+      replaced = true
+      writeFileSync(`${file}.new`, '{"lensProviders":{"errors":"claude"}}' + ' '.repeat(5000)); renameSync(`${file}.new`, file)
+    }
+    return found
+  }
+  syncBuiltinESMExports()
+  try { assert.deepEqual(choose(undefined).elsewhere, { security: 'claude' }) }
+  finally { Object.assign(fs, real); syncBuiltinESMExports() }
+  assert.equal(replaced, true, 'the replacement never happened')
+}))
+
 console.log('== lens default: the Codex CLI')
 const cli = async (ownerText, autobuild, fn) => withHome(ownerText, ({ home, file }) => {
-  const repo = temp('lens-default-repo-')
+  const repo = temp('owner-cli-') // the name owner-terminal.mjs accepts
   const git = (...argv) => assert.equal(spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'core.hooksPath=/dev/null', ...argv]).status, 0)
   try {
     git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'base'); git('switch', '-qc', 'feat')
@@ -70,7 +97,7 @@ const cli = async (ownerText, autobuild, fn) => withHome(ownerText, ({ home, fil
 })
 await test('native-cli prints the source of the assignment before the hunt', () => cli(SECURITY, null, ({ run, file }) => {
   const r = run()
-  assert.ok(r.stdout.startsWith(`note: security left to claude by ${file}`), r.stdout + r.stderr)
+  assert.ok(r.stdout.startsWith(`note: security is left to claude when the change needs it, set in ${file}`), r.stdout + r.stderr)
 }))
 await test('native-cli stops with exit 12 before intake on a malformed owner file', () => cli('{}', null, ({ run, file, intakeRan }) => {
   const r = run()
@@ -85,7 +112,7 @@ await test("a project's env.vars cannot point the hunt at another owner file", a
     await cli(null, { env: { vars: { HOME: other } } }, ({ run }) => {
       const r = run()
       assert.match(r.stdout, /^Native hunt: discover/m, r.stderr)
-      assert.doesNotMatch(r.stdout + r.stderr, /left to claude/)
+      assert.doesNotMatch(r.stdout + r.stderr, /is left to claude/)
     })
   } finally { rmSync(other, { recursive: true, force: true }) }
 })
@@ -96,3 +123,28 @@ await test('setting the owner file after a decline does not hand the declined le
   assert.match(r.stderr, /^HUNT_REFUSAL_STOP: /m)
   assert.equal(intakeRan(), false)
 }))
+await test("after the owner's decision on a decline, a hunt that would leave a lens out stops before intake", async () => {
+  const decided = repo => {
+    const head = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), common = join(repo, '.git')
+    publishNativeRefusal({ common, runDir: join(common, 'bughunt/feat/native/run'), intake: { target: { kind: 'branch', label: 'feat', base: 'main', head } },
+      leaf: { role: 'hunter', id: '001-hunter', label: 'hunt: security' },
+      protocol: { path: 'bughunt/feat/native/run/001-hunter.jsonl', sha256: 'b'.repeat(64), bytes: 1, event: 'error', line: 1 } })
+    const [{ digest }] = JSON.parse(spawnSync(process.execPath, [join(dirname(CLI), '../../../../scripts/pandastack.mjs'), 'refusal', 'list', '--repo', repo], { encoding: 'utf8' }).stdout)
+    resolveIncident(repo, digest, 'Reviewed by the owner')
+    return head
+  }
+  for (const [owner, own] of [[SECURITY, null], [null, { bughuntLensProviders: { security: 'claude' } }]]) {
+    await cli(owner, own, ({ run, repo }) => {
+      const head = decided(repo), r = run()
+      assert.equal(r.status, 12, r.stdout + r.stderr)
+      assert.match(r.stderr, /only a full review by one provider counts.*security.*claude/)
+      assert.ok(r.stderr.includes(`Next step: from this checkout at ${head}, run the full hunt in Claude Code: /bughunt --base main\n`), r.stderr)
+      assert.doesNotMatch(r.stdout, /^Native hunt:/m)
+    })
+  }
+  for (const [owner, own] of [[null, null], [SECURITY, { bughuntLensProviders: {} }]]) await cli(owner, own, ({ run, repo }) => {
+    decided(repo)
+    const r = run()
+    assert.match(r.stdout, /^Native hunt: discover/m, r.stderr)
+  })
+})

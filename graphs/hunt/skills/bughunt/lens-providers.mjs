@@ -1,7 +1,7 @@
 // lens-providers.mjs - a split hunt: lenses assigned to providers by configuration before the hunt starts.
 // The first leg hunts every routed lens except the assigned ones; a fill, run on the assigned provider, hunts
 // those and saves a ledger of its own. review-status reads the two together.
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { LENSES, PROVIDERS, declinedSteps } from '../../../../core/skills/findings/findings.mjs'
 
@@ -39,22 +39,40 @@ export function huntAssignments(value, provider, mode) {
 // The owner's assignments for every repository on this machine, exactly {"lensProviders": {"security": "claude"}}.
 export const OWNER_FILE = '.config/pandastack/hunt.json'
 const OWNER_MAX_BYTES = 4096
+// Nothing at that path. A link to nothing is something: the owner meant a file to be there.
+function absent(file) {
+  try { lstatSync(file); return false } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR' }
+}
+// The text of the one file opened here, so a file that replaces it meanwhile is neither read nor measured by mistake.
+function readOwnerFile(file) {
+  // Non-blocking, so opening a named pipe returns at once instead of waiting for a writer.
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    const buffer = Buffer.alloc(OWNER_MAX_BYTES + 1)
+    let size = 0, got
+    if (fstatSync(fd).isFile()) while (size < buffer.length && (got = readSync(fd, buffer, size, buffer.length - size, null)) > 0) size += got
+    else size = buffer.length
+    if (size > OWNER_MAX_BYTES) throw new Error(`not a regular file of at most ${OWNER_MAX_BYTES} bytes`)
+    return buffer.toString('utf8', 0, size)
+  } finally { closeSync(fd) }
+}
+// JSON text with no spaces between tokens and every string spelled one way, so only a repeated key differs from its value.
+const canonical = text => text.replace(/"(?:[^"\\]|\\.)*"|[ \t\r\n]+/g, token => token[0] === '"' ? JSON.stringify(JSON.parse(token)) : '')
+
 // {file, value}, or null when there is no file. Anything else there throws: a hunt never guesses what the owner meant.
 function ownerLensProviders(home) {
   if (typeof home !== 'string' || !isAbsolute(home)) return null
   const file = join(home, OWNER_FILE)
-  if (!lstatSync(file, { throwIfNoEntry: false })) return null
   let text
-  try {
-    const found = statSync(file)
-    if (!found.isFile() || found.size > OWNER_MAX_BYTES) throw new Error(`not a regular file of at most ${OWNER_MAX_BYTES} bytes`)
-    text = readFileSync(file, 'utf8')
-  } catch (e) { throw new Error(`cannot read ${file}: ${e.message}`) }
+  try { text = readOwnerFile(file) } catch (e) {
+    if (absent(file)) return null
+    throw new Error(`cannot read ${file}: ${e.message}`)
+  }
   let value
   try { value = JSON.parse(text) } catch { value = null }
   // Compared as text too: JSON.parse keeps the last of two repeated keys and would hide the conflict.
   const keys = value && typeof value === 'object' ? Object.keys(value) : []
-  if (keys.length !== 1 || !value.lensProviders || JSON.stringify(value) !== text.replace(/[ \t\r\n]+/g, '')) {
+  if (keys.length !== 1 || !value.lensProviders || JSON.stringify(value) !== canonical(text)) {
     throw new Error(`${file} must be exactly {"lensProviders": {"<lens>": "${PROVIDERS.join('" or "')}"}}`)
   }
   return { file, value: value.lensProviders }
@@ -66,8 +84,16 @@ export function chooseAssignments(own, { env, provider, mode }) {
   const owner = own === undefined && mode === 'discover' ? ownerLensProviders(env.HOME) : null
   if (!owner) return huntAssignments(own, provider, mode)
   const elsewhere = lensAssignments(owner.value, provider, `${owner.file}: lensProviders`)
-  const lenses = Object.entries(elsewhere).map(([lens, to]) => `${lens} left to ${to}`).join(', ')
-  return { elsewhere, note: lenses ? `${lenses} by ${owner.file} (this repository sets no bughuntLensProviders)` : null }
+  const lenses = leftTo(elsewhere)
+  return { elsewhere, note: lenses ? `${lenses} when the change needs it, set in ${owner.file} (this repository sets no bughuntLensProviders)` : null }
+}
+const leftTo = elsewhere => Object.entries(elsewhere).map(([lens, to]) => `${lens} is left to ${to}`).join(', ')
+
+// Once the owner has decided on a declined hunt, a split hunt never counts for that commit: stop before paying for one.
+export function assertWholeReview(elsewhere, block, { head, base }) {
+  if (!block?.reviewRequired || !Object.keys(elsewhere).length) return
+  throw new Error(`After the owner's decision on a declined hunt, only a full review by one provider counts, but ${leftTo(elsewhere)}. `
+    + `Next step: from this checkout at ${head}, run the full hunt in Claude Code: /bughunt --base ${base}`)
 }
 
 // One line per provider with lenses assigned in a finished hunt: the fill to run (all of that provider's lenses at
