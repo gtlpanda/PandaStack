@@ -509,20 +509,28 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
     log('Native hunt changed host-owned intake or ledger; preserving state for inspection');
     return ended(4, null);
   }
-  if (protectedChanged) noteFailure(4, 'Native hunt changed protected git state or analysis tree');
+  if (protectedChanged) {
+    // Outranks a failure already noted, which the reason still names.
+    const earlier = failure;
+    failure = null;
+    noteFailure(4, ['Native hunt changed protected git state or analysis tree', earlier?.message].filter(Boolean).join('. '));
+  }
   if (stopped()) noteFailure(130, 'Native hunt stopped');
   if (Date.now() >= deadline) noteFailure(12, 'Native hunt deadline exceeded');
-  // An unfinished run's reason names the declined steps first, then whatever else stopped it.
+  // Every reason the ledger gives for a run that is not done names the declined steps first.
+  const because = why => [declined.length ? `${refusalMessage} Declined: ${declined.join(', ')}.` : null, why].filter(Boolean).join(' ');
   if (failure || halted() || (declined.length && result.status !== 'done')) {
-    const why = declined.length ? [`${refusalMessage} Declined: ${declined.join(', ')}.`] : [];
-    if (failure) why.push(failure.message);
-    else if (!halted()) why.push(result.reason);
-    result = { ...result, status: 'escalate', reason: why.join(' ') };
+    result = { ...result, status: 'escalate', reason: because(failure ? failure.message : halted() ? null : result.reason) };
   }
   const resultFile = join(runDir, 'result.json');
-  writeFileSync(resultFile, JSON.stringify(result, null, 2), { mode: 0o600 });
-  chmodSync(resultFile, 0o600);
+  const saveResult = () => { writeFileSync(resultFile, JSON.stringify(result, null, 2), { mode: 0o600 }); chmodSync(resultFile, 0o600); };
+  saveResult();
   refresh(resultFile, result);
+  // The final status could not be saved: the run is unfinished, so it must not replace the earlier review.
+  if (halted() && result.status === 'done') {
+    result = { ...result, status: 'escalate', reason: because('The final refusal status could not be saved; the locks are kept for inspection.') };
+    saveResult();
+  }
   // Publish only a provisional ledger while host checks run. It contains the
   // current graph findings for recheck, but review-status must not accept it.
   const next = saveRun(prior, intake, result, new Date().toISOString(), started);
@@ -532,29 +540,25 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
       return read.ok ? read.output : null;
     });
   }
-  const pending = reason => {
-    next.status = 'escalate'; next.reason = reason;
-    next.runs[next.runs.length - 1].status = 'escalate';
-    next.runs[next.runs.length - 1].reason = reason;
-    writeLedger(ledgerFile, next);
+  const saveUnfinished = (ledger, reason) => {
+    for (const record of [ledger, ledger.runs.at(-1)]) Object.assign(record, { status: 'escalate', reason });
+    writeLedger(ledgerFile, ledger);
+    return ledger;
   };
-  pending(result.status === 'done' ? 'Host evidence recheck and report are pending' : result.reason);
+  saveUnfinished(next, result.status === 'done' ? because('Host evidence recheck and report are pending') : result.reason);
   if (failure || halted()) return ended(failure?.code ?? 12, next);
   // A run that did not finish kept the earlier head's findings: their reproductions must not run at this head.
   if (result.status === 'done') {
     const checked = await command(process.execPath, [join(HERE, 'evidence.mjs'), 'recheck', stateDir], 'recheck');
     if (checked.code !== 0 || !/^RECHECK: (PASS|CORRECTED [0-9]+)$/.test(checked.stdout.trim().split('\n').pop())) {
       // Keep recheck corrections, and leave the covering run explicitly incomplete.
-      const incomplete = readLedger(ledgerFile, intake.key);
-      incomplete.reason = 'Native hunt evidence recheck did not complete';
-      writeLedger(ledgerFile, incomplete);
+      const incomplete = saveUnfinished(readLedger(ledgerFile, intake.key), because('Native hunt evidence recheck did not complete'));
       return ended(stopped() ? 130 : 12, incomplete);
     }
   }
   if (stopped() || Date.now() >= deadline) {
-    const incomplete = readLedger(ledgerFile, intake.key);
-    incomplete.reason = stopped() ? 'Native hunt stopped after recheck' : 'Native hunt deadline exceeded after recheck';
-    writeLedger(ledgerFile, incomplete);
+    const why = stopped() ? 'Native hunt stopped after recheck' : 'Native hunt deadline exceeded after recheck';
+    const incomplete = saveUnfinished(readLedger(ledgerFile, intake.key), because(why));
     return ended(stopped() ? 130 : 12, incomplete);
   }
   const completed = readLedger(ledgerFile, intake.key);

@@ -181,11 +181,12 @@ function ledgers(common) {
   return out
 }
 
+const HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 // The hunted head a ledger stands for: its latest run, if that run finished. A fill is never a hunt on its own.
 function huntedHead(ledger) {
   const runs = ledger.runs || []
   const last = runs[runs.length - 1]
-  if (!last || (ledger.fill ?? null) !== null || (last.fill ?? null) !== null || last.status !== 'done' || ledger.status !== 'done' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(last.head || '')) return null
+  if (!last || (ledger.fill ?? null) !== null || (last.fill ?? null) !== null || last.status !== 'done' || ledger.status !== 'done' || !HEAD_SHA.test(last.head || '')) return null
   return last.head
 }
 
@@ -386,18 +387,24 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   const carry = baseSha === null ? null : { base: baseSha, on: carryOverAt(repo, baseSha) }
   const covering = []
   let declinedReason = null
+  // A decline concerns this commit when it was at it or, since the base, before it: one already in the base does not.
+  const concerns = at => at === sha || (mergeBase !== null && isAncestor(repo, at, sha) && !isAncestor(repo, at, mergeBase))
   let candidates
   try { candidates = ledgers(common) }
   catch (error) { if (block) return denied(); throw error }
   for (const { key, ledger } of candidates) {
-    const h = huntedHead(ledger)
-    if (!h || (h !== sha && !isAncestor(repo, h, sha))) continue
-    // Never a review, whatever the receipt says: the receipt was read before this ledger, so a hunt that declined in
-    // between shows only here.
-    if (declinedSteps(ledger).length) {
-      declinedReason = `the hunt at ${h.slice(0, 12)} is incomplete: the provider declined ${declinedSteps(ledger).join(', ')}. A person decides`
+    // Never a review, finished or not, whatever the receipt says: the receipt was read before this ledger, so a hunt
+    // that declined in between shows only here.
+    const declined = declinedSteps(ledger)
+    if (declined.length) {
+      const at = ledger.runs.at(-1).head
+      if (typeof at === 'string' && HEAD_SHA.test(at) && concerns(at)) {
+        declinedReason = `the hunt at ${at.slice(0, 12)} is incomplete: the provider declined ${declined.join(', ')}. A person decides`
+      }
       continue
     }
+    const h = huntedHead(ledger)
+    if (!h || (h !== sha && !isAncestor(repo, h, sha))) continue
     if (block && !freshFullRun(ledger, sha, block)) continue
     // A branch lookup loses PR identity after a force-push. Check the
     // candidate's own PR too, before considering carry-over or a cached pass.
@@ -434,7 +441,9 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     covering.push({ key, ledger, head: h, exempt, d, open, fills: legs.fills || [] })
   }
   if (!covering.length && block) return denied()
-  if (!covering.length) return { hunted: false, docsOnly: false, head: sha, reason: declinedReason ?? `no finished /bughunt covers ${sha.slice(0, 12)}` }
+  // blocked and not retryable: the gate prints the reason as it is, and no caller starts another hunt.
+  if (!covering.length && declinedReason) return { hunted: false, docsOnly: false, head: sha, blocked: true, retryable: false, kind: 'declined_steps', reason: declinedReason }
+  if (!covering.length) return { hunted: false, docsOnly: false, head: sha, reason: `no finished /bughunt covers ${sha.slice(0, 12)}` }
   const closest = Math.min(...covering.map(c => c.exempt.length))
   const near = covering.filter(c => c.exempt.length === closest)
   const forPr = pr ? near.filter(c => c.ledger.target && String(c.ledger.target.pr) === String(pr)) : []

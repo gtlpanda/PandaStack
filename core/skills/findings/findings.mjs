@@ -211,6 +211,7 @@ export function emptyLedger(key) {
 // not it finished. A run with one is never a finished review: review-status does not count it, disposition never passes it.
 export const DECLINED_NOTE = 'not reviewed (provider declined)'
 export const declinedSteps = ledger => ledger?.runs?.at(-1)?.declined ?? []
+const isStepList = d => Array.isArray(d) && d.length > 0 && d.every(x => typeof x === 'string' && x)
 
 // Problems with a ledger, as plain strings; empty means it is sound.
 // A coverage row's status. Only 'covered' counts as covered; any other value, or none, does not.
@@ -224,7 +225,7 @@ export function ledgerProblems(l) {
   if (!Array.isArray(l.runs)) p.push('runs must be a list')
   else l.runs.forEach((r, i) => {
     const d = r?.declined
-    if (d !== undefined && !(Array.isArray(d) && d.length && d.every(x => typeof x === 'string' && x))) p.push(`runs[${i}].declined must be a non-empty list of step labels`)
+    if (d !== undefined && !isStepList(d)) p.push(`runs[${i}].declined must be a non-empty list of step labels`)
   })
   if (l.fill !== undefined && !(l.fill && typeof l.fill === 'object' && Array.isArray(l.fill.lenses) && l.fill.lenses.length
     && l.fill.lenses.every(x => LENSES.includes(x)) && new Set(l.fill.lenses).size === l.fill.lenses.length && PROVIDERS.includes(l.fill.provider))) {
@@ -311,6 +312,9 @@ export function saveRun(ledger, intake, result, at, started = null) {
     || new Set(fill.lenses).size !== fill.lenses.length || !PROVIDERS.includes(fill.provider))) {
     throw new Error(`a fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
   }
+  // A decline that cannot be read is refused, never dropped: without it the run could read as a pass.
+  const declined = Array.isArray(result.declined) && !result.declined.length ? undefined : result.declined
+  if (declined !== undefined && !isStepList(declined)) throw new Error('the run result\'s declined must be a list of step labels')
   const finished = result.status === 'done'
   const next = finished
     ? {
@@ -339,7 +343,7 @@ export function saveRun(ledger, intake, result, at, started = null) {
     // it made. Any value but undefined or false counts. (incomplete, any node that returned nothing, drops no finding.)
     ...(result.capped !== undefined && result.capped !== false ? { capped: true } : {}),
     ...(fill !== null ? { fill: { lenses: [...fill.lenses], provider: fill.provider } } : {}),
-    ...(result.declined?.length ? { declined: [...result.declined] } : {}),
+    ...(declined ? { declined: [...declined] } : {}),
   }
   // Ordinary run metadata. A result copied from another intake cannot move
   // its start time forward just because it was saved later.
