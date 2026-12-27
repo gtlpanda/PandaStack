@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { buildEnv } from '../../../build/skills/build-app/driver/proc.mjs'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { liveBaseTip, prLocation } from '../../../hunt/skills/bughunt/gate.mjs'
+import { notOpenedByAgent } from '../../../hunt/skills/bughunt/opened-record.mjs'
 import { collectFacts, defaultGh, localBaseOid } from './merge-facts.mjs'
 import { evaluateAll } from './merge-policy.mjs'
 import { appendRecord, mergeBody, MERGED_BY, pandastackDir } from './merge-record.mjs'
@@ -67,8 +68,9 @@ const changed = { rule: 'binding', message: 'the PR changed while it was judged:
 // fetchFor's shape. Returns { status, pr, ..., code }.
 export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, now = Date.now }) {
   const done = (status, more = {}) => ({ status, pr, ...more, code: CODES[status] })
-  const viewed = gh(['pr', 'view', String(pr), '--json', 'url,baseRefName,headRefOid'])
+  const viewed = gh(['pr', 'view', String(pr), '--json', 'url,baseRefName,headRefOid,headRefName'])
   const key = keyOf(json(viewed), pr)
+  const branch = json(viewed)?.headRefName
   if (key === null) return done('unreadable', { error: viewed.ok ? `gh pr view gave no url of PR ${pr}, base branch and head commit` : `gh pr view failed: ${viewed.error}` })
   const about = { url: key.url, head: key.head, base: key.base }
   let markers
@@ -94,6 +96,10 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   // The verdict is about the PR the facts read: it must be the key's, at its head and base (S2a hunt r1 F1). A head that
   // moved after the facts were read is already a person (the rules' headRule).
   if (!sameKey({ url: prUrl, pr, head: facts.pr.headRefOid, base: facts.pr.baseRefName }, key)) return done('person', { ...about, reasons: [changed] })
+  // Only a PR an agent opened merges by itself, never one a person opened: the gate's record of this PR's branch,
+  // written when it allowed the agent's gh pr create from this clone (S2a hunt r2 F3). The verb never writes one.
+  const notOpened = isBranch(branch) ? notOpenedByAgent(repo, { authority: key.host, owner: key.owner, name: key.name, branch, head: key.head }) : `gh gave no head branch of PR ${pr}`
+  if (notOpened !== null) return done('person', { ...about, reasons: [{ rule: 'opened', message: notOpened }] })
   if (verdict.action === 'pending') return done('pending', { ...about, disposition: verdict.disposition, openFindings: verdict.openFindings })
 
   // The last look, by url, before any write: the PR written to must be the PR judged.

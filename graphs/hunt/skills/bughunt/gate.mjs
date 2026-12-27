@@ -10,6 +10,8 @@
 //   gh api .../pulls/N/merge   denied (also GraphQL merges): use gh pr merge
 //   git push to the default    denied: changes reach it through a reviewed PR
 //   branch
+// An allowed `gh pr create` is recorded for the auto-merge verb (opened-record.mjs): the record that an agent, not a
+// person, opened that branch's PR from this clone.
 // A change whose whole diff is documentation needs no hunt. "Covering" is
 // review-status.mjs: the hunted head, plus only docs commits and verified
 // /bughunt repairs after it.
@@ -29,6 +31,7 @@ import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/d
 import { reviewStatus, commitOf } from './review-status.mjs'
 import { mergeForceProblem, disablesAutoMerge, planApprovalProblem, namesPlanApproval } from './merge-guards.mjs'
 import { gitEnv } from './git-env.mjs'
+import { runtimeOf, writeOpened } from './opened-record.mjs'
 
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const OVERRIDE = 'A person can run it themselves in their own terminal (in Claude Code, `! <command>`), or start the agent (Claude Code or Codex) with PANDASTACK_REVIEW_GATE=0.'
@@ -181,7 +184,8 @@ function prFirstDraft(dir, flags) {
   return draft.length > 0 && draft.every(v => v === true || v === 'true') && isPrFirstDelivery(dir)
 }
 
-function prCreate(dir, args, ghRepo, ghHost) {
+// opened: when given, each PR this command may open is pushed to it ({ dir, branch, heads }), for the hook to record.
+function prCreate(dir, args, ghRepo, ghHost, opened = null) {
   const { flags, repoFlags } = parseFlags(args, [...GH_GLOBAL_VALUE, ...PR_CREATE_VALUE])
   if (flags['--dry-run'] !== undefined || flags['-w'] !== undefined || flags['--web'] !== undefined) return null
   if (repoFlags > 1) return deny('conflicting repository flags cannot be checked.')
@@ -209,6 +213,7 @@ function prCreate(dir, args, ghRepo, ghHost) {
       if (new Set(values).size > 1) return deny('conflicting repository/head/base flags cannot be checked.', 'Use one literal value for each scope.')
     }
     if (!commitOf(dir, base)) return deny(`the base ${base} is not in this clone, so the gate cannot tell what this draft PR contains.`, 'Fetch the base branch first.')
+    opened?.push({ dir, branch, heads: tips })
     return null // Review, full regressions and hunt remain pending at the PR/merge stage.
   }
   const statuses = tips.map(tip => {
@@ -230,6 +235,7 @@ function prCreate(dir, args, ghRepo, ghHost) {
     const where = tips.length > 1 ? ` (${local ? 'the local branch' : `origin/${branch}`})` : ''
     return deny(`no finished /bughunt covers ${branch} at ${tip.slice(0, 12)}${where}, so this PR would open unreviewed.`, `Run \`/bughunt ${branch}\`, fix what it finds, push, then open the PR.`)
   }
+  opened?.push({ dir, branch, heads: tips })
   return null
 }
 
@@ -371,7 +377,7 @@ function positionalIndex(args, valueFlags, n) {
 const GATED_TEXT = /\b(gh|hub)\b[\s\S]*\b(pr|api|pull-request|merge|alias)\b|\bpush\b/
 
 // The deny reason for a Bash command line run in cwd, or null to allow.
-export function gateDecision(command, cwd, { env = process.env } = {}) {
+export function gateDecision(command, cwd, { env = process.env, opened = null } = {}) {
   if (env.PANDASTACK_REVIEW_GATE === '0') return null
   const text = String(command || '')
   const ghBin = env.PANDASTACK_GATE_GH || 'gh'
@@ -401,7 +407,7 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
       const verb = v >= 0 ? args[v] : null
       // gh takes -R anywhere: every argument but the group and verb words.
       const own = args.filter((_, i) => i !== g && i !== v)
-      if (group === 'pr' && (verb === 'create' || verb === 'new')) reason = dir ? prCreate(dir, own, ghRepo, ghHost) : unknownDir
+      if (group === 'pr' && (verb === 'create' || verb === 'new')) reason = dir ? prCreate(dir, own, ghRepo, ghHost, opened) : unknownDir
       else if (group === 'pr' && verb === 'merge') reason = dir ? prMerge(dir, own, ghBin, ghRepo, ghHost) : unknownDir
       else if (group === 'api') reason = ghApi(args.filter((_, i) => i !== g))
       else if (group === 'alias' && (verb === 'set' || verb === 'import')) {
@@ -428,8 +434,20 @@ function main() {
   try { input = JSON.parse(readFileSync(0, 'utf8')) } catch { return }
   if (!input || input.tool_name !== 'Bash' || !input.tool_input || typeof input.tool_input.command !== 'string') return
   let reason
-  try { reason = gateDecision(input.tool_input.command, input.cwd || process.cwd()) } catch (e) { reason = deny(`could not check this command: ${e.message}.`) }
+  const opened = []
+  try { reason = gateDecision(input.tool_input.command, input.cwd || process.cwd(), { opened }) } catch (e) { reason = deny(`could not check this command: ${e.message}.`) }
   if (reason) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }))
+  else recordOpened(opened, runtimeOf(input))
+}
+
+// The allow path only: each PR the command may open, for the auto-merge verb. A record that cannot be written denies
+// nothing; that PR waits for a person.
+function recordOpened(opened, runtime) {
+  for (const { dir, branch, heads } of opened) {
+    const repoId = originIdentity(dir)
+    if (repoId === null) continue
+    try { writeOpened(dir, { repoId, branch, heads, runtime }) } catch { /* no record: a person merges it */ }
+  }
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main()
