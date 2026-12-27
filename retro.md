@@ -5606,3 +5606,18 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   graph-input never passes earlier findings); C7 (a fill row says acceptance-settled; the first leg's runs still gate).
 - **Tests:** 5, each failing on part d: save paths, two review-status reads, head on both result kinds, the mapper.
   `refusal-admission` saved a result from another head and expected a denial; it now expects the save refused.
+
+## 132. `agent start --prepare`: a failed or retried preparation removes only what it made (2026-12-27)
+
+- **Bug (critical, from the hunt on this branch):** a worker could be prepared inside a folder still being prepared.
+  When the outer one failed, or a retry recovered its stale claim, its whole folder was deleted, the finished inner
+  checkout and its edits included.
+- **What changed:** a destination inside a folder being prepared is refused. Cleanup and recovery remove only the names
+  a preparation makes, then `rmdir`; anything else stays and is named. The checkout takes its final name in one rename,
+  so nothing is ever half published and a file someone else put there is not overwritten.
+- **Also:** the claim marker is written before the destination appears, so a kill at that point no longer blocks
+  retries; paths too long for the marker are refused before anything is created.
+- **Trap:** the first version told its own published files by inode and change time. Linux reused both at once.
+- **Limit:** a killed preparation can leave a hidden `.pandastack-claim-*`, `-publish-*` or `-recover-*` folder beside
+  the destination. It blocks nothing; a person removes it.
+- **Tests:** 13 in `agent-start-claim.test.mjs`, on macOS and Linux; removing any of sixteen pieces fails at least one.

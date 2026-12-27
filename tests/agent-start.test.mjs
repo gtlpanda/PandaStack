@@ -354,7 +354,7 @@ await test('a retry reclaims its stale marked fixture and leaves an active claim
   const claim = { version: 1, destination: f.clone, source: f.repo, worker: 'builder-a',
     pid: process.pid, childPid: null, nonce: '11111111-1111-4111-8111-111111111111' }
   writeFileSync(file, JSON.stringify(claim), { mode: 0o600 })
-  const sentinel = join(f.clone, 'interrupted-checkout')
+  const sentinel = join(f.clone, '.pandastack-checkout')
   writeFileSync(sentinel, 'fixture')
   assert.throws(() => process.kill(2147483647, 0), { code: 'ESRCH' })
   const active = f.prepare()
