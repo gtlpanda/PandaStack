@@ -80,7 +80,7 @@ await test('policy-merge acts only on the tuple the approval was made for: any o
   assert.deepEqual([merges(), read('merge-attempt.json')], [[], null])
 }))
 
-await test('policy-merge judges again: unreadable facts (exit 3) or a refusal (exit 2) delete nothing, no marker, no merge (P7b, P7b1c)', () => fixture(({ git, head, cli, approval, merges, read, stateDir, view }) => {
+await test('policy-merge judges again: unreadable facts (exit 3) or a refusal (exit 2) delete nothing, no marker, no merge (P7b, P7b1c)', () => fixture(({ git, head, cli, approval, merges, read, stateDir, view, last }) => {
   for (const [answers, error, exit] of [
     [{ 'pr view 7 --json number': null }, 'POLICY_UNREADABLE', 3],
     [{ api: null }, 'POLICY_UNREADABLE', 3],
@@ -88,7 +88,7 @@ await test('policy-merge judges again: unreadable facts (exit 3) or a refusal (e
     [{ 'pr checks': J([{ name: 'test', bucket: 'fail' }]) }, 'NOT_ELIGIBLE', 2],
     [{ 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }) }, 'NOT_ELIGIBLE', 2],
     [{ 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) }, 'NOT_ELIGIBLE', 2],
-    [{ 'pr view 7 --json number': view({ baseRefName: 'main' }) }, 'HEAD_MISMATCH', 2],
+    [{ 'pr view 7 --json number': view({ baseRefName: 'main' }), [LAST]: last({ base: 'main' }) }, 'HEAD_MISMATCH', 2],
   ]) {
     policyApproval(stateDir, head, read)
     const r = cli('policy-merge', {}, answers)
@@ -300,10 +300,11 @@ await test('policy-merge merges, records and keeps its state in this checkout, w
 
 await test('policy-merge reads the base tip again just before the marker: a base that moved is BINDING_CHANGED, nothing merged (S2a hunt r2 F1)', () => fixture(({ head, cli, approval, merges, read, stateDir, last }) => {
   policyApproval(stateDir, head, read)
-  const moved = cli('policy-merge', {}, { [LAST]: last({ oid: 'e'.repeat(40) }) })
+  // The decision run again before the claim (S2a hunt r9 F1) sees dev at a newer commit.
+  const moved = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: LAST, nth: 1, answers: { [LAST]: last({ oid: 'e'.repeat(40) }) } }) })
   assert.deepEqual([moved.exit, moved.error, merges(), read('merge-attempt.json')], [2, 'BINDING_CHANGED', [], null], J(moved))
   assert.ok(approval(), 'kept: the next policy-merge judges again on the new base')
-  const unread = cli('policy-merge', {}, { [LAST]: null })
+  const unread = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: LAST, nth: 1, answers: { [LAST]: null } }) })
   assert.deepEqual([unread.exit, unread.error, merges(), read('merge-attempt.json')], [3, 'POLICY_UNREADABLE', [], null], J(unread))
 }))
 
@@ -375,14 +376,31 @@ await test('S2a hunt r4 F9: a required check that changed after the policy judge
   assert.deepEqual([other.exit, merges().length], [0, 1], `a check the policy does not require: ${other.error}`)
 }))
 
-await test('S2a hunt r8 F1: a merge queue, a draft, a blocked state or a newly required check after the judgment is BINDING_CHANGED, never a merge', () => fixture(({ head, cli, approval, merges, read, stateDir, last }) => {
-  for (const [answers, why] of [[{ [LAST]: last({ isMergeQueueEnabled: true }) }, 'a queue'], [{ [LAST]: last({ isDraft: true }) }, 'a draft'], [{ [LAST]: last({ mergeStateStatus: 'BLOCKED' }) }, 'blocked']]) {
+await test('S2a hunt r8 F1, r9 F1: a merge queue, a draft, a blocked state or a newly required check after the judgment is BINDING_CHANGED, never a merge', () => fixture(({ head, cli, approval, merges, read, stateDir, view }) => {
+  // Each answer holds from the end of the first decision on: the decision run again before the claim sees it.
+  for (const [answers, why] of [[{ 'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: true } } } }) }, 'a queue'],
+    [{ 'pr view 7 --json number': view({ isDraft: true }) }, 'a draft'], [{ 'pr view 7 --json number': view({ mergeStateStatus: 'BLOCKED' }) }, 'blocked']]) {
     policyApproval(stateDir, head, read)
-    const r = cli('policy-merge', {}, answers)
+    const r = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: LAST, nth: 1, answers }) })
     assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'], `${why}: ${J(r)}`)
   }
   // Branch protection read again after the judgment requires another check: the verdict rested on the old list.
   policyApproval(stateDir, head, read)
   const r = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: 'pr checks', nth: 1, answers: { api: J({ contexts: ['test', 'lint'], checks: [] }) } }) })
   assert.deepEqual([r.exit, r.error, merges()], [2, 'BINDING_CHANGED', []], J(r))
+}))
+
+await test('S2a hunt r9 F1: the default branch becomes the base after the judgment: the decision, run again, refuses BINDING_CHANGED, never a merge', () => fixture(({ head, cli, approval, merges, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  const r = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: LAST, nth: 1, answers: { 'repo view': J({ defaultBranchRef: { name: 'dev' } }) } }) })
+  assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'], J(r))
+}))
+
+await test('S2a hunt r9 F1: a base that moved and was fetched between the two runs is BINDING_CHANGED: the merge acts only on the first run\'s base tip', () => fixture(({ repo, git, head, base, cli, merges, read, stateDir, last }) => {
+  policyApproval(stateDir, head, read)
+  const newer = git('commit-tree', `${base}^{tree}`, '-p', base, '-m', 'dev moves on')
+  // After the first decision's final read: GitHub reports dev at newer, and origin/dev is fetched to it.
+  const r = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: LAST, nth: 1, answers: { [LAST]: last({ oid: newer }) } }),
+    FAKE_GH_WRITE: J({ on: LAST, nth: 1, file: join(repo, '.git', 'refs', 'remotes', 'origin', 'dev'), text: `${newer}\n` }) })
+  assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json')], [2, 'BINDING_CHANGED', [], null], J(r))
 }))

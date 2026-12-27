@@ -39,7 +39,6 @@ import { runGraphHost } from '../../../../core/skills/native-runtime/graph-host.
 import { createCodexProvider } from '../../../../core/skills/native-runtime/codex-provider.mjs'
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
 import { collectFacts, defaultGh } from './merge-facts.mjs'
-import { unmoved } from './last-look.mjs'
 import { writeOnce } from '../../../hunt/skills/bughunt/opened-record.mjs'
 import { evaluate } from './merge-policy.mjs'
 import { appendRecord, CLAIMED_BY, mergeBody, mergeClaimFile, MERGED_BY, pandastackDir, pandastackIn } from './merge-record.mjs' // the authoritative record of the merges this code made
@@ -291,11 +290,11 @@ function readyReading(dir) {
 // `merge-facts.mjs check` shows it.
 function judge(top, gh, { pr, head, base }) {
   let facts, policyResult, prUrl
-  try { ({ facts, policyResult, prUrl } = collectFacts({ repo: top, pr, gh })) } catch { throw refuse('POLICY_UNREADABLE', 3) }
+  try { ({ facts, policyResult, prUrl } = collectFacts({ repo: top, pr, gh })) } catch (e) { throw e?.code === 'PR_CHANGED' ? refuse('BINDING_CHANGED', 2) : refuse('POLICY_UNREADABLE', 3) }
   if (facts.pr.headRefOid !== head || facts.pr.baseRefName !== base) throw refuse('HEAD_MISMATCH', 2)
   const verdict = evaluate(facts, policyResult)
   if (!verdict.eligible) throw refuse('NOT_ELIGIBLE', 2)
-  return { method: verdict.method, url: prUrl, factsSha256: sha256(JSON.stringify(facts)), checkedAt: new Date().toISOString(), facts, policyResult }
+  return { method: verdict.method, url: prUrl, factsSha256: sha256(JSON.stringify(facts)), checkedAt: new Date().toISOString(), facts }
 }
 
 // The approval held now, or null when the file holds none that can be read (a policy approve then replaces it).
@@ -382,11 +381,11 @@ function readPr(gh, url, fields) {
 }
 
 // The policy's merge (merge-policy P7b, P7b1c). Rule 1: it acts only on the tuple the approval was made for. The
-// approval and the ready reading are read, the policy judges the PR again, both are read again, and what GitHub does
-// not pin is read again (last-look.mjs: every fact a rule reads, the PR and its base tip last); any difference
-// refuses, and a refusal deletes nothing (land refuses a policy approval, and this verb always judges again). Then the
-// head's merge claim and the marker are claimed and gh merges that url at that head. GitHub cannot pin the base of a
-// merge: a retarget after the last look is caught only by the read-back.
+// approval and the ready reading are read, the policy judges the PR twice, from GitHub and this clone each time (the
+// second run is the check: nothing the decision reads can be missing from it, S2a hunt r9 F1), and the approval and
+// ready reading are read again; any difference refuses, and a refusal deletes nothing (land refuses a policy approval,
+// and this verb always judges again). Then the head's merge claim and the marker are claimed and gh merges that url at
+// that head. GitHub cannot pin the base of a merge: a retarget after the second run is caught only by the read-back.
 function policyMerge(top, dir, args) {
   const gh = defaultGh(top)
   const attempted = readState(dir, FILES.attempt)
@@ -394,11 +393,11 @@ function policyMerge(top, dir, args) {
   const { approval, ready } = boundApproval(dir, args.pr)
   const verdict = judge(top, gh, approval)
   if (verdict.url !== approval.url) throw refuse('BINDING_CHANGED', 2)
-  // A base that moved may hold another policy, a required check that changed another verdict, a retargeted PR another
-  // base: refuse, and the next policy-merge judges again (S2a hunt r2 F1, r4 F1, F9, r5 F3).
-  const moved = unmoved(gh, { repo: top, url: approval.url, pr: args.pr, facts: verdict.facts, policyResult: verdict.policyResult })
-  if (moved?.what === 'unreadable') throw refuse('POLICY_UNREADABLE', 3)
-  if (moved !== null) throw refuse('BINDING_CHANGED', 2)
+  // The decision run again: another verdict, method, url or base tip is BINDING_CHANGED, and the next policy-merge judges
+  // again (S2a hunt r2 F1, r4 F1, F9, r5 F3, r9 F1). A fact it cannot read is POLICY_UNREADABLE.
+  let second
+  try { second = judge(top, gh, approval) } catch (e) { throw e instanceof Refusal && e.code === 'POLICY_UNREADABLE' ? e : refuse('BINDING_CHANGED', 2) }
+  if (second.url !== verdict.url || second.method !== verdict.method || second.facts.pr.baseRefOid !== verdict.facts.pr.baseRefOid) throw refuse('BINDING_CHANGED', 2)
   // The approval and the ready reading, read again after the last GitHub read: a ready run or approval written while
   // GitHub was read supersedes this one (S2a hunt r5 F10). Nothing but the claim comes after this.
   const again = boundApproval(dir, args.pr).approval

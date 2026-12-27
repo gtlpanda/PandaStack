@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { fixture, J, PR_URL, readySha } from './release-native-fixture.mjs'
+import { fixture, J, LAST, PR_URL, readySha } from './release-native-fixture.mjs'
 
 // A policy approval, bound to the PR's url and the ready reading (P7b1c rule 1).
 const policyBound = (head, read) => ({ pr: 7, head, base: 'dev', by: 'policy', url: PR_URL, readySha: readySha(read('ledger.json')) })
@@ -38,11 +38,11 @@ await test('approve with policy:true saves nothing when the policy refuses or ca
   }
 }))
 
-await test('a policy approval is for the head and base GitHub reports now, as well as the last reading (P7a)', () => fixture(({ head, base, cli, approval }) => {
+await test('a policy approval is for the head and base GitHub reports now, as well as the last reading (P7a)', () => fixture(({ head, base, cli, approval, last }) => {
   // GitHub now reports another head (the base commit, so it is in the clone), or another base.
-  const moved = { 'pr view 7 --json number': J({ number: 7, url: PR_URL, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: base, baseRefName: 'dev', baseRefOid: base }), 'pr view 7 --json headRefOid': J({ headRefOid: base }) }
+  const moved = { 'pr view 7 --json number': J({ number: 7, url: PR_URL, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: base, baseRefName: 'dev', baseRefOid: base }), [LAST]: last({ head: base }) }
   assert.deepEqual([cli('approve', { head, base: 'dev', policy: true }, moved).error, approval()], ['HEAD_MISMATCH', null])
-  const rebased = { 'pr view 7 --json number': J({ number: 7, url: PR_URL, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'main', baseRefOid: base }) }
+  const rebased = { 'pr view 7 --json number': J({ number: 7, url: PR_URL, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'main', baseRefOid: base }), [LAST]: last({ base: 'main' }) }
   assert.deepEqual([cli('approve', { head, base: 'dev', policy: true }, rebased).error, approval()], ['HEAD_MISMATCH', null])
   // The ledger's own checks come first, exactly as for a person.
   assert.equal(cli('approve', { head: 'e'.repeat(40), base: 'dev', policy: true }).error, 'HEAD_MISMATCH')

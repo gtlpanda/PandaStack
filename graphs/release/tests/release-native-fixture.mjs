@@ -19,11 +19,9 @@ export const MERGED_AT = '2026-12-25T22:00:00Z'
 // What policy-merge reads by the PR's url: the last look before the merge, and the read-back after it.
 export const LOOK = `pr view ${PR_URL} --json url`
 export const READBACK = `pr view ${PR_URL} --json state`
-// The last read before a merge (last-look.mjs): the PR and its base's tip in one GraphQL answer.
+// The final read of the facts (merge-facts.mjs collectFacts): the PR's head and base with its base's tip, in one answer.
 export const LAST = 'api --hostname github.com graphql -f query=query LastLook'
-// It reads every PR fact a merge rule reads (last-look.mjs, S2a hunt r8 F1).
-export const lastLook = ({ url = PR_URL, state = 'OPEN', head, base = 'dev', oid, isDraft = false, isCrossRepository = false, isMergeQueueEnabled = false, mergeStateStatus = 'CLEAN' }) =>
-  JSON.stringify({ data: { repository: { pullRequest: { url, state, headRefOid: head, baseRefName: base, baseRef: { target: { oid } }, isDraft, isCrossRepository, isMergeQueueEnabled, mergeStateStatus } } } })
+export const lastLook = ({ url = PR_URL, state = 'OPEN', head, base = 'dev', oid }) => JSON.stringify({ data: { repository: { pullRequest: { url, state, headRefOid: head, baseRefName: base, baseRef: { target: { oid } } } } } })
 // The ready reading an approval is bound to: sha256 of the ready ledger's JSON.
 export const readySha = ledger => createHash('sha256').update(J(ledger)).digest('hex')
 
@@ -62,10 +60,6 @@ export function fixture(work, { method = 'squash' } = {}) {
       'pr view 7 --json state': J({ state: 'MERGED', mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev' }),
       'pr merge': '',
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
-      'api --hostname github.com repos/o/r/branches/dev --jq .commit.sha': `${base}\n`, // liveBaseTip: origin/dev and origin/main are base
-      'api --hostname github.com repos/o/r/branches/main --jq .commit.sha': `${base}\n`,
-      // A row where gh answers for another repository: its facts are read there (S2a hunt r2 F2), and the repo rule refuses it.
-      'api --hostname github.com repos/o/fork/branches/dev --jq .commit.sha': `${base}\n`,
       [LAST]: lastLook({ head, oid: base }),
       'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
       api: J({ contexts: ['test'], checks: [] }),

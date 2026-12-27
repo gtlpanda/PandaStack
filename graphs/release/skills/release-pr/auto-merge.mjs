@@ -23,7 +23,6 @@ import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { liveBaseTip, prLocation } from '../../../hunt/skills/bughunt/gate.mjs'
 import { notBoundToAgent, writeOnce } from '../../../hunt/skills/bughunt/opened-record.mjs'
 import { collectFacts, defaultGh, localBaseOid } from './merge-facts.mjs'
-import { unmoved } from './last-look.mjs'
 import { evaluateAll } from './merge-policy.mjs'
 import { appendRecord, CLAIMED_BY, mergeBody, mergeClaimFile, MERGED_BY, pandastackDir, releaseAttempt } from './merge-record.mjs'
 
@@ -59,11 +58,11 @@ function keyOf(view, pr) {
   return { url: view.url, pr, head: view.headRefOid, base: view.baseRefName, host: loc.authority, owner: loc.owner, name: loc.name }
 }
 const KEY = ['url', 'pr', 'head', 'base'], sameKey = (a, b) => KEY.every(k => a?.[k] === b?.[k])
+const decide = (repo, pr, gh) => { const r = collectFacts({ repo, pr, gh }); return { ...r, verdict: evaluateAll(r.facts, r.policyResult) } } // one decision; a merge runs it twice
 const keyRecord = key => Object.fromEntries(KEY.map(k => [k, key[k]]))
 const changed = { rule: 'binding', message: 'the PR changed while it was judged: run this again' }
 
-// One round of the verb for PR pr in the checkout at repo. gh(args) returns { ok, status, stdout, error }; fetch is
-// fetchFor's shape. Returns { status, pr, ..., code }.
+// One round for PR pr in the checkout at repo: { status, pr, ..., code }. gh(args) gives { ok, status, stdout, error }.
 export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, now = Date.now }) {
   const done = (status, more = {}) => ({ status, pr, ...more, code: CODES[status] })
   const viewed = gh(['pr', 'view', String(pr), '--json', 'url,baseRefName,headRefOid,headRefName,id'])
@@ -71,6 +70,7 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   const { headRefName: branch, id: nodeId } = json(viewed) ?? {}
   if (key === null) return done('unreadable', { error: viewed.ok ? `gh pr view gave no url of PR ${pr}, base branch and head commit` : `gh pr view failed: ${viewed.error}` })
   const about = { url: key.url, head: key.head, base: key.base }
+  const notDecided = e => (e?.code === 'PR_CHANGED' ? done('person', { ...about, reasons: [changed] }) : done('unreadable', { ...about, error: e.message }))
   // Update markers live under the PR's repository; the merge marker is the head's one merge claim (S2a hunt r4 F7).
   let markers, mergeMarker
   try {
@@ -87,9 +87,8 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   const needHead = !hasCommit(repo, key.head)
   if ((tip !== null && tip !== local) || needHead) fetch(repo, key.base, pr, needHead)
 
-  let facts, policyResult, prUrl
-  try { ({ facts, policyResult, prUrl } = collectFacts({ repo, pr, gh })) } catch (e) { return done('unreadable', { ...about, error: e.message }) }
-  const verdict = evaluateAll(facts, policyResult)
+  let facts, prUrl, verdict
+  try { ({ facts, prUrl, verdict } = decide(repo, pr, gh)) } catch (e) { return notDecided(e) }
   const checkedAt = new Date(now()).toISOString() // when the policy judged: the record keeps this, never a later time (S2a hunt r2 F11)
   if (verdict.action === 'person') {
     const onlyHunt = verdict.reasons.every(r => r.rule === 'hunt')
@@ -108,12 +107,13 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   if (attempt !== null) return done('person', { ...about, reasons: [{ rule: 'release', message: attempt }] })
   if (verdict.action === 'pending') return done('pending', { ...about, disposition: verdict.disposition, openFindings: verdict.openFindings })
 
-  // Nothing the verdict rests on moved: every fact a rule reads, read again last before any write (last-look.mjs, S2a
-  // hunt r4, r8). Another PR (head, base, state) is a person; any other change is judged again next round.
-  const moved = unmoved(gh, { repo, url: key.url, pr, facts, policyResult })
-  if (moved?.what === 'unreadable') return done('unreadable', { ...about, error: moved.message })
-  if (moved?.what === 'pr') return done('person', { ...about, reasons: [changed] })
-  if (moved !== null) return done('pending', { ...about, next: `${moved.message}: judged again next round` })
+  // The decision, run again before any write (S2a hunt r9 F1): another PR is a person, any other change waits a round.
+  let again
+  try { again = decide(repo, pr, gh) } catch (e) { return notDecided(e) }
+  if (!sameKey({ url: again.prUrl, pr, head: again.facts.pr.headRefOid, base: again.facts.pr.baseRefName }, key)) return done('person', { ...about, reasons: [changed] })
+  const tipMoved = again.facts.pr.baseRefOid !== facts.pr.baseRefOid // fetched and judged again next round, never a person
+  if (tipMoved || (again.verdict.action !== 'person' && JSON.stringify(again.verdict) !== JSON.stringify(verdict))) return done('pending', { ...about, next: `${tipMoved ? `the base ${key.base} moved` : 'the decision changed'} while it was made: judged again next round` })
+  if (again.verdict.action === 'person') return done('person', { ...about, reasons: again.verdict.reasons })
   if (verdict.action === 'update') return updateBranch({ gh, key, about, file: join(markers, `${key.head}.update.json`), done, now })
 
   const claimed = claim(mergeMarker, { ...keyRecord(key), at: new Date(now()).toISOString(), method: verdict.method, by: CLAIMED_BY.automerge })

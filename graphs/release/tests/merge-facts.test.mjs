@@ -120,14 +120,15 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
     // change: one commit's files, or a list of them, one commit each; head is the last.
     const shas = [].concat(change ?? (docs ? { 'docs/guide.md': 'g\n' } : { 'src/a.js': 'a\n' })).map(files => commit(files))
     const head = shas[shas.length - 1]
+    // The final read of collectFacts: the PR's head and base with its base's tip on GitHub now.
+    const final = ({ oid = base, at = head, name = 'dev' }) => J({ data: { repository: { pullRequest: { headRefOid: at, baseRefName: name, baseRef: { target: { oid } } } } } })
     const replies = {
       'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
-      [TIP]: `${base}\n`, // before api: the branch read is matched first
+      [TIP]: final({}), // before api: the longest key is matched first
       'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }), // isMergeQueueEnabled, before api too
       api: J({ contexts: ['test'], checks: [{ context: 'test' }] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
-      'pr view 7 --json headRefOid': J({ headRefOid: head }),
     }
     const ghWith = answers => {
       const all = { ...replies, ...answers }
@@ -139,12 +140,12 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
       }
     }
     const check = (answers = {}) => { let printed = '', said = ''; const code = checkMain(['check', '--repo', repo, '--pr', '7'], { gh: ghWith(answers), out: s => { printed += s }, err: s => { said += s } }); return { code, said, verdict: printed ? JSON.parse(printed) : null } }
-    work({ repo, git, head, base, check, shas })
+    work({ repo, git, head, base, check, shas, final })
   })
 }
 const J = JSON.stringify
 const PR_URL = 'https://github.com/o/r/pull/7'
-const TIP = 'api --hostname github.com repos/o/r/branches/dev --jq .commit.sha' // liveBaseTip: the base branch's tip on GitHub now
+const TIP = 'api --hostname github.com graphql -f query=query LastLook' // the final read: the PR's head and base, its base's tip
 const rules = v => v.reasons.map(r => r.rule)
 
 await test('a docs-only PR into a non-production base, green and unmoved, is eligible: exit 0 with the facts (P5b)', () => prFixture(({ head, base, check }) => {
@@ -154,18 +155,18 @@ await test('a docs-only PR into a non-production base, green and unmoved, is eli
   assert.equal(verdict.facts.pr.headRefOidAfter, head); assert.equal(verdict.facts.localBaseOid, base)
   assert.equal(verdict.facts.deployMergeMethod, 'squash'); assert.equal(verdict.facts.hunt.docsOnly, true)
 }))
-await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)', () => prFixture(({ head, base, check }) => {
+await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)', () => prFixture(({ head, base, check, final }) => {
   const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false, ...more })
   for (const [want, answers] of [
     [['repo'], { 'pr view 7 --json number': view({ isCrossRepository: true }) }],
     [['repo'], { 'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: true } } } }) }],
     [['facts'], { 'pr view 7 --json number': view({ isCrossRepository: undefined }) }],
-    [['head'], { 'pr view 7 --json headRefOid': J({ headRefOid: 'e'.repeat(40) }) }],
+    [['head'], { [TIP]: final({ at: 'e'.repeat(40) }) }],
     // P7b: gh answered for another repository (GH_REPO, gh's default repo). Its facts are read on that repository (S2a
     // hunt r2 F2), and the repo rule refuses it. A url of another PR, or none, is a fact not read (below).
-    [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }), 'api --hostname github.com repos/o/fork/branches/dev --jq .commit.sha': `${base}\n` }],
+    [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }) }],
     [['state'], { 'pr view 7 --json number': view({ mergeStateStatus: 'BLOCKED' }) }],
-    [['base'], { [TIP]: `${'e'.repeat(40)}\n` }],
+    [['base'], { [TIP]: final({ oid: 'e'.repeat(40) }) }],
     [['base'], { 'repo view': J({ defaultBranchRef: { name: 'dev' } }) }],
     [['checks'], { api: { status: 1, out: J({ message: 'Branch not protected', status: '404' }) } }],
     [['checks'], { 'pr checks': { status: 8, out: J([{ name: 'test', bucket: 'pending' }]) } }],
@@ -214,17 +215,17 @@ await test('a fact that cannot be read is exit 1 with the reason, never a verdic
   git('update-ref', '-d', 'refs/remotes/origin/dev')
   const gone = check(); assert.equal(gone.code, 1); assert.match(gone.said, /origin\/dev is not fetched/)
 }))
-await test('the base is the branch tip on GitHub now, never gh pr view\'s baseRefOid (am-carry r3 F5 family)', () => prFixture(({ git, base, check }) => {
+await test('the base is the branch tip on GitHub now, never gh pr view\'s baseRefOid (am-carry r3 F5 family)', () => prFixture(({ git, base, check, final }) => {
   // dev is not strict, so a PR whose base moved on is still CLEAN, and gh pr view names the base at its last push.
   const newer = git('commit-tree', `${base}^{tree}`, '-p', base, '-m', 'dev moves on')
-  const stale = check({ [TIP]: `${newer}\n` })
+  const stale = check({ [TIP]: final({ oid: newer }) })
   assert.equal(stale.code, 3, stale.said); assert.deepEqual(rules(stale.verdict), ['base'], J(stale.verdict.reasons))
   assert.equal(stale.verdict.facts.pr.baseRefOid, newer, 'the fact is the live tip')
   assert.equal(stale.verdict.facts.localBaseOid, base, 'the policy was read at the stale local base, and the base rule refuses it')
   git('update-ref', 'refs/remotes/origin/dev', newer)
-  const fetched = check({ [TIP]: `${newer}\n` })
+  const fetched = check({ [TIP]: final({ oid: newer }) })
   assert.equal(fetched.code, 0, fetched.said); assert.equal(fetched.verdict.facts.localBaseOid, newer)
-  for (const [answer, why] of [[{ fail: 'HTTP 404' }, 'the read failed'], ['', 'no output'], ['main\n', 'not a commit'], [`${newer}\n${newer}\n`, 'two lines'], [`${newer.toUpperCase()}\n`, 'not lower-case hex']]) {
+  for (const [answer, why] of [[{ fail: 'HTTP 404' }, 'the read failed'], ['', 'no output'], [final({ oid: 'main' }), 'not a commit'], [final({ oid: null }), 'no tip'], [final({ oid: newer.toUpperCase() }), 'not lower-case hex']]) {
     const { code, verdict, said } = check({ [TIP]: answer })
     assert.equal(code, 1, `${why}: ${said}`); assert.equal(verdict, null); assert.match(said, /tip of dev on GitHub/, why)
   }
