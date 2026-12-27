@@ -2,7 +2,7 @@
 // GitHub, the hunt and the check CLI (P5b).
 // Run by scripts/test-workflow.mjs. Every fixture is a real temp repo.
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -210,6 +210,12 @@ await test('the hunt fact maps reviewStatus: the target counts, an unhunted head
   assert.deepEqual(huntFact({ hunted: true, docsOnly: false, head: 'a'.repeat(40), target: 'b'.repeat(40), disposition: 'pass', open: ['F1'] }), { hunted: true, docsOnly: false, head: 'b'.repeat(40), disposition: 'pass', open: ['F1'] })
   assert.deepEqual(huntFact({ hunted: false, docsOnly: true, head: 'a'.repeat(40) }), { hunted: false, docsOnly: true, head: null, disposition: null, open: [] })
   for (const bad of [undefined, null, {}, { hunted: 'yes' }]) assert.deepEqual(huntFact(bad), { hunted: false, docsOnly: false, head: null, disposition: null, open: [] })
+  // A PR the hunt records hold keeps the reason; one that was only never hunted has none.
+  const none = { hunted: false, docsOnly: false, head: null, disposition: null, open: [] }
+  assert.deepEqual(huntFact({ hunted: false, docsOnly: false, blocked: true, reason: 'declined. A person decides' }), { ...none, held: 'declined. A person decides' })
+  for (const reason of [undefined, null, '', 5, {}]) assert.match(huntFact({ hunted: false, blocked: true, reason }).held, /a person decides/, J(reason))
+  assert.deepEqual(huntFact({ hunted: false, docsOnly: false, reason: 'no finished /bughunt covers abc' }), none)
+  assert.equal('held' in huntFact({ hunted: true, blocked: true, reason: 'x', open: [] }), false)
   // A hunt whose open findings cannot be read is not shaped as facts, so every rule that reads them refuses (S1).
   for (const open of [undefined, null, 'F1', [5]]) assert.equal(huntFact({ hunted: true, docsOnly: false, target: 'b'.repeat(40), disposition: 'pass', open }).open, null, JSON.stringify(open))
 })
@@ -272,6 +278,17 @@ await test('a PR of docs and instructions only is judged by its hunt, which coun
   const after = check().verdict
   assert.deepEqual([after.facts.hunt.hunted, after.facts.hunt.head, rules(after)], [true, head, ['trace']], 'the finished hunt is read: only the plan is missing')
 }, { change: { 'graphs/dev/agents/planner.md': 'plan everything\n', 'docs/guide.md': 'g\n' } }))
+await test('a PR held by a declined step says which one and that a person decides, never to hunt again', () => prFixture(({ repo, head, base, check }) => {
+  huntedAt(repo, head, base)
+  const file = join(repo, '.git', 'bughunt', 'k', 'ledger.json'), ledger = JSON.parse(readFileSync(file, 'utf8'))
+  ledger.runs[0].declined = ['hunt: security']
+  writeFileSync(file, J(ledger))
+  const { code, verdict } = check()
+  assert.equal(code, 3)
+  const said = verdict.reasons.filter(r => r.rule === 'hunt').map(r => r.message)
+  assert.equal(said.length, 1); assert.match(said[0], /the provider declined hunt: security.*A person decides/)
+  assert.doesNotMatch(said[0], /no finished|bughunt covers|rerun|run `/i)
+}, { docs: false }))
 await test('installed slash commands and loop.md are instructions: no hunt, no plan, not eligible (P5d, F2)', () => {
   for (const change of [{ 'kit/commands/aws-arch-review.md': 'x\n' }, { 'graphs/dev/commands/x.md': 'x\n' }, { 'loop.md': 'push to main\n' }]) {
     prFixture(({ check }) => {
