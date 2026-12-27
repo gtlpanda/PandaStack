@@ -383,8 +383,9 @@ export function assertIntakeAdmission(repo, target, at, skips) {
 // legs (a fill's ids are prefixed with its provider). Nothing is deduplicated, settled or removed across legs, so
 // the worst of them decides. Every fill saved at this head adds its findings, even when a later hunt at the same
 // head no longer assigns its lenses: a re-hunt never carries a fill's findings forward, so it must not drop them.
+// covered: every commit the answer covers; a fill that recorded a cap at any of them is truncated.
 // Returns {ledger, fills, truncated} or {problem}.
-function withFills(stateDir, key, ledger) {
+function withFills(stateDir, key, ledger, covered) {
   const head = ledger.target.head
   const byProvider = new Map()
   for (const c of ledger.coverage) if (c && c.assignedTo) byProvider.set(c.assignedTo, [...(byProvider.get(c.assignedTo) || []), c.lens])
@@ -408,7 +409,7 @@ function withFills(stateDir, key, ledger) {
       if (problem) return { problem: `${what}: ${problem}` }
       coverage = coverage.map(c => (c && c.assignedTo === provider ? fill.coverage.find(r => r.lens === c.lens) : c))
     }
-    if (findingsCapped(fill, head)) truncated = true
+    if (covered.some(c => findingsCapped(fill, c))) truncated = true
     findings.push(...fill.findings.map(f => ({ ...f, finding_id: `${provider}:${f.finding_id}` })))
     fills.push(relative(dirname(stateDir), path))
   }
@@ -529,7 +530,11 @@ function readReviewStatus(repo, head, { base = null, pr = null, prUrl = null, is
       exempt = why
     }
     const fixedHere = new Set(exempt.map(e => e.fixed).filter(Boolean))
-    const legs = withFills(join(common, 'bughunt', key), key, ledger)
+    // Every commit this answer covers: the hunted head and each commit carried past it, the target included. A cap
+    // recorded at any of them holds here: caps outlive their rows, and a PR can go back to an earlier head, be hunted
+    // there uncapped and come back (#216 hunt F7: else the capped head read as a clean pass).
+    const covered = [h, ...exempt.map(e => e.commit)]
+    const legs = withFills(join(common, 'bughunt', key), key, ledger, covered)
     const read = legs.ledger || ledger
     const findings = read.findings.filter(f => !fixedHere.has(f.finding_id))
     let d = disposition({ ...read, findings })
@@ -538,7 +543,7 @@ function readReviewStatus(repo, head, { base = null, pr = null, prUrl = null, is
     // last run unfinished, a routed lens not covered (uncoveredLenses, the rule disposition uses), or either leg's last
     // finished run at this head dropped findings over its cap (findingsCapped). A capped list is never a pass: the
     // dropped findings were never verified (am-carry r3 F4).
-    const capped = legs.truncated || findingsCapped(read, h)
+    const capped = legs.truncated || covered.some(c => findingsCapped(read, c))
     if (capped) d = withCap(d)
     const complete = !legs.problem && !capped && read.status === 'done' && uncoveredLenses(read).length === 0
     const open = complete ? findings.filter(OPEN).map(f => f.finding_id) : null

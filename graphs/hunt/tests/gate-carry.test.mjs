@@ -341,3 +341,24 @@ await test('main merge: archiving never overwrites a ledger set aside before, wi
     } finally { rmSync(dir, { recursive: true, force: true }) }
   }
 })
+
+// #216 hunt (6b0a49c) F7: a cap the ledger records at a head holds wherever that head is judged, also when the answer
+// is carried to it from a hunt at an earlier commit. Else a PR that went back to an ancestor, was hunted there
+// uncapped and came back reads as a clean pass at the very head whose findings were dropped (fail-open).
+await test('#216 r F7: a head the ledger records as capped is never a pass when the review is carried to it', () => fixture(({ repo, git, commit, base, head, tip, merged, ledger }) => {
+  const docs = commit({ 'docs/x.md': 'docs\n' }) // feat: merged (M) then a docs-only commit
+  const runs = capped => [{ at: '2026-12-27T00:00:00Z', mode: 'discover', head: capped, status: 'done', capped: true }, { at: '2026-12-27T01:00:00Z', mode: 'discover', head, status: 'done' }]
+  for (const [why, capped, at] of [['carried by a docs-only commit', docs, docs], ['carried by the merge of the base', merged, merged], ['the docs head, through the merge', merged, docs]]) {
+    for (const extra of [{ cappedHeads: [capped], runs: runs(capped) }, { cappedHeads: [capped] }, { runs: runs(capped) }]) {
+      ledger(extra)
+      const s = reviewStatus(repo, at, { base: 'main' })
+      assert.equal(s.hunted, true, `${why}: ${J(s)}`)
+      assert.deepEqual([s.disposition, s.open], ['manual_review', null], `${why} ${J(Object.keys(extra))}: ${J(s)}`)
+      assert.ok(s.because.some(b => /cap/.test(b)), `${why}: ${J(s.because)}`)
+    }
+  }
+  // A cap at a head the answer does not cover changes nothing: the hunted head itself, uncapped, is still a pass.
+  ledger({ cappedHeads: [docs] })
+  assert.equal(reviewStatus(repo, head, { base: 'main' }).disposition, 'pass')
+  void git; void base; void tip
+}))
