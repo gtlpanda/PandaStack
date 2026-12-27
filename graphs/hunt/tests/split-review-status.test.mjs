@@ -112,6 +112,7 @@ try {
     for (const [second, why] of [
       [fill({ status: 'escalate', reason: 'hunter failed', coverage: [] }), /the fill did not finish \(hunter failed\)/],
       [fill({ runs: [] }), /the fill did not finish/],
+      [fill({ runs: [{ ...fill().runs[0], declined: ['hunt: security'] }] }), /the provider declined hunt: security in the fill/],
       [fill({ fill: undefined }), /not a fill by that provider/],
       [fill({ fill: { lenses: ['security'], provider: 'codex' } }), /not a fill by that provider/],
       [fill({ fill: { lenses: ['security', 'errors'], provider: 'claude' }, coverage: [row('security', { provider: 'claude' }), row('errors', { provider: 'claude' })] }), /the fill hunted security, errors, not the lenses assigned/],

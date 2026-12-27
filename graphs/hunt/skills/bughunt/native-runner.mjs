@@ -380,8 +380,9 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
   // A decline stops the hunt unless it was recorded; one whose evidence could not be saved always does.
   const halted = () => refused || owner.retained;
   const unavailable = () => stopped() || Date.now() >= deadline || failure !== null || halted();
-  // Every exit after a decline names it, whatever else ended the run.
-  const ended = (code, ledger) => ({ code, ledger, ...(owner.refusalOutcome ? { outcome: owner.refusalOutcome } : {}) });
+  // Every exit after a decline names it and is 12, whatever else ended the run; only a host-integrity stop (4) outranks it.
+  const ended = (code, ledger) => owner.refusalOutcome
+    ? { code: code === 4 ? 4 : 12, ledger, outcome: owner.refusalOutcome } : { code, ledger };
   const noteFailure = (code, message) => { failure ??= { code, message }; log(message); };
   const command = async (bin, argv, stem, extra = {}) => {
     const logFile = join(runDir, `${stem}.jsonl`);
@@ -441,8 +442,8 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
         }
         saved = true;
       } catch { if (!refusal) retainRefusalStop(owner); }
-      if (saved && mode === 'discover' && RECORDED_WHEN_DECLINED.has(row.role)) declined.push(row.label);
-      else refused = true;
+      declined.push(row.label);
+      if (!(saved && mode === 'discover' && RECORDED_WHEN_DECLINED.has(row.role))) refused = true;
       const outcome = owner.refusalOutcome;
       const detail = outcome.refusalSha256 ? `receipt=${outcome.refusalFile}` : `status=${outcome.statusFile}; report=${outcome.reportFile}`;
       log(`${refusalMessage} provider_refusal/nonretryable; ${refusal ? detail : 'receipt persistence uncertain; repository and run locks retained for inspection'}`);
@@ -511,7 +512,13 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
   if (protectedChanged) noteFailure(4, 'Native hunt changed protected git state or analysis tree');
   if (stopped()) noteFailure(130, 'Native hunt stopped');
   if (Date.now() >= deadline) noteFailure(12, 'Native hunt deadline exceeded');
-  if (failure || halted()) result = { ...result, status: 'escalate', reason: halted() ? refusalMessage : failure.message };
+  // An unfinished run's reason names the declined steps first, then whatever else stopped it.
+  if (failure || halted() || (declined.length && result.status !== 'done')) {
+    const why = declined.length ? [`${refusalMessage} Declined: ${declined.join(', ')}.`] : [];
+    if (failure) why.push(failure.message);
+    else if (!halted()) why.push(result.reason);
+    result = { ...result, status: 'escalate', reason: why.join(' ') };
+  }
   const resultFile = join(runDir, 'result.json');
   writeFileSync(resultFile, JSON.stringify(result, null, 2), { mode: 0o600 });
   chmodSync(resultFile, 0o600);
@@ -531,16 +538,18 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
     next.runs[next.runs.length - 1].reason = reason;
     writeLedger(ledgerFile, next);
   };
-  pending(halted() ? refusalMessage : failure?.message || 'Host evidence recheck and report are pending');
-  if (halted()) return ended(failure?.code === 4 ? 4 : 12, next);
-  if (failure) return ended(failure.code, next);
-  const checked = await command(process.execPath, [join(HERE, 'evidence.mjs'), 'recheck', stateDir], 'recheck');
-  if (checked.code !== 0 || !/^RECHECK: (PASS|CORRECTED [0-9]+)$/.test(checked.stdout.trim().split('\n').pop())) {
-    // Keep recheck corrections, and leave the covering run explicitly incomplete.
-    const incomplete = readLedger(ledgerFile, intake.key);
-    incomplete.reason = 'Native hunt evidence recheck did not complete';
-    writeLedger(ledgerFile, incomplete);
-    return ended(stopped() ? 130 : 12, incomplete);
+  pending(result.status === 'done' ? 'Host evidence recheck and report are pending' : result.reason);
+  if (failure || halted()) return ended(failure?.code ?? 12, next);
+  // A run that did not finish kept the earlier head's findings: their reproductions must not run at this head.
+  if (result.status === 'done') {
+    const checked = await command(process.execPath, [join(HERE, 'evidence.mjs'), 'recheck', stateDir], 'recheck');
+    if (checked.code !== 0 || !/^RECHECK: (PASS|CORRECTED [0-9]+)$/.test(checked.stdout.trim().split('\n').pop())) {
+      // Keep recheck corrections, and leave the covering run explicitly incomplete.
+      const incomplete = readLedger(ledgerFile, intake.key);
+      incomplete.reason = 'Native hunt evidence recheck did not complete';
+      writeLedger(ledgerFile, incomplete);
+      return ended(stopped() ? 130 : 12, incomplete);
+    }
   }
   if (stopped() || Date.now() >= deadline) {
     const incomplete = readLedger(ledgerFile, intake.key);
@@ -562,6 +571,5 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
     log(`Native hunt report/publication failed: ${e.message}`);
     return ended(12, readLedger(ledgerFile, intake.key));
   }
-  // Finished, but a person decides about a declined step: never exit 0.
-  return ended(declined.length ? 12 : 0, completed);
+  return ended(0, completed);
 }

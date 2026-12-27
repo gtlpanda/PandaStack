@@ -207,8 +207,10 @@ export function emptyLedger(key) {
   return { version: 1, key, target: null, findings: [], coverage: [], routing: null, status: null, reason: null, runs: [] }
 }
 
-// What a hunt records for a step its provider declined. The ledger lists those steps in `declined`, by label.
+// What a hunt records for a step its provider declined. The run lists those steps in `declined`, by label, whether or
+// not it finished. A run with one is never a finished review: review-status does not count it, disposition never passes it.
 export const DECLINED_NOTE = 'not reviewed (provider declined)'
+export const declinedSteps = ledger => ledger?.runs?.at(-1)?.declined ?? []
 
 // Problems with a ledger, as plain strings; empty means it is sound.
 // A coverage row's status. Only 'covered' counts as covered; any other value, or none, does not.
@@ -220,12 +222,13 @@ export function ledgerProblems(l) {
   if (typeof l.key !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(l.key)) p.push(`key must be a slug, got ${JSON.stringify(l.key)}`)
   if (!Array.isArray(l.findings)) return [...p, 'findings must be a list']
   if (!Array.isArray(l.runs)) p.push('runs must be a list')
+  else l.runs.forEach((r, i) => {
+    const d = r?.declined
+    if (d !== undefined && !(Array.isArray(d) && d.length && d.every(x => typeof x === 'string' && x))) p.push(`runs[${i}].declined must be a non-empty list of step labels`)
+  })
   if (l.fill !== undefined && !(l.fill && typeof l.fill === 'object' && Array.isArray(l.fill.lenses) && l.fill.lenses.length
     && l.fill.lenses.every(x => LENSES.includes(x)) && new Set(l.fill.lenses).size === l.fill.lenses.length && PROVIDERS.includes(l.fill.provider))) {
     p.push(`fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
-  }
-  if (l.declined !== undefined && !(Array.isArray(l.declined) && l.declined.length && l.declined.every(x => typeof x === 'string' && x))) {
-    p.push('declined must be a non-empty list of step labels')
   }
   if (!Array.isArray(l.coverage)) p.push('coverage must be a list')
   else l.coverage.forEach((c, i) => {
@@ -325,8 +328,6 @@ export function saveRun(ledger, intake, result, at, started = null) {
   if (finished) {
     if (result.reproductionSkipReason) next.reproductionSkipReason = result.reproductionSkipReason
     else delete next.reproductionSkipReason
-    if (result.declined?.length) next.declined = [...result.declined]
-    else delete next.declined
   }
   const run = {
     at, mode: result.mode || 'discover', head: intake.target.head, status: result.status || null, reason: result.reason || null,
@@ -338,6 +339,7 @@ export function saveRun(ledger, intake, result, at, started = null) {
     // it made. Any value but undefined or false counts. (incomplete, any node that returned nothing, drops no finding.)
     ...(result.capped !== undefined && result.capped !== false ? { capped: true } : {}),
     ...(fill !== null ? { fill: { lenses: [...fill.lenses], provider: fill.provider } } : {}),
+    ...(result.declined?.length ? { declined: [...result.declined] } : {}),
   }
   // Ordinary run metadata. A result copied from another intake cannot move
   // its start time forward just because it was saved later.
@@ -468,7 +470,7 @@ export function disposition(ledger) {
   const unsettled = open.filter(f => BLOCKING.includes(f.severity) && ['candidate', 'contested', 'not_reproduced'].includes(f.verification_status))
   const uncovered = uncoveredLenses(ledger)
   const pending = acceptance.filter(a => a.verdict !== 'PASS')
-  const declined = ledger.declined || []
+  const declined = declinedSteps(ledger)
   if (unsettled.length || uncovered.length || declined.length || pending.length) {
     return { disposition: 'manual_review', because: [
       ...unsettled.map(f => f.finding_id),

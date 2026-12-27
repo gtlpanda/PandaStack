@@ -5610,10 +5610,16 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 ## 127. A declined hunt step is a recorded outcome, not a failed run (2026-12-26)
 
 - **What changed:** in a native discover hunt, a declined hunter or reproducer no longer stops the other steps. The
-  runner notes it on the lens or finding and lists its label in the ledger's `declined`; `disposition` then never
-  returns `pass`. The receipt, the block on that head and exit 12 are unchanged. Any other declined step, any decline
-  in a repair hunt, and an unsaved receipt or status still stop the hunt.
+  runner notes it on the lens or finding and lists every declined label on the ledger's run row, finished or not.
+  `disposition` then never returns `pass`, and `reviewStatus` never counts that run as a hunt. The receipt, the block
+  on that head and exit 12 are unchanged. Any other declined step, any decline in a repair hunt, and an unsaved receipt
+  or status still stop the hunt.
 - **Why:** 61 of 108 native hunts stopped on one declined step and lost the steps that had not run yet.
 - **Bug caught by the tests:** a declined reproduction of a LOW finding, with every lens covered, computed as `pass`.
-- **Tests:** 12 in `graphs/hunt/tests/declined-step.test.mjs`; the native-runner test that expected a security decline
-  to admit no other hunter now expects the others to run (owner-approved edit of a frozen file).
+- **Bugs the hunt caught:** the gate reads the receipt before the ledgers, so a ledger published in between could count as
+  a review; a usage limit after a decline replaced exit 12; when every hunter declined, the ledger lost the labels and
+  the reason, and the earlier head's reproductions ran at the new head; the security-audit acceptance suite, which our
+  bar did not run, still pinned the old behaviour.
+- **Tests:** 18 in `graphs/hunt/tests/declined-step.test.mjs`; the native-runner test that expected a security decline
+  to admit no other hunter now expects the others to run, and so does the one in `acceptance/security-audit/
+  provider-refusal.test.mjs` (owner-approved edits of two frozen files).

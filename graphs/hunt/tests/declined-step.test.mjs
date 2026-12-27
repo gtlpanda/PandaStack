@@ -2,7 +2,7 @@
 // results are kept, the declined request is never sent again, and the hunt never reads as a pass.
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -33,21 +33,26 @@ function fixture() {
   assert.ok(prep.stateDir, JSON.stringify(prep))
   const config = { ...structuredClone(DEFAULTS), root: repo, codexBin: 'scripted-codex', backend: 'codex', maxConcurrentSubagents: 4,
     model: codexModel(DEFAULTS.model), subagentModel: codexModel(DEFAULTS.subagentModel), probeModel: codexModel(DEFAULTS.probeModel) }
-  return { repo, prep, config, close: () => rmSync(repo, { recursive: true, force: true }) }
+  return { repo, git, prep, config, close: () => rmSync(repo, { recursive: true, force: true }) }
 }
 
 const sample = s => s.type === 'object' ? Object.fromEntries(Object.entries(s.properties).map(([k, v]) => [k, sample(v)]))
   : s.type === 'array' ? [] : s.enum ? s.enum[0] : s.type === 'string' ? '' : s.type === 'boolean' ? false : 0
 
 // Runs one hunt with a scripted provider. `decline` lists the step labels it declines; `bugs` maps a lens to its findings.
-async function hunt(f, { decline = [], bugs = {}, mode = 'discover', beforeDecline = () => {}, elsewhere = {}, ...options } = {}) {
-  const sent = [], logs = []
+async function hunt(f, { decline = [], limited = [], bugs = {}, mode = 'discover', beforeDecline = () => {}, elsewhere = {}, ...options } = {}) {
+  const sent = [], logs = [], commands = []
+  const declines = label => decline === 'hunters' ? label.startsWith('hunt: ') : decline.includes(label)
   const processRunner = async (bin, argv, opts) => {
-    if (bin !== 'scripted-codex') return runNativeProcess(bin, argv, opts)
+    if (bin !== 'scripted-codex') { commands.push(argv.join(' ')); return runNativeProcess(bin, argv, opts) }
     const label = opts.env.PANDASTACK_HUNT_LABEL, role = opts.env.PANDASTACK_HUNT_ROLE
     sent.push(label)
     writeFileSync(`${opts.logFile}.stderr`, '')
-    if (decline.includes(label)) {
+    if (limited.includes(label)) {
+      writeFileSync(opts.logFile, JSON.stringify({ type: 'turn.failed', error: { message: 'usage limit reached' } }) + '\n')
+      return 1
+    }
+    if (declines(label)) {
       beforeDecline(dirname(opts.logFile))
       writeFileSync(opts.logFile, JSON.stringify({ type: 'turn.failed', error: { message: 'This content was flagged for possible cybersecurity risk.' } }) + '\n')
       return 1
@@ -65,9 +70,10 @@ async function hunt(f, { decline = [], bugs = {}, mode = 'discover', beforeDecli
   }
   const run = await runNativeHunt({ repo: f.repo, tree: join(f.prep.stateDir, 'tree'), stateDir: f.prep.stateDir, config: f.config,
     mode, fixBranch: f.prep.branch, processRunner, elsewhere, log: line => logs.push(line), isolationProbe: () => ({ pidns: true }), ...options })
-  return { ...run, sent, logs }
+  return { ...run, sent, logs, commands }
 }
 const withFixture = fn => async () => { const f = fixture(); try { await fn(f) } finally { f.close() } }
+const declinedIn = ledger => [...(ledger.runs.at(-1).declined ?? [])].sort()
 const row = (ledger, lens) => ledger.coverage.find(c => c.lens === lens)
 
 await test('a declined hunter is recorded, the other lenses finish and their findings are kept', withFixture(async f => {
@@ -76,7 +82,7 @@ await test('a declined hunter is recorded, the other lenses finish and their fin
   assert.deepEqual([row(r.ledger, 'security').status, row(r.ledger, 'security').note], ['not_covered', NOTE])
   for (const lens of ['logic', 'regression']) assert.equal(row(r.ledger, lens).status, 'covered')
   assert.deepEqual(r.ledger.findings.map(x => [x.title, x.verification_status]), [[BUG.title, 'confirmed']])
-  assert.deepEqual(r.ledger.declined, ['hunt: security'])
+  assert.deepEqual(declinedIn(r.ledger), ['hunt: security'])
   assert.match(readFileSync(join(f.prep.stateDir, 'report.md'), 'utf8'), /security: not_covered[^\n]*not reviewed \(provider declined\)/)
   assert.equal(r.outcome.kind, 'provider_refusal')
   assert.equal(r.code, 12, 'a caller that reads only the exit code must not take this for a pass')
@@ -96,13 +102,13 @@ await test('a declined reproducer leaves its finding confirmed and the hunt fini
   const [finding] = r.ledger.findings
   assert.equal(finding.verification_status, 'confirmed')
   assert.deepEqual([finding.reproduction_artifact.written, finding.reproduction_artifact.reason], [false, NOTE])
-  assert.deepEqual(r.ledger.declined, ['reproduce: F1'])
+  assert.deepEqual(declinedIn(r.ledger), ['reproduce: F1'])
   assert.ok(r.ledger.coverage.every(c => c.status === 'covered'))
 }))
 
 await test('two declines are both recorded', withFixture(async f => {
   const r = await hunt(f, { decline: ['hunt: security', 'hunt: regression'] })
-  assert.deepEqual([...r.ledger.declined].sort(), ['hunt: regression', 'hunt: security'])
+  assert.deepEqual(declinedIn(r.ledger), ['hunt: regression', 'hunt: security'])
   for (const lens of ['security', 'regression']) assert.equal(row(r.ledger, lens).note, NOTE)
   assert.equal(row(r.ledger, 'logic').status, 'covered')
   const status = JSON.parse(readFileSync(r.outcome.statusFile, 'utf8'))
@@ -165,15 +171,79 @@ await test('another failure after a decline still leaves the hunt unfinished', w
   assert.equal(r.sent.includes('hunt: logic'), false)
 }))
 
-await test('the ledger keeps declines only from the run that made them, and rejects a malformed list', () => {
+// The gate reads the receipt before the ledgers, so a ledger published in between must not count by itself.
+await test('a hunt with a declined step does not cover its head or a docs commit after it, even with no receipt to be found', withFixture(async f => {
+  const r = await hunt(f, { decline: ['hunt: security'] })
+  assert.equal(r.ledger.status, 'done')
+  const common = join(f.repo, '.git')
+  for (const name of readdirSync(common)) if (name.startsWith('native-hunt-refusal')) rmSync(join(common, name), { recursive: true })
+  const unreviewed = () => {
+    const got = reviewStatus(f.repo, 'HEAD', { base: 'main' })
+    assert.deepEqual([got.hunted, got.disposition], [false, undefined])
+    assert.match(got.reason, /the provider declined hunt: security/)
+  }
+  unreviewed()
+  writeFileSync(join(f.repo, 'notes.md'), '# notes\n'); f.git('add', '.'); f.git('commit', '-qm', 'docs')
+  unreviewed()
+}))
+
+await test('a usage limit after a decline keeps the refusal exit code and says both', withFixture(async f => {
+  const r = await hunt(f, { decline: ['hunt: security'], limited: ['hunt: logic', 'hunt: regression'] })
+  assert.deepEqual([r.code, r.ledger.status, r.outcome.kind], [12, 'escalate', 'provider_refusal'])
+  assert.deepEqual(declinedIn(r.ledger), ['hunt: security'])
+  assert.match(r.ledger.reason, /declined/); assert.match(r.ledger.reason, /limit/i)
+}))
+
+await test('a usage limit without a decline keeps its own exit code', withFixture(async f => {
+  const r = await hunt(f, { limited: ['hunt: security'] })
+  assert.notEqual(r.code, 12); assert.notEqual(r.code, 0)
+  assert.equal(r.outcome, undefined)
+}))
+
+await test('when every hunter declines, the ledger and the report name each one', withFixture(async f => {
+  const r = await hunt(f, { decline: 'hunters' })
+  const all = r.sent.filter(label => label.startsWith('hunt: ')).sort()
+  assert.ok(all.length >= 3)
+  assert.deepEqual([r.code, r.ledger.status], [12, 'escalate'])
+  assert.deepEqual(declinedIn(r.ledger), all)
+  const report = readFileSync(join(f.prep.stateDir, 'report.md'), 'utf8')
+  for (const text of [r.ledger.reason, report]) for (const label of all) assert.ok(text.includes(label), `${label} in: ${text}`)
+}))
+
+await test('when every hunter declines at a new head, the earlier hunt is left as it was', withFixture(async f => {
+  const first = await hunt(f, { bugs: { logic: [BUG] } })
+  assert.equal(first.ledger.status, 'done')
+  writeFileSync(join(f.repo, 'index.mjs'), 'export const add = (a, b) => Number(a) + Number(b) + 0;\n'); f.git('add', '.'); f.git('commit', '-qm', 'next')
+  const head = f.git('rev-parse', 'HEAD')
+  f.prep = prepareHunt({ repo: f.repo, target: 'feature/test', base: 'main', stamp: 'next' })
+  assert.ok(f.prep.stateDir, JSON.stringify(f.prep))
+  // prepareHunt sets the earlier ledger aside; a hunt started from the command line keeps it.
+  writeFileSync(join(f.prep.stateDir, 'ledger.json'), JSON.stringify(first.ledger))
+  const r = await hunt(f, { decline: 'hunters' })
+  assert.equal(r.ledger.status, 'escalate')
+  assert.equal(r.commands.some(c => / recheck /.test(c)), false, 'reproductions of the earlier head must not run at this one')
+  assert.deepEqual([r.ledger.target, r.ledger.findings, r.ledger.coverage], [first.ledger.target, first.ledger.findings, first.ledger.coverage])
+  assert.equal(r.ledger.runs.at(-1).head, head)
+  assert.ok(declinedIn(r.ledger).length >= 3)
+  assert.equal(declinedIn({ runs: [r.ledger.runs[0]] }).length, 0)
+}))
+
+await test('a declined step that stops the hunt is named in the ledger too', withFixture(async f => {
+  const r = await hunt(f, { decline: ['impact map'] })
+  assert.deepEqual(declinedIn(r.ledger), ['impact map'])
+}))
+
+await test('a run records its declines whether or not it finished, and a malformed list is rejected', () => {
   const intake = { target: { head: 'a'.repeat(40), mergeBase: 'b'.repeat(40) } }
   const result = { status: 'done', findings: [], coverage: [], declined: ['hunt: errors'] }
   const first = saveRun(emptyLedger('k'), intake, result, '2026-01-01T00:00:00.000Z')
-  assert.deepEqual(first.declined, ['hunt: errors'])
+  assert.deepEqual(first.runs[0].declined, ['hunt: errors'])
   assert.equal(disposition(first).disposition, 'manual_review')
   const second = saveRun(first, intake, { ...result, declined: undefined }, '2026-01-02T00:00:00.000Z')
-  assert.equal('declined' in second, false)
+  assert.equal('declined' in second.runs[1], false)
+  const third = saveRun(second, intake, { ...result, status: 'escalate' }, '2026-01-03T00:00:00.000Z')
+  assert.deepEqual(third.runs[2].declined, ['hunt: errors'])
   for (const bad of ['hunt: errors', null, [], [1], [''], {}]) {
-    assert.ok(ledgerProblems({ ...emptyLedger('k'), declined: bad }).some(p => p.startsWith('declined')), JSON.stringify(bad))
+    assert.ok(ledgerProblems({ ...first, runs: [{ ...first.runs[0], declined: bad }] }).some(p => p.includes('declined')), JSON.stringify(bad))
   }
 })

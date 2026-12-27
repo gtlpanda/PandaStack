@@ -29,7 +29,7 @@ import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome 
 import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
 import { gitEnv, safeGit } from './git-env.mjs'
-import { readLedger, disposition, findingsCapped, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, declinedSteps, disposition, findingsCapped, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
 import { fillLedgerPath } from './lens-providers.mjs'
 import { readRepoPolicy } from './repo-policy.mjs'
 
@@ -323,6 +323,7 @@ function withFills(stateDir, key, ledger) {
 function fillProblem(ledger, fill, provider, lenses) {
   const last = fill.runs.at(-1)
   if (fill.status !== 'done' || !last || last.status !== 'done') return `the fill did not finish (${fill.reason || fill.status || 'no run'})`
+  if (declinedSteps(fill).length) return `the provider declined ${declinedSteps(fill).join(', ')} in the fill`
   if (!fill.fill || fill.fill.provider !== provider) return 'the ledger there is not a fill by that provider'
   if (fill.fill.lenses.length !== lenses.length || !lenses.every(l => fill.fill.lenses.includes(l))) {
     return `the fill hunted ${fill.fill.lenses.join(', ')}, not the lenses assigned`
@@ -384,12 +385,19 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   const cache = new Map()
   const carry = baseSha === null ? null : { base: baseSha, on: carryOverAt(repo, baseSha) }
   const covering = []
+  let declinedReason = null
   let candidates
   try { candidates = ledgers(common) }
   catch (error) { if (block) return denied(); throw error }
   for (const { key, ledger } of candidates) {
     const h = huntedHead(ledger)
     if (!h || (h !== sha && !isAncestor(repo, h, sha))) continue
+    // Never a review, whatever the receipt says: the receipt was read before this ledger, so a hunt that declined in
+    // between shows only here.
+    if (declinedSteps(ledger).length) {
+      declinedReason = `the hunt at ${h.slice(0, 12)} is incomplete: the provider declined ${declinedSteps(ledger).join(', ')}. A person decides`
+      continue
+    }
     if (block && !freshFullRun(ledger, sha, block)) continue
     // A branch lookup loses PR identity after a force-push. Check the
     // candidate's own PR too, before considering carry-over or a cached pass.
@@ -426,7 +434,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     covering.push({ key, ledger, head: h, exempt, d, open, fills: legs.fills || [] })
   }
   if (!covering.length && block) return denied()
-  if (!covering.length) return { hunted: false, docsOnly: false, head: sha, reason: `no finished /bughunt covers ${sha.slice(0, 12)}` }
+  if (!covering.length) return { hunted: false, docsOnly: false, head: sha, reason: declinedReason ?? `no finished /bughunt covers ${sha.slice(0, 12)}` }
   const closest = Math.min(...covering.map(c => c.exempt.length))
   const near = covering.filter(c => c.exempt.length === closest)
   const forPr = pr ? near.filter(c => c.ledger.target && String(c.ledger.target.pr) === String(pr)) : []
