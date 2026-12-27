@@ -5634,6 +5634,17 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   to admit no other hunter now expects the others to run, and so does the one in `acceptance/security-audit/
   provider-refusal.test.mjs` (owner-approved edits of two frozen files).
 
+## 130. A scratch folder left by a stopped test run no longer fails the one-copy guard (2026-12-27)
+
+- **Bug:** four suites keep whole copies of the kit in ignored `.dev-native-projects-*` folders of the checkout root. A
+  stopped run left one behind, and the guard in `limits.test.mjs` then reported its copy of `limits.mjs`.
+- **What changed:** the guard skips those folders, only in the checkout root and only when they are folders.
+- **Tried and dropped:** removing leftovers on a signal or in the next run. Two hunts found ways to delete a folder in
+  use: a holder in another container or on the host is invisible, and a CLI that uses absolute paths holds nothing
+  open. No scan proves that a folder is unused, so nothing removes another run's folder.
+- **Limit:** a stopped run's folder (a few MB, ignored by Git) stays until a person deletes it.
+- **Tests:** 4 in `scratch-guards.test.mjs`, on macOS and Linux.
+
 ## 132. `agent start --prepare` deletes only its own files, and its printed command starts one worker (2026-12-27)
 
 - **Bugs (critical, six hunts on one family):** cleanup after a failure, and recovery of a stale claim, could delete
