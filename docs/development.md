@@ -118,8 +118,8 @@ one child process per file.
   (default 10 minutes) is killed and fails.
 - **Timing-sensitive files:** a few files with sub-second wall-clock budgets run
   first, alone.
-- **Serial mode:** `PANDASTACK_TEST_JOBS=1` keeps the original serial run in one
-  process, for bisecting an interaction between files.
+- **One file at a time:** `PANDASTACK_TEST_JOBS=1` runs the files one after another,
+  each still in its own process and judged by the same rule as a parallel run.
 
 ### Standalone
 

@@ -5,14 +5,13 @@
 // Files run side by side, one child process each (scripts/workflow-pool.mjs), as many at
 // once as PANDASTACK_TEST_JOBS (default: the machine's available parallelism). A file still
 // running after PANDASTACK_TEST_FILE_TIMEOUT_MS (default 10 minutes) is killed and fails.
-// PANDASTACK_TEST_JOBS=1 keeps the original serial run: every file imported, in order,
-// into this one process. Use it to bisect an interaction between files.
+// PANDASTACK_TEST_JOBS=1 runs the files one at a time, each still in its own child:
+// one rule judges every file however many run at once (workflow-pool.mjs settle).
 // AUTOBUILD_SHARD=i/n (set by `autobuild check --shard` on a shardable step) runs only this
 // shard's part of the test files; the n parts together are every file, each exactly once.
 import { readdirSync, existsSync, realpathSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { availableParallelism, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { REPO, test, load, summary, entryDirs } from './workflow-harness.mjs'
 import { DEFAULT_FILE_TIMEOUT_MS, MAX_TIMER_MS, positiveSetting, runPool, shardFiles } from './workflow-pool.mjs'
 import { parseShard } from '../graphs/autobuild/tool/lib/shard.mjs'
@@ -67,18 +66,9 @@ await test('at least one workflow test file exists', () => {
 })
 const files = shard ? shardFiles(allFiles, shard) : allFiles
 if (shard) console.log(`== shard ${shard.index}/${shard.count}: ${files.length} of ${allFiles.length} test files`)
-let pooled = { pass: 0, fail: 0, skipped: 0 }
-if (jobs === 1) {
-  for (const f of files) {
-    // A file that throws outside test() (bad import, load failure) counts as one failure.
-    try { await import(pathToFileURL(f).href) }
-    catch (e) { await test(`${relative(f)} loads`, () => { throw e }) }
-  }
-} else {
-  console.log(`== ${files.length} test files, ${jobs} at a time`)
-  pooled = await runPool(files, { jobs, cwd: REPO, timings: readTimings(), labelOf: relative, alone: ALONE, fileTimeoutMs })
-  saveTimings(pooled.timings)
-}
+console.log(`== ${files.length} test files, ${jobs} at a time`)
+const pooled = await runPool(files, { jobs, cwd: REPO, timings: readTimings(), labelOf: relative, alone: ALONE, fileTimeoutMs })
+saveTimings(pooled.timings)
 
 console.log('== every workflow file parses')
 for (const d of entryDirs('workflows')) {
