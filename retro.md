@@ -5682,5 +5682,11 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Also:** a refusal receipt's reason named only an internal step id. It now names every step declined at that head
   (the receipt's own, then those the ledgers list, since only a hunt's first decline gets a receipt) and says that a
   person decides. The PR gates print the same text.
+- **Fixed after the hunt (fail-open):** an unhunted PR whose hunt fact inherited a `held` that is not text could be
+  merged, because the rule's message was dropped. Only an own `held` counts now, and any rule message other than
+  `false` is a failure.
+- **Fixed after the hunt:** a value in a ledger that cannot be turned into text (a step, commit, time or PR number) made
+  the status fail, so the receipt's "do not retry" was lost. Such values are replaced where the ledger is read, and a
+  decline at no readable commit holds every PR.
 - **Not covered:** nothing here unblocks a head; only the owner's resolution does.
-- **Tests:** 3 new and 1 extended; removing any of eleven pieces of the change makes at least one fail.
+- **Tests:** 4 new and 1 extended.

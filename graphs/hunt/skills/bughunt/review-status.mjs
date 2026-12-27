@@ -204,13 +204,22 @@ function ledgerFiles(common) {
 // A record that may hide a decline: it has no head, so it holds every target.
 const unknownDecline = (file, problem) => ({ file, head: null, at: null, pr: null, steps: [], problem })
 
-// The declines one ledger's text records. The ledger need not be sound: damage elsewhere in it does not undo a decline.
+// The steps a run's `declined` names, as text: what is not a name is counted once, never dropped and never printed.
+function stepNames(declined) {
+  const listed = Array.isArray(declined) ? declined : [], names = listed.filter(step => typeof step === 'string' && step !== '')
+  return names.length && names.length === listed.length ? names : [...names, 'a step it does not name']
+}
+
+// The declines one ledger's text records. The ledger need not be sound: damage elsewhere in it does not undo a decline,
+// and every value here is safe to print or compare. A run with no readable head holds every target.
 function declinesIn(file, text) {
   let ledger = null
   try { ledger = JSON.parse(text) } catch { /* judged by its text */ }
   if (!Array.isArray(ledger?.runs)) return text.includes('"declined"') ? [unknownDecline(file, 'a damaged ledger mentions a declined step')] : []
-  return ledger.runs.filter(run => run?.declined !== undefined).map(run => ({ file, head: run.head, at: run.at, pr: ledger.target?.pr ?? null,
-    steps: Array.isArray(run.declined) && run.declined.length ? run.declined : ['a step it does not name'] }))
+  const textOr = value => (typeof value === 'string' ? value : null)
+  const pr = ['string', 'number'].includes(typeof ledger.target?.pr) ? ledger.target.pr : null
+  return ledger.runs.filter(run => run?.declined !== undefined).map(run => ({ file, head: textOr(run.head), at: textOr(run.at), pr,
+    steps: stepNames(run.declined), ...(typeof run.head === 'string' ? {} : { problem: 'a ledger records a declined step at no readable commit' }) }))
 }
 
 // Every decline a saved hunt recorded, from every run of every ledger: [{file, head, at, pr, steps, problem?}]. A ledger

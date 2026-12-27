@@ -13,7 +13,7 @@ import { prepareHunt, readHunt } from '../skills/bughunt/land.mjs'
 import { intake } from '../skills/bughunt/intake.mjs'
 import { refusalInventory } from '../skills/bughunt/refusal-resolution.mjs'
 import { resolveIncident } from './owner-terminal.mjs'
-import { automationBlock, reviewStatus } from '../skills/bughunt/review-status.mjs'
+import { automationBlock, commitOf, reviewStatus } from '../skills/bughunt/review-status.mjs'
 import { disposition, emptyLedger, ledgerProblems, renderReport, saveRun } from '../../../core/skills/findings/findings.mjs'
 import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs'
 
@@ -304,6 +304,29 @@ await test('with its receipts, a declined hunt names every declined step and say
   // Without the ledgers, the receipt still names its own step.
   rmSync(join(f.prep.stateDir, 'ledger.json'))
   assert.match(reviewStatus(f.repo, 'HEAD', { base: 'main' }).reason, /the provider declined hunt: (security|regression)\. A person decides/)
+}))
+// Values JSON can hold that throw when they are made into text or a number.
+const NO_TEXT = { toString: 1, valueOf: 1 }
+await test('a malformed decline in a ledger never hides a receipt, and holds the PR by itself', withFixture(async f => {
+  const spoil = join(f.repo, '.git', 'bughunt', 'spoiled'), head = commitOf(f.repo, 'HEAD')
+  const save = (run, target) => writeFileSync(join(spoil, 'ledger.json'), JSON.stringify({ target, runs: [{ head, at: '2026-12-27T00:00:00Z', declined: ['hunt: logic'], ...run }] }))
+  const shapes = [[{ declined: [NO_TEXT] }], [{ declined: ['hunt: logic', NO_TEXT, 5, null, ''] }], [{ declined: NO_TEXT }], [{ declined: null }],
+    [{ head: NO_TEXT }], [{ at: NO_TEXT }], [{}, { pr: NO_TEXT }]]
+  const held = (why, asked) => {
+    for (const [run, target] of shapes) {
+      save(run, target)
+      const s = reviewStatus(f.repo, 'HEAD', { base: 'main', ...asked })
+      assert.deepEqual([s.hunted, s.blocked, s.retryable], [false, true, false], `${JSON.stringify(run)}: ${JSON.stringify(s)}`)
+      const said = `${JSON.stringify(run)}: ${s.reason}`
+      assert.match(s.reason, why, said); assert.match(s.reason, /A person decides/, said)
+      assert.doesNotMatch(s.reason, /object|undefined|null|, ,/, said)
+    }
+  }
+  mkdirSync(spoil, { recursive: true })
+  held(/hunt: logic|a step it does not name|no readable commit/, { pr: 7 })
+  rmSync(join(spoil, 'ledger.json')) // a recorded decline stops the next hunt
+  await hunt(f, { decline: ['hunt: security'] })
+  held(/^Provider refusal at .* declined hunt: security/)
 }))
 for (const [what, decline] of [['finished', ['hunt: security']], ['unfinished', ['impact map']]]) {
   await test(`with no receipt, both PR gates send a declined, ${what} hunt to a person and never ask for another hunt`, withFixture(async f => {
