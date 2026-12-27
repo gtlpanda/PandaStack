@@ -1,7 +1,8 @@
 // Shared Codex `exec` launcher (spec/contracts/codex-parity-cp-02a.md): how a
 // child is built, run in its own process group, and classified. Callers own the
 // environment, the prompt, the role-to-sandbox mapping and any retry decision.
-import { rmSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
 import { readCodexResult } from './codex-result.mjs'
 import { TIMEOUT_EXIT, runSupervised } from './supervise.mjs'
 import { classifyOutcome } from './limits.mjs'
@@ -119,13 +120,15 @@ export async function runCodexExec(bin, args, input) {
   return runSupervised(bin, args, { ...o, group: true })
 }
 
-// The record of a launch without a sandbox: `<log>.unsandboxed` beside its log, read from the arguments. It is saved
-// before the session starts, and one that cannot be saved stops the launch. No marker means the launch was sandboxed.
+// The record of one launch without a sandbox: a new file `<log>.<time>-<id>.unsandboxed` beside its log, read from the
+// arguments. It is saved before the session starts, and one that cannot be saved stops the launch with the log untouched.
+// Nothing that is already there is ever changed or removed: a log path used again keeps its earlier records, so a record
+// says that an unsandboxed launch used this path at that time, not that the latest one did. No record: always sandboxed.
 function recordMode(args, logFile) {
-  const marker = `${logFile}.unsandboxed`
-  rmSync(marker, { force: true })
   const open = args.includes(BYPASS) || args.some((arg, i) => args[i - 1] === '--sandbox' && arg === 'danger-full-access')
-  if (open) writeFileSync(marker, `${new Date().toISOString()}\n`, { mode: 0o600, flag: 'wx' })
+  if (!open) return
+  const at = new Date()
+  writeFileSync(`${logFile}.${at.getTime()}-${randomBytes(4).toString('hex')}.unsandboxed`, `${at.toISOString()}\n`, { mode: 0o600, flag: 'wx' })
 }
 
 // Provider text is bounded and kept on one line so it cannot forge log lines.
