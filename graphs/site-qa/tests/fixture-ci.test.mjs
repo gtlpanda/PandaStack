@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { parseWorkflowYaml } from '../../autobuild/tool/lib/workflow-yaml.mjs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { captureBaseline } from '../../autobuild/tool/lib/ci/baseline.mjs'
 import { discoverRepo } from '../../autobuild/tool/lib/ci/discover.mjs'
 import nodeTest from 'node:test'
@@ -11,13 +12,13 @@ import { test as workflowTest } from '../../../scripts/workflow-harness.mjs'
 const root = realpathSync(new URL('../../../', import.meta.url))
 const test = ['test-workflow.mjs', 'workflow-file-runner.mjs'].some(name =>
   process.argv[1] && realpathSync(process.argv[1]) === join(root, 'scripts', name)) ? workflowTest : nodeTest
-const file = '.github/workflows/site-qa-fixture.yml'
+const file = '.github/workflows/test.yml'
 const workflow = (text = readFileSync(join(root, file), 'utf8')) => text.replaceAll('\r\n', '\n')
 
 await test('fixture baseline records both offline and live test steps', async () => {
   const profile = await discoverRepo(root, { config: { gate: [] } })
   const { testSteps } = captureBaseline({ profile, attempts: [], timings: [], policy: { baselineRuns: 5 } })
-  assert.deepEqual(testSteps.filter(id => id.startsWith(file + '#')), [
+  assert.deepEqual(testSteps.filter(id => id.startsWith(file + '#fixture#')), [
     file + '#fixture#Check fixture construction', file + '#fixture#Require all live controls'
   ])
 })
@@ -28,29 +29,97 @@ await test('fixture guard reads identical workflow text on LF and CRLF checkouts
   assert.equal(workflow(lf.replaceAll('\n', '\r\n')), lf)
 })
 
-await test('site QA runs one read-only PR fixture job on matching changes', () => {
-  const yaml = workflow()
-  assert.deepEqual(yaml.split('\n').filter(line => line && !line.startsWith('          ')), [
-    'name: Site QA fixture', 'on:', '  pull_request:', '    types: [opened, synchronize, reopened]',
-    '    paths:', "      - 'graphs/site-qa/**'", "      - '" + file + "'",
-    'permissions:', '  contents: read', 'jobs:', '  fixture:', '    runs-on: ubuntu-22.04',
-    '    timeout-minutes: 20', '    steps:', '      - uses: actions/checkout@v4', '        with:',
-    '      - uses: actions/setup-node@v4', '        with:',
-    '      - name: Check tools and record versions', '        env:', '        shell: bash', '        run: |',
-    '      - name: Check fixture construction', '        run: env -u SITE_QA_FIXTURE_LIVE node --test graphs/site-qa/tests/fixture-live.test.mjs',
-    '      - name: Install pinned Chromium', '        shell: bash', '        run: |',
-    '      - name: Require all live controls', '        shell: bash', '        run: |'
+const jobs = () => parseWorkflowYaml(workflow()).jobs
+const RUN_UNLESS_UNCHANGED = "steps.changes.outputs.changed != 'false'"
+
+await test('the required test job includes one read-only fixture job on every run', () => {
+  const yaml = workflow(), { fixture, test: required } = jobs()
+  assert.equal(existsSync(join(root, '.github/workflows/site-qa-fixture.yml')), false, 'a separate workflow can pass before the required one')
+  assert.match(yaml, /^permissions:\n  contents: read\n(?! )/m)
+  assert.deepEqual(required.needs, ['shard', 'fixture'])
+  assert.equal(required.if, 'always()')
+  assert.deepEqual(Object.keys(fixture).sort(), ['runs-on', 'steps', 'timeout-minutes'], 'no job-level condition, so it is never skipped')
+  assert.deepEqual(fixture.steps.map(({ run, ...step }) => step), [
+    { uses: 'actions/checkout@v4', with: { 'persist-credentials': 'false', 'fetch-depth': '0' } },
+    { name: 'Find site QA changes', id: 'changes', env: { BASE: "${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}" }, shell: 'bash' },
+    { uses: 'actions/setup-node@v4', if: RUN_UNLESS_UNCHANGED, with: { 'node-version': '24.24.0' } },
+    { name: 'Check tools and record versions', if: RUN_UNLESS_UNCHANGED, env: { PR_HEAD: '${{ github.event.pull_request.head.sha }}' }, shell: 'bash' },
+    { name: 'Check fixture construction', if: RUN_UNLESS_UNCHANGED },
+    { name: 'Install pinned Chromium', if: RUN_UNLESS_UNCHANGED, shell: 'bash' },
+    { name: 'Require all live controls', if: RUN_UNLESS_UNCHANGED, shell: 'bash' }
   ])
-  assert.match(yaml, /checkout@v4\n        with:\n          persist-credentials: false\n      - uses:/)
-  assert.match(yaml, /setup-node@v4\n        with:\n          node-version: '24\.24\.0'\n      - name:/)
-  assert.doesNotMatch(yaml, /sudo|--with-deps|pull_request_target|secrets\.|continue-on-error|upload-artifact|npx/)
+  const [text] = yaml.match(/^  fixture:\n(?:    .*\n|\n)+/m)
+  assert.match(text, /fixture-tap\.mjs/)
+  assert.doesNotMatch(text, /sudo|--with-deps|secrets\.|continue-on-error|upload-artifact|npx/)
+  assert.doesNotMatch(yaml, /pull_request_target/)
+})
+
+await test('only a proven absence of site QA changes skips the fixture', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'site-qa-changes-')), repo = join(dir, 'repo'), output = join(dir, 'output')
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',
+      '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  const write = path => { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), String(Math.random())) }
+  const commit = () => { git('add', '-A'); git('commit', '-qm', 'x'); return git('rev-parse', 'HEAD') }
+  const detect = BASE => {
+    writeFileSync(output, '')
+    const { run } = jobs().fixture.steps.find(step => step.id === 'changes')
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', run],
+      { cwd: repo, env: { PATH: process.env.PATH, HOME: dir, BASE, GITHUB_OUTPUT: output }, encoding: 'utf8' })
+    return [result.status, readFileSync(output, 'utf8')]
+  }
+  try {
+    mkdirSync(repo); git('init', '-q')
+    for (const path of ['graphs/site-qa/a.mjs', 'graphs/site-qa/b.mjs', file, 'other.txt']) write(path)
+    const first = commit()
+    for (const path of ['other.txt', 'graphs/site-qa-other/a.mjs', 'docs/graphs/site-qa/a.mjs', '.github/workflows/test.yml.bak']) {
+      write(path); commit()
+      assert.deepEqual(detect('HEAD^1'), [0, 'changed=false\n'], path)
+    }
+    for (const change of [() => write('graphs/site-qa/a.mjs'), () => write(file), () => write('graphs/site-qa/new/c.mjs'),
+      () => rmSync(join(repo, 'graphs/site-qa/a.mjs')), () => renameSync(join(repo, 'graphs/site-qa/b.mjs'), join(repo, 'b.mjs'))]) {
+      change(); commit()
+      assert.deepEqual(detect('HEAD^1'), [0, 'changed=true\n'], String(change))
+    }
+    write('other.txt'); commit()
+    assert.deepEqual(detect('HEAD^1'), [0, 'changed=false\n'])
+    assert.deepEqual(detect(first), [0, 'changed=true\n'], 'a push is compared with the commit before it')
+    for (const base of ['', '0'.repeat(40), 'b'.repeat(40), 'missing']) {
+      const [status, written] = detect(base)
+      assert.notEqual(status, 0, 'unreadable base ' + base)
+      assert.equal(written, '')
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+await test('the required job passes only when the shards and the fixture both succeeded', () => {
+  const [{ run, env }] = jobs().test.steps
+  assert.deepEqual(env, { SHARDS: '${{ needs.shard.result }}', FIXTURE: '${{ needs.fixture.result }}' })
+  for (const SHARDS of ['success', 'failure', 'cancelled', 'skipped', '']) for (const FIXTURE of ['success', 'failure', 'cancelled', 'skipped', '']) {
+    const { status } = spawnSync('bash', ['-e', '-c', run], { env: { PATH: process.env.PATH, SHARDS, FIXTURE } })
+    assert.equal(status === 0, SHARDS === 'success' && FIXTURE === 'success', `shards ${SHARDS}, fixture ${FIXTURE}`)
+  }
 })
 
 const block = (...lines) => lines.join('\n') + '\n'
 function checkCommands(yaml) {
   const { steps } = parseWorkflowYaml(yaml).jobs.fixture
   assert.deepEqual(steps.map(step => step.run), [
-    undefined, undefined,
+    undefined,
+    block(
+      'code=0',
+      'git diff --quiet "$BASE" HEAD -- graphs/site-qa .github/workflows/test.yml || code=$?',
+      'case "$code" in',
+      '  0) changed=false ;;',
+      '  1) changed=true ;;',
+      '  *) echo "::error::Cannot compare HEAD with ${BASE:-an empty base}" >&2; exit 1 ;;',
+      'esac',
+      'echo "Site QA paths changed since $BASE: $changed"',
+      'echo "changed=$changed" >> "$GITHUB_OUTPUT"'),
+    undefined,
     block(
       'missing=()',
       'for pair in git:git ip:iproute2 unshare:util-linux setpriv:util-linux timeout:coreutils; do',
@@ -88,7 +157,7 @@ function checkCommands(yaml) {
 await test('fixture run blocks match exactly, including pipeline failure handling', () => {
   const yaml = workflow()
   checkCommands(yaml)
-  assert.throws(() => checkCommands(yaml + '          echo extra\n'), assert.AssertionError)
+  assert.throws(() => checkCommands(yaml.replace('          node --version\n          git --version\n', '$&          echo extra\n')), assert.AssertionError)
   assert.throws(() => checkCommands(yaml.replace('set -eo pipefail', 'set -e')), assert.AssertionError)
 })
 

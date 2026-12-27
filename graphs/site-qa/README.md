@@ -1,6 +1,6 @@
 # Optional site QA preview
 
-This graph is in development. The optional PR job exercises disposable fixtures only.
+This graph is in development. The CI job exercises disposable fixtures only.
 The standalone skill lives under optional/ so the default installer and native catalog stay
 unchanged. To try it, explicitly reference [SKILL.md](optional/site-qa/SKILL.md) in a session.
 For a clean checkout with Node 22+ and Playwright Chromium available, run from this directory
@@ -21,20 +21,20 @@ The temporary directory follows the same ownership rule, but a shared one is all
 Trust boundary is other Linux accounts on a normal local filesystem. This is not
 binary provenance or protection against the same UID.
 
-## Linux PR fixture
+## Linux CI fixture
 
-[Site QA fixture](../../.github/workflows/site-qa-fixture.yml) runs when a pull request
-is opened, synchronized or reopened and changes `graphs/site-qa/**` or that workflow.
-The read-only job has a 20-minute limit. It leaves the required gate unchanged.
+The `fixture` job in [test.yml](../../.github/workflows/test.yml) runs on every pull request
+and push to main. It runs the live controls when `graphs/site-qa/**` or that workflow
+changed. Otherwise it passes without them. If it cannot compare the commits, it fails.
+The job is read-only and has a 20-minute limit. The required `test` check passes only
+when this job and every gate shard passed, so a failed fixture blocks the merge.
 Default tests check construction offline. Only the explicit live step starts Chromium.
 
-GitHub does not require this check, but `/release-pr` counts every check on the head
-commit. While the fixture runs, `/release-pr` waits. If it fails or is cancelled,
-`/release-pr` stops until it passes. To see it and run it again:
+To see the job and run it again:
 
 ```sh
 gh pr checks <pr>
-gh run list --workflow site-qa-fixture.yml --commit <head sha>
+gh run list --workflow test.yml --commit <head sha>
 gh run rerun <run id> --failed
 ```
 
