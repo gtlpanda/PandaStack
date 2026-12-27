@@ -348,7 +348,10 @@ export function saveRun(ledger, intake, result, at, started = null) {
   }
   // cappedHeads: every head a finished run capped, once each. Never cleared: run rows expire after MAX_RUNS, a later
   // run at the head may skip the lens that lost findings, and a PR can come back to an earlier head (am-carry r3 F2).
-  if (finished && run.capped && !(ledger.cappedHeads || []).includes(run.head)) next.cappedHeads = [...(ledger.cappedHeads || []), run.head]
+  // The list starts from every cap the ledger already holds, rows included, so a legacy ledger's capped row is kept
+  // before it expires below (S2a hunt r2 F7).
+  const capped = [...cappedHeadsOf(ledger), ...(finished && run.capped ? [run.head] : [])]
+  if (capped.length) next.cappedHeads = [...new Set(capped)]
   next.runs = [...(ledger.runs || []), run].slice(-MAX_RUNS)
   return next
 }

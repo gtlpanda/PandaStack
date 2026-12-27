@@ -10,7 +10,7 @@
 //   landHunt      the checks, then a fast-forward onto the branch, then cleanup
 //   bughuntLine   one paragraph on what was found, fixed, and left open
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, renameSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
@@ -38,8 +38,12 @@ export function archiveLedger(stateDir, stamp, key) {
   if (!existsSync(file)) return
   let cappedHeads = []
   try { cappedHeads = cappedHeadsOf(readLedger(file, key)) } catch { cappedHeads = [] } // the list and legacy capped rows (S2a hunt r1 F7)
-  renameSync(file, join(stateDir, `ledger-${stamp}.json`))
-  if (cappedHeads.length) writeLedger(file, { ...emptyLedger(key), cappedHeads })
+  const archive = join(stateDir, `ledger-${stamp}.json`)
+  if (!cappedHeads.length) { renameSync(file, archive); return }
+  // The caps stay in ledger.json at every step: the old ledger is copied aside, then replaced in one rename by the cap-only
+  // one. A copy or a write that fails throws with ledger.json as it was (S2a hunt r2 F8).
+  copyFileSync(file, archive)
+  writeLedger(file, { ...emptyLedger(key), cappedHeads })
 }
 
 export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {

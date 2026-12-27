@@ -187,3 +187,31 @@ await test('the base tip is read on the PR\'s own GitHub host, never gh\'s defau
   assert.equal(decide({ url: GHE }), null, 'carried: the tip was read on ghe.example.com')
   void merged
 }))
+
+await test('saving a run keeps a legacy ledger\'s capped rows as capped heads before old rows expire (S2a hunt r2 F7)', () => {
+  const [A, B] = ['a'.repeat(40), 'b'.repeat(40)]
+  const at = head => ({ key: 'pr-7', target: { head, label: 'x' } })
+  let l = saveRun(emptyLedger('pr-7'), at(A), { status: 'done', findings: [], capped: true }, 't0')
+  delete l.cappedHeads // a ledger from before the list: the cap is in the row alone
+  for (let i = 0; i < 19; i += 1) l = { ...l, runs: [...l.runs, { at: `r${i}`, mode: 'discover', head: B, status: 'done' }] }
+  assert.equal(l.runs.length, 20); assert.equal(findingsCapped(l, A), true, 'the oldest row holds the cap')
+  const next = saveRun(l, at(A), { status: 'done', findings: [] }, 't1')
+  assert.equal(next.runs.some(r => r.capped), false, 'the capped row expired')
+  assert.deepEqual(next.cappedHeads, [A]); assert.equal(findingsCapped(next, A), true)
+  assert.equal(disposition(next).disposition, 'manual_review')
+})
+
+await test('archiving writes the cap-only ledger before the old one leaves: a failed write keeps the caps active (S2a hunt r2 F8)', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gate-carry-archive-fail-')))
+  const A = 'a'.repeat(40)
+  try {
+    const ledgerFile = join(dir, 'ledger.json')
+    writeLedger(ledgerFile, saveRun(emptyLedger('pr-7'), { key: 'pr-7', target: { head: A, label: 'x' } }, { status: 'done', findings: [], capped: true }, 't0'))
+    mkdirSync(`${ledgerFile}.tmp`) // the replacement cannot be written
+    assert.throws(() => archiveLedger(dir, 's1', 'pr-7'))
+    assert.equal(findingsCapped(readLedger(ledgerFile, 'pr-7'), A), true, 'ledger.json still holds the cap')
+    rmSync(`${ledgerFile}.tmp`, { recursive: true })
+    archiveLedger(dir, 's2', 'pr-7')
+    assert.deepEqual(readLedger(ledgerFile, 'pr-7').cappedHeads, [A]); assert.ok(existsSync(join(dir, 'ledger-s2.json')))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
