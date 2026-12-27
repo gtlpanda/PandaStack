@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { getEventListeners } from 'node:events'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { performance } from 'node:perf_hooks'
+import { DatabaseSync } from 'node:sqlite'
 import { test, NO_LINUX_STORES } from '../scripts/workflow-harness.mjs'
 import { createDecisionQueue } from '../core/skills/decisions/queue.mjs'
 import { waitForDecision } from '../core/skills/decisions/routing.mjs'
@@ -72,6 +73,7 @@ async function withWaitClock(work) {
   try {
     await work({
       set(ms) { elapsed = ms },
+      get sleeping() { return release !== undefined },
       wake() {
         assert.equal(typeof release, 'function')
         const resolve = release
@@ -139,6 +141,33 @@ await test('wait bounds timeout independently of poll interval and removes abort
   await assert.rejects(waitForDecision(opts), code('CANCELLED'))
   assert.equal(queue.read('choice').delivery, null)
 }))
+
+for (const when of ['ordinary', 'final']) {
+  await test(`wait timeout stays bounded with a held SQLite write lock during the ${when} poll`, { skip: NO_LINUX_STORES },
+    () => fixture(async (queue, _root, store) => {
+      queue.request(request())
+      const blocker = new DatabaseSync(join(store, 'decisions.sqlite'))
+      try {
+        await withWaitClock(async clock => {
+          const opts = { queue, id: 'choice', recipient: recipient(), pollMs: 5, timeoutMs: 15 }
+          const started = process.hrtime.bigint()
+          if (when === 'ordinary') blocker.exec('BEGIN IMMEDIATE')
+          const result = waitForDecision(opts).catch(error => error)
+          if (when === 'final') blocker.exec('BEGIN IMMEDIATE')
+          const slept = clock.sleeping
+          clock.set(16)
+          if (slept) clock.wake()
+          const error = await result
+          const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6
+          assert.ok(elapsedMs < 800, `held lock exceeded wait bound: ${Math.round(elapsedMs)} ms (${error?.code})`)
+          assert.equal(slept, true, 'the ordinary poll must leave time to retry')
+          assert.equal(error?.code, 'TIMEOUT')
+        })
+      } finally { blocker.close() }
+      queue.answer('choice', reply)
+      assert.equal((await waitForDecision({ queue, id: 'choice', recipient: recipient(), timeoutMs: 0 })).state, 'delivered')
+    }))
+}
 
 await test('wait rejects invalid bounds and shapes and never retries storage errors', async () => {
   let calls = 0

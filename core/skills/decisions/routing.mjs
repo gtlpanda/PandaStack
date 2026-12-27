@@ -30,10 +30,11 @@ export async function waitForDecision(input) {
     const final = performance.now() >= deadline
     try {
       // A single transactional operation checks identity and live state on every
-      // poll, including pending requests. Only NOT_READY is safe to retry.
-      return guarded(() => queue.deliver(id, recipient))
+      // poll. Retry contention asynchronously so SQLite cannot hold the
+      // waiter inside a lock wait after its deadline or during cancellation.
+      return guarded(() => queue.deliver(id, recipient, { waitForLock: false }))
     } catch (error) {
-      if (error.code !== 'NOT_READY') throw error
+      if (error.code !== 'NOT_READY' && error.code !== 'BUSY') throw error
     }
     if (final) throw queueError('TIMEOUT')
     const remaining = deadline - performance.now()

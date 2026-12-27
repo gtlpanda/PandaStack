@@ -122,7 +122,7 @@ export function createDecisionQueue(directory, options = {}) {
       if (value.decision.expiresAt !== null && timestampKey(value.decision.expiresAt) <= time) throw queueError('EXPIRED')
     }
     const find = (db, id) => stored(db.prepare('SELECT id, snapshot FROM decisions WHERE id=?').get(id))
-    function update(id, work) {
+    function update(id, work, options) {
       return guarded(() => {
         input(() => identifier(id))
         return storage.transaction(true, db => {
@@ -131,7 +131,7 @@ export function createDecisionQueue(directory, options = {}) {
           const result = work(value)
           db.prepare('UPDATE decisions SET snapshot=? WHERE id=?').run(JSON.stringify(value), id)
           return result
-        })
+        }, options)
       })
     }
     return {
@@ -192,7 +192,7 @@ export function createDecisionQueue(directory, options = {}) {
           return { created: true }
         })
       },
-      deliver(id, value) {
+      deliver(id, value, { waitForLock = true } = {}) {
         const target = input(() => recipient(value))
         return update(id, stored => {
           matchingRecipient(stored.decision, target)
@@ -202,7 +202,7 @@ export function createDecisionQueue(directory, options = {}) {
             if (!isDeepStrictEqual(stored.delivery, target)) throw queueError('CONFLICT')
           } else { stored.delivery = target; stored.state = 'delivered' }
           return publicSnapshot(stored)
-        })
+        }, { waitForLock })
       },
       acknowledge(id, value) {
         const target = input(() => recipient(value))
