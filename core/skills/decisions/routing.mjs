@@ -24,7 +24,9 @@ function options(input) {
 // consumer. Effects need their own checkpoint/idempotency across process restarts.
 export async function waitForDecision(input) {
   const { queue, id, recipient, signal, pollMs, timeoutMs } = options(input)
+  if (signal?.aborted) throw queueError('CANCELLED')
   const deadline = performance.now() + timeoutMs
+  const cutoff = timeoutMs === 0 ? undefined : guarded(() => queue.waitDeadline?.(timeoutMs))
   for (;;) {
     if (signal?.aborted) throw queueError('CANCELLED')
     const final = performance.now() >= deadline
@@ -32,7 +34,7 @@ export async function waitForDecision(input) {
       // A single transactional operation checks identity and live state on every
       // poll. Retry contention asynchronously so SQLite cannot hold the
       // waiter inside a lock wait after its deadline or during cancellation.
-      return guarded(() => queue.deliver(id, recipient, { waitForLock: false }))
+      return guarded(() => queue.deliver(id, recipient, { waitForLock: false, cutoff, final }))
     } catch (error) {
       if (error.code !== 'NOT_READY' && error.code !== 'BUSY') throw error
     }

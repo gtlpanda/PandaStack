@@ -18,9 +18,9 @@ const request = (patch = {}) => ({ schemaVersion: 1, id: 'choice', runId: 'run',
 const reply = { answerId: 'answer', value: 'one', actor: 'Fixture user', at: '2026-01-01T00:00:01Z', revision }
 const recipient = () => ({ repo: '/project', runId: 'run', revision, deliveryId: 'delivery' })
 const code = expected => error => error.code === expected && !error.message.includes('PRIVATE_INPUT')
-async function fixture(work) {
+async function fixture(work, options) {
   const root = mkdtempSync(join(tmpdir(), 'decision-routing-unit-'))
-  const store = join(root, 'queue'), queue = createDecisionQueue(store)
+  const store = join(root, 'queue'), queue = createDecisionQueue(store, options)
   try { await work(queue, root, store) } finally { queue.close(); rmSync(root, { recursive: true, force: true }) }
 }
 
@@ -126,6 +126,35 @@ await test('late wake reads durable changes once, times out if still pending, an
     })
   }
 }))
+
+for (const [id, committedAt, outcome] of [
+  ['timely-answer', '02.1000001', 'delivered'],
+  ['late-answer', '02.120', 'TIMEOUT'],
+  ['late-cancel', '02.120', 'TIMEOUT'],
+]) {
+  await test(`late final poll uses the queue clock for ${id}`, { skip: NO_LINUX_STORES }, async () => {
+    let now = '2026-01-01T00:00:02.0000001Z'
+    await fixture(async queue => {
+      queue.request(request({ id }))
+      await withWaitClock(async clock => {
+        const waiting = waitForDecision({ queue, id, recipient: recipient(), pollMs: 5, timeoutMs: 100 })
+        assert.equal(clock.sleeping, true)
+        now = `2026-01-01T00:00:${committedAt}Z`
+        clock.set(id === 'timely-answer' ? 100 : 120)
+        if (id === 'late-cancel') queue.cancel(id, { reason: 'Past the wait deadline' })
+        else queue.answer(id, reply)
+        now = '2026-01-01T00:00:02.150Z'
+        clock.set(150)
+        clock.wake()
+        if (outcome === 'delivered') assert.deepEqual((await waiting).answer, reply)
+        else {
+          await assert.rejects(waiting, code(outcome))
+          assert.equal(queue.read(id).delivery, null)
+        }
+      })
+    }, { now: () => now })
+  })
+}
 
 await test('wait bounds timeout independently of poll interval and removes abort listeners', { skip: NO_LINUX_STORES }, () => fixture(async queue => {
   queue.request(request())

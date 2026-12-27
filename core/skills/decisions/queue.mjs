@@ -6,6 +6,8 @@ import { guarded, queueError, openQueueStorage } from './queue-storage.mjs'
 
 const states = ['pending', 'answered', 'delivered', 'acknowledged', 'cancelled']
 const recipientKeys = ['deliveryId', 'repo', 'runId', 'revision']
+const transitionReceipts = { answerCommittedAt: 'answer', cancellationCommittedAt: 'cancellation' }
+const optionalSnapshotFields = ['codexDispatch', ...Object.keys(transitionReceipts)]
 const requireValid = condition => { if (!condition) throw queueError('INVALID_DECISION') }
 const validRepo = value => typeof value === 'string' && !value.includes('\0') && isAbsolute(value) &&
   normalize(value) === value && (value === '/' || !value.endsWith('/'))
@@ -61,9 +63,10 @@ function stored(row) {
   try {
     const parsed = JSON.parse(row.snapshot)
     const keys = ['decision', 'state', 'answer', 'delivery', 'ack', 'cancellation']
-    // Existing version 1 snapshots need no rewrite. Native dispatch is an
-    // optional internal extension; the public queue snapshot stays unchanged.
-    if (parsed && Object.hasOwn(parsed, 'codexDispatch')) keys.push('codexDispatch')
+    // Version 1 snapshots may omit internal dispatch and commit receipts.
+    for (const key of optionalSnapshotFields) {
+      if (parsed && Object.hasOwn(parsed, key)) keys.push(key)
+    }
     const value = exactRecord(parsed, keys)
     value.decision = createDecision(value.decision)
     requireValid(value.decision.id === row.id && states.includes(value.state))
@@ -83,6 +86,11 @@ function stored(row) {
       requireValid(value.delivery !== null && isDeepStrictEqual(value.ack, value.delivery))
     }
     if (value.cancellation !== null) value.cancellation = cancellation(value.cancellation)
+    for (const [receipt, transition] of Object.entries(transitionReceipts)) {
+      if (!Object.hasOwn(value, receipt)) continue
+      requireValid(value[transition] !== null)
+      if (value[receipt] !== null) timestampKey(value[receipt])
+    }
     requireValid((value.state === 'cancelled') === (value.cancellation !== null))
     switch (value.state) {
       case 'pending': requireValid(value.answer === null && value.delivery === null && value.ack === null); break
@@ -114,9 +122,13 @@ export function createDecisionQueue(directory, options = {}) {
       return values.now ?? (() => new Date().toISOString())
     })
     const storage = openQueueStorage(directory)
-    function currentTime() {
-      try { return timestampKey(now()) } catch { throw queueError('IO_ERROR') }
+    function storeTime() {
+      try {
+        const at = now()
+        return { at, key: timestampKey(at) }
+      } catch { throw queueError('IO_ERROR') }
     }
+    const currentTime = () => storeTime().key
     function live(value, time) {
       if (value.state === 'cancelled') throw queueError('CANCELLED')
       if (value.decision.expiresAt !== null && timestampKey(value.decision.expiresAt) <= time) throw queueError('EXPIRED')
@@ -134,9 +146,31 @@ export function createDecisionQueue(directory, options = {}) {
         }, options)
       })
     }
+    function commitTransition(id, receipt, work) {
+      const { created, needsReceipt } = update(id, value => {
+        const created = work(value)
+        if (created) value[receipt] = null
+        return { created, needsReceipt: value[receipt] === null }
+      })
+      if (needsReceipt) {
+        // This sample bounds the durable commit from above. Sampling inside
+        // the first transaction would miss time spent committing or syncing.
+        const { at, key } = storeTime()
+        update(id, value => {
+          if (value[receipt] === null || key < timestampKey(value[receipt])) value[receipt] = at
+        })
+      }
+      return { created }
+    }
     return {
       close: storage.close,
       readNamespace: storage.namespace,
+      waitDeadline(timeoutMs) {
+        const { at, key } = storeTime()
+        const shifted = new Date(Date.parse(at) + timeoutMs).toISOString()
+        // Whole-millisecond offsets preserve any finer store-clock digits.
+        return shifted.slice(0, -1) + key.slice(23) + 'Z'
+      },
       request(decision) {
         return guarded(() => {
           const snapshot = createDecision(decision)
@@ -178,7 +212,7 @@ export function createDecisionQueue(directory, options = {}) {
       },
       answer(id, value) {
         const answer = input(() => answerInput(value))
-        return update(id, stored => {
+        return commitTransition(id, 'answerCommittedAt', stored => {
           const time = currentTime()
           live(stored, time)
           if (answer.revision !== stored.decision.revision) throw queueError('STALE')
@@ -186,17 +220,25 @@ export function createDecisionQueue(directory, options = {}) {
           requireValid(timestampKey(answer.at) <= time)
           if (stored.answer !== null) {
             if (!isDeepStrictEqual(stored.answer, answer)) throw queueError('CONFLICT')
-            return { created: false }
+            return false
           }
           stored.answer = answer; stored.state = 'answered'
-          return { created: true }
+          return true
         })
       },
-      deliver(id, value, { waitForLock = true } = {}) {
+      deliver(id, value, { waitForLock = true, cutoff, final = false } = {}) {
         const target = input(() => recipient(value))
+        const bound = cutoff === undefined ? undefined : input(() => timestampKey(cutoff))
         return update(id, stored => {
           matchingRecipient(stored.decision, target)
-          live(stored, currentTime())
+          const time = currentTime()
+          if (bound !== undefined && (final || time > bound)) {
+            const cancelled = stored.state === 'cancelled'
+            if (!cancelled) live(stored, bound)
+            const committedAt = cancelled ? stored.cancellationCommittedAt : stored.answerCommittedAt
+            if (committedAt == null || timestampKey(committedAt) > bound) throw queueError('NOT_READY')
+          }
+          live(stored, time)
           if (stored.answer === null) throw queueError('NOT_READY')
           if (stored.delivery !== null) {
             if (!isDeepStrictEqual(stored.delivery, target)) throw queueError('CONFLICT')
@@ -263,14 +305,14 @@ export function createDecisionQueue(directory, options = {}) {
       },
       cancel(id, value) {
         const reason = input(() => cancellation(value))
-        return update(id, stored => {
+        return commitTransition(id, 'cancellationCommittedAt', stored => {
           if (stored.state === 'acknowledged') throw queueError('CONFLICT')
           if (stored.cancellation !== null) {
             if (!isDeepStrictEqual(stored.cancellation, reason)) throw queueError('CONFLICT')
-            return { created: false }
+            return false
           }
           stored.cancellation = reason; stored.state = 'cancelled'
-          return { created: true }
+          return true
         })
       },
       authorize(id, value) {
