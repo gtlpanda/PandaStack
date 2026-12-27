@@ -5607,6 +5607,33 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests:** 5, each failing on part d: save paths, two review-status reads, head on both result kinds, the mapper.
   `refusal-admission` saved a result from another head and expected a denial; it now expects the save refused.
 
+## 127. A declined hunt step is a recorded outcome, not a failed run (2026-12-26)
+
+- **What changed:** in a native discover hunt, a declined hunter or reproducer no longer stops the other steps. The
+  runner notes it on the lens or finding and lists every declined label on the ledger's run row, finished or not.
+  `disposition` then never returns `pass`, and `reviewStatus` never counts that run as a hunt. The receipt, the block
+  on that head and exit 12 are unchanged. Any other declined step, any decline in a repair hunt, and an unsaved receipt
+  or status still stop the hunt.
+- **Why:** 61 of 108 native hunts stopped on one declined step and lost the steps that had not run yet.
+- **Bug caught by the tests:** a declined reproduction of a LOW finding, with every lens covered, computed as `pass`.
+- **Bugs the hunt caught:** the gate reads the receipt before the ledgers, so a ledger published in between could count as
+  a review; a usage limit after a decline replaced exit 12; when every hunter declined, the ledger lost the labels and
+  the reason, and the earlier head's reproductions ran at the new head; the security-audit acceptance suite, which our
+  bar did not run, still pinned the old behaviour. The second hunt: a malformed decline was dropped when a run was
+  saved, which could leave a pass; a fill could start from a declined hunt; without the receipt the PR gates asked for
+  another hunt; a usage limit hid a changed checkout (now exit 4, with or without a decline); a final status that could
+  not be saved replaced the earlier review; a failed recheck hid the decline in the ledger's reason. The third hunt:
+  with the receipt missing, a cached pass under another key overrode the decline, a direct hunt sent a declined
+  reproduction again, and tree cleanup accepted the run. The ledgers are now the record every reader asks
+  (`recordedDeclines`, `declineBlock`), including earlier runs and the ledgers `prepareHunt` sets aside. The fourth
+  hunt: a ledger renamed while a gate read it hid its decline; an earlier pass still counted while the hunt went on; a
+  shallow clone read as proof that a head was unrelated. So the decline is now saved before the hunt goes on, readers
+  look again when a record moves, and only complete history proves independence.
+- **Tests:** 45 in `graphs/hunt/tests/declined-step.test.mjs`, one each in `lens-providers`, `split-review-status`,
+  `gc-tree` and `gc-activity`; the native-runner test that expected a security decline
+  to admit no other hunter now expects the others to run, and so does the one in `acceptance/security-audit/
+  provider-refusal.test.mjs` (owner-approved edits of two frozen files).
+
 ## 130. A scratch folder left by a stopped test run no longer fails the one-copy guard (2026-12-27)
 
 - **Bug:** four suites keep whole copies of the kit in ignored `.dev-native-projects-*` folders of the checkout root. A

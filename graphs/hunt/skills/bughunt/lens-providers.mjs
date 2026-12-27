@@ -3,7 +3,7 @@
 // those and saves a ledger of its own. review-status reads the two together.
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, realpathSync, writeSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
-import { LENSES, PROVIDERS } from '../../../../core/skills/findings/findings.mjs'
+import { LENSES, PROVIDERS, declinedSteps } from '../../../../core/skills/findings/findings.mjs'
 
 // A commit id: SHA-1 (40 hex) or SHA-256 (64 hex) repositories.
 const HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
@@ -90,6 +90,9 @@ export function fillableProblem(ledger, intake, fill, stateDir, attempts = []) {
   if (!Array.isArray(lenses) || !lenses.length || !lenses.every(l => LENSES.includes(l)) || new Set(lenses).size !== lenses.length
     || !PROVIDERS.includes(provider)) return `a fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`
   if (!(ledger.runs || []).length) return `no hunt is saved under ${ledger.key}; fill from the checkout and target the hunt ran on`
+  // review-status never counts such a hunt, so a fill could not complete it. This also holds when the hunt saved its
+  // decline after the caller read the refusal receipts.
+  if (declinedSteps(ledger).length) return `the hunt it fills is incomplete: the provider declined ${declinedSteps(ledger).join(', ')}. A person decides`
   const t = ledger.target
   if (ledger.status !== 'done' || !t) return 'the hunt it fills did not finish'
   if (t.head !== intake.target.head) return 'the hunt it fills is at another head'
