@@ -223,8 +223,9 @@ register it with `codex-hook.mjs`:
 - **Fails open on a crash or timeout, as in Claude Code.** A hook that exits
   with an error or runs past its 30 s is skipped and the command runs. No
   Codex setting was found that makes a failing hook block. `gate.mjs` turns
-  its own errors into a deny for any command it recognizes, so this needs node
-  itself to fail.
+  its own errors into a deny for any command it recognizes, and checks a `gh`
+  or `git` command in a process of its own that it stops after 25 s and then
+  denies, so this needs the hook's own node process to fail.
 
 The probes behind each point are in
 `docs/evidence/codex-review-gate-hook-2026-11-23.md`.

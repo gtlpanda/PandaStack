@@ -96,9 +96,13 @@ export function policyProblem(policyResult) {
 const SHA256 = /^[0-9a-f]{64}$/
 const MERGEABLE = ['CLEAN', 'HAS_HOOKS'] // GitHub's mergeStateStatus values that need nothing else
 const short = s => s.slice(0, 12)
-const unhunted = hunt => hunt.held ?? 'no finished /bughunt covers this PR'
+// Why an unhunted PR fails: always text, whatever a second read of `held` gives, so it can never read as a pass.
+const unhunted = hunt => {
+  const held = Object.hasOwn(hunt, 'held') ? hunt.held : null
+  return typeof held === 'string' && held !== '' ? held : 'no finished /bughunt covers this PR'
+}
 
-// Rules both settings apply, each as [rule, messages]: a message is a string when the rule fails.
+// Rules both settings apply, each as [rule, messages]: a message is false when the rule passes, else a string.
 // The PR gh answered for must be this checkout's: GH_REPO or gh's default repo can name another repository.
 const repoRule = pr => ['repo', [!pr.inCheckout && 'gh answered for a PR that is not this checkout\'s origin repository']]
 const headRule = pr => ['head', [pr.headRefOidAfter !== pr.headRefOid && `the head moved from ${short(pr.headRefOid)} to ${short(pr.headRefOidAfter)} while the facts were read`]]
@@ -185,7 +189,8 @@ function judgeWith(facts, policyResult, ruleList, offReason) {
     try {
       method = policy && policy.mergeMethod !== null ? policy.mergeMethod : facts.deployMergeMethod
       for (const [rule, messages] of ruleList(facts, policy, method)) {
-        const failed = messages.filter(m => typeof m === 'string')
+        // Only false passes: a message that is not text is a failure with no reason, never a pass.
+        const failed = messages.filter(m => m !== false).map(m => (typeof m === 'string' && m !== '' ? m : 'the rule failed with no readable reason'))
         if (failed.length) reasons.push({ rule, message: failed.join('; ') })
       }
     } catch (e) { reasons.push({ rule: 'facts', message: `the facts could not be judged: ${errorOf(e)}` }) }
