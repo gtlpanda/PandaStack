@@ -4,8 +4,8 @@ import { ledgerProblems, REPRODUCED_CONFIDENCE, UNREPRODUCED_CAP } from '../../.
 import { validateFixtureSnapshots } from '../optional/site-qa/fixture-evidence.mjs'
 import { confirmFixtureRegression, promoteFixtureFinding } from '../optional/site-qa/fixture-finding.mjs'
 
-const headLine = "export default (_request, response) => response.writeHead(404, { 'Content-Type': 'text/html' }).end('<!doctype html><p>Not found</p>')"
-const baseLine = 'export default (_request, response) => response.writeHead(200).end()'
+const headLine = "export default (_request, response) => response.writeHead(404, { 'Content-Type': 'text/html' }).end('<!doctype html><link rel=\"icon\" href=\"data:,\"><p>Not found</p>')"
+const baseLine = "export default (_request, response) => response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><link rel=\"icon\" href=\"data:,\"><p>Help</p>')"
 const target = { head: 'a'.repeat(40), mergeBase: 'b'.repeat(40) }
 const expected = { ...target, testFile: 'tests/help.test.mjs' }
 const agreement = { verdict: 'confirmed', introduced_by_change: 'yes' }

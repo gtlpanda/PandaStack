@@ -2,13 +2,30 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { checkGitParent, checkObserver, checkPolicy, checkResolver, flags, liveCase, ownedPath, ownedTemp, preflight, runCases, runChild } from './fixture-live-support.mjs'
 import fs from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import * as liveSupport from './fixture-live-support.mjs'
 
 function withWorkspace(run) {
   // Children import files from this workspace, so no other account may be able to replace it.
   const owned = fs.mkdtempSync(join(ownedTemp(), 'site-qa-check-'))
   try { run(owned) } finally { fs.rmSync(owned, { recursive: true, force: true }) }
+}
+function checkSocketPaths() {
+  const { checkSocketPath, diagnosticDir, LIVE_ROOT, LONGEST_TMP } = liveSupport
+  // The longest socket path of a live browser, with the default temp directory and a common longer one.
+  for (const tmp of ['/tmp', '/var/tmp']) checkSocketPath(join(tmp, LIVE_ROOT + 'XXXXXX'))
+  const below = join(LONGEST_TMP, 'org.chromium.Chromium.XXXXXX/SingletonSocket')
+  const rootOf = bytes => '/' + 'x'.repeat(bytes - below.length - 2)
+  assert.equal(join(rootOf(107), below).length, 107)
+  checkSocketPath(rootOf(107))
+  for (const root of [rootOf(108), rootOf(107).replace('x', 'é')]) {
+    assert.throws(() => checkSocketPath(root), { message: 'Browser socket path is 108 bytes, over the limit of 107. Use a shorter TMPDIR' })
+  }
+  // The diagnostic directory has no longer a path than the longest one checked.
+  withWorkspace(parent => {
+    const dir = join('site-qa-fixture-XXXXXX', relative(parent, diagnosticDir(parent)))
+    assert.ok(dir.length <= LONGEST_TMP.length, dir)
+  })
 }
 function checkInstalledEntry(root) {
   const modules = join(root, 'modules'), pkg = join(modules, 'playwright')
@@ -196,7 +213,7 @@ const construction = [
     assert.match(output, /^not ok \d+ - controlled fixture skip$[\s\S]*Fixture case cannot be skipped/m)
     assert.doesNotMatch(output, /Incomplete fixture case results|asynchronous activity|# SKIP|# TODO/)
     checkLiveOutput(output, /^ok \d+ - fixture (.+)$/gm)
-    checkPolicy(); checkSerialLifetime()
+    checkPolicy(); checkSerialLifetime(); checkSocketPaths()
     const options = Object.freeze({ executablePath: '/browser', chromiumSandbox: true, args: Object.freeze(['--lang=en']) })
     assert.deepEqual(liveSupport.diagnosticOptions(options), { ...options, args: ['--lang=en', '--enable-automation'] })
     assert.deepEqual(liveSupport.diagnosticOptions({ chromiumSandbox: true }), { chromiumSandbox: true, args: ['--enable-automation'] })

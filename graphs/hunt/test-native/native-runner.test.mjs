@@ -246,7 +246,7 @@ function securityRouted(security) {
   return { seen, processRunner };
 }
 
-test('Codex hunts the security lens alone first, so a refusal admits no other hunter', async () => {
+test('Codex hunts the security lens alone first; a refusal is recorded and the other hunters still run', async () => {
   const f = repoFixture();
   try {
     f.config.maxConcurrentSubagents = 4;
@@ -254,7 +254,9 @@ test('Codex hunts the security lens alone first, so a refusal admits no other hu
     const r = await runNativeHunt({ repo: f.repo, tree: join(f.prep.stateDir, 'tree'), stateDir: f.prep.stateDir, config: f.config, mode: 'discover', processRunner });
     assert.equal(r.outcome?.kind, 'provider_refusal');
     assert.equal(r.code, 12);
-    assert.deepEqual(seen.hunters, ['security'], 'no other hunter may be dispatched after the refusal');
+    assert.equal(seen.hunters[0], 'security');
+    assert.deepEqual([...seen.hunters].sort(), ['contract', 'logic', 'regression', 'security'], 'each lens is sent once; the declined one is never sent again');
+    assert.equal(r.ledger.coverage.find(c => c.lens === 'security').status, 'not_covered');
     assert.equal(seen.activeAtSecurity, 1);
     assert.equal(reviewStatus(f.repo, 'HEAD', { base: 'main' }).hunted, false);
   } finally { f.close(); }
