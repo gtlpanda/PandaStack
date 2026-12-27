@@ -163,7 +163,9 @@ def run_container(s, argv, token, engine=podman):
 
 def check_checkout(path, commit):
     def git(*args):
-        return sp.run(["git", "-C", str(path), *args], capture_output=True, text=True, check=True, timeout=60).stdout
+        # An inherited GIT_DIR would make git answer for another repository.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        return sp.run(["git", "-C", str(path), *args], env=env, capture_output=True, text=True, check=True, timeout=60).stdout
     require(git("rev-parse", "HEAD").strip() == commit, f"{path} is not at {commit}")
     dirty = [line for line in git("status", "--porcelain").splitlines() if line != "?? " + MODULES]
     require(not dirty, f"{path} has local changes")

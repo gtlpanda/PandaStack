@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 
 const tool = fileURLToPath(new URL('../tools/lima-fixture.py', import.meta.url))
 const prelude = String.raw`
@@ -25,7 +26,7 @@ temp = tempfile.TemporaryDirectory()
 base = Path(temp.name).resolve(); project = base / "project"; home = base / "home"
 (project / ".git").mkdir(parents=True); home.mkdir()
 `
-const python = body => execFileSync('python3', ['-I', '-B', '-c', prelude + body, tool], { encoding: 'utf8' })
+const python = (body, extra = {}) => execFileSync('python3', ['-I', '-B', '-c', prelude + body, tool], { encoding: 'utf8', env: { ...gitEnv(), ...extra } })
 
 test('the real runner supplies every container option; only the command differs', () => {
   python(String.raw`
@@ -102,6 +103,9 @@ git("init", "-q"); git("add", "-A"); git("commit", "-qm", "base"); head = git("r
 modules.mkdir(); (modules / "installed").write_text("")
 t.check_checkout(project, head)
 refuses(lambda: t.check_checkout(project, "b" * 40), "is not at")
+os.environ.update(GIT_DIR=str(base / "other.git"), GIT_WORK_TREE=str(base))  # The caller's Git variables name another repository.
+t.check_checkout(project, head)
+for key in ("GIT_DIR", "GIT_WORK_TREE"): del os.environ[key]
 (project / "extra").write_text(""); refuses(lambda: t.check_checkout(project, head), "local changes")
 `)
 })
