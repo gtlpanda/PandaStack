@@ -18,6 +18,7 @@ store (`PLAYWRIGHT_BROWSERS_PATH=0`). The live fixture checks the resolved Chrom
 executable and every directory from `/`. Each must belong to root or the runner,
 with no symlinks or group or other write permissions. Even sticky shared parents fail.
 The temporary directory follows the same ownership rule, but a shared one is allowed if its sticky bit is set.
+Keep `TMPDIR` short. Chromium's socket path must fit in 107 bytes, and the live fixture stops if it does not.
 Trust boundary is other Linux accounts on a normal local filesystem. This is not
 binary provenance or protection against the same UID.
 
