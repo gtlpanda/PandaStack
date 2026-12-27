@@ -5688,5 +5688,14 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Fixed after the hunt:** a value in a ledger that cannot be turned into text (a step, commit, time or PR number) made
   the status fail, so the receipt's "do not retry" was lost. Such values are replaced where the ledger is read, and a
   decline at no readable commit holds every PR.
-- **Not covered:** nothing here unblocks a head; only the owner's resolution does.
-- **Tests:** 4 new and 1 extended.
+- **Second hunt round, critical and already on main:** a named pipe in place of a hunt ledger blocked the review gate for
+  good. The host skips a hook that runs past its limit and runs the command (tested on Codex 0.180.0), so an unhunted or
+  declined PR could be opened or merged. Ledgers are now opened without blocking, and the gate checks a `gh` or `git`
+  command in a process of its own that it stops after 25 seconds and then denies, whatever blocked it, git included.
+- **Cannot tell means held:** a ledger that cannot be read or has no readable runs, and a decline whose commit or pull
+  request cannot be read, hold every PR until a person looks. Before, a damaged ledger that did not mention a decline held
+  nothing, and a decline with a damaged PR number was dropped after a force-push.
+- **Also:** an unhunted PR's rule always gives text, so a `held` that changes between two reads cannot read as a pass.
+- **Not covered:** nothing here unblocks a head; only the owner's resolution does. While a second step is being declined, a
+  status can name two steps and count one; the PR is held either way.
+- **Tests:** 7 new and 4 extended.

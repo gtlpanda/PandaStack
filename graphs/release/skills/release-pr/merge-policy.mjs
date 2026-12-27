@@ -96,7 +96,11 @@ export function policyProblem(policyResult) {
 const SHA256 = /^[0-9a-f]{64}$/
 const MERGEABLE = ['CLEAN', 'HAS_HOOKS'] // GitHub's mergeStateStatus values that need nothing else
 const short = s => s.slice(0, 12)
-const unhunted = hunt => (Object.hasOwn(hunt, 'held') ? hunt.held : 'no finished /bughunt covers this PR')
+// Why an unhunted PR fails: always text, whatever a second read of `held` gives, so it can never read as a pass.
+const unhunted = hunt => {
+  const held = Object.hasOwn(hunt, 'held') ? hunt.held : null
+  return typeof held === 'string' && held !== '' ? held : 'no finished /bughunt covers this PR'
+}
 
 // Rules both settings apply, each as [rule, messages]: a message is false when the rule passes, else a string.
 // The PR gh answered for must be this checkout's: GH_REPO or gh's default repo can name another repository.

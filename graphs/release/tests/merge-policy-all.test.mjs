@@ -213,9 +213,11 @@ await test('a PR the hunt records hold: both settings give the reason in place o
     assert.deepEqual(hunts(facts, person(['hunt'], facts).reasons), ['no finished /bughunt covers this PR'], String(inherited))
     assert.equal(evaluate(facts, conditional).eligible, false)
   }
-  let reads = 0
-  const shifty = Object.defineProperty({ ...unhunted }, 'held', { enumerable: true, get: () => (reads++ < 2 ? said : 5) })
-  for (const judge of [f => evaluate(f, conditional).eligible, f => evaluateAll(f, POLICY).action === 'merge']) { reads = 0; assert.equal(judge({ ...FACTS, hunt: shifty }), false) }
+  for (const later of [5, false, null, '', undefined]) {
+    let reads = 0
+    const shifty = Object.defineProperty({ ...unhunted }, 'held', { enumerable: true, get: () => (reads++ < 2 ? said : later) })
+    for (const judge of [f => evaluate(f, conditional).eligible, f => evaluateAll(f, POLICY).action === 'merge']) { reads = 0; assert.equal(judge({ ...FACTS, hunt: shifty }), false, String(later)) }
+  }
   // A reason that is not text, or one beside a finished hunt, is not shaped as facts.
   for (const held of [null, '', 5, ['x']]) person(['facts'], change(FACTS, [['hunt'], { ...unhunted, held }]), POLICY, JSON.stringify(held))
   person(['facts'], change(FACTS, [['hunt', 'held'], said]), POLICY, 'a hunted fact')

@@ -21,7 +21,7 @@
 //
 //   node review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n> [--pr-url <url>]]
 // prints one JSON object and exits 0; exits 1 on a git error, 2 on bad usage.
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -29,7 +29,7 @@ import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome 
 import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
 import { gitEnv, safeGit } from './git-env.mjs'
-import { readLedger, declinedSteps, disposition, findingsCapped, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, readRegularFile, declinedSteps, disposition, findingsCapped, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
 import { fillLedgerPath } from './lens-providers.mjs'
 import { readRepoPolicy } from './repo-policy.mjs'
 
@@ -210,16 +210,31 @@ function stepNames(declined) {
   return names.length && names.length === listed.length ? names : [...names, 'a step it does not name']
 }
 
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+// The pull request a ledger's target names: its number, null for a target that is not one, undefined when that cannot be told.
+function pullRequestOf(target) {
+  if (!isRecord(target)) return undefined
+  const { kind, pr = null } = target
+  if (pr === null) return kind === 'pr' ? undefined : null
+  return ['string', 'number'].includes(typeof pr) && /^[1-9][0-9]*$/.test(String(pr)) ? Number(pr) : undefined
+}
+
 // The declines one ledger's text records. The ledger need not be sound: damage elsewhere in it does not undo a decline,
-// and every value here is safe to print or compare. A run with no readable head holds every target.
+// and every value here is safe to print or compare. Whatever cannot be told is a `problem`, which holds every target: runs
+// that cannot be read, or a decline whose commit or pull request cannot.
 function declinesIn(file, text) {
   let ledger = null
   try { ledger = JSON.parse(text) } catch { /* judged by its text */ }
-  if (!Array.isArray(ledger?.runs)) return text.includes('"declined"') ? [unknownDecline(file, 'a damaged ledger mentions a declined step')] : []
+  if (!Array.isArray(ledger?.runs) || !ledger.runs.every(isRecord)) {
+    return [unknownDecline(file, text.includes('"declined"') ? 'a damaged ledger mentions a declined step' : 'a damaged ledger cannot show whether a step was declined')]
+  }
   const textOr = value => (typeof value === 'string' ? value : null)
-  const pr = ['string', 'number'].includes(typeof ledger.target?.pr) ? ledger.target.pr : null
-  return ledger.runs.filter(run => run?.declined !== undefined).map(run => ({ file, head: textOr(run.head), at: textOr(run.at), pr,
-    steps: stepNames(run.declined), ...(typeof run.head === 'string' ? {} : { problem: 'a ledger records a declined step at no readable commit' }) }))
+  const pr = pullRequestOf(ledger.target)
+  return ledger.runs.filter(run => run.declined !== undefined).map(run => {
+    const unknown = typeof run.head !== 'string' ? 'commit' : pr === undefined ? 'pull request' : null
+    return { file, head: textOr(run.head), at: textOr(run.at), pr: pr ?? null, steps: stepNames(run.declined),
+      ...(unknown ? { problem: `a ledger records a declined step at no readable ${unknown}` } : {}) }
+  })
 }
 
 // Every decline a saved hunt recorded, from every run of every ledger: [{file, head, at, pr, steps, problem?}]. A ledger
@@ -229,7 +244,7 @@ export function recordedDeclines(common) {
     const files = ledgerFiles(common), found = []
     let moved = false
     for (const file of files) {
-      try { found.push(...declinesIn(file, readFileSync(join(common, file), 'utf8'))) }
+      try { found.push(...declinesIn(file, readRegularFile(join(common, file)))) }
       catch (e) { if (e.code === 'ENOENT') moved = true; else found.push(unknownDecline(file, `a ledger cannot be read (${e.code ?? e.message})`)) }
     }
     if (!moved && ledgerFiles(common).join('\n') === files.join('\n')) return found
@@ -241,7 +256,8 @@ export function recordedDeclines(common) {
 // shallow, grafted or partial) proves a no; a commit it does not have is then no ancestor either.
 function historyReader(repo) {
   const root = resolve(repo), complete = new Map()
-  const grafted = existsSync(join(nativeCommonDirectory(repo), 'info/grafts'))
+  let grafted = true // unless the file is known to be absent
+  try { lstatSync(join(nativeCommonDirectory(repo), 'info/grafts')) } catch (e) { grafted = e.code !== 'ENOENT' && e.code !== 'ENOTDIR' }
   const isComplete = tip => {
     if (!complete.has(tip)) complete.set(tip, safeGit(root, ['rev-parse', '--is-shallow-repository']).stdout.trim() === 'false'
       && safeGit(root, ['rev-list', '--count', tip]).ok)
@@ -266,16 +282,16 @@ export function declineBlock(repo, common, target) {
   const history = historyReader(repo)
   const holds = d => {
     if (resolved.some(e => e.refusal.target.head === d.head && Date.parse(d.at) <= Date.parse(e.decision.at))) return false
-    if (d.head === target.head || (target.pr && Number(d.pr) === Number(target.pr))) return true
-    if (typeof d.head !== 'string' || !HEAD_SHA.test(d.head)) return true
+    if (d.problem || !HEAD_SHA.test(d.head)) return true
+    if (d.head === target.head || (target.pr && d.pr === Number(target.pr))) return true
     return history(target.head, d.head) !== 'no' && !(target.mergeBase && history(target.mergeBase, d.head) === 'yes')
   }
   const held = declines.find(holds)
   if (!held) return null
   // Blocked and not retryable: the gate prints the reason as it is, and no caller starts another hunt.
+  const what = held.problem ?? `the hunt at ${held.head.slice(0, 12)} is incomplete`
   return { blocked: true, retryable: false, kind: 'declined_steps',
-    reason: held.problem ? `${held.problem} (${held.file}). A person decides`
-      : `the hunt at ${String(held.head).slice(0, 12)} is incomplete: the provider declined ${held.steps.join(', ')} (${held.file}). A person decides` }
+    reason: `${what}${held.steps.length ? `: the provider declined ${held.steps.join(', ')}` : ''} (${held.file}). A person decides` }
 }
 
 // The hunted head a ledger stands for: its latest run, if that run finished. A fill is never a hunt on its own.
