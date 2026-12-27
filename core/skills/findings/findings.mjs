@@ -207,6 +207,12 @@ export function emptyLedger(key) {
   return { version: 1, key, target: null, findings: [], coverage: [], routing: null, status: null, reason: null, runs: [] }
 }
 
+// What a hunt records for a step its provider declined. The run lists those steps in `declined`, by label, whether or
+// not it finished. A run with one is never a finished review: review-status does not count it, disposition never passes it.
+export const DECLINED_NOTE = 'not reviewed (provider declined)'
+export const declinedSteps = ledger => ledger?.runs?.at(-1)?.declined ?? []
+const isStepList = d => Array.isArray(d) && d.length > 0 && d.every(x => typeof x === 'string' && x)
+
 // Problems with a ledger, as plain strings; empty means it is sound.
 // A coverage row's status. Only 'covered' counts as covered; any other value, or none, does not.
 const COVERAGE_STATUSES = ['covered', 'partial', 'not_covered']
@@ -217,6 +223,10 @@ export function ledgerProblems(l) {
   if (typeof l.key !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(l.key)) p.push(`key must be a slug, got ${JSON.stringify(l.key)}`)
   if (!Array.isArray(l.findings)) return [...p, 'findings must be a list']
   if (!Array.isArray(l.runs)) p.push('runs must be a list')
+  else l.runs.forEach((r, i) => {
+    const d = r?.declined
+    if (d !== undefined && !isStepList(d)) p.push(`runs[${i}].declined must be a non-empty list of step labels`)
+  })
   if (l.fill !== undefined && !(l.fill && typeof l.fill === 'object' && Array.isArray(l.fill.lenses) && l.fill.lenses.length
     && l.fill.lenses.every(x => LENSES.includes(x)) && new Set(l.fill.lenses).size === l.fill.lenses.length && PROVIDERS.includes(l.fill.provider))) {
     p.push(`fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
@@ -302,6 +312,9 @@ export function saveRun(ledger, intake, result, at, started = null) {
     || new Set(fill.lenses).size !== fill.lenses.length || !PROVIDERS.includes(fill.provider))) {
     throw new Error(`a fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
   }
+  // A decline that cannot be read is refused, never dropped: without it the run could read as a pass.
+  const declined = Array.isArray(result.declined) && !result.declined.length ? undefined : result.declined
+  if (declined !== undefined && !isStepList(declined)) throw new Error('the run result\'s declined must be a list of step labels')
   const finished = result.status === 'done'
   const next = finished
     ? {
@@ -330,6 +343,7 @@ export function saveRun(ledger, intake, result, at, started = null) {
     // it made. Any value but undefined or false counts. (incomplete, any node that returned nothing, drops no finding.)
     ...(result.capped !== undefined && result.capped !== false ? { capped: true } : {}),
     ...(fill !== null ? { fill: { lenses: [...fill.lenses], provider: fill.provider } } : {}),
+    ...(declined ? { declined: [...declined] } : {}),
   }
   // Ordinary run metadata. A result copied from another intake cannot move
   // its start time forward just because it was saved later.
@@ -345,7 +359,8 @@ export function saveRun(ledger, intake, result, at, started = null) {
       && lenses.every(lens => next.coverage.some(c => c.lens === lens)
         && result.history.some(h => h.node === 'hunt' && h.lens === lens && !h.discarded))
   }
-  next.runs = [...(ledger.runs || []), run].slice(-MAX_RUNS)
+  // A run with a declined step is kept past the cap: it is the lasting record of that decline.
+  next.runs = [...(ledger.runs || []), run].filter((r, i, all) => r?.declined || i >= all.length - MAX_RUNS)
   return next
 }
 
@@ -448,7 +463,7 @@ export function uncoveredLenses(ledger) {
 // The PR's disposition, computed from findings and acceptance verdicts, never chosen by a model:
 // manual_review when the last run did not finish; changes_requested when a
 // confirmed or reproduced bug above LOW is still open or acceptance failed; manual_review when a
-// HIGH or CRITICAL one is unsettled, a lens was not fully covered, or acceptance has not passed; pass
+// HIGH or CRITICAL one is unsettled, a lens was not fully covered, the provider declined a step, or acceptance has not passed; pass
 // otherwise.
 export function disposition(ledger) {
   if (ledger.status && ledger.status !== 'done') return { disposition: 'manual_review', because: [`the last run stopped: ${ledger.reason || ledger.status}`] }
@@ -460,10 +475,12 @@ export function disposition(ledger) {
   const unsettled = open.filter(f => BLOCKING.includes(f.severity) && ['candidate', 'contested', 'not_reproduced'].includes(f.verification_status))
   const uncovered = uncoveredLenses(ledger)
   const pending = acceptance.filter(a => a.verdict !== 'PASS')
-  if (unsettled.length || uncovered.length || pending.length) {
+  const declined = declinedSteps(ledger)
+  if (unsettled.length || uncovered.length || declined.length || pending.length) {
     return { disposition: 'manual_review', because: [
       ...unsettled.map(f => f.finding_id),
       ...uncovered.map(c => `${c && c.lens} ${c && c.status === 'partial' ? 'partly covered' : 'not covered'}${c && c.assignedTo ? ` (assigned to ${c.assignedTo})` : ''}${c && c.missing ? ' (no coverage row)' : ''}`),
+      ...declined.map(label => `${label} ${DECLINED_NOTE}: a person decides`),
       ...pending.map(a => `${a.id} acceptance not run: ${a.verdict === 'ERROR' ? a.reason || 'no reason was recorded' : 'no run was recorded'}`),
     ] }
   }

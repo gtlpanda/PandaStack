@@ -67,6 +67,8 @@ await test("one copy: only core/skills/native-runtime/limits.mjs defines the lim
   const walk = (at) => {
     for (const entry of readdirSync(at, { withFileTypes: true })) {
       if (["node_modules", ".git", ".claude", "logs"].includes(entry.name)) continue;
+      // Other suites keep copies of the kit in these ignored folders of the checkout root; a stopped run leaves one.
+      if (at === REPO && entry.isDirectory() && entry.name.startsWith(".dev-native-projects-")) continue;
       const path = join(at, entry.name);
       if (path === SELF) continue; // this guard's own self-test strings
       if (entry.isDirectory()) walk(path);

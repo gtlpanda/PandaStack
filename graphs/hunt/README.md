@@ -83,6 +83,22 @@ another hunt. See [the review handoff](../../docs/pr-first-delivery.md#hand-off-
 for the read-only status command and the distinction between the current and
 refused commits.
 
+In a native discover hunt, a declined hunter or reproducer is recorded as "not
+reviewed (provider declined)" and the other steps still finish, with their
+findings in the ledger and report. The run's `declined` list in the ledger names
+every declined step, finished or not. The declined request is never sent again,
+the hunt exits 12, its disposition is never `pass`, and the head stays blocked
+until a person decides. A run with a declined step never covers a commit and
+admits no fill. The decline is saved in the ledger before the hunt goes on, which
+also ends any earlier pass there, so a missing receipt changes nothing: the PR
+gates, intake, a new hunt and tree cleanup all stop, and the reason names the
+declined steps and the ledger. Ledgers set aside by a later hunt, fills and
+damaged ledgers count too, and so does a decline that a shallow or partial clone
+cannot place. To clear it, a person resolves the receipt for that head; if the
+receipt is lost, they put it back or move that ledger out of the Git directory.
+A declined impact map, skeptic or referee, any decline in a repair hunt, or a
+receipt that cannot be saved stops the hunt.
+
 **What "covers" means.** A ledger whose latest run finished at head H covers
 commit X when two things hold:
 - **The hunt saw everything.** Its range started no later than X's merge-base

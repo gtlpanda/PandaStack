@@ -86,6 +86,17 @@ function stateDir(ledger = LEDGER({ impact: IMPACT }), root = mkdtempSync(join(r
 const rootOf = dir => dirname(dirname(dir))
 const graphInput = (dir, ...flags) => spawnSync(process.execPath, [INTAKE_SCRIPT, 'graph-input', dir, ...flags], { encoding: 'utf8' })
 const FILL_DIR = dir => dirname(fillLedgerPath(dir, HEAD, 'claude'))
+await test('a hunt with a declined step admits no fill: a person decides, and the one fill attempt is not used up', () => {
+  for (const status of ['done', 'escalate']) {
+    const dir = stateDir(LEDGER({ impact: IMPACT, status, runs: [{ head: HEAD, status, declined: ['hunt: errors'] }] }))
+    try {
+      const r = graphInput(dir, '--fill', 'security', '--provider', 'claude')
+      assert.equal(r.status, 1, r.stdout)
+      assert.match(r.stderr, /the provider declined hunt: errors.*A person decides/)
+      assert.deepEqual([existsSync(FILL_DIR(dir)), readFillAttempts(dir)], [false, []])
+    } finally { rmSync(rootOf(dir), { recursive: true, force: true }) }
+  }
+})
 await test('a fill the hunt admits gets a state dir of its own: the intake, only its lenses, the earlier impact, no earlier findings', () => {
   const dir = stateDir(LEDGER({ impact: IMPACT, findings: [] }))
   try {
