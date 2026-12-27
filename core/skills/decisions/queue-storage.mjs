@@ -6,7 +6,7 @@ import { validId } from './records.mjs'
 
 export const queueError = code => Object.assign(new Error(`Decision queue: ${code}`), { code })
 const codes = new Set(['INVALID_DECISION', 'CONFLICT', 'NOT_FOUND', 'WRONG_RECIPIENT', 'STALE',
-  'EXPIRED', 'CANCELLED', 'NOT_READY', 'CORRUPT', 'IO_ERROR', 'MANUAL_HANDOFF'])
+  'EXPIRED', 'CANCELLED', 'NOT_READY', 'BUSY', 'CORRUPT', 'IO_ERROR', 'MANUAL_HANDOFF'])
 export function guarded(work) {
   try { return work() } catch (error) {
     const code = codes.has(error?.code) ? error.code : [11, 26].includes(error?.errcode & 255) ? 'CORRUPT' : 'IO_ERROR'
@@ -18,6 +18,7 @@ const anchor = fd => `/proc/self/fd/${fd}`
 const privateMode = (info, mode) => info.uid === process.getuid() && (info.mode & 0o7777) === mode
 const FILE = 'decisions.sqlite'
 const APP_ID = 0x50445131
+const BUSY_TIMEOUT_MS = 5000
 const SCHEMA = [
   'CREATE TABLE queue_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL, namespace TEXT NOT NULL) STRICT',
   'CREATE TABLE decisions (id TEXT PRIMARY KEY NOT NULL, snapshot TEXT NOT NULL) STRICT',
@@ -104,7 +105,7 @@ export function openQueueStorage(directory) {
       dbIdentity = lstatSync(path)
       fsyncSync(directoryFd)
       db = new DatabaseSync(path, { enableDoubleQuotedStringLiterals: false, allowExtension: false })
-      db.exec('PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF; PRAGMA synchronous=EXTRA')
+      db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}; PRAGMA trusted_schema=OFF; PRAGMA synchronous=EXTRA`)
       // Refuse unsupported recovery modes before any schema transaction.
       requireStorage(db.prepare('PRAGMA journal_mode').get().journal_mode === 'delete')
       function metadata() {
@@ -116,23 +117,33 @@ export function openQueueStorage(directory) {
         requireStorage(rows.length === 1 && rows[0].singleton === 1 && rows[0].version === 1 && validId(rows[0].namespace))
         return rows[0].namespace
       }
-      function transaction(write, work, initializing = false) {
+      function transaction(write, work, { initializing = false, waitForLock = true } = {}) {
         return guarded(() => {
           if (closed) throw queueError('IO_ERROR')
-          checkFiles()
-          db.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN')
+          // Polling handles contention with its own timer and deadline.
+          if (!waitForLock) db.exec('PRAGMA busy_timeout=0')
+          let transactionOpen = false
           try {
+            checkFiles()
+            db.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN')
+            transactionOpen = true
             if (!initializing) metadata()
             const value = work(db)
             checkFiles()
             db.exec('COMMIT')
+            transactionOpen = false
             // EXTRA syncs rollback-journal deletion. Sync the leaf as well so
             // initial database publication has the same durable boundary.
             if (write) fsyncSync(directoryFd)
             return value
           } catch (error) {
-            try { db.exec('ROLLBACK') } catch { /* Preserve original failure. */ }
+            if (transactionOpen) {
+              try { db.exec('ROLLBACK') } catch { /* Preserve original failure. */ }
+            }
+            if (!waitForLock && (error?.errcode & 255) === 5) throw queueError('BUSY')
             throw error
+          } finally {
+            if (!waitForLock && !closed) db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}`)
           }
         })
       }
@@ -148,7 +159,7 @@ export function openQueueStorage(directory) {
         }
         metadata()
         requireStorage(db.prepare('PRAGMA quick_check').get().quick_check === 'ok')
-      }, true)
+      }, { initializing: true })
       return { transaction, namespace: () => transaction(false, metadata), close: () => guarded(cleanup) }
     } catch (error) {
       try { cleanup() } catch { /* Opening failure remains primary. */ }
