@@ -29,24 +29,30 @@ export async function runCases(cases, register, { offline = false } = {}) {
   const names = cases.map(([name]) => name), invoked = []
   assert.ok(names.length && new Set(names).size === names.length, 'Invalid selected fixture cases')
   for (const [name, run] of cases) {
-    let active = false
+    let active = false, finished
     await register(name, async t => {
       invoked.push(name)
       t.skip = t.todo = () => assert.fail('Fixture case cannot be skipped')
-      active = true
-      try { await run(t) } finally { active = false }
+      active = true; finished = Promise.withResolvers()
+      try { await run(t) } finally { active = false; finished.resolve() }
     })
-    assert.ok(!active, 'Fixture callback still active after registration settled')
+    const early = active
+    // A native timeout settles registration first. Let the callback clean up before the suite stops.
+    // Wait only then: on Node 25 an extra await between cases ends the test root early.
+    if (early) await finished.promise
+    assert.ok(!early, 'Fixture callback still active after registration settled')
   }
   // Native Node filters omit callbacks. Live runs and workflow gates still require every case.
   if (!offline || register !== nodeTest) assert.deepEqual(invoked, names, 'Incomplete fixture case results')
 }
+// A case that timed out must not start another browser or evidence run.
+export const whileActive = (signal, run) => (...args) => { signal?.throwIfAborted(); return run(...args) }
 // One rule for every path this suite executes or imports from: walk it from / without following links.
 // Each node belongs to root or the runner and no other account can write it. A sticky directory is
 // accepted only where asked, because its entries cannot be replaced by other accounts.
 export function ownedPath(target, uid, files = fs, leaf = info => info.isDirectory(), sticky = false) {
   assert.ok(absolutePath(target) && target.isWellFormed())
-  const parts = target.slice(1).split('/')
+  const parts = target === '/' ? [] : target.slice(1).split('/')
   assert.ok(parts.every(part => part && part !== '.' && part !== '..'))
   // Inspect each parent before descending. Resolving links first would hide them.
   let path = '/'
@@ -61,6 +67,11 @@ export function ownedPath(target, uid, files = fs, leaf = info => info.isDirecto
     }
   }
   return path
+}
+// The only way this suite picks a temporary parent, offline and live.
+export function ownedTemp(parent = tmpdir()) {
+  try { return ownedPath(fs.realpathSync(parent), process.getuid(), fs, info => info.isDirectory(), true) }
+  catch (cause) { throw Error('Fixture temporary parent must be writable only by root or the runner, or sticky', { cause }) }
 }
 export async function preflight(platform, uid, prepare, probe, files = fs) {
   assert.ok(platform === 'linux' && uid > 0, 'Live fixture tests require non-root Linux')
@@ -103,8 +114,8 @@ function resolveChromium(entry, cwd, environment = process.env, { wrap = wrapIso
   if (absolutePath(path) && stdout === JSON.stringify(path) + '\n') return path
   throw Error('Invalid Chromium resolver output')
 }
-function fixtureParent(parent, repo = checkout, query = gitRead) {
-  const tmp = fs.realpathSync(parent), metadata = ['--git-dir', '--git-common-dir'].map(flag => {
+function fixtureParent(parent, repo = checkout, query = gitRead, owned = ownedTemp) {
+  const tmp = owned(parent), metadata = ['--git-dir', '--git-common-dir'].map(flag => {
     const reply = query(repo, 'rev-parse', '--path-format=absolute', flag), path = reply.slice(0, -1)
     assert.ok(reply.endsWith('\n') && absolutePath(path), 'Invalid fixture Git path')
     return path
@@ -119,7 +130,7 @@ function fixtureParent(parent, repo = checkout, query = gitRead) {
 export function installedEntry(cwd) {
   return fs.realpathSync(createRequire(join(cwd, 'help.mjs')).resolve('./node_modules/playwright/'))
 }
-export async function liveCase(name, diagnostic) {
+export async function liveCase(name, diagnostic, signal) {
   const saved = process.env.TMPDIR; let root
   try {
     const kit = await preflight(process.platform, process.getuid?.(), () => {
@@ -130,7 +141,7 @@ export async function liveCase(name, diagnostic) {
         return { entry, nodeModules: fs.realpathSync(join(headCwd, 'node_modules')), executablePath: resolveChromium(entry, headCwd) }
       })
     }, isolation)
-    await audit(name, kit, diagnostic)
+    await audit(name, kit, diagnostic, signal)
   } finally {
     if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved
     if (root) try { fs.rmdirSync(root) } catch (error) { fs.rmSync(root, { recursive: true, force: true }); throw error }
@@ -182,7 +193,7 @@ function withBaseFailure(repo, kit, run) {
   replace(dirname(pkg))
   try { return run() } finally { replace(original); assert.deepEqual([fs.readlinkSync(link), fs.realpathSync(link)], [original, kit.nodeModules]) }
 }
-async function audit(name, kit, diagnostic) {
+async function audit(name, kit, diagnostic, signal) {
   const negative = name === 'base setup failure', regression = negative || name === 'regression'
   const launches = [], claims = [], snapshots = [], { executablePath, nodeModules } = kit
   let publications = 0, measured, baseline, testFile, retained, staged, completed = false, instrumentationError
@@ -199,14 +210,14 @@ async function audit(name, kit, diagnostic) {
         })
         assert.deepEqual(claims, regression ? [{ file: 'help.mjs', line: 1, path: '/help', expected: 200, actual: 404, quote: headLine }] : [])
         diagnostic(JSON.stringify({ build: gitRead(checkout, 'rev-parse', 'HEAD').trim(), head, mergeBase, fixtureId: sample.fixtureId, assertion, headSamples, baseSamples }))
-        if (name === 'C0 diagnostics') diagnostic(isolatedDiagnostics(dirname(repo), kit))
+        if (name === 'C0 diagnostics') diagnostic(whileActive(signal, isolatedDiagnostics)(dirname(repo), kit))
         return consume(sample)
-      }, { wrapIsolation, spawn(command, args, opts) {
+      }, { wrapIsolation, spawn: whileActive(signal, (command, args, opts) => {
         launches.push({ cwd: opts.cwd, home: opts.env.HOME, source: read(join(opts.cwd, 'help.mjs')) })
         return spawn(command, args, opts)
-      } }),
-    repro: (state, ...args) => observeEvidence(state, () => repro(state, ...args), snapshots),
-    recheck(state, opts) {
+      }) }),
+    repro: whileActive(signal, (state, ...args) => observeEvidence(state, () => repro(state, ...args), snapshots)),
+    recheck: whileActive(signal, (state, opts) => {
       try {
         const dir = join(state, 'repro', 'F1'); baseline = readLedger(join(state, 'ledger.json'), fixtureId)
         const [finding] = baseline.findings, art = finding.reproduction_artifact; testFile = art.test_file
@@ -220,7 +231,7 @@ async function audit(name, kit, diagnostic) {
         assert.deepEqual([trees(), read(art.path)], [before, bytes])
         staged = readLedger(join(state, 'ledger.json'), fixtureId); completed = true; return result
       } catch (error) { instrumentationError = error; throw error }
-    },
+    }),
     publish(path, ledger) { publications++; writeLedger(path, ledger) }
   })
   const output = negative ? await assert.rejects(pending, { message: 'Fixture recheck failed' }) : await pending
@@ -394,7 +405,7 @@ export function checkResolver() {
     assert.throws(() => invoke(patch), /child exit|Chromium resolver output/)
 }
 export function checkGitParent() {
-  const owned = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'fixture-parent-'))
+  const owned = fs.mkdtempSync(join(ownedTemp(), 'fixture-parent-'))
   try {
     const [checkout, git, common, hunt, sibling] = ['repo', 'git', 'common', 'external', 'external-other'].map(name =>
       fs.mkdirSync(join(owned, name), { recursive: true }))
@@ -403,19 +414,26 @@ export function checkGitParent() {
     for (const path of [hunt, fs.mkdirSync(join(hunt, 'child'), { recursive: true })])
       assert.throws(() => fixtureParent(path, checkout, query), /overlaps/)
     assert.equal(fixtureParent(sibling, checkout, query), sibling)
+    // The live parent follows the same rule as the offline workspaces.
+    for (const [mode, valid] of [[0o775, false], [0o757, false], [0o1777, true]]) {
+      fs.chmodSync(sibling, mode)
+      if (valid) assert.equal(fixtureParent(sibling, checkout, query), sibling)
+      else assert.throws(() => fixtureParent(sibling, checkout, query), /temporary parent/)
+    }
   } finally { fs.rmSync(owned, { recursive: true, force: true }) }
   const [repo, gitDir, commonDir] = ['/checkout', '/git data\n', '/common\ndata\n'], sibling = commonDir + '-sibling'
   const metadata = { '--git-dir': gitDir, '--git-common-dir': commonDir }
   const realpath = mock.method(fs, 'realpathSync', path => path), query = mock.fn((_, ...args) => metadata[args.at(-1)] + '\n')
+  const fixtureParentOf = (path, repo, query) => fixtureParent(path, repo, query, fs.realpathSync)
   try {
-    assert.equal(fixtureParent(sibling, repo, query), sibling)
+    assert.equal(fixtureParentOf(sibling, repo, query), sibling)
     assert.deepEqual(realpath.mock.calls.map(call => call.arguments[0]), [sibling, repo, gitDir, commonDir], 'Git path spelling changed')
     assert.deepEqual(query.mock.calls.map(call => call.arguments), Object.keys(metadata).map(flag => [repo, 'rev-parse', '--path-format=absolute', flag]))
     for (const path of [repo, gitDir, commonDir].flatMap(path => [path, join(path, 'nested')]).concat('/.git/ordinary'))
-      assert.throws(() => fixtureParent(path, repo, query), /overlaps/)
+      assert.throws(() => fixtureParentOf(path, repo, query), /overlaps/)
     for (const reply of [sibling, 'relative\n', '/nul\0\n', '\n']) assert.throws(
-      () => fixtureParent(sibling, repo, (...args) => args.at(-1) === '--git-dir' ? query(...args) : reply), /Invalid fixture Git path/)
-    assert.throws(() => fixtureParent(sibling, repo, () => { throw Error('Git failed') }), /Git failed/)
+      () => fixtureParentOf(sibling, repo, (...args) => args.at(-1) === '--git-dir' ? query(...args) : reply), /Invalid fixture Git path/)
+    assert.throws(() => fixtureParentOf(sibling, repo, () => { throw Error('Git failed') }), /Git failed/)
   } finally { realpath.mock.restore() }
 }
 export function checkObserver() {
