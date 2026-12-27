@@ -4,7 +4,8 @@
 // person or unreadable.
 // Run by scripts/test-workflow.mjs. Every fixture is a real temp repo with a fake gh (and fake fetch, but for fetchFor).
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
@@ -431,3 +432,15 @@ await test('F4: a marker directory that refuses the file (not an existing claim)
     assert.deepEqual(merges(), [])
   } finally { chmodSync(markerDir, 0o700) }
 }))
+
+await test('F2: run through an installed (symlinked) skill directory, the CLI still runs: bad usage is exit 1 with the usage line', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'auto-merge-link-')))
+  try {
+    const skill = fileURLToPath(new globalThis.URL('../skills/release-pr', import.meta.url))
+    symlinkSync(skill, join(root, 'release-pr'))
+    for (const entry of [join(skill, 'auto-merge.mjs'), join(root, 'release-pr', 'auto-merge.mjs')]) {
+      const r = spawnSync(process.execPath, [entry, 'bogus'], { encoding: 'utf8', env: ENV })
+      assert.deepEqual([r.status, r.stdout], [1, ''], `${entry}: ${r.stderr}`); assert.match(r.stderr, /^usage: auto-merge\.mjs run /, entry)
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})

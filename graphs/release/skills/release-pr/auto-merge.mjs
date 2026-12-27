@@ -16,7 +16,7 @@
 // and gh calls release-native makes.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv } from '../../../build/skills/build-app/driver/proc.mjs'
@@ -244,4 +244,7 @@ export function main(argv, io = {}) {
   return worst
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2))
+// Run only as a program. The installed skill directory is a symlink: import.meta.main, or before Node 24.2 the real
+// paths (S2a hunt r1 F2), as merge-facts does.
+const isMain = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false } }
+if (import.meta.main ?? (process.argv[1] && isMain())) process.exitCode = main(process.argv.slice(2))
