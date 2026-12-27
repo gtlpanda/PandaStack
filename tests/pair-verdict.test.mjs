@@ -1,8 +1,12 @@
 // Exercise the QA verdict for a reported build compared with main.
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test as nodeTest } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { pairVerdict } from '../graphs/qa/tool/pair-verdict.mjs'
+import { test as workflowTest } from '../scripts/workflow-harness.mjs'
 
+const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
+const test = direct ? nodeTest : workflowTest
 const pass = Object.freeze({ status: 'pass' })
 const fail = Object.freeze({ status: 'fail' })
 const invalid = reason => ({ status: 'invalid', reason })
@@ -21,7 +25,7 @@ for (const [reported, main, verdict, summary] of [
   [pass, pass, 'UNREPRODUCED', /not reproduced on either build/i],
   [pass, fail, 'REGRESSION_ON_MAIN', /passes on the reported build.*fails on main.*triage.*separately/i]
 ]) {
-  test(`reports ${verdict} for ${reported.status}/${main.status}`, () => {
+  await test(`reports ${verdict} for ${reported.status}/${main.status}`, () => {
     const input = Object.freeze({ reported, main })
     const result = pairVerdict(input)
     assert.equal(result.verdict, verdict)
@@ -33,7 +37,7 @@ for (const [reported, main, verdict, summary] of [
   })
 }
 
-test('names invalid sides in reported-build then main order', () => {
+await test('names invalid sides in reported-build then main order', () => {
   const crash = Object.freeze(invalid('fixture did not start'))
   const timeout = Object.freeze(invalid('timed out'))
   inconclusive(Object.freeze({ reported: crash, main: pass }), 'reported build: fixture did not start')
@@ -41,7 +45,7 @@ test('names invalid sides in reported-build then main order', () => {
   inconclusive({ reported: crash, main: timeout }, 'reported build: fixture did not start; main: timed out')
 })
 
-test('treats absent input and undefined or null sides as missing', () => {
+await test('treats absent input and undefined or null sides as missing', () => {
   const both = 'reported build: missing; main: missing'
   assert.equal(pairVerdict().reason, both)
   inconclusive(null, both)
@@ -52,7 +56,7 @@ test('treats absent input and undefined or null sides as missing', () => {
   inconclusive({ main: invalid('timed out') }, 'reported build: missing; main: timed out')
 })
 
-test('rejects malformed sides and every status besides pass, fail and invalid', () => {
+await test('rejects malformed sides and every status besides pass, fail and invalid', () => {
   for (const side of [5, 'pass', [], Object.assign([], pass)]) {
     inconclusive({ reported: pass, main: side }, 'main: malformed')
   }
@@ -63,14 +67,14 @@ test('rejects malformed sides and every status besides pass, fail and invalid', 
   inconclusive(Object.assign([], { reported: pass, main: fail }), 'reported build: malformed; main: malformed')
 })
 
-test('reports an invalid side without a usable reason', () => {
+await test('reports an invalid side without a usable reason', () => {
   for (const reason of [undefined, '', '   ', 5, null, {}]) {
     inconclusive({ reported: pass, main: invalid(reason) }, 'main: no reason given')
   }
   inconclusive({ reported: invalid('  timed out  '), main: pass }, 'reported build:   timed out  ')
 })
 
-test('unreadable inputs leave the other side available for diagnosis', () => {
+await test('unreadable inputs leave the other side available for diagnosis', () => {
   const throwRead = () => { throw new Error('unreadable fixture') }
   inconclusive({ get reported() { return throwRead() }, main: invalid('timed out') },
     'reported build: unreadable; main: timed out')
