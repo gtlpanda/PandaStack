@@ -3,16 +3,21 @@ import { autobuildTracking } from '../../../../core/skills/native-runtime/adapte
 // Codex sessions use the saved CLI login. No Claude flags, hooks or API fallback.
 // The argv and the spawn are core's (CP-09e2, D129); this file keeps autobuild's choices and prompt.
 import { codexExecArgs, runCodexExec } from '../../../../core/skills/native-runtime/codex-exec.mjs';
+import { SPAWN_FAILED_EXIT, openPrivateLog } from '../../../../core/skills/native-runtime/supervise.mjs';
+import { readBuilderSandbox } from '../../../../core/skills/native-runtime/codex-mode.mjs';
+import { trustedReviewGate } from '../../../hunt/skills/bughunt/codex-hook.mjs';
 import { validateConcurrency } from "../../../../scripts/agent-config.mjs";
+import { closeSync, writeFileSync } from "node:fs";
 import { buildEnv, evidencePromptLine } from "./proc.mjs";
 import { observeContextLaunch } from './context-receipt.mjs';
 
 // `rules` replaces the autobuild session rules for another driver (/build-app); the default is unchanged.
-export function codexArgs(config, { prompt, appendSystemPrompt = "", role = "builder", outputFile, schemaFile, rules: rulesOverride } = {}) {
+export function codexArgs(config, { prompt, appendSystemPrompt = "", role = "builder", outputFile, schemaFile, rules: rulesOverride, unsandboxed = false } = {}) {
   const probe = role === "probe";
   // ignoreUserConfig: false keeps user hooks running; the Codex review gate is one (D128 decision 3).
   const args = codexExecArgs({
     sandbox: probe ? "read-only" : "workspace-write", ignoreUserConfig: false,
+    ...(unsandboxed ? { unsandboxed: true } : {}),
     model: probe ? config.probeModel : config.model, reasoningEffort: probe ? "high" : config.codex.reasoningEffort,
     // Always sent: a missing value is an error, as before, never a dropped flag.
     subagentModel: config.subagentModel, maxConcurrentSubagents: validateConcurrency(config.maxConcurrentSubagents),
@@ -37,11 +42,38 @@ export async function runCodex(config, options, track = (child) => child) {
   return withTrackedRun(autobuildTracking(config, "session"), () => runCodexWork(config, options, track));
 }
 
+// Whether this session runs without Codex's sandbox. Only a builder can, only by the owner's machine setting, read from
+// this process's own environment (never the project's), and only when Codex reports the owner's review gate trusted: the
+// session loads the user's hooks, so a trusted gate runs in it. Throws the reason when the gate cannot be relied on.
+async function builderUnsandboxed(config, role, env) {
+  if (role !== "builder") return false;
+  const { builderSandbox, reason } = readBuilderSandbox({ env: process.env, repoValue: config.codex.builderSandbox });
+  if (reason) console.error(`autobuild: ${reason}`);
+  if (builderSandbox === "on") return false;
+  for (const name of ["HOME", "CODEX_HOME", "PANDASTACK_CODEX_SKILLS_DIR"]) {
+    if (env[name] !== process.env[name]) throw new Error(`the review gate cannot be relied on: the project's environment sets ${name}`);
+  }
+  await trustedReviewGate({ codexBin: config.codexBin, env });
+  return true;
+}
+
+// A session that must not start ends like one that could not: exit 127, an empty log, and the reason in its error log.
+function refuseToStart(logFile, message) {
+  console.error(`autobuild: ${message}`);
+  closeSync(openPrivateLog(logFile));
+  const fd = openPrivateLog(`${logFile}.stderr`);
+  try { writeFileSync(fd, `${message}\n`); } finally { closeSync(fd); }
+  return SPAWN_FAILED_EXIT;
+}
+
 async function runCodexWork(config, options, track) {
-  const { args, input } = codexArgs(config, options);
   // A Codex session says which provider it is: a parent or project env.vars PANDASTACK_PROVIDER=claude
   // must not make the tools the session runs take Claude. core drops a parent's CODEX_THREAD_ID.
   const env = buildEnv(config, { AUTOBUILD_BACKEND: "codex", PANDASTACK_PROVIDER: "codex", AUTOBUILD_ACTIVE: "1", AUTOBUILD_ROLE: options.role, AUTOBUILD_DELIVERY_MODE: config.deliveryMode ?? "full" });
+  let unsandboxed;
+  try { unsandboxed = await builderUnsandboxed(config, options.role, env); }
+  catch (error) { return refuseToStart(options.logFile, `The builder was not started: ${error.message}`); }
+  const { args, input } = codexArgs(config, { ...options, unsandboxed });
   options.beforeLaunch?.();
   const minutes = options.role === "probe" ? 2 : config.codex.sessionTimeoutMinutes;
   return runCodexExec(config.codexBin, args, {

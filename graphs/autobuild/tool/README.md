@@ -505,7 +505,8 @@ explicit path is used alone: no listing, warning or comparison.
 
 ### Verification and operational differences
 
-- Sessions use `workspace-write` and `approval_policy=never`. Codex's own sandbox,
+- Sessions use `workspace-write` and `approval_policy=never`, unless the machine's owner
+  turned the builder sandbox off (next section). Codex's own sandbox,
   user/project configuration and managed policies apply. Claude's allowedTools,
   disallowedTools and PreToolUse/Stop hooks are not installed in Codex. The one
   PandaStack hook a session does run is the review gate, when `install.sh --codex`
@@ -542,6 +543,26 @@ The skill source remains `graphs/autobuild/skills/autobuild`. Codex can discover
 it through `~/.agents/skills/autobuild` or `~/.codex/skills/autobuild`. Use the
 explicit Codex installation mode documented in `docs/install.md`; it does
 not copy Claude credentials, settings or hooks.
+
+### Builder sessions without the Codex sandbox
+
+The owner's machine setting `~/.config/pandastack/codex.json`, exactly
+`{"builderSandbox":"off"}` (`graphs/dev/README.md`, "Native Codex sandbox"), also covers
+autobuild's builder sessions and `/build-app`'s slice sessions. Reviews, probes and
+the final hunt stay sandboxed. An unsandboxed builder can change anything the account can, on the
+whole machine and the network.
+
+- **A project cannot turn the sandbox off.** `"codex": { "builderSandbox": "on" }` in
+  autobuild.json keeps it on for that project; any other value there also keeps it on.
+- **The review gate must be trusted.** Before each unsandboxed builder, autobuild asks Codex
+  whether the installed gate is trusted. If it is not, or the project's `env.vars` change `HOME`,
+  `CODEX_HOME` or `PANDASTACK_CODEX_SKILLS_DIR`, or switch the gate off, the builder does not
+  start: the session ends with exit 127 and its `.stderr` log says why. `./install.sh --codex`
+  installs and trusts the gate.
+- **The checks after the session do not change.** Edits to frozen files, feature flags or git
+  control files still stop the run. They see the project only, not the rest of the machine.
+- **Not covered:** a project's `env.pathPrepend` or `NODE_OPTIONS` can change the `node` that runs
+  the gate. Such a project already runs its own gate commands on the host, outside any sandbox.
 
 ### Parity contract
 

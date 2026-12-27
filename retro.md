@@ -5606,3 +5606,17 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   graph-input never passes earlier findings); C7 (a fill row says acceptance-settled; the first leg's runs still gate).
 - **Tests:** 5, each failing on part d: save paths, two review-status reads, head on both result kinds, the mapper.
   `refusal-admission` saved a result from another head and expected a denial; it now expects the save refused.
+
+## 128. The owner can run Codex builders without the sandbox, never without the review gate (2026-12-26)
+
+- **What changed:** `~/.config/pandastack/codex.json`, exactly `{"builderSandbox":"off"}`, starts Codex builders with
+  no sandbox. Part 1: the setting's reader (anything unclear keeps the sandbox on and says why) and an owner-only
+  record beside the log of every unsandboxed launch. Part 2: `/dev`'s edit workers. Part 3: autobuild's builder and
+  `/build-app`'s slice sessions. Hunt, review, audit, release and probe sessions stay sandboxed.
+- **The gate:** without a sandbox, the review gate is what stands between a builder and a push. Each launch first asks
+  Codex whether the installed gate is trusted; if not, the builder does not start (autobuild: exit 127, reason in the
+  session's `.stderr`). A project can force the sandbox on, never off, and cannot point the check at another home.
+- **Not covered:** a project's `PATH` or `NODE_OPTIONS` can change the `node` that runs the gate; that project already
+  runs its own commands on the host. The checks after a session see the project, not the rest of the machine.
+- **Tests:** part 3 adds 9 in `codex-sandbox.test.mjs`, two of them whole `autobuild run`s; removing any of eight
+  pieces of the change makes at least one fail.
