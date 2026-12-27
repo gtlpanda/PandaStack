@@ -119,13 +119,14 @@ function selectsDestination(flags, ghRepo, ghHost, target) {
   return flag(flags, '-R', '--repo') !== undefined || ghRepo || ghHost || target?.includes('://')
 }
 // The one parser of a PR url: { authority, owner, name, number, url } for exactly https://<host>[:<port>]/<owner>/<name>/
-// pull/<n>[/], or null (credentials, a query, another path, a '.' or '..' segment, a leading zero, a port of 0 or past
-// 65535). authority is lower case with the default port dropped: the host every gh call about this PR names
+// pull/<n>[/], or null (credentials, a query, another path, a '.' or '..' owner or name, a leading zero, a port of 0
+// or past 65535). Owner and name take what the gate always took ([\w.-]+: a .github repository too). authority is lower case with the default port dropped: the host every gh call about this PR names
 // (--hostname), and the authority the checkout's origin is compared on. number, when given, must be the url's.
-const PR_LOCATION = /^https:\/\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::([1-9]\d{0,4}))?\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/([A-Za-z0-9_][A-Za-z0-9_.-]*)\/pull\/([1-9]\d{0,8})\/?$/
+const PR_LOCATION = /^https:\/\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::([1-9]\d{0,4}))?\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,8})\/?$/
 export function prLocation(url, number) {
   const m = typeof url === 'string' ? PR_LOCATION.exec(url) : null
   if (m === null || (m[2] !== undefined && Number(m[2]) > 65535) || (number && String(number) !== m[5])) return null
+  if ([m[3], m[4]].some(s => s === '.' || s === '..')) return null
   const port = m[2] === undefined || m[2] === '443' ? '' : `:${m[2]}`
   return { authority: m[1].toLowerCase() + port, owner: m[3], name: m[4], number: Number(m[5]), url }
 }

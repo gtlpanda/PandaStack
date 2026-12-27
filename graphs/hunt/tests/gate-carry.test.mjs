@@ -224,6 +224,11 @@ await test('one parser of PR urls: the authority keeps its port; anything that i
     assert.equal(prLocation(bad), null, String(bad))
   }
   assert.equal(prLocation('https://github.com/o/r/pull/7', 8), null, 'another number')
+  // Every name main's parser took, a leading dot or dash included (a .github repository); only '.' and '..' are refused.
+  for (const [owner, name] of [['o', '.github'], ['.o', 'r'], ['o', '-x'], ['o-', 'r_'], ['O', 'R.git']]) {
+    assert.deepEqual([prLocation(`https://github.com/${owner}/${name}/pull/7`)?.owner, prLocation(`https://github.com/${owner}/${name}/pull/7`)?.name], [owner, name], `${owner}/${name}`)
+  }
+  for (const bad of ['https://github.com/o/./pull/7', 'https://github.com/./r/pull/7', 'https://github.com/o/../pull/7', 'https://github.com/o/r r/pull/7']) assert.equal(prLocation(bad), null, bad)
 })
 
 await test('a PR url with an explicit port carries: the tip is read on that authority (S2a hunt r2 F9)', () => fixture(({ head, base, ledger, decide }) => {
