@@ -78,7 +78,9 @@ refusal. Check `autobuild status` for the actual live-loop state.
 
 A trusted provider refusal ends builder/review/probe work with exit15. Native
 hunt refusals return exit12 and persist a repository refusal receipt and bounded
-provisional status/report. Later hunt entry stops without new inference. A
+provisional status/report. In a discover hunt a declined hunter or reproducer is
+recorded and the other steps finish; any other decline stops the hunt. Later
+hunt entry stops without new inference. A
 completed model response is not a reproduced bug or verified fix. Partial report
 failure does not clear the refusal; inspect retained evidence without retrying
 refused work or switching providers. Historical incidents are not automatically

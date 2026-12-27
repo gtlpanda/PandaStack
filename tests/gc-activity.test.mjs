@@ -99,6 +99,8 @@ await test('activity retains uncertain or active evidence and clears a complete 
       put(join(f.common, 'native-hunt-refusal.json'), !valid ? sentinel : { version: 1, kind: 'provider_refusal', retryable: false, repository: f.common, run: { id: 'retained', directory },
         target: { kind: 'branch', label: sentinel, base: 'main', head: f.candidate.head }, leaf, protocol: { path: directory + '/001-hunter.jsonl', sha256: '0'.repeat(64), bytes: 1, event: 'error', line: 1 }, observedAt: time('.000'), statusPath: directory + '/status.json' });
     }]),
+    ['declined step, no receipt', 'refusal-retained', f => { const target = { head: 'a'.repeat(40) }; put(join(f.common, 'bughunt/foreign/ledger.json'),
+      saveRun(emptyLedger('foreign'), { target }, { status: 'done', findings: [], declined: ['hunt: security'] }, time())); }],
     ...['.git/harness-dev/scope-active', '.git/harness-build/app/driver.pid', '.git/harness-build/app/session.pid', '.harness/loop.pid'].map(name => [name, 'local-marker', f => put(join(f.repo, name), sentinel)]),
     ['bad config', 'local-unavailable', f => put(join(f.repo, 'autobuild.json'), sentinel)], ['configured loop', 'local-marker', f => { put(join(f.repo, 'autobuild.json'), { stateDir: 'custom' }); put(join(f.repo, 'custom/loop.pid'), sentinel); }],
     ['flock', 'flock-uncertain', f => { const lockFile = join(f.root, 'flock'); put(lockFile, ''); put(join(f.repo, 'autobuild.json'), { ciParity: { ciFile: 'ci.yml', steps: [{ name: 'ci', run: 'true' }], lockFile } }); }],
