@@ -249,6 +249,7 @@ function rerun({ gh, key, about, marker, done, now }) {
   return done('escalate', { ...about, reason: `a merge of this head was attempted (${marker}); ${UNKNOWN}` })
 }
 
+const SWEEP_MAX = 1000
 const USAGE = 'usage: auto-merge.mjs run --repo <absolute checkout> --pr <number> [--wait <minutes, 0-120>] | sweep --repo <absolute checkout>'
 const ALLOWED = { run: ['--repo', '--pr', '--wait'], sweep: ['--repo'] }
 
@@ -269,11 +270,14 @@ export function main(argv, io = {}) {
   const gh = io.gh ?? defaultGh(repo), fetch = io.fetch ?? fetchFor
   const print = ({ code, ...result }) => { out(`${JSON.stringify(result)}\n`); return code }
   if (verb === 'run') return print(runRounds({ round: () => autoMerge({ repo, pr: Number(pr), gh, fetch }), waitMs: Number(wait) * 60_000, sleep: io.sleep }))
-  const listed = gh(['pr', 'list', '--state', 'open', '--json', 'number', '--limit', '200'])
+  // gh lists at most --limit PRs. One more than the sweep reads says the list is not all of them: no round, said
+  // loudly, never a silent partial sweep (S2a hunt r2 F4).
+  const listed = gh(['pr', 'list', '--state', 'open', '--json', 'number', '--limit', String(SWEEP_MAX + 1)])
   const list = json(listed)
   if (!Array.isArray(list) || !list.every(p => Number.isSafeInteger(p?.number) && p.number > 0)) {
     return print({ status: 'unreadable', error: `gh pr list: ${listed.ok ? 'no list of pull requests' : listed.error}`, code: 3 })
   }
+  if (list.length > SWEEP_MAX) return print({ status: 'unreadable', error: `more than ${SWEEP_MAX} open pull requests: sweep reads at most ${SWEEP_MAX}; run it per PR (run --pr)`, code: 3 })
   let worst = 0
   for (const { number } of list) worst = Math.max(worst, print(autoMerge({ repo, pr: number, gh, fetch })) === 3 ? 3 : 0)
   return worst

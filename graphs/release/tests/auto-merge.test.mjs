@@ -274,7 +274,7 @@ await test('sweep: one round per open PR, one JSON line each; exit 3 when any ro
   const view7 = J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', url: URL, isCrossRepository: false })
   const gh = args => {
     const line = args.join(' ')
-    if (line === 'pr list --state open --json number --limit 200') return { ok: true, status: 0, stdout: prs, error: '' }
+    if (line === 'pr list --state open --json number --limit 1001') return { ok: true, status: 0, stdout: prs, error: '' }
     if (line.startsWith(FIRST)) return { ok: true, status: 0, stdout: J({ url: URL, baseRefName: 'dev', headRefOid: head }), error: '' }
     if (line.startsWith('pr view 7 --json number')) return { ok: true, status: 0, stdout: view7, error: '' }
     return { ok: false, status: 1, stdout: '', error: `no answer for ${line}` }
@@ -294,7 +294,7 @@ await test('sweep: one round per open PR, one JSON line each; exit 3 when any ro
 await test('sweep: a round a person must take is not a sweep failure (exit 0); a malformed list runs no round (exit 3)', () => fixture(({ repo, ghWith, view, calls }) => {
   const lines = []
   const io = gh => ({ out: s => lines.push(s), err: s => lines.push(`ERR ${s}`), gh, fetch: () => true })
-  const LIST = 'pr list --state open --json number --limit 200'
+  const LIST = 'pr list --state open --json number --limit 1001'
   assert.equal(main(['sweep', '--repo', repo], io(ghWith({ [LIST]: J([{ number: 7 }]), 'pr view 7 --json number': view({ isCrossRepository: true }) }))), 0)
   assert.deepEqual(lines.map(l => JSON.parse(l).status), ['person'])
   for (const bad of [J([{ number: '7' }]), J([{}]), J([{ number: 0 }]), J([{ number: 1.5 }]), J({ number: 7 }), J([null])]) {
@@ -303,6 +303,12 @@ await test('sweep: a round a person must take is not a sweep failure (exit 0); a
     assert.deepEqual(lines.map(l => JSON.parse(l).status), ['unreadable'], bad)
     assert.deepEqual(calls.map(a => a.slice(0, 2).join(' ')), ['pr list'], `${bad}: no round`)
   }
+  // S2a hunt r2 F4: gh lists at most --limit PRs. More open PRs than the sweep reads is said, never a silent partial sweep.
+  lines.length = 0; calls.length = 0
+  const many = J(Array.from({ length: 1001 }, (_, i) => ({ number: i + 1 })))
+  assert.equal(main(['sweep', '--repo', repo], io(ghWith({ [LIST]: many }))), 3)
+  assert.deepEqual(lines.map(l => JSON.parse(l).status), ['unreadable']); assert.match(JSON.parse(lines[0]).error, /more than 1000 open pull requests/)
+  assert.deepEqual(calls.map(a => a.join(' ')), [LIST], 'no round: the list is not all of them')
 }))
 
 await test('the CLI takes --wait 0 to 120 minutes on run, and sweep takes --repo alone', () => {
@@ -435,6 +441,16 @@ await test('the head GitHub reports after the facts were read must be the key\'s
 }))
 
 await test('F4: a marker directory that refuses the file (not an existing claim) is unreadable, never pending', () => fixture(({ run, merges, markerDir }) => {
+  // S2a hunt r2 F5: a file where a directory must be refuses the marker for root too (root ignores 0500).
+  mkdirSync(join(markerDir, '..', '..'), { recursive: true })
+  writeFileSync(join(markerDir, '..'), 'not a directory\n', { flag: 'wx' }) // .../o/r is a file, so .../o/r/7 cannot be made
+  const notDir = run()
+  assert.deepEqual([notDir.status, notDir.code], ['unreadable', 3], J(notDir)); assert.match(notDir.error, /cannot write the marker .*ENOTDIR/)
+  assert.deepEqual(merges(), [])
+}))
+
+await test('F4: a marker directory without write permission is unreadable (skipped as root, which writes anyway)', () => fixture(({ run, merges, markerDir }) => {
+  if (process.getuid?.() === 0) { console.log('  skip: running as root, which writes past 0500 (S2a hunt r2 F5)'); return }
   mkdirSync(markerDir, { recursive: true }); chmodSync(markerDir, 0o500)
   try {
     const out = run()
