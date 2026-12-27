@@ -98,7 +98,7 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   if (!sameKey({ url: prUrl, pr, head: facts.pr.headRefOid, base: facts.pr.baseRefName }, key)) return done('person', { ...about, reasons: [changed] })
   // Only a PR an agent opened merges by itself, never one a person opened: the gate's record of this PR's branch,
   // written when it allowed the agent's gh pr create from this clone (S2a hunt r2 F3). The verb never writes one.
-  const notOpened = isBranch(branch) ? notOpenedByAgent(repo, { authority: key.host, owner: key.owner, name: key.name, branch, head: key.head }) : `gh gave no head branch of PR ${pr}`
+  const notOpened = isBranch(branch) ? notOpenedByAgent(repo, { authority: key.host, owner: key.owner, name: key.name, branch, head: key.head, baseOid: facts.pr.baseRefOid }) : `gh gave no head branch of PR ${pr}`
   if (notOpened !== null) return done('person', { ...about, reasons: [{ rule: 'opened', message: notOpened }] })
   if (verdict.action === 'pending') return done('pending', { ...about, disposition: verdict.disposition, openFindings: verdict.openFindings })
 

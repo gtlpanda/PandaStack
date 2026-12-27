@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../skills/bughunt/git-env.mjs'
+import { notOpenedByAgent, writeOpened } from '../skills/bughunt/opened-record.mjs'
 
 const GATE = fileURLToPath(new URL('../skills/bughunt/gate.mjs', import.meta.url))
 const CREATE = 'gh pr create --base main --head pr --title t --body b'
@@ -84,4 +85,21 @@ await test('a later allowed create for the same branch replaces the record with 
   const next = commit({ 'docs/more.md': 'm\n' })
   assert.equal(hook(CREATE), null)
   assert.deepEqual(record().heads, [next])
+}))
+
+await test('a recorded head counts when it is the PR head or under it, and not yet in the base; never when the base holds it', () => fixture(({ repo, git, commit, base, head }) => {
+  const later = commit({ 'docs/later.md': 'l\n' }) // the agent pushed more after opening the PR at head
+  const at = (heads, prHead, baseOid) => {
+    writeOpened(repo, { repoId: 'github.com/o/r', branch: 'pr', heads, runtime: 'claude' })
+    return notOpenedByAgent(repo, { authority: 'github.com', owner: 'o', name: 'r', branch: 'pr', head: prHead, baseOid })
+  }
+  assert.equal(at([head], later, base), null, 'opened at head, now at a later head')
+  assert.equal(at([later], later, base), null)
+  assert.match(at([base], later, base), /already in the base/, 'a head the base holds proves nothing about this PR')
+  // The PR merged (the base now holds head and later); a new PR from the same branch name, at a new head.
+  const merged = later
+  git('switch', '-q', 'pr'); const reused = commit({ 'docs/again.md': 'a\n' })
+  assert.match(at([head], reused, merged), /already in the base/)
+  assert.match(at([later], reused, merged), /already in the base/)
+  for (const baseOid of [undefined, null, 'x', 'f'.repeat(40)]) assert.notEqual(at([head], later, baseOid), null, `base ${baseOid}: never a pass`)
 }))

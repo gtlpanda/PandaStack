@@ -568,6 +568,8 @@ await test('S2a hunt r2 F3: "all" merges only a PR the gate recorded an agent op
     rmSync(join(repo, '.git', 'pandastack', 'automerge'), { recursive: true, force: true })
     person(`headRefName ${name}`, { [FIRST]: J({ url: URL, headRefName: name, baseRefName: 'dev', headRefOid: head }) })
   }
-  write({ ...good, heads: [base] }) // the agent opened it at base's commit and pushed head after
-  assert.equal(run().status, 'merged')
+  // A record from an earlier PR on this branch name: its head is in the base now (that PR merged). A new PR from the
+  // same branch, one a person opened, never counts it (S2a hunt r2 F3, reused branch).
+  write({ ...good, heads: [base] }); person('a recorded head already in the base')
+  write({ ...good, heads: [base, head] }); assert.equal(run().status, 'merged', 'the current head counts')
 }, { opened: false }))

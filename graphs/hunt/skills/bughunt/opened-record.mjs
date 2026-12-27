@@ -54,8 +54,11 @@ export function writeOpened(dir, { repoId, branch, heads, runtime, at = new Date
 }
 
 // null when an agent opened this PR from this clone: a record for the branch, written here by Claude's gate, with a
-// head that is the PR head or one of its ancestors (the agent pushed more after opening it). Else why not, in words.
-export function notOpenedByAgent(dir, { authority, owner, name, branch, head }) {
+// head that is the PR head or one of its ancestors (the agent pushed more after opening it) and is not in the base
+// (baseOid, the base's tip). A head the base holds is from an earlier PR on this branch name, already merged: it says
+// nothing of this one. Else why not, in words.
+export function notOpenedByAgent(dir, { authority, owner, name, branch, head, baseOid }) {
+  if (typeof baseOid !== 'string' || !OID.test(baseOid)) return 'the base commit is not known, so no record can be checked against it'
   const common = commonDir(dir)
   if (common === null) return 'this clone has no git directory to read an opened-PR record from'
   const file = recordPath(common, `${authority}/${owner}/${name}`, branch)
@@ -66,6 +69,9 @@ export function notOpenedByAgent(dir, { authority, owner, name, branch, head }) 
   if (record?.v !== 1 || record.branch !== branch || !Array.isArray(record.heads) || !record.heads.every(h => typeof h === 'string' && OID.test(h))) return `${file} is not an opened-PR record`
   if (record.clone !== common) return `${file} was written by another clone (${record.clone})`
   if (record.runtime !== 'claude') return `${file} was written by a runtime the gate cannot name (${record.runtime}): a person merges it`
-  const opened = record.heads.some(h => h === head || safeGit(dir, ['merge-base', '--is-ancestor', h, head]).ok)
-  return opened ? null : `no head an agent opened ${branch} at is the PR head ${head.slice(0, 12)} or under it`
+  // git merge-base --is-ancestor: exit 0 yes, 1 no, anything else unknown (a commit not here), which never counts.
+  const under = (a, b) => safeGit(dir, ['merge-base', '--is-ancestor', a, b]).status
+  const mine = record.heads.filter(h => h === head || under(h, head) === 0)
+  if (mine.some(h => under(h, baseOid) === 1)) return null
+  return mine.length ? `every head an agent opened ${branch} at is already in the base: that was an earlier PR` : `no head an agent opened ${branch} at is the PR head ${head.slice(0, 12)} or under it`
 }
