@@ -326,6 +326,9 @@ export function saveRun(ledger, intake, result, at, started = null) {
     calls: (result.history || []).length,
     duration_s: started && Number.isFinite(Date.parse(started)) && Number.isFinite(Date.parse(at)) ? Math.round((Date.parse(at) - Date.parse(started)) / 1000) : null,
     budget_stop: result.budgetStop || null,
+    // bughunt-flow sets capped when it dropped new findings over its cap: the list this run saved is not every finding
+    // it made. Any value but undefined or false counts. (incomplete, any node that returned nothing, drops no finding.)
+    ...(result.capped !== undefined && result.capped !== false ? { capped: true } : {}),
     ...(fill !== null ? { fill: { lenses: [...fill.lenses], provider: fill.provider } } : {}),
   }
   // Ordinary run metadata. A result copied from another intake cannot move
@@ -424,6 +427,14 @@ export function missingEvidence(finding, readAt) {
 // A verified fix lives on the fix branch, not in the PR's head, so it never
 // closes a finding: the PR still has the bug until the fix is merged into it.
 export const OPEN = f => !f.stale && f.verification_status !== 'refuted' && f.verification_status !== 'preexisting'
+
+// Whether the findings list saved for head may be short of what the hunt found: a finished run at head dropped findings
+// over its cap. A later run at the same head clears nothing, because it may not hunt the lens that lost them (its
+// routing can be narrower). A run that did not finish saved no findings. A capped marker of any value but false counts.
+export function findingsCapped(ledger, head) {
+  const runs = Array.isArray(ledger?.runs) ? ledger.runs : []
+  return runs.some(r => r !== null && typeof r === 'object' && r.status === 'done' && r.head === head && r.capped !== undefined && r.capped !== false)
+}
 
 // The lenses a hunt did not fully cover: every coverage row not 'covered', and every lens the hunt routed (run here
 // or assigned to another provider) that has no row. Findings are known in full only when this is empty.

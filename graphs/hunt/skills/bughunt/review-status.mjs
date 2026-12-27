@@ -22,15 +22,16 @@
 //   node review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n> [--pr-url <url>]]
 // prints one JSON object and exits 0; exits 1 on a git error, 2 on bad usage.
 import { existsSync, readdirSync, realpathSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
 import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
-import { gitEnv } from './git-env.mjs'
-import { readLedger, disposition, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
+import { gitEnv, safeGit } from './git-env.mjs'
+import { readLedger, disposition, findingsCapped, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
 import { fillLedgerPath } from './lens-providers.mjs'
+import { readRepoPolicy } from './repo-policy.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads.
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
@@ -52,7 +53,7 @@ export function isDocPath(p) {
 }
 
 function git(repo, args, input) {
-  const r = spawnSync('git', ['-C', repo, ...SAFE_GIT, ...args], { env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' }, // no inherited GIT_*
+  const r = spawnSync('git', ['-C', repo, ...SAFE_GIT, ...args], { env: gitEnv(), // no inherited GIT_*, no lazy fetch
     encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024, timeout: 15_000 })
   return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() || (r.error ? r.error.message : '') }
 }
@@ -63,6 +64,28 @@ function mustGit(repo, args, what) {
 }
 const lines = s => s.split('\n').filter(Boolean)
 const isAncestor = (repo, a, b) => git(repo, ['merge-base', '--is-ancestor', a, b]).ok
+// A merge of the PR base into the PR, as `gh pr update-branch` makes: exactly two parents, the second already on the
+// base. The one rule for "a base merge": the carry below and merge-facts' isCleanBaseMerge both use it. Through
+// safeGit, like every read merge-facts makes, so a local replace ref cannot change the answer.
+export const mergesFromBase = (repo, parents, baseOid) => Array.isArray(parents) && parents.length === 2
+  && safeGit(resolve(repo), ['merge-base', '--is-ancestor', parents[1], baseOid]).ok
+
+// The raw tree entries from commit a to commit b: per changed path, the old and new mode and object id, then the path.
+// Read through safeGit (no replace refs, no user config) as untrimmed latin1 bytes, with --ignore-submodules=none, so no
+// diff setting, text conversion or whitespace rule can hide or blur a change; a submodule pointer is one more mode and
+// id. Two results are equal only for the same objects at the same paths. '' for no change; null on any error.
+function treeChanges(repo, a, b) {
+  const r = safeGit(resolve(repo), ['diff-tree', '-r', '-z', '--raw', '--no-renames', '--full-index', '--ignore-submodules=none', a, b], { raw: true })
+  if (!r.ok) return null
+  const text = r.stdout.toString('latin1')
+  if (text === '') return ''
+  const parts = text.split('\0')
+  if (parts.pop() !== '' || parts.length % 2) return null
+  for (let i = 0; i < parts.length; i += 2) {
+    if (!/^:[0-7]{6} [0-7]{6} [0-9a-f]{40,64} [0-9a-f]{40,64} [A-Z]$/.test(parts[i]) || parts[i + 1] === '') return null
+  }
+  return text
+}
 
 export function commitOf(repo, ref) {
   const r = git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
@@ -80,36 +103,69 @@ function commitFacts(repo, sha, cache) {
     const args = parents.length ? ['diff-tree', '--no-renames', '--no-commit-id', '--name-only', '-r', '-z', parents[0], sha] : ['ls-tree', '-r', '-z', '--name-only', sha]
     paths = mustGit(repo, args, `listing ${sha}`).split('\0').filter(Boolean)
   }
-  const facts = { merge, paths, patchId: undefined }
+  const facts = { merge, parents, paths, changes: undefined }
   cache.set(sha, facts)
   return facts
 }
-function patchIdOf(repo, sha, cache) {
+// What a one-parent commit changes, as treeChanges from its parent; null for a merge, a root commit, no change or an
+// error. A verified repair cherry-picked onto the same parent tree gives the same text; anything else does not.
+function ownChanges(repo, sha, cache) {
   const facts = commitFacts(repo, sha, cache)
-  if (facts.patchId === undefined) {
-    const diff = git(repo, ['show', '--no-renames', '--format=', sha])
-    const id = diff.ok && diff.out ? git(repo, ['patch-id', '--stable'], diff.out + '\n') : { ok: false }
-    facts.patchId = id.ok && id.out ? id.out.split(' ')[0] : null
-  }
-  return facts.patchId
+  if (facts.changes === undefined) facts.changes = facts.parents.length === 1 ? treeChanges(repo, facts.parents[0], sha) || null : null
+  return facts.changes
+}
+
+// A merge commit after the hunt is exempt only when it is a merge of the base (mergesFromBase) that applies exactly the
+// PR's changes: the tree entries from the merge-base of its parents to its first parent (the PR's own changes) equal the
+// entries from its second parent (the base) to the merge, old and new side. Equal old sides mean the base touched none
+// of the PR's paths; equal new sides, that the merge holds the PR's objects; equal path lists, that it changed nothing
+// else. So the merge is the trivial tree merge. The cost: a base edit anywhere in a PR file means a new hunt. What the
+// hunt has not seen is the base commits the merge brought in and how they interact with the PR; required CI on the new
+// head covers those. carry is null without a base; carry.on() reads carryOver from the base's merge policy.
+function mergeCarry(repo, sha, facts, cache, carry) {
+  if (!carry.on() || !mergesFromBase(repo, facts.parents, carry.base)) return null
+  const [first, second] = facts.parents
+  const mb = safeGit(resolve(repo), ['merge-base', '--all', first, second])
+  const bases = mb.ok ? mb.stdout.split('\n').filter(Boolean) : []
+  if (bases.length !== 1) return null
+  const own = treeChanges(repo, bases[0], first)
+  if (!own || own !== treeChanges(repo, second, sha)) return null
+  return { because: `merge of the base: it applies exactly the PR's changes (${own.split('\0').length >> 1} path(s)), which the base did not touch` }
 }
 
 // Why commit sha is exempt after a hunt recorded in ledger, or null.
 // {because, fixed?: finding id}
-function exemptBecause(repo, sha, ledger, cache, isDoc) {
+function exemptBecause(repo, sha, ledger, cache, isDoc, carry) {
   const facts = commitFacts(repo, sha, cache)
-  if (facts.merge) return null
+  if (facts.merge) return carry === null ? null : mergeCarry(repo, sha, facts, cache, carry)
   for (const f of ledger.findings || []) {
     const fixCommit = f.fix_status === 'verified' && f.fix_artifact && f.fix_artifact.commit
     if (!fixCommit) continue
     if (fixCommit === sha) return { because: `verified repair of ${f.finding_id}`, fixed: f.finding_id }
     if (commitOf(repo, fixCommit)) {
-      const mine = patchIdOf(repo, sha, cache)
-      if (mine && mine === patchIdOf(repo, fixCommit, cache)) return { because: `verified repair of ${f.finding_id} (same patch as ${fixCommit.slice(0, 12)})`, fixed: f.finding_id }
+      const mine = ownChanges(repo, sha, cache)
+      if (mine && mine === ownChanges(repo, fixCommit, cache)) return { because: `verified repair of ${f.finding_id} (same patch as ${fixCommit.slice(0, 12)})`, fixed: f.finding_id }
     }
   }
   if (facts.paths.length && facts.paths.every(isDoc)) return { because: 'docs only' }
   return null
+}
+
+// carryOver from the merge policy at baseSha, read once and only if a merge commit asks: through readRepoPolicy, at the
+// work tree's root, so every caller of reviewStatus honours it. Unreadable or invalid: false. defaultBranch only
+// fills productionBranches' default, which carry does not read.
+function carryOverAt(repo, baseSha) {
+  let on
+  return () => {
+    if (on === undefined) {
+      // Untrimmed: a checkout path may end in a space. git prints the root and one newline.
+      const top = safeGit(resolve(repo), ['rev-parse', '--show-toplevel'])
+      const root = top.ok && top.stdout.endsWith('\n') ? top.stdout.slice(0, -1) : null
+      const read = root ? readRepoPolicy(root, { baseRef: baseSha, defaultBranch: 'not-read-by-carry' }) : { ok: false }
+      on = read.ok === true && read.policy.carryOver === true
+    }
+    return on
+  }
 }
 
 // Every ledger in the repo, as {key, ledger}. An unreadable one is skipped.
@@ -232,7 +288,7 @@ export function assertIntakeAdmission(repo, target, at, skips) {
 // legs (a fill's ids are prefixed with its provider). Nothing is deduplicated, settled or removed across legs, so
 // the worst of them decides. Every fill saved at this head adds its findings, even when a later hunt at the same
 // head no longer assigns its lenses: a re-hunt never carries a fill's findings forward, so it must not drop them.
-// Returns {ledger, fills} or {problem}.
+// Returns {ledger, fills, truncated} or {problem}.
 function withFills(stateDir, key, ledger) {
   const head = ledger.target.head
   const byProvider = new Map()
@@ -241,6 +297,7 @@ function withFills(stateDir, key, ledger) {
   const saved = existsSync(dir) ? readdirSync(dir).filter(name => name.startsWith(`${head}-`)).map(name => name.slice(head.length + 1)) : []
   let coverage = ledger.coverage
   const findings = [...ledger.findings], fills = []
+  let truncated = false // a fill's run dropped findings over its cap
   for (const provider of [...new Set([...byProvider.keys(), ...saved])]) {
     const lenses = byProvider.get(provider) || []
     const what = lenses.length ? `${lenses.join(', ')} assigned to ${provider}` : `the fill on ${provider} at this head`
@@ -256,10 +313,11 @@ function withFills(stateDir, key, ledger) {
       if (problem) return { problem: `${what}: ${problem}` }
       coverage = coverage.map(c => (c && c.assignedTo === provider ? fill.coverage.find(r => r.lens === c.lens) : c))
     }
+    if (findingsCapped(fill, head)) truncated = true
     findings.push(...fill.findings.map(f => ({ ...f, finding_id: `${provider}:${f.finding_id}` })))
     fills.push(relative(dirname(stateDir), path))
   }
-  return { ledger: { ...ledger, coverage, findings }, fills }
+  return { ledger: { ...ledger, coverage, findings }, fills, truncated }
 }
 // Why a fill cannot stand in for the rows assigned to its provider, or null.
 function fillProblem(ledger, fill, provider, lenses) {
@@ -298,9 +356,9 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   }
   const sha = commitOf(repo, head)
   if (!sha) return { hunted: false, docsOnly: false, reason: `${head} is not a commit in this repo (fetch it first)` }
-  let mergeBase = null, rangeError = null
+  let mergeBase = null, rangeError = null, baseSha = null
   if (base) {
-    const baseSha = commitOf(repo, base)
+    baseSha = commitOf(repo, base)
     // Without the base, the hunted range cannot be checked: unknown, not covered.
     if (!baseSha) return { hunted: false, docsOnly: false, head: sha, baseMissing: true, reason: `the base ${base} is not in this clone (fetch it first)` }
     const mb = git(repo, ['merge-base', '--all', baseSha, sha])
@@ -324,6 +382,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   if (base && !mergeBase) return { hunted: false, docsOnly: false, head: sha, baseMissing: true,
     reason: 'cannot establish a unique merge base from local history' }
   const cache = new Map()
+  const carry = baseSha === null ? null : { base: baseSha, on: carryOverAt(repo, baseSha) }
   const covering = []
   let candidates
   try { candidates = ledgers(common) }
@@ -344,10 +403,11 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     if (mergeBase && (!from || !isAncestor(repo, from, mergeBase))) continue
     let exempt = []
     if (h !== sha) {
-      const after = lines(mustGit(repo, ['rev-list', '--reverse', `${h}..${sha}`], 'listing commits after the hunt'))
-      if (after.length > MAX_EXEMPT) continue
+      // First parents only, so a merge of the base lists itself, never the base's own commits; the walk must end at h.
+      const after = lines(mustGit(repo, ['rev-list', '--first-parent', '--reverse', `${h}..${sha}`], 'listing commits after the hunt'))
+      if (after.length > MAX_EXEMPT || commitFacts(repo, after[0], cache).parents[0] !== h) continue
       const why = []
-      for (const c of after) { const w = exemptBecause(repo, c, ledger, cache, isDoc); if (!w) break; why.push({ commit: c, ...w }) }
+      for (const c of after) { const w = exemptBecause(repo, c, ledger, cache, isDoc, carry); if (!w) break; why.push({ commit: c, ...w }) }
       if (why.length !== after.length) continue
       exempt = why
     }
@@ -358,8 +418,10 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     let d = disposition({ ...read, findings })
     if (legs.problem) d = { disposition: d.disposition === 'pass' ? 'manual_review' : d.disposition, because: [...d.because, legs.problem] }
     // open: the open findings by id, or null when the list is not known in full: a fill missing or unreadable, the
-    // last run unfinished, or a routed lens not covered (uncoveredLenses, the rule disposition uses).
-    const complete = !legs.problem && read.status === 'done' && uncoveredLenses(read).length === 0
+    // last run unfinished, a routed lens not covered (uncoveredLenses, the rule disposition uses), or either leg's last
+    // finished run at this head dropped findings over its cap (findingsCapped).
+    const capped = legs.truncated || findingsCapped(read, h)
+    const complete = !legs.problem && !capped && read.status === 'done' && uncoveredLenses(read).length === 0
     const open = complete ? findings.filter(OPEN).map(f => f.finding_id) : null
     covering.push({ key, ledger, head: h, exempt, d, open, fills: legs.fills || [] })
   }
