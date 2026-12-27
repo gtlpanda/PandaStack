@@ -8,7 +8,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, chmodSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../skills/bughunt/git-env.mjs'
 import { gateDecision, prLocation } from '../skills/bughunt/gate.mjs'
@@ -272,11 +274,16 @@ await test('archiving decides from one read: a ledger that changes between reads
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gate-carry-archive-once-')))
   const ledgerFile = join(dir, 'ledger.json')
   try {
-    // A FIFO answers the first read with the capped ledger and any second read with '{' (an error on a second read).
-    assert.equal(spawnSync('mkfifo', [ledgerFile]).status, 0)
-    writeFileSync(join(dir, 'capped.json'), capped)
-    const writer = spawn('sh', ['-c', `cat capped.json > ledger.json; printf '{' > ledger.json`], { cwd: dir, stdio: 'ignore' })
-    try { archiveLedger(dir, 's1', 'pr-7') } finally { writer.kill('SIGKILL') }
+    // The first read of ledger.json gets the capped ledger, any later read '{' (an error on a second read).
+    // readFileSync is replaced in node:fs and synced into its ESM exports, so land.mjs's import sees it. A FIFO
+    // did this before, but it carries a stream, not reads: on Linux the second writer joined the first read.
+    writeFileSync(ledgerFile, capped)
+    const realRead = fs.readFileSync
+    let reads = 0
+    fs.readFileSync = function (path, ...rest) { return path === ledgerFile && reads++ > 0 ? '{' : realRead.call(this, path, ...rest) }
+    syncBuiltinESMExports()
+    try { archiveLedger(dir, 's1', 'pr-7') } finally { fs.readFileSync = realRead; syncBuiltinESMExports() }
+    assert.equal(reads, 1, 'ledger.json is read once')
     assert.deepEqual(readLedger(ledgerFile, 'pr-7').cappedHeads, [A], 'the cap the one read saw stays active')
     assert.equal(readFileSync(join(dir, 'ledger-s1.json'), 'utf8'), capped, 'the archive holds what was judged')
     // Unsound, but its caps can be read: kept.
