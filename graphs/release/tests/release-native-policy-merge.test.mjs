@@ -292,3 +292,13 @@ await test('policy-merge merges, records and keeps its state in this checkout, w
   assert.deepEqual([JSON.parse(r.stdout).status, records().length, read('merge.json').mergeSha], ['merged', 1, MERGE_SHA])
   assert.equal(existsSync(join(other, '.git', 'pandastack')), false, 'nothing written in the other checkout')
 }))
+
+await test('policy-merge reads the base tip again just before the marker: a base that moved is BINDING_CHANGED, nothing merged (S2a hunt r2 F1)', () => fixture(({ base, head, cli, approval, merges, read, stateDir }) => {
+  const TIP = 'api --hostname github.com repos/o/r/branches/dev --jq .commit.sha'
+  policyApproval(stateDir, head, read)
+  const moved = cli('policy-merge', {}, { [TIP]: { seq: [`${base}\n`, `${'e'.repeat(40)}\n`] } })
+  assert.deepEqual([moved.exit, moved.error, merges(), read('merge-attempt.json')], [2, 'BINDING_CHANGED', [], null], J(moved))
+  assert.ok(approval(), 'kept: the next policy-merge judges again on the new base')
+  const unread = cli('policy-merge', {}, { [TIP]: { seq: [`${base}\n`, null] } })
+  assert.deepEqual([unread.exit, unread.error, merges(), read('merge-attempt.json')], [3, 'POLICY_UNREADABLE', [], null], J(unread))
+}))

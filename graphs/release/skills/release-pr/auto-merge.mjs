@@ -16,7 +16,7 @@
 // and gh calls release-native makes.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv } from '../../../build/skills/build-app/driver/proc.mjs'
@@ -86,6 +86,7 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   let facts, policyResult, prUrl
   try { ({ facts, policyResult, prUrl } = collectFacts({ repo, pr, gh })) } catch (e) { return done('unreadable', { ...about, error: e.message }) }
   const verdict = evaluateAll(facts, policyResult)
+  const checkedAt = new Date(now()).toISOString() // when the policy judged: the record keeps this, never a later time (S2a hunt r2 F11)
   if (verdict.action === 'person') {
     const onlyHunt = verdict.reasons.every(r => r.rule === 'hunt')
     return done(onlyHunt ? 'needs-hunt' : 'person', { ...about, reasons: verdict.reasons })
@@ -99,6 +100,12 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   const look = json(gh(['pr', 'view', key.url, '--json', 'url,state,headRefOid,baseRefName']))
   if (look === null) return done('unreadable', { ...about, error: 'the last look at the pull request failed' })
   if (!sameKey({ url: look.url, pr, head: look.headRefOid, base: look.baseRefName }, key) || look.state !== 'OPEN') return done('person', { ...about, reasons: [changed] })
+  // The policy was read at the base's tip when the facts were read. A base that moved since may hold another policy:
+  // judge again next round, never write on the old one (S2a hunt r2 F1). gh merge cannot pin the base, so a push after
+  // this read and before GitHub merges is not seen (strict protection makes GitHub refuse it as BEHIND).
+  const tipNow = liveBaseTip(gh, `${key.owner}/${key.name}`, key.base, key.host)
+  if (tipNow === null) return done('unreadable', { ...about, error: `cannot read the tip of ${key.base} on GitHub again before writing` })
+  if (tipNow !== facts.pr.baseRefOid) return done('pending', { ...about, next: `the base ${key.base} moved from ${facts.pr.baseRefOid.slice(0, 12)} to ${tipNow.slice(0, 12)} while it was judged: judged again next round` })
   if (verdict.action === 'update') return updateBranch({ gh, key, about, file: join(markers, `${key.head}.update.json`), done, now })
 
   const claimed = claim(mergeMarker, { ...keyRecord(key), at: new Date(now()).toISOString(), method: verdict.method })
@@ -110,15 +117,14 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   const back = readBack(gh, key)
   if (back.merged) {
     const recorded = own && appendRecord(repo, { v: 1, mode: 'all', url: key.url, pr, base: back.base, judgedBase: key.base, baseOid: facts.pr.baseRefOid, head: key.head, mergeSha: back.mergeSha,
-      method: verdict.method, disposition: verdict.disposition, openFindings: verdict.openFindings, checkedAt: new Date(now()).toISOString(),
+      method: verdict.method, disposition: verdict.disposition, openFindings: verdict.openFindings, checkedAt,
       mergedAt: back.mergedAt, factsSha256: createHash('sha256').update(JSON.stringify(facts)).digest('hex'), mergedBy: MERGED_BY.automerge })
     if (back.base !== key.base) return done('escalate', { ...about, mergeSha: back.mergeSha, recorded, reason: landedElsewhere(back.base, key.base) })
     return done('merged', { ...about, mergeSha: back.mergeSha, recorded, disposition: verdict.disposition, openFindings: verdict.openFindings })
   }
-  if (back.open && !merge.ok) {
-    try { unlinkSync(mergeMarker) } catch { return done('escalate', { ...about, reason: `gh pr merge failed and ${mergeMarker} could not be removed` }) }
-    return done('not-merged', { ...about, error: merge.error })
-  }
+  // gh failed: GitHub may still have the request (gh timed out waiting for its answer), so an OPEN read now proves
+  // nothing. The marker stays: a later round reads GitHub back, pending for 5 minutes, then a person (S2a hunt r2 F10).
+  if (back.open && !merge.ok) return done('not-merged', { ...about, error: merge.error, next: `${mergeMarker} is kept: a later round reads GitHub back; still open after 5 minutes is a person` })
   if (back.open) return done('escalate', { ...about, reason: `gh pr merge exited 0 but the pull request is still open: GitHub may have queued it (a merge queue) to merge later; ${UNKNOWN}` })
   return done('escalate', { ...about, reason: back.state === null ? `the pull request could not be read back; ${UNKNOWN}` : `gh merge then read back ${back.state} at ${back.headRefOid}; ${UNKNOWN}` })
 }
@@ -140,17 +146,21 @@ function readBack(gh, key) {
 // for 5 minutes. The new head merges once a hunt covers it (carried or new) and its checks pass. A refused update is a
 // person, and its marker is removed.
 function updateBranch({ gh, key, about, file, done, now }) {
-  let claimed = claim(file, { ...keyRecord(key), at: new Date(now()).toISOString() })
+  const record = { ...keyRecord(key), at: new Date(now()).toISOString() }
+  const waiting = { ...about, next: 'an update was asked for: waiting for GitHub to apply it' }
+  let claimed = claim(file, record)
   if (claimed === 'exists') {
     const held = readMarker(file)
     if (held === null || !sameKey(held, key)) return done('person', { ...about, reasons: [{ rule: 'marker', message: `${file} does not hold this PR at ${key.base}: check the PR, then delete that file` }] })
-    if (now() - held.mtimeMs < MARKER_FRESH_MS) return done('pending', { ...about, next: 'an update was asked for: waiting for GitHub to apply it' })
-    try { unlinkSync(file) } catch (e) { return done('unreadable', { ...about, error: `${file} could not be removed: ${e.message}` }) }
-    claimed = claim(file, { ...keyRecord(key), at: new Date(now()).toISOString() })
+    if (now() - held.mtimeMs < MARKER_FRESH_MS) return done('pending', waiting)
+    claimed = renewMarker(file, held, record, now)
+    if (claimed === 'busy') return done('pending', waiting)
+    if (/left by a stopped run/.test(claimed)) return done('person', { ...about, reasons: [{ rule: 'marker', message: claimed }] })
   }
   if (claimed !== 'claimed') return done(claimed === 'exists' ? 'pending' : 'unreadable', { ...about, ...(claimed === 'exists' ? {} : { error: claimed }) })
   const r = gh(['api', '--hostname', key.host, '-X', 'PUT', `repos/${key.owner}/${key.name}/pulls/${key.pr}/update-branch`, '-f', `expected_head_sha=${key.head}`])
   if (!r.ok) {
+    // Ours to remove: it was written just now, and only an expired marker is renewed (gh's 60 s limit is under 5 minutes).
     try { unlinkSync(file) } catch { /* the marker only delays a retry by 5 minutes */ }
     return done('person', { ...about, reasons: [{ rule: 'update', message: `GitHub did not update the branch: ${r.error || `gh exited ${r.status}`}` }] })
   }
@@ -187,13 +197,38 @@ function claim(file, record) {
   }
 }
 
-// A marker's key and age, or null when it cannot be read or holds no key.
-function readMarker(file) {
+// A marker's key, age and file identity, or null when it cannot be read or holds no key.
+export function readMarker(file) {
   try {
     const held = JSON.parse(readFileSync(file, 'utf8'))
     if (typeof held?.url !== 'string' || held.pr !== Number(held.pr) || typeof held.head !== 'string' || typeof held.base !== 'string') return null
-    return { ...keyRecord(held), mtimeMs: statSync(file).mtimeMs }
+    const st = statSync(file)
+    return { ...keyRecord(held), mtimeMs: st.mtimeMs, ino: st.ino }
   } catch { return null }
+}
+
+// Renews an expired marker that `held` read, for one process only (S2a hunt r2 F6): <file>.renew, made by mkdir (which
+// only one process can), is held while the marker is read again and replaced in one rename, only when it is still the
+// file `held` read. 'claimed'; 'busy' (another process is renewing it, or renewed or removed it first); or an error. A
+// lock older than a marker's lifetime was left by a run that stopped inside it: never broken here, a person removes it.
+export function renewMarker(file, held, record, now = Date.now) {
+  const lock = `${file}.renew`
+  try { mkdirSync(lock, { mode: 0o700 }) } catch (e) {
+    if (e?.code !== 'EEXIST') return `cannot lock ${file}: ${e?.message || e}`
+    let age
+    try { age = now() - statSync(lock).mtimeMs } catch { return 'busy' }
+    return age < MARKER_FRESH_MS ? 'busy' : `${lock} was left by a stopped run: check the PR, then delete it`
+  }
+  try {
+    const again = readMarker(file)
+    if (again === null || again.ino !== held.ino || again.mtimeMs !== held.mtimeMs || !sameKey(again, held)) return 'busy'
+    const tmp = `${file}.${process.pid}.tmp`
+    writeFileSync(tmp, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: 'wx' })
+    renameSync(tmp, file)
+    return 'claimed'
+  } catch (e) { return `cannot renew ${file}: ${e?.message || e}` } finally {
+    try { rmdirSync(lock) } catch { /* a lock left here reads as left by a stopped run after 5 minutes: a person */ }
+  }
 }
 
 // A merge marker exists for this head: never a second merge. GitHub says what happened, read by the marker's own key.

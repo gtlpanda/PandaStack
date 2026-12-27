@@ -39,6 +39,7 @@ import { runGraphHost } from '../../../../core/skills/native-runtime/graph-host.
 import { createCodexProvider } from '../../../../core/skills/native-runtime/codex-provider.mjs'
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
 import { collectFacts, defaultGh } from './merge-facts.mjs'
+import { liveBaseTip, prLocation } from '../../../hunt/skills/bughunt/gate.mjs'
 import { evaluate } from './merge-policy.mjs'
 import { appendRecord, mergeBody, MERGED_BY } from './merge-record.mjs' // the authoritative record of the merges this code made
 import { gitEnv } from '../../../hunt/skills/bughunt/git-env.mjs'
@@ -292,7 +293,7 @@ function judge(top, gh, { pr, head, base }) {
   if (facts.pr.headRefOid !== head || facts.pr.baseRefName !== base) throw refuse('HEAD_MISMATCH', 2)
   const verdict = evaluate(facts, policyResult)
   if (!verdict.eligible) throw refuse('NOT_ELIGIBLE', 2)
-  return { method: verdict.method, url: prUrl, factsSha256: sha256(JSON.stringify(facts)), checkedAt: new Date().toISOString() }
+  return { method: verdict.method, url: prUrl, factsSha256: sha256(JSON.stringify(facts)), checkedAt: new Date().toISOString(), baseOid: facts.pr.baseRefOid }
 }
 
 // The approval held now, or null when the file holds none that can be read (a policy approve then replaces it).
@@ -396,6 +397,12 @@ function policyMerge(top, dir, args) {
   if (now.url !== approval.url || now.state !== 'OPEN' || now.headRefOid !== approval.head || now.baseRefName !== approval.base) {
     throw refuse('BINDING_CHANGED', 2)
   }
+  // The policy was read at the base's tip when the facts were read: a base that moved since may hold another policy.
+  // Refuse; the next policy-merge judges again (S2a hunt r2 F1).
+  const loc = prLocation(approval.url, args.pr)
+  const tip = loc === null ? null : liveBaseTip(gh, `${loc.owner}/${loc.name}`, approval.base, loc.authority)
+  if (tip === null) throw refuse('POLICY_UNREADABLE', 3)
+  if (tip !== verdict.baseOid) throw refuse('BINDING_CHANGED', 2)
   const attempt = { url: approval.url, pr: args.pr, head: approval.head, base: approval.base, readySha: approval.readySha, by: 'policy',
     method: verdict.method, factsSha256: verdict.factsSha256, checkedAt: verdict.checkedAt, at: new Date().toISOString(),
     targets: Array.isArray(ready.targets) ? ready.targets : [] }

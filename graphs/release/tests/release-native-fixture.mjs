@@ -68,6 +68,7 @@ export function fixture(work, { method = 'squash' } = {}) {
     // cli(verb, args, answers, env): runs the CLI with a fake gh that knows `answers` on top of the replies, with env
     // added to its environment. An answer is printed with exit 0; null fails; { out, err, status } is printed to stdout
     // and stderr and exits status.
+    let cliCalls = 0
     const cli = (verb, args, answers = {}, env = {}) => {
       writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\nconst fs = require('node:fs')\nconst all = ${J({ ...replies, ...answers })}\n` +
         `const argv = process.argv.slice(2), line = argv.join(' ')\n` +
@@ -77,7 +78,9 @@ export function fixture(work, { method = 'squash' } = {}) {
         `const hook = process.env.FAKE_GH_WRITE ? JSON.parse(process.env.FAKE_GH_WRITE) : null\n` +
         `if (hook && line.startsWith(hook.on)) fs.writeFileSync(hook.file, hook.text)\n` +
         `const key = Object.keys(all).filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0]\nif (key === undefined || all[key] === null) { process.stderr.write('no answer for ' + line); process.exit(1) }\n` +
-        `const a = typeof all[key] === 'string' ? { out: all[key] } : all[key]\n` +
+        // { seq: [...] }: the n-th call with this key gets the n-th answer (the last one after that), counted per cli call.
+        `let a = typeof all[key] === 'string' ? { out: all[key] } : all[key]\n` +
+        `if (Array.isArray(a.seq)) { const f = ${J(`${log}.${++cliCalls}`)} + '.' + Buffer.from(key).toString('hex'); const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0; fs.writeFileSync(f, String(n + 1)); a = a.seq[Math.min(n, a.seq.length - 1)]; a = typeof a === 'string' ? { out: a } : a }\n` +
         `process.stdout.write(a.out || ''); process.stderr.write(a.err || ''); process.exitCode = a.status || 0\n`)
       chmodSync(join(bin, 'gh'), 0o755)
       const file = join(root, 'args.json')

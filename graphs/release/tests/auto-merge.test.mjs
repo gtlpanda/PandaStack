@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 import { autoMerge, fetchFor, main, runRounds } from '../skills/release-pr/auto-merge.mjs'
+import * as verb from '../skills/release-pr/auto-merge.mjs'
 import { mergeBody } from '../skills/release-pr/merge-record.mjs'
 const TRAILER = head => mergeBody(head, 'automerge/v1')
 
@@ -62,7 +63,8 @@ function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' } } = {
       return args => {
         calls.push(args)
         const line = args.join(' '), key = Object.keys(all).filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0]
-        const a = key === undefined ? { fail: `unexpected gh ${line}` } : all[key]
+        const given = key === undefined ? { fail: `unexpected gh ${line}` } : all[key]
+        const a = typeof given === 'function' ? given(args) : given // an answer that changes from call to call
         return typeof a === 'string' ? { ok: true, status: 0, stdout: a, error: '' } : a.fail ? { ok: false, status: 1, stdout: '', error: a.fail } : { ok: a.status === 0, status: a.status, stdout: a.out ?? '', error: a.error ?? '' }
       }
     }
@@ -161,10 +163,17 @@ await test('the last look: a head, base or state that moved after judging is a p
   assert.deepEqual(merges(), []); assert.deepEqual(markers(), [])
 }))
 
-await test('after the merge call: not merged releases the marker; unknown keeps it; another base or another merger is not ours', () => fixture(({ repo, head, run, merges, records, markers }) => {
+await test('after the merge call: a failed merge keeps its marker; unknown keeps it; another base or another merger is not ours', () => fixture(({ repo, head, run, merges, records, markers }) => {
   const back = `pr view ${URL} --json state,url,mergeCommit,mergedAt,headRefOid,baseRefName`
-  const failed = run({ 'pr merge': { fail: 'Pull request is not mergeable' }, [back]: J({ state: 'OPEN', url: URL, headRefOid: head, baseRefName: 'dev' }) })
-  assert.deepEqual([failed.status, failed.code], ['not-merged', 3], J(failed)); assert.deepEqual(markers(), [], 'released: a later run may try again')
+  const open = J({ state: 'OPEN', url: URL, headRefOid: head, baseRefName: 'dev' })
+  // S2a hunt r2 F10: gh can fail after GitHub took the request (a timeout), and an OPEN read right after says nothing of
+  // it. The marker stays: a later round reads GitHub back, pending for 5 minutes, then a person. Never a second merge.
+  const failed = run({ 'pr merge': { fail: 'Post "https://api.github.com/graphql": context deadline exceeded' }, [back]: open })
+  assert.deepEqual([failed.status, failed.code], ['not-merged', 3], J(failed)); assert.deepEqual(markers(), [`${head}.json`], 'kept')
+  assert.deepEqual([run({ [back]: open }).status, merges()], ['pending', []], 'within 5 minutes: pending, no second merge')
+  const later = run({ [back]: open }, { now: () => Date.now() + 6 * 60_000 })
+  assert.deepEqual([later.status, merges()], ['person', []], J(later)); assert.match(later.reasons[0].message, /did not merge/)
+  rmSync(join(repo, '.git', 'pandastack', 'automerge'), { recursive: true })
   const unknown = run({ [back]: { fail: 'HTTP 502' } })
   assert.deepEqual([unknown.status, unknown.code], ['escalate', 3]); assert.deepEqual(markers(), [`${head}.json`]); assert.equal(records().length, 0)
   rmSync(join(repo, '.git', 'pandastack', 'automerge'), { recursive: true })
@@ -474,3 +483,44 @@ await test('F2: every gh api call goes to the PR\'s own host and repository, a p
   assert.ok(apis.filter(a => a[3] === 'graphql').every(a => a.includes('owner=o') && a.includes('name=r')), 'the queue read names the PR\'s repository')
   assert.deepEqual(merges().map(a => a[2]), [GHE]); assert.equal(records()[0].url, GHE)
 }))
+
+await test('S2a hunt r2 F1: a base that moves between the judgment and the merge is judged again, never merged on the old policy', () => fixture(({ base, run, merges, markers, records }) => {
+  let reads = 0
+  const moving = () => { reads += 1; return reads <= 2 ? `${base}\n` : `${'e'.repeat(40)}\n` } // the verb's fetch read, the facts', then the last look
+  const out = run({ [TIP]: moving })
+  assert.deepEqual([out.status, out.code], ['pending', 0], J(out)); assert.match(out.next, /base .* moved/)
+  assert.deepEqual([merges(), markers(), records()], [[], [], []])
+  assert.equal(reads, 3, 'the tip is read again at the last look')
+  for (const unread of [{ fail: 'HTTP 502' }, 'not a sha\n']) {
+    reads = 0
+    const r = run({ [TIP]: () => (reads += 1) <= 2 ? `${base}\n` : unread })
+    assert.deepEqual([r.status, merges(), markers()], ['unreadable', [], []], J(r))
+  }
+}))
+
+await test('S2a hunt r2 F11: the record\'s checkedAt is when the policy judged, before the merge was asked for', () => fixture(({ run, records }) => {
+  let clock = Date.parse('2026-12-27T00:00:00Z'), askedAt = null
+  const out = run({ 'pr merge': () => { askedAt = clock; return '' } }, { now: () => (clock += 1000) })
+  assert.equal(out.status, 'merged', J(out))
+  const checkedAt = Date.parse(records()[0].checkedAt)
+  assert.ok(Number.isFinite(checkedAt) && checkedAt < askedAt, `checkedAt ${records()[0].checkedAt} is before the merge call at ${new Date(askedAt).toISOString()}`)
+}))
+
+await test('S2a hunt r2 F6: an expired update marker is renewed by one process only; a renewal from an old reading is busy', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'auto-merge-renew-')))
+  try {
+    const file = join(dir, 'h.update.json'), key = { url: URL, pr: 7, head: 'a'.repeat(40), base: 'dev' }
+    writeFileSync(file, J({ ...key, at: 'old' }) + '\n')
+    const old = Date.now() - 10 * 60_000
+    utimesSync(file, old / 1000, old / 1000)
+    const seenByB = verb.readMarker(file), seenByA = verb.readMarker(file) // both see the expired marker
+    assert.equal(verb.renewMarker(file, seenByA, { ...key, at: 'A' }), 'claimed', 'A renews it')
+    assert.equal(verb.renewMarker(file, seenByB, { ...key, at: 'B' }), 'busy', 'B read it before A renewed: never a second claim')
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).at, 'A')
+    mkdirSync(`${file}.renew`) // another process is inside its renewal
+    assert.equal(verb.renewMarker(file, verb.readMarker(file), { ...key, at: 'C' }), 'busy')
+    utimesSync(`${file}.renew`, old / 1000, old / 1000) // a renewal that stopped inside the lock
+    assert.match(verb.renewMarker(file, verb.readMarker(file), { ...key, at: 'D' }), /left by a stopped run/)
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).at, 'A')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
