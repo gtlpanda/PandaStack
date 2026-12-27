@@ -14,7 +14,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
-import { readLedger, disposition, emptyLedger, writeLedger, cappedHeadsOf } from '../../../../core/skills/findings/findings.mjs'
+import { declinedSteps, readLedger, disposition, emptyLedger, writeLedger, cappedHeadsOf } from '../../../../core/skills/findings/findings.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -43,7 +43,8 @@ export function archiveLedger(stateDir, stamp, key) {
   try { text = readFileSync(file, 'utf8') } catch (e) { throw new Error(`cannot read ${file} (${e.code || e.message}): its capped heads must be read before a new hunt`) }
   const cappedHeads = capsOf(text)
   if (cappedHeads === null) throw new Error(`${file}'s capped heads cannot be told: check it, then move it aside before a new hunt`)
-  const archive = join(stateDir, `ledger-${stamp}.json`)
+  // A free name: an earlier ledger set aside under this stamp may hold the only record of a decline (#210).
+  const archive = archivePath(stateDir, stamp)
   if (!cappedHeads.length) { renameSync(file, archive); return }
   // The caps stay in ledger.json at every step: the old ledger is written aside, then replaced in one rename by the
   // cap-only one. A write that fails throws with ledger.json as it was (S2a hunt r2 F8).
@@ -94,6 +95,13 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
   return { stateDir, key, branch, fixDir, head }
 }
 
+// A free name for the ledger being set aside: two hunts can share a stamp, and an earlier ledger may record a decline.
+function archivePath(stateDir, stamp) {
+  let path = join(stateDir, `ledger-${stamp}.json`)
+  for (let n = 2; existsSync(path); n += 1) path = join(stateDir, `ledger-${stamp}-${n}.json`)
+  return path
+}
+
 // Keeps the hunt's branch as attempt/bughunt-<stamp> and returns that name.
 export function keepAttempt(repo, branch, stamp) {
   const kept = `attempt/bughunt-${stamp}`
@@ -102,12 +110,12 @@ export function keepAttempt(repo, branch, stamp) {
 }
 
 // What the session saved: {ledger, lastRun, finished}. finished means its last
-// run is done at `head`, the commit the hunt was prepared at.
+// run is done at `head`, the commit the hunt was prepared at, with no step its provider declined.
 export function readHunt({ stateDir, key, head }) {
   let ledger = null
   try { ledger = readLedger(join(stateDir, 'ledger.json'), key) } catch { ledger = null }
   const lastRun = ledger && ledger.runs.length ? ledger.runs[ledger.runs.length - 1] : null
-  return { ledger, lastRun, finished: Boolean(lastRun && lastRun.status === 'done' && lastRun.head === head) }
+  return { ledger, lastRun, finished: Boolean(lastRun && lastRun.status === 'done' && lastRun.head === head && !declinedSteps(ledger).length) }
 }
 
 // The fix commits the ledger calls verified.

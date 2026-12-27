@@ -304,3 +304,40 @@ await test('archiving decides from one read: a ledger that changes between reads
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+// ---------- merging main (#210, a declined step is a recorded outcome) into the carry and caps rules ----------
+await test('main merge: a hunt carried while the receipts became unreadable is never a review: it looks again and holds', () => fixture(({ repo, merged }) => {
+  const store = join(repo, '.git', 'native-resolutions')
+  let asked = 0
+  // The carry answer drops a stray file into the receipt store: from then on the receipts cannot be read.
+  const carry = () => { asked += 1; mkdirSync(store, { recursive: true }); writeFileSync(join(store, 'stray'), 'x'); return true }
+  try {
+    const s = reviewStatus(repo, merged, { base: 'main', carry })
+    assert.ok(asked >= 1, 'the carry was asked')
+    assert.equal(s.hunted, false, `receipts that cannot be read never carry a hunt: ${J(s)}`)
+  } finally { rmSync(store, { recursive: true, force: true }) }
+}))
+
+await test('main merge: a capped run that also declined a step keeps both its cap and its row past the run limit', () => {
+  const A = 'a'.repeat(40), B = 'b'.repeat(40)
+  let l = saveRun(emptyLedger('pr-7'), { key: 'pr-7', target: { head: A, label: 'x' } }, { status: 'done', findings: [], capped: true, declined: ['hunt: security'] }, 't0')
+  for (let i = 1; i <= 25; i += 1) l = saveRun(l, { key: 'pr-7', target: { head: B, label: 'x' } }, { status: 'done', findings: [] }, `t${i}`)
+  assert.deepEqual(ledgerProblems(l), [])
+  assert.deepEqual(l.cappedHeads, [A], 'the cap outlives its row')
+  assert.ok(l.runs.some(r => r.head === A && r.declined?.length), 'the decline is kept past the limit')
+})
+
+await test('main merge: archiving never overwrites a ledger set aside before, with caps or without', () => {
+  const A = 'a'.repeat(40)
+  const capped = J(saveRun(emptyLedger('pr-7'), { key: 'pr-7', target: { head: A, label: 'x' } }, { status: 'done', findings: [], capped: true }, 't0'))
+  for (const text of [J(emptyLedger('pr-7')), capped]) {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gate-carry-archive-free-')))
+    try {
+      writeFileSync(join(dir, 'ledger-s1.json'), 'an earlier decline')
+      writeFileSync(join(dir, 'ledger.json'), text)
+      archiveLedger(dir, 's1', 'pr-7')
+      assert.equal(readFileSync(join(dir, 'ledger-s1.json'), 'utf8'), 'an earlier decline', 'the earlier archive stays')
+      assert.equal(readFileSync(join(dir, 'ledger-s1-2.json'), 'utf8'), text, 'this one is set aside under a free name')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  }
+})

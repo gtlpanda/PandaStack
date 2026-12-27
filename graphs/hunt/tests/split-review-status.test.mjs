@@ -126,6 +126,14 @@ try {
       assert.equal(r.fills, undefined)
     }
   })
+  await test('split: a fill with a declined step blocks the head, whether or not its lens is still assigned', () => {
+    const second = fill({ runs: [{ ...fill().runs[0], declined: ['hunt: security'] }] })
+    for (const first of [leg(), leg({ coverage: leg().coverage.map(c => row(c.lens)) })]) {
+      const r = hunt(first, second)
+      assert.deepEqual([r.hunted, r.blocked, r.retryable], [false, true, false])
+      assert.match(r.reason, /the provider declined hunt: security \(bughunt\/[^)]*\/fills\/.*A person decides/)
+    }
+  })
   await test('split: a fill path needs a full SHA-1 or SHA-256 head and a known provider', () => {
     assert.equal(fillLedgerPath('/s', 'a'.repeat(64), 'codex'), join('/s', 'fills', `${'a'.repeat(64)}-codex`, 'ledger.json'))
     for (const [h, p] of [['a'.repeat(41), 'claude'], ['A'.repeat(40), 'claude'], ['a'.repeat(39), 'claude'], [null, 'claude'], [head, 'gemini'], [head, undefined]]) {

@@ -7,8 +7,9 @@ const path = '/help'
 const line = 1
 const expected = 200
 const actual = 404
-export const headLine = "export default (_request, response) => response.writeHead(404, { 'Content-Type': 'text/html' }).end('<!doctype html><p>Not found</p>')"
-export const baseLine = 'export default (_request, response) => response.writeHead(200).end()'
+// Every page names an empty icon. Without one, Chromium fetches /favicon.ico around the request policy.
+export const headLine = "export default (_request, response) => response.writeHead(404, { 'Content-Type': 'text/html' }).end('<!doctype html><link rel=\"icon\" href=\"data:,\"><p>Not found</p>')"
+export const baseLine = "export default (_request, response) => response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><link rel=\"icon\" href=\"data:,\"><p>Help</p>')"
 
 function readyPair(samples, status) {
   return Array.isArray(samples) && samples.length === 2 && [...samples].every(sample =>
