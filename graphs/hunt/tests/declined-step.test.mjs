@@ -678,3 +678,49 @@ await test('a ledger changed during the hunt is kept for inspection, not overwri
   assert.equal(readFileSync(ledgerAt(f, ledger.key), 'utf8'), changed)
   assert.equal(status(f).blocked, true)
 }))
+
+const refusals = (f, script = 'scripts/pandastack.mjs', args = ['refusal', 'list']) => {
+  const r = spawnSync(process.execPath, [join(REPO, script), ...args, '--repo', f.repo], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  return JSON.parse(r.stdout)
+}
+await test('a decline whose receipt was moved is still listed, with where the receipt is and the name that puts it back', withFixture(async f => {
+  const common = join(f.repo, '.git'), primary = join(common, 'native-hunt-refusal.json'), incidents = join(common, 'bughunt/incidents')
+  assert.deepEqual(refusals(f), [])
+  const { ledger } = await hunt(f, { decline: ['hunt: security', 'hunt: regression'] }), head = ledger.runs[0].head
+  const [{ digest }, ...more] = refusals(f)
+  assert.deepEqual(more, [], 'a receipt in its place covers every step declined at that commit')
+  assert.doesNotMatch(status(f).reason, /receipt is missing/)
+  mkdirSync(incidents)
+  renameSync(primary, join(incidents, 'moved.json'))
+  const row = { state: 'receipt_missing', head, steps: ledger.runs[0].declined, ledger: `bughunt/${ledger.key}/ledger.json` }
+  const found = { ...row, digest, archived: 'bughunt/incidents/moved.json', putBackAs: 'native-hunt-refusal.json' }
+  for (const got of [refusals(f), refusals(f, 'graphs/hunt/skills/bughunt/refusal-cli.mjs', ['list'])]) assert.deepEqual(got, [found])
+  for (const said of [status(f).reason, ...gates(f)]) assert.match(said, /A person decides\. Its receipt is missing: .*pandastack\.mjs refusal list/)
+  // A second hunt's receipt takes the first place, so this one goes back under its own hash.
+  const bytes = readFileSync(join(incidents, 'moved.json'))
+  f.git('switch', '-qc', 'other', 'main'); commitCode(f, 'export const add = (a, b) => b + a;\n')
+  f.prep = prepareHunt({ repo: f.repo, target: 'other', base: 'main', stamp: 'other' })
+  await hunt(f, { decline: ['hunt: security'] })
+  const beside = refusals(f)
+  assert.deepEqual(beside.map(r => r.state), ['active', 'receipt_missing']); assert.equal(beside[1].putBackAs, `native-hunt-refusal-${digest}.json`)
+  writeFileSync(join(common, beside[1].putBackAs), bytes, { mode: 0o600 })
+  assert.deepEqual(refusals(f).map(r => r.state), ['active', 'active'])
+  // Both moved: the names offered work together. An altered file, a link or a pipe is never offered.
+  renameSync(primary, join(incidents, 'second.json')); rmSync(join(common, beside[1].putBackAs))
+  const both = refusals(f)
+  assert.equal(new Set(both.map(r => r.putBackAs)).size, 2); assert.equal(both[0].putBackAs, 'native-hunt-refusal.json')
+  for (const r of both) writeFileSync(join(common, r.putBackAs), readFileSync(join(common, r.archived)), { mode: 0o600 })
+  assert.deepEqual(refusals(f).map(r => r.digest).sort(), both.map(r => r.digest).sort())
+  dropReceipts(f); rmSync(join(incidents, 'second.json')); writeFileSync(join(incidents, 'moved.json'), `${bytes} `)
+  fs.symlinkSync('moved.json', join(incidents, 'link.json')); assert.equal(spawnSync('mkfifo', [join(incidents, 'pipe.json')]).status, 0)
+  assert.deepEqual(refusals(f).map(r => [r.state, r.archived, r.putBackAs]), [['receipt_missing', null, null], ['receipt_missing', null, null]])
+}))
+await test('a resolved decline is not listed as missing its receipt; a damaged ledger is listed as what it is', withFixture(async f => {
+  await hunt(f, { decline: ['hunt: security'] })
+  resolveIncident(f.repo, refusals(f)[0].digest, 'Reviewed by the owner')
+  assert.deepEqual(refusals(f).map(r => r.state), ['resolved_with_limitation'])
+  mkdirSync(join(f.repo, '.git/bughunt/broken')); writeFileSync(join(f.repo, '.git/bughunt/broken/ledger.json'), '{')
+  const [, damaged] = refusals(f)
+  assert.deepEqual([damaged.state, damaged.ledger], ['record_unreadable', 'bughunt/broken/ledger.json']); assert.match(damaged.problem, /damaged ledger/)
+}))

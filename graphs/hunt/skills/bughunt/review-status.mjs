@@ -272,16 +272,20 @@ function historyReader(repo) {
   }
 }
 
+// Whether a receipt answers for this decline: one still open at its commit, or one the owner resolved after it.
+export const hasReceipt = (inventory, { head, at }) => inventory.some(({ refusal, decision }) => refusal.target.head === head
+  && (!decision || Date.parse(at) <= Date.parse(decision.at)))
+
 // The stop a recorded decline puts on `target` {head, pr, mergeBase}, or null. It holds that head, the commits after it
 // and the same pull request, as a receipt does, until the owner resolves a receipt for the declined head. A declined
 // head already in the base (mergeBase) no longer counts; without a merge-base every ancestor does.
 export function declineBlock(repo, common, target) {
   const declines = recordedDeclines(common)
   if (!declines.length) return null
-  const resolved = refusalInventory(common).filter(entry => entry.decision)
+  const inventory = refusalInventory(common), resolved = inventory.filter(entry => entry.decision)
   const history = historyReader(repo)
   const holds = d => {
-    if (resolved.some(e => e.refusal.target.head === d.head && Date.parse(d.at) <= Date.parse(e.decision.at))) return false
+    if (hasReceipt(resolved, d)) return false
     if (d.problem || !HEAD_SHA.test(d.head)) return true
     if (d.head === target.head || (target.pr && d.pr === Number(target.pr))) return true
     return history(target.head, d.head) !== 'no' && !(target.mergeBase && history(target.mergeBase, d.head) === 'yes')
@@ -289,9 +293,10 @@ export function declineBlock(repo, common, target) {
   const held = declines.find(holds)
   if (!held) return null
   // Blocked and not retryable: the gate prints the reason as it is, and no caller starts another hunt.
+  const missing = held.problem || hasReceipt(inventory, held) ? '' : '. Its receipt is missing: see `node scripts/pandastack.mjs refusal list`'
   const what = held.problem ?? `the hunt at ${held.head.slice(0, 12)} is incomplete`
   return { blocked: true, retryable: false, kind: 'declined_steps',
-    reason: `${what}${held.steps.length ? `: the provider declined ${held.steps.join(', ')}` : ''} (${held.file}). A person decides` }
+    reason: `${what}${held.steps.length ? `: the provider declined ${held.steps.join(', ')}` : ''} (${held.file}). A person decides${missing}` }
 }
 
 // The hunted head a ledger stands for: its latest run, if that run finished. A fill is never a hunt on its own.
