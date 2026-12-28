@@ -14,6 +14,9 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 let pass = 0
 let fail = 0
 let skipped = 0
+// A process that counted a failed test never exits 0, whoever runs it: the runner, a pool child, or a file
+// run by hand (no reader of summary() there). A non-zero code already set is kept.
+process.on('exit', () => { if (fail > 0 && !process.exitCode) process.exitCode = 1 })
 // test(name, fn) or test(name, { skip }, fn). `skip`: false to run, or the reason this machine
 // cannot run the test (printed, counted apart).
 export async function test(name, optsOrFn, maybeFn) {
