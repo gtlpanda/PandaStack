@@ -13,9 +13,11 @@ import { prepareHunt, readHunt } from '../skills/bughunt/land.mjs'
 import { intake } from '../skills/bughunt/intake.mjs'
 import { refusalInventory } from '../skills/bughunt/refusal-resolution.mjs'
 import { resolveIncident } from './owner-terminal.mjs'
-import { automationBlock, commitOf, reviewStatus } from '../skills/bughunt/review-status.mjs'
+import { automationBlock, commitOf, declineBlock, reviewStatus } from '../skills/bughunt/review-status.mjs'
 import { disposition, emptyLedger, ledgerProblems, renderReport, saveRun } from '../../../core/skills/findings/findings.mjs'
 import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs'
+
+delete process.env.PANDASTACK_REVIEW_GATE // these tests need the gate on, whatever the developer's own session has
 
 const NOTE = 'not reviewed (provider declined)'
 const TOKENS = { logic: 'logic-q4m7', contract: 'contract-r8v2', concurrency: 'concurrency-t3x9', security: 'security-w6h1', errors: 'errors-b5n4', regression: 'regression-k2c8' }
@@ -328,6 +330,45 @@ await test('a malformed decline in a ledger never hides a receipt, and holds the
   rmSync(join(spoil, 'ledger.json')) // a recorded decline stops the next hunt
   await hunt(f, { decline: ['hunt: security'] })
   held(/^Provider refusal at .* declined hunt: security/, { receipt: true })
+}))
+await test('a run that cannot be read holds every PR by itself, and hides no step declined in the runs beside it', withFixture(async f => {
+  const dir = join(f.repo, '.git/bughunt/spoiled'), head = commitOf(f.repo, 'HEAD'), at = '2026-12-27T00:00:00Z'
+  const status = runs => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ target: {}, runs })); return reviewStatus(f.repo, 'HEAD', { base: 'main' }) }
+  const declined = { head, at, declined: ['hunt: logic'] }
+  const elsewhere = { ...declined, head: f.git('rev-parse', 'main') }
+  const orders = (bad, run) => [[bad, run], [run, bad]]
+  for (const bad of [null, 5, 'x', []]) {
+    for (const runs of orders(bad, declined)) {
+      const s = status(runs)
+      assert.deepEqual([s.hunted, s.blocked, s.retryable], [false, true, false])
+      assert.match(s.reason, /the provider declined hunt: logic .*A person decides/, JSON.stringify(runs))
+    }
+    for (const runs of [[bad], ...orders(bad, { head, at }), ...orders(bad, elsewhere)]) {
+      const s = status(runs)
+      assert.deepEqual([s.hunted, s.blocked, s.retryable], [false, true, false], JSON.stringify(runs))
+      assert.match(s.reason, /a damaged ledger .*A person decides/, JSON.stringify(runs))
+      assert.equal(/hunt: logic/.test(s.reason), runs.includes(elsewhere), s.reason)
+    }
+  }
+  rmSync(dir, { recursive: true })
+  await hunt(f, { decline: ['hunt: security'] })
+  assert.match(status([declined, null]).reason, /declined hunt: security, hunt: logic/)
+}))
+await test('a damaged ledger holds a PR without asking Git about the history of any declined commit', withFixture(async f => {
+  const at = '2026-12-27T00:00:00Z', main = f.git('rev-parse', 'main'), target = { head: commitOf(f.repo, 'HEAD'), pr: null, mergeBase: main }
+  const save = (key, runs) => { const dir = join(f.repo, '.git/bughunt', key); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ target: {}, runs })) }
+  const bin = mkdtempSync(join(realpathSync(tmpdir()), 'git-shim-')), asked = join(bin, 'asked'), path = process.env.PATH
+  const git = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *--is-ancestor*) echo x >> '${asked}';; esac\nexec '${git}' "$@"\n`, { mode: 0o755 })
+  try {
+    process.env.PATH = `${bin}:${path}`
+    save('a', [{ head: main, at, declined: ['hunt: logic'] }])
+    assert.equal(declineBlock(f.repo, join(f.repo, '.git'), target), null)
+    assert.ok(existsSync(asked), 'a decline that may be in the history is looked up there'); rmSync(asked)
+    save('b', [null, { head: main, at, declined: ['hunt: errors'] }])
+    assert.match(declineBlock(f.repo, join(f.repo, '.git'), target).reason, /a damaged ledger .*hunt: errors.*A person decides/)
+    assert.ok(!existsSync(asked))
+  } finally { process.env.PATH = path; rmSync(bin, { recursive: true, force: true }) }
 }))
 for (const [what, decline] of [['finished', ['hunt: security']], ['unfinished', ['impact map']]]) {
   await test(`with no receipt, both PR gates send a declined, ${what} hunt to a person and never ask for another hunt`, withFixture(async f => {

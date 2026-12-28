@@ -5725,3 +5725,20 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Dropped in review:** a search of an archive folder with "copy this file back" advice, which kept bringing
   new findings.
 - **Tests:** 3 new in `declined-step.test.mjs`.
+
+## 135. The review gate's off switch always works, and a cancelled gate leaves nothing running (2026-12-27)
+
+- **Bug (off switch):** the gate checks a `gh` or `git` command in a process of its own, and only that process read
+  `PANDASTACK_REVIEW_GATE=0`. When it could not start, `git status` was refused with the gate off. The hook now reads the
+  switch first and starts nothing.
+- **Bug (cancel):** a host that stopped the hook left the check, and the git it waited for, running with no time limit.
+  The check now watches for the hook's end, from a thread, and stops its whole process group.
+- **Bug (fail-open, already on main):** where Node's own settings forbid child processes, the hook crashed, and the host runs
+  the command after a crash, so an unhunted PR could be opened. With the gate on, a check that cannot start is now always a
+  refusal that says so. A check that may start no thread still answers; only its stop on cancel is lost.
+- **Bug (hidden steps):** one unreadable run in a hunt record hid the declined steps of the runs beside it. The PR stayed
+  held, but the reason named no step. The unreadable run still holds every PR by itself, and is judged before Git's history
+  is read, which can take longer than the gate has.
+- **Cost:** about 10 ms per checked command (median of 15 runs, 158 to 168 ms).
+- **Tests:** 3 new in `gate-deadline.test.mjs`, which now also removes its repositories, and 2 in `declined-step.test.mjs`.
+  Both files pass when the developer's own session has the gate off.

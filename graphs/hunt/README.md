@@ -230,7 +230,9 @@ register it with `codex-hook.mjs`:
   Codex setting was found that makes a failing hook block. `gate.mjs` turns
   its own errors into a deny for any command it recognizes, and checks a `gh`
   or `git` command in a process of its own that it stops after 25 s and then
-  denies, so this needs the hook's own node process to fail.
+  denies, so this needs the hook's own node process to fail. A check that
+  cannot start is a deny too. The check also stops when the hook is cancelled,
+  where Node may start a thread. With the off switch set it never starts.
 
 The probes behind each point are in
 `docs/evidence/codex-review-gate-hook-2026-11-23.md`.
