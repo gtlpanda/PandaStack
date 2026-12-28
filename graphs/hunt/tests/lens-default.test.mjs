@@ -91,7 +91,7 @@ const cli = async (ownerText, autobuild, fn) => withHome(ownerText, ({ home, fil
     git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'base'); git('switch', '-qc', 'feat')
     writeFileSync(join(repo, 'a.mjs'), 'export const a = 1\n'); git('add', 'a.mjs'); git('commit', '-qm', 'feat')
     if (autobuild) writeFileSync(join(repo, 'autobuild.json'), JSON.stringify(autobuild))
-    const run = () => spawnSync(process.execPath, [CLI, '--repo', repo, '--base', 'main', '--codex-bin', '/nonexistent'], { encoding: 'utf8', env: { ...process.env, HOME: home } })
+    const run = (from = null) => spawnSync(process.execPath, [CLI, ...(from ? [] : ['--repo', repo]), '--base', 'main', '--codex-bin', '/nonexistent'], { cwd: from ?? undefined, encoding: 'utf8', env: { ...process.env, HOME: home } })
     return fn({ run, file, repo, intakeRan: () => existsSync(join(repo, '.git', 'bughunt')) })
   } finally { rmSync(repo, { recursive: true, force: true }) }
 })
@@ -123,7 +123,17 @@ await test('setting the owner file after a decline does not hand the declined le
   assert.match(r.stderr, /^HUNT_REFUSAL_STOP: /m)
   assert.equal(intakeRan(), false)
 }))
-await test("after the owner's decision on a decline, a hunt that would leave a lens out stops before intake", async () => {
+await test("a hunt started in a subdirectory reads the repository's own setting", () => cli('not json', { bughuntLensProviders: {} }, ({ run, repo }) => {
+  const sub = join(repo, 'packages', 'one')
+  mkdirSync(sub, { recursive: true })
+  const r = run(sub)
+  assert.match(r.stdout, /^Native hunt: discover/m, r.stderr)
+}))
+await test('a folder that is not a git checkout is named in the error', () => withHome(null, ({ home }) => {
+  const r = spawnSync(process.execPath, [CLI, '--repo', home], { encoding: 'utf8' })
+  assert.equal(r.status, 12); assert.ok(r.stderr.includes(`${home} is not a git checkout`), r.stderr)
+}))
+await test("after the owner's decision on a decline, a hunt that would leave a needed lens out stops before any model runs", async () => {
   const decided = repo => {
     const head = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), common = join(repo, '.git')
     publishNativeRefusal({ common, runDir: join(common, 'bughunt/feat/native/run'), intake: { target: { kind: 'branch', label: 'feat', base: 'main', head } },
@@ -133,16 +143,17 @@ await test("after the owner's decision on a decline, a hunt that would leave a l
     resolveIncident(repo, digest, 'Reviewed by the owner')
     return head
   }
-  for (const [owner, own] of [[SECURITY, null], [null, { bughuntLensProviders: { security: 'claude' } }]]) {
+  for (const [owner, own] of [['{"lensProviders":{"logic":"claude"}}', null], [null, { bughuntLensProviders: { logic: 'claude' } }]]) {
     await cli(owner, own, ({ run, repo }) => {
       const head = decided(repo), r = run()
       assert.equal(r.status, 12, r.stdout + r.stderr)
-      assert.match(r.stderr, /only a full review by one provider counts.*security.*claude/)
+      assert.match(r.stderr, /^logic is left to claude\. .*only a full review by one provider counts/m)
       assert.ok(r.stderr.includes(`Next step: from this checkout at ${head}, run the full hunt in Claude Code: /bughunt --base main\n`), r.stderr)
       assert.doesNotMatch(r.stdout, /^Native hunt:/m)
     })
   }
-  for (const [owner, own] of [[null, null], [SECURITY, { bughuntLensProviders: {} }]]) await cli(owner, own, ({ run, repo }) => {
+  // The last one leaves out a lens this change does not need: Codex still runs every lens it does need.
+  for (const [owner, own] of [[null, null], [SECURITY, { bughuntLensProviders: {} }], [SECURITY, null]]) await cli(owner, own, ({ run, repo }) => {
     decided(repo)
     const r = run()
     assert.match(r.stdout, /^Native hunt: discover/m, r.stderr)

@@ -5711,5 +5711,6 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   refusal still stops, whatever the file says.
 - **From the review:** the file is opened once and read into a bounded buffer; escaped JSON is accepted and a repeated key,
   however spelled, is not; a path that cannot hold the file means no file; the printed note is conditional; and after the
-  owner's decision on a declined hunt, a hunt that would leave a lens out stops, because it could never count.
-- **Tests:** 15 in `lens-default.test.mjs`.
+  owner's decision on a declined hunt, a hunt that would leave out a lens the change needs stops before any hunter runs,
+  because it could never count. The Codex CLI reads settings from the checkout's root, also when started below it.
+- **Tests:** 17 in `lens-default.test.mjs`, 2 in `declined-step.test.mjs`.

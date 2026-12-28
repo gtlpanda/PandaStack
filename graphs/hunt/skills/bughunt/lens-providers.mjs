@@ -89,11 +89,16 @@ export function chooseAssignments(own, { env, provider, mode }) {
 }
 const leftTo = elsewhere => Object.entries(elsewhere).map(([lens, to]) => `${lens} is left to ${to}`).join(', ')
 
-// Once the owner has decided on a declined hunt, a split hunt never counts for that commit: stop before paying for one.
-export function assertWholeReview(elsewhere, block, { head, base }) {
-  if (!block?.reviewRequired || !Object.keys(elsewhere).length) return
-  throw new Error(`After the owner's decision on a declined hunt, only a full review by one provider counts, but ${leftTo(elsewhere)}. `
-    + `Next step: from this checkout at ${head}, run the full hunt in Claude Code: /bughunt --base ${base}`)
+// Once the owner has decided on a declined hunt, a split hunt never counts for that commit. The text to stop one with, or null.
+export function wholeReviewStep(block, { head, base }) {
+  return block?.reviewRequired ? "After the owner's decision on a declined hunt, only a full review by one provider counts. "
+    + `Next step: from this checkout at ${head}, run the full hunt in Claude Code: /bughunt --base ${base}` : null
+}
+// The first of two checks: the lenses intake routed, before any model runs. The graph checks again after the impact map
+// (bughunt-flow.js, wholeReview), which can add a lens.
+export function assertWholeReview(wholeReview, elsewhere, routed) {
+  const left = Object.fromEntries(Object.entries(elsewhere).filter(([lens]) => routed.includes(lens)))
+  if (wholeReview && Object.keys(left).length) throw new Error(`${leftTo(left)}. ${wholeReview}`)
 }
 
 // One line per provider with lenses assigned in a finished hunt: the fill to run (all of that provider's lenses at

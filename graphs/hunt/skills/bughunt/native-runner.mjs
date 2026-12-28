@@ -350,7 +350,7 @@ function recordDeclined(result, declined) {
 /** Run a prepared intake/fix worktree. Never launches Claude, pushes, or lands.
  * The caller retains the existing landHunt checks and full project test gate.
  */
-async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode = 'fix', fixBranch, config, elsewhere = {},
+async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode = 'fix', fixBranch, config, elsewhere = {}, wholeReview = null,
   log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, lockToken, isolationProbe }, publication) {
   const { intakeFile, intakeBefore, intake } = prepared ?? readIntake(stateDir);
   const ledgerFile = join(stateDir, 'ledger.json');
@@ -521,8 +521,9 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, prepared, mode
   const graph = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', body);
   // leadAlone: the hunter for the lens Codex is most likely to decline runs before the others are admitted.
   // elsewhere: lenses assigned to another provider by configuration before the hunt (lens-providers.mjs).
+  // wholeReview: the text to stop with if one of those lenses is needed, when only an unsplit hunt can count.
   const args = { repo, tree, configDir, stateDir, mode, fixBranch, leadAlone: true, provider: 'codex',
-    ...(Object.keys(elsewhere).length ? { elsewhere } : {}) };
+    ...(Object.keys(elsewhere).length ? { elsewhere } : {}), ...(wholeReview ? { wholeReview } : {}) };
   let result = recordDeclined(await graph(agent, parallel, pipeline, name => log(`hunt phase: ${name}`), log, args, null), declined);
   const protectedChanged = gitControlChanges(cfg, control).length || git(cfg, ['rev-parse', 'HEAD']).output.trim() !== beforeHead
     || git({ ...cfg, root: tree }, ['status', '--porcelain']).output !== beforeTree

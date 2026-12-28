@@ -79,7 +79,7 @@ repository on your machine that does not set it, `~/.config/pandastack/hunt.json
 - The repository's setting wins; `{}` there runs every lens on Codex.
 - The file must say exactly that and nothing more, in at most 4096 bytes. Anything else stops the hunt before it starts.
 - After the owner's decision on a declined hunt, only a full review by one provider counts. A Codex hunt
-  that would leave a lens out then stops and prints the full `/bughunt` to run in Claude Code at that commit.
+  that would leave out a lens the change needs then stops before any hunter runs and prints the full `/bughunt` to run in Claude Code at that commit.
 - `propose` and `fix` hunts, autobuild's included, ignore both settings.
 
 ## The review gate
