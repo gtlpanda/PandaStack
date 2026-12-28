@@ -45,12 +45,16 @@ async function stepOn(page, step) {
   return id
 }
 
-// Serialized into the browser. Says why a text or value check does not hold now, as one word, and returns no content.
-function whyNot({ selector, action, value }) {
-  const nodes = document.querySelectorAll(selector)
-  if (nodes.length !== 1) return nodes.length ? 'ambiguous' : 'missing'
-  const el = nodes[0], box = el.getBoundingClientRect()
-  if (!box.width || !box.height || getComputedStyle(el).visibility !== 'visible') return 'hidden'
+// Both run in the browser, on the document or element they are given, and return no content.
+function onlyMatch(doc, { selector, origin }) {
+  if (doc.location?.origin !== origin) return 'unknown'
+  const nodes = doc.querySelectorAll(selector)
+  return nodes.length === 1 ? nodes[0] : nodes.length ? 'ambiguous' : 'missing'
+}
+function whyNot(el, { selector, action, value, visible }) {
+  const nodes = el.ownerDocument.querySelectorAll(selector)
+  if (nodes.length !== 1 || nodes[0] !== el) return 'unknown'
+  if (!visible) return 'hidden'
   return (action === 'value' ? el.value : el.innerText.trim()) === value ? 'unknown' : 'mismatch'
 }
 
@@ -58,13 +62,17 @@ const REASONS = ['mismatch', 'missing', 'ambiguous', 'hidden']
 const LOOK_MS = 2000
 
 // One look after a text or value check failed, so a lost value can be told from a selector that no longer fits. It never
-// retries the check. 'unknown' when the page has left the site, does not answer in time, or meets the check by now.
-async function failureReason(page, origin, step) {
+// retries the check. `doc` is a handle on the document the check ran in: once the page closes or navigates, every use of
+// it fails, so another document is never judged. 'unknown' then, and when there is no answer in time or the check holds by now.
+async function failureReason(doc, origin, step) {
+  if (!doc) return 'unknown'
+  const look = async () => {
+    const found = await doc.evaluateHandle(onlyMatch, { selector: step.selector, origin }), el = found.asElement()
+    return el ? el.evaluate(whyNot, { ...step, visible: await el.isVisible() }) : found.jsonValue()
+  }
   let timer
   try {
-    if (new URL(page.url()).origin !== origin) return 'unknown'
-    const late = new Promise(resolve => { timer = setTimeout(resolve, LOOK_MS) })
-    const answer = await Promise.race([page.evaluate(whyNot, step), late])
+    const answer = await Promise.race([look(), new Promise(resolve => { timer = setTimeout(resolve, LOOK_MS) })])
     return REASONS.includes(answer) ? answer : 'unknown'
   } catch { return 'unknown' } finally { clearTimeout(timer) }
 }
@@ -73,7 +81,7 @@ export async function execute(browser, origin, journey, viewport, directory, ind
   const context = await browser.newContext({ viewport, serviceWorkers: 'block', acceptDownloads: false })
   const discovered = new Set(), exercised = new Set(), signals = new Set()
   const row = { name: journey.name, viewport, status: 'blocked', completedSteps: 0 }
-  let failing = null
+  let page = null, checking = null
   try {
     context.setDefaultTimeout(timeout)
     await context.route('**/*', route => {
@@ -85,7 +93,7 @@ export async function execute(browser, origin, journey, viewport, directory, ind
       signals.add('websocket-blocked')
       return socket.close()
     })
-    const page = await context.newPage()
+    page = await context.newPage()
     context.on('page', () => signals.add('extra-page'))
     page.on('pageerror', () => signals.add('page-error'))
     page.on('console', msg => { if (msg.type() === 'error') signals.add('console-error') })
@@ -106,9 +114,13 @@ export async function execute(browser, origin, journey, viewport, directory, ind
     row.status = 'failed'
     for (const step of journey.steps ?? []) {
       row.at = step.action
-      failing = step
+      if (['text', 'value'].includes(step.action)) {
+        // Not awaited, so it cannot delay the check. A handle that is not there when the check fails proves nothing.
+        const started = checking = { step, doc: null }
+        page.evaluateHandle(() => document).then(doc => { started.doc = doc }, () => { /* no handle */ })
+      }
       const id = await stepOn(page, step)
-      failing = null
+      checking = null
       if (id) exercised.add(id)
       row.completedSteps++
       await scan()
@@ -117,9 +129,8 @@ export async function execute(browser, origin, journey, viewport, directory, ind
     row.status = !journey.steps ? 'inventory' : signals.size ? 'review' : 'passed'
   } catch {
     // Playwright errors can include page data and typed input. Persist only step metadata.
-    const page = context.pages()[0]
+    if (checking) row.reason = await failureReason(checking.doc, origin, checking.step)
     if (page) {
-      if (['text', 'value'].includes(failing?.action)) row.reason = await failureReason(page, origin, failing)
       const file = 'failure-' + index + '.png'
       try {
         await page.screenshot({ path: directory + '/' + file, timeout: 2000,
