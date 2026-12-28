@@ -76,8 +76,8 @@ Journey actions are click, fill, press, select and reload. Use unique light-DOM 
 Supply a string value for fill, press, select, text and value. End with an explicit assertion
 of visible, hidden (after visible), exact trimmed rendered text, or exact field value.
 A failed step needs triage. Inspect the numbered JSON rows and failure screenshots in the
-printed temporary directory. A failed text or value step also has a `reason`, from one look right after it failed,
-at the document the check ran in:
+printed temporary directory. A failed text or value step also has a `reason`. It describes
+the page when it was diagnosed, after the failure and its screenshot, not the moment the check failed:
 
 | Reason | Meaning |
 | --- | --- |
@@ -85,7 +85,8 @@ at the document the check ran in:
 | `missing` | Nothing matches the selector |
 | `ambiguous` | More than one element matches |
 | `hidden` | One element matches but is not visible. An empty element often has no size and counts as hidden |
-| `unknown` | The page closed, navigated or changed during the check or the look, gave no answer in 2 seconds, or meets the check by now |
+| `no-value` | A value check on an element that has no text value, such as a `div` |
+| `unknown` | The page closed, loaded another document or has another address than when the check started, gave no answer in 2 seconds, or meets the check by now |
 
 It never contains page text or the expected value, and does not change the result. The 15-minute scheduling budget applies between journeys.
 

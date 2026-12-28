@@ -5746,13 +5746,13 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 ## 136. Site QA says why a text or value check failed (2026-12-27)
 
 - **What changed:** a lost note, a renamed selector and a duplicate element all gave the same failed row. The row now has a
-  `reason`: `mismatch`, `missing`, `ambiguous`, `hidden` or `unknown`. `run.mjs` writes it to its report as it is.
+  `reason`: `mismatch`, `missing`, `ambiguous`, `hidden`, `no-value` or `unknown`. `run.mjs` writes it to its report as it is.
 - **Rules:** one look, after the check has failed, with a 2-second limit. It never retries or changes the result, and keeps
   neither the expected nor the found text. When in doubt it says `unknown`, never `mismatch`.
-- **Wrong reasons (hunt):** the look asked whatever tab or document was there after the failure, so another tab or the next
-  page could answer. It now uses a handle on the document taken when the check starts, which the browser refuses once that
-  document is gone. The failure screenshot is of that tab too, or missing. Visibility is Playwright's own answer: a wrapper
-  with `display: contents` was called hidden.
+- **Wrong reasons (hunt):** the first version asked whatever tab or document was there after the failure, and the second put
+  the reason together from several reads of a changing page. It is now one synchronous read, after the screenshot, through a
+  handle on the document taken when the check starts. A closed tab, another document or another address gives `unknown`.
+- **Meaning:** the reason describes the page when it was diagnosed, not the moment the check failed.
 - **Not covered:** no QA decision reads the reason yet.
-- **Tests:** 6 in `browser-reason.test.mjs`, on a scripted page. The real Chromium test, which is not in normal CI, was run
+- **Tests:** 7 in `browser-reason.test.mjs`, on a scripted page. The real Chromium test, which is not in normal CI, was run
   by hand on macOS: a lost note is `mismatch` and a renamed element `missing`, at both widths.
