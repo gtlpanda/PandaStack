@@ -329,6 +329,28 @@ await test('a malformed decline in a ledger never hides a receipt, and holds the
   await hunt(f, { decline: ['hunt: security'] })
   held(/^Provider refusal at .* declined hunt: security/, { receipt: true })
 }))
+await test('a run that cannot be read holds every PR by itself, and hides no step declined in the runs beside it', withFixture(async f => {
+  const dir = join(f.repo, '.git/bughunt/spoiled'), head = commitOf(f.repo, 'HEAD'), at = '2026-12-27T00:00:00Z'
+  const status = runs => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ target: {}, runs })); return reviewStatus(f.repo, 'HEAD', { base: 'main' }) }
+  const declined = { head, at, declined: ['hunt: logic'] }
+  const elsewhere = { ...declined, head: f.git('rev-parse', 'main') }
+  const orders = (bad, run) => [[bad, run], [run, bad]]
+  for (const bad of [null, 5, 'x', []]) {
+    for (const runs of orders(bad, declined)) {
+      const s = status(runs)
+      assert.deepEqual([s.hunted, s.blocked, s.retryable], [false, true, false])
+      assert.match(s.reason, /the provider declined hunt: logic .*A person decides/, JSON.stringify(runs))
+    }
+    for (const runs of [[bad], ...orders(bad, { head, at }), ...orders(bad, elsewhere)]) {
+      const s = status(runs)
+      assert.deepEqual([s.hunted, s.blocked, s.retryable], [false, true, false], JSON.stringify(runs))
+      assert.match(s.reason, /a damaged ledger .*A person decides/, JSON.stringify(runs))
+    }
+  }
+  rmSync(dir, { recursive: true })
+  await hunt(f, { decline: ['hunt: security'] })
+  assert.match(status([declined, null]).reason, /declined hunt: security, hunt: logic/)
+}))
 for (const [what, decline] of [['finished', ['hunt: security']], ['unfinished', ['impact map']]]) {
   await test(`with no receipt, both PR gates send a declined, ${what} hunt to a person and never ask for another hunt`, withFixture(async f => {
     await hunt(f, { decline })

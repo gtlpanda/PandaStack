@@ -221,20 +221,22 @@ function pullRequestOf(target) {
 
 // The declines one ledger's text records. The ledger need not be sound: damage elsewhere in it does not undo a decline,
 // and every value here is safe to print or compare. Whatever cannot be told is a `problem`, which holds every target: runs
-// that cannot be read, or a decline whose commit or pull request cannot.
+// that cannot be read, or a decline whose commit or pull request cannot. The readable declines come first, so the one a
+// person is shown names its steps when it can.
 function declinesIn(file, text) {
   let ledger = null
   try { ledger = JSON.parse(text) } catch { /* judged by its text */ }
-  if (!Array.isArray(ledger?.runs) || !ledger.runs.every(isRecord)) {
-    return [unknownDecline(file, text.includes('"declined"') ? 'a damaged ledger mentions a declined step' : 'a damaged ledger cannot show whether a step was declined')]
-  }
+  const runs = Array.isArray(ledger?.runs) ? ledger.runs : [null], readable = runs.filter(isRecord)
+  const damaged = readable.length === runs.length ? []
+    : [unknownDecline(file, text.includes('"declined"') ? 'a damaged ledger mentions a declined step' : 'a damaged ledger cannot show whether a step was declined')]
   const textOr = value => (typeof value === 'string' ? value : null)
-  const pr = pullRequestOf(ledger.target)
-  return ledger.runs.filter(run => run.declined !== undefined).map(run => {
+  const pr = pullRequestOf(ledger?.target)
+  const declines = readable.filter(run => run.declined !== undefined).map(run => {
     const unknown = !HEAD_SHA.test(textOr(run.head) ?? '') ? 'commit' : pr === undefined ? 'pull request' : null
     return { file, head: textOr(run.head), at: textOr(run.at), pr: pr ?? null, steps: stepNames(run.declined),
       ...(unknown ? { problem: `a ledger records a declined step at no readable ${unknown}` } : {}) }
   })
+  return [...declines, ...damaged]
 }
 
 // Every decline a saved hunt recorded, from every run of every ledger: [{file, head, at, pr, steps, problem?}]. A ledger
