@@ -68,24 +68,32 @@ try {
   fileTimeoutMs = positiveSetting('PANDASTACK_TEST_FILE_TIMEOUT_MS', process.env.PANDASTACK_TEST_FILE_TIMEOUT_MS, DEFAULT_FILE_TIMEOUT_MS, MAX_TIMER_MS)
 } catch (e) { console.log(`TEST-WORKFLOW: 0 passed, 1 failed (${e.message})`); await exitAfterOutput(1) }
 
-const allFiles = testFiles()
-await test('at least one workflow test file exists', () => {
-  if (!allFiles.length) throw new Error('no tests/*.test.mjs or graphs/*/tests/*.test.mjs found')
-})
-const files = shard ? shardFiles(allFiles, shard) : allFiles
-if (shard) console.log(`== shard ${shard.index}/${shard.count}: ${files.length} of ${allFiles.length} test files`)
-console.log(`== ${files.length} test files, ${jobs} at a time`)
-const pooled = await runPool(files, { jobs, cwd: REPO, timings: readTimings(), labelOf: relative, alone: ALONE, fileTimeoutMs })
-saveTimings(pooled.timings)
+// Every failure past the settings still ends in the summary line, counted as one more failed test: a pool that
+// cannot make a child's state directory under TMPDIR used to end in an uncaught error and no summary (runner r2 F2).
+let pooled = { pass: 0, fail: 0, skipped: 0 }, setupError = null
+try {
+  const allFiles = testFiles()
+  await test('at least one workflow test file exists', () => {
+    if (!allFiles.length) throw new Error('no tests/*.test.mjs or graphs/*/tests/*.test.mjs found')
+  })
+  const files = shard ? shardFiles(allFiles, shard) : allFiles
+  if (shard) console.log(`== shard ${shard.index}/${shard.count}: ${files.length} of ${allFiles.length} test files`)
+  console.log(`== ${files.length} test files, ${jobs} at a time`)
+  pooled = await runPool(files, { jobs, cwd: REPO, timings: readTimings(), labelOf: relative, alone: ALONE, fileTimeoutMs })
+  saveTimings(pooled.timings)
 
-console.log('== every workflow file parses')
-for (const d of entryDirs('workflows')) {
-  for (const f of readdirSync(d).filter(f => f.endsWith('.js'))) {
-    await test(`${join(d, f).slice(REPO.length + 1)} parses with a pure-literal meta`, () => { load(join(d, f)) })
+  console.log('== every workflow file parses')
+  for (const d of entryDirs('workflows')) {
+    for (const f of readdirSync(d).filter(f => f.endsWith('.js'))) {
+      await test(`${join(d, f).slice(REPO.length + 1)} parses with a pure-literal meta`, () => { load(join(d, f)) })
+    }
   }
+} catch (error) {
+  setupError = error
+  console.log(`  FAIL the workflow run could not finish: ${error.stack ?? error.message}`)
 }
 
 const own = summary()
-const pass = own.pass + pooled.pass, fail = own.fail + pooled.fail, skipped = own.skipped + pooled.skipped
-console.log(`\nTEST-WORKFLOW: ${pass} passed, ${fail} failed${skipped ? `, ${skipped} skipped` : ''}`)
+const pass = own.pass + pooled.pass, fail = own.fail + pooled.fail + (setupError ? 1 : 0), skipped = own.skipped + pooled.skipped
+console.log(`\nTEST-WORKFLOW: ${pass} passed, ${fail} failed${skipped ? `, ${skipped} skipped` : ''}${setupError ? ` (${setupError.message})` : ''}`)
 await exitAfterOutput(fail === 0 ? 0 : 1)

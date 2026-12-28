@@ -2,7 +2,7 @@
 // test, a child that exits non-zero or is killed, or a file that cannot load is a non-zero exit.
 // Each case builds a fixture repository holding copies of the runner scripts and one test file.
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
@@ -28,17 +28,18 @@ const PASSING = {
   'harness-passes': `${HARNESS}await test('passes', () => {})\n`,
 }
 
-// What each fixture's own run prints: its presence shows the child ran that file, not something else.
-const MARKER = { 'node-test-fails': 'boom', 'harness-fails': 'boom', 'load-fails': 'cannot load', 'dual-mode-fails': 'boom', 'loud-fails': 'line 0 ' }
-const markerOf = name => MARKER[name] ?? 'passes'
+// What each fixture prints first: its presence shows the child ran that file, not something else. The fixture
+// prints it itself, so no reporter a caller picks (NODE_OPTIONS=--test-reporter=dot drops passing test names)
+// decides whether a probe counts (r2 F3).
+const markerOf = name => `fixture ${name} ran`
 
 // r1 F3: a setup that fails part way removes the directory it made.
-function fixture(name, source) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'runner-exit-'))
+function fixture(name, source, parent = realpathSync(tmpdir())) {
+  const root = mkdtempSync(join(parent, 'runner-exit-'))
   try {
     for (const f of COPIED) { mkdirSync(join(root, f, '..'), { recursive: true }); copyFileSync(join(REPO, f), join(root, f)) }
     mkdirSync(join(root, 'tests'))
-    writeFileSync(join(root, 'tests', `${name}.test.mjs`), source)
+    writeFileSync(join(root, 'tests', `${name}.test.mjs`), `console.log(${JSON.stringify(markerOf(name))})\n${source}`)
     return root
   } catch (error) { rmSync(root, { recursive: true, force: true }); throw error }
 }
@@ -123,11 +124,28 @@ await test('r1 F1: a child that did not run fails the check: spawn error, signal
   assert.throws(() => childRan(spawnSync(process.execPath, ['-e', 'process.exit(1)'], { encoding: 'utf8' }), 'boom'), /never showed/)
   assert.equal(childRan(spawnSync(process.execPath, ['-e', 'console.log("boom"); process.exit(1)'], { encoding: 'utf8' }), 'boom').status, 1)
 })
+// What act(parent) leaves behind of fixtures made under parent.
+// r2 F1: only in a parent of its own, so another run sharing TMPDIR is never counted.
+function fixturesLeftBy(act) {
+  const parent = mkdtempSync(join(realpathSync(tmpdir()), 'runner-exit-own-'))
+  try {
+    act(parent)
+    return readdirSync(parent)
+  } finally { rmSync(parent, { recursive: true, force: true }) }
+}
 await test('r1 F3: a fixture whose setup fails removes what it made', () => {
-  const made = () => readdirSync(realpathSync(tmpdir())).filter(n => n.startsWith('runner-exit-'))
-  const before = new Set(made())
-  assert.throws(() => fixture('no-such-dir/x', 'x'))
-  assert.deepEqual(made().filter(n => !before.has(n)), [], 'no partial fixture is left behind')
+  assert.deepEqual(fixturesLeftBy(parent => assert.throws(() => fixture('no-such-dir/x', 'x', parent))), [], 'no partial fixture is left behind')
+})
+// r2 F1: another workflow run sharing TMPDIR makes its own fixtures meanwhile; they are not this run's leak.
+await test('r2 F1: the cleanup check counts only its own fixtures, never another run\'s made meanwhile', () => {
+  const others = []
+  try {
+    const left = fixturesLeftBy(parent => {
+      assert.throws(() => fixture('no-such-dir/x', 'x', parent))
+      others.push(mkdtempSync(join(realpathSync(tmpdir()), 'runner-exit-'))) // another run's fixture, still in use
+    })
+    assert.deepEqual(left, [])
+  } finally { for (const d of others) rmSync(d, { recursive: true, force: true }) }
 })
 
 // r1 F2: a spawn the system refuses (EMFILE, ENFILE) is a failed file in the report, never a crash of the pool.
@@ -179,3 +197,45 @@ for (const jobs of [1, 2]) {
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 }
+
+// ---------- r2 F2-F4 ----------
+// r2 F3: the reporter a caller picks in NODE_OPTIONS must not decide whether a probe counts. The dot reporter prints
+// no names of passing tests.
+await test('r2 F3: the probes hold under NODE_OPTIONS=--test-reporter=dot', () => {
+  const was = process.env.NODE_OPTIONS
+  process.env.NODE_OPTIONS = `${was ?? ''} --test-reporter=dot`.trim()
+  try {
+    for (const [name, source, passes] of [['node-test-passes', PASSING['node-test-passes'], true], ['node-test-fails', FAILING['node-test-fails'], false]]) {
+      const root = fixture(name, source)
+      try {
+        const r = runner(root, 1, name)
+        assert.equal(r.status === 0, passes, `${name}: ${r.out}`)
+        assert.deepEqual(byHand(root, name).map(status => status === 0), [passes, passes], name)
+      } finally { rmSync(root, { recursive: true, force: true }) }
+    }
+  } finally { if (was === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = was }
+})
+
+// r2 F2: a run whose setup fails still ends with the summary line, as a failure. Here the pool cannot make a
+// state directory because TMPDIR cannot be written.
+for (const jobs of [1, 2]) {
+  await test(`r2 F2: PANDASTACK_TEST_JOBS=${jobs}: an unwritable TMPDIR is a failed run with a summary, not a crash`, () => {
+    const root = fixture('harness-passes', PASSING['harness-passes'])
+    const locked = mkdtempSync(join(realpathSync(tmpdir()), 'runner-exit-ro-'))
+    chmodSync(locked, 0o500)
+    try {
+      const env = { ...process.env, PANDASTACK_TEST_JOBS: String(jobs), TMPDIR: locked }
+      delete env.AUTOBUILD_SHARD
+      const r = spawnSync(process.execPath, [join(root, 'scripts', 'test-workflow.mjs')], { cwd: root, env, encoding: 'utf8', timeout: 120_000 })
+      assert.ok(!r.error && !r.signal && Number.isInteger(r.status), `the runner did not run: ${r.error?.code ?? r.signal}`)
+      const out = `${r.stdout}${r.stderr}`
+      assert.notEqual(r.status, 0, out)
+      assert.match(r.stdout, /^TEST-WORKFLOW: \d+ passed, [1-9]\d* failed/m, `the summary line: ${out}`)
+      assert.match(out, /EACCES|permission denied/i, 'the report says why')
+    } finally {
+      chmodSync(locked, 0o700)
+      rmSync(locked, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
+
