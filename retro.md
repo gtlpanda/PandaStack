@@ -5699,3 +5699,18 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Not covered:** nothing here unblocks a head; only the owner's resolution does. While a second step is being declined, a
   status can name two steps and count one; the PR is held either way.
 - **Tests:** 7 new and 4 extended.
+
+## 131. The owner can leave a lens to the other provider in every repository (2026-12-27)
+
+- **What changed:** a Codex discover hunt in a repository that sets no `bughuntLensProviders` reads the owner's
+  `~/.config/pandastack/hunt.json`, exactly `{"lensProviders": {"security": "claude"}}`, and prints that the choice came
+  from there. Without that file nothing changes: Codex runs every lens.
+- **Rules:** the repository's own setting wins, `{}` included. Any other content in the file stops the hunt before
+  intake. Only this process's HOME counts, never the project's `env.vars`. `propose` and `fix` hunts ignore both.
+- **Not covered:** starting the fill by itself, and any change of provider after a decline: a hunt with a retained
+  refusal still stops, whatever the file says.
+- **From the review:** the file is opened once and read into a bounded buffer; escaped JSON is accepted and a repeated key,
+  however spelled, is not; a path that cannot hold the file means no file; the printed note is conditional; and after the
+  owner's decision on a declined hunt, a hunt that would leave out a lens the change needs stops before any hunter runs,
+  because it could never count. The Codex CLI reads settings from the checkout's root, also when started below it.
+- **Tests:** 17 in `lens-default.test.mjs`, 2 in `declined-step.test.mjs`.
