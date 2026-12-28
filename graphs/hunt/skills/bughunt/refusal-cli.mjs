@@ -1,6 +1,7 @@
 // The owner enters resolution directly. The shared writer requires interactive confirmation.
 import { realpathSync } from 'node:fs'
 import { refusalCommon, refusalInventory, resolveEntry, selectIncident } from './refusal-resolution.mjs'
+import { hasReceipt, recordedDeclines } from './review-status.mjs'
 
 function parse(argv) {
   const [action, ...args] = argv
@@ -23,6 +24,15 @@ function describe({ digest, refusal, decision }) {
   return { digest, target, leaf, observedAt, state: decision ? 'resolved_with_limitation' : 'active', decision }
 }
 
+// The declines saved in ledgers that no receipt answers for: they hold work, and there is nothing to resolve until the
+// receipt is back. A record that cannot be read is listed as that, and never hides the receipts.
+function unanswered(common, inventory) {
+  try {
+    return recordedDeclines(common).filter(d => !hasReceipt(inventory, d)).map(({ file, head, at, steps, problem }) => problem
+      ? { state: 'record_unreadable', ledger: file, problem } : { state: 'receipt_missing', head, at, steps, ledger: file })
+  } catch (e) { return [{ state: 'record_unreadable', ledger: null, problem: `the hunt records cannot be listed: ${e.message}` }] }
+}
+
 export function refusalMain(argv) {
   try {
     if (argv.length === 1 && argv[0] === '--help') {
@@ -34,8 +44,8 @@ export function refusalMain(argv) {
     if (action === 'resolve') {
       console.log(JSON.stringify(describe(resolveEntry(repo, id, reason))))
     } else {
-      const rows = refusalInventory(refusalCommon(repo))
-      console.log(JSON.stringify(action === 'list' ? rows.map(describe) : describe(selectIncident(rows, id))))
+      const common = refusalCommon(repo), rows = refusalInventory(common)
+      console.log(JSON.stringify(action === 'list' ? [...rows.map(describe), ...unanswered(common, rows)] : describe(selectIncident(rows, id))))
     }
     return 0
   } catch (error) {
@@ -43,3 +53,6 @@ export function refusalMain(argv) {
     return 1
   }
 }
+
+// Node 24.2 and later. Older Node has no safe way to tell a direct run from an import: use `pandastack refusal` there.
+if (import.meta.main) process.exitCode = refusalMain(process.argv.slice(2))

@@ -5714,3 +5714,14 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   owner's decision on a declined hunt, a hunt that would leave out a lens the change needs stops before any hunter runs,
   because it could never count. The Codex CLI reads settings from the checkout's root, also when started below it.
 - **Tests:** 17 in `lens-default.test.mjs`, 2 in `declined-step.test.mjs`.
+
+## 134. A declined hunt whose receipt is missing says so (2026-12-27)
+
+- **What changed:** only the owner's decision on a receipt releases a declined hunt. When the receipt had been moved, the
+  branch stayed held, `pandastack refusal list` printed `[]`, and nothing said why. The list now shows such a decline as
+  `receipt_missing` with its commit, steps and ledger, and the hold reason prints the full command for that repository.
+- **Rules:** nothing is written, decided or released, and the list does not look for the receipt. A record that cannot be
+  read, a damaged commit id included, is `record_unreadable` and never hides a receipt.
+- **Dropped in review:** a search of an archive folder with "copy this file back" advice, which kept bringing
+  new findings.
+- **Tests:** 3 new in `declined-step.test.mjs`.

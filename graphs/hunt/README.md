@@ -115,6 +115,9 @@ declined steps and the ledger. Ledgers set aside by a later hunt, fills and
 damaged ledgers count too, and so does a decline that a shallow or partial clone
 cannot place. To clear it, a person resolves the receipt for that head; if the
 receipt is lost, they put it back or move that ledger out of the Git directory.
+`node scripts/pandastack.mjs refusal list` also shows each decline with no receipt
+(`receipt_missing`: commit, steps, ledger) and each record that cannot be read
+(`record_unreadable`), and the reason points at it. It does not look for the receipt.
 A declined impact map, skeptic or referee, any decline in a repair hunt, or a
 receipt that cannot be saved stops the hunt.
 
