@@ -5674,6 +5674,58 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests:** 15 in `agent-start-claim.test.mjs`, 58 in `agent-start.test.mjs` and 7 in `agent-start-reach.test.mjs`, on
   macOS and Linux; removing any of 89 pieces of the change makes at least one fail.
 
+## 129. A PR held by a declined step says which step, and that a person decides (2026-12-27)
+
+- **What changed:** the merge check dropped the reason a hunt record holds a PR and said "no finished /bughunt covers
+  this PR", which reads as "hunt it again". `merge-facts.mjs` now keeps the reason (`held`) and both rule sets of
+  `merge-policy.mjs` print it. The verdict is the same: such a PR is never merged.
+- **Also:** a refusal receipt's reason named only an internal step id. It now names every step declined at that head
+  (the receipt's own, then those the ledgers list, since only a hunt's first decline gets a receipt) and says that a
+  person decides. The PR gates print the same text.
+- **Fixed after the hunt (fail-open):** an unhunted PR whose hunt fact inherited a `held` that is not text could be
+  merged, because the rule's message was dropped. Only an own `held` counts now, and any rule message other than
+  `false` is a failure.
+- **Fixed after the hunt:** a value in a ledger that cannot be turned into text (a step, commit, time or PR number) made
+  the status fail, so the receipt's "do not retry" was lost. Such values are replaced where the ledger is read, and a
+  decline at no readable commit holds every PR.
+- **Second hunt round, critical and already on main:** a named pipe in place of a hunt ledger blocked the review gate for
+  good. The host skips a hook that runs past its limit and runs the command (tested on Codex 0.180.0), so an unhunted or
+  declined PR could be opened or merged. Ledgers are now opened without blocking, and the gate checks a `gh` or `git`
+  command in a process of its own that it stops after 25 seconds and then denies, whatever blocked it, git included.
+- **Cannot tell means held:** a ledger that cannot be read or has no readable runs, and a decline whose commit or pull
+  request cannot be read, hold every PR until a person looks. Before, a damaged ledger that did not mention a decline held
+  nothing, and a decline with a damaged PR number was dropped after a force-push.
+- **Also:** an unhunted PR's rule always gives text, so a `held` that changes between two reads cannot read as a pass.
+- **Not covered:** nothing here unblocks a head; only the owner's resolution does. While a second step is being declined, a
+  status can name two steps and count one; the PR is held either way.
+- **Tests:** 7 new and 4 extended.
+
+## 131. The owner can leave a lens to the other provider in every repository (2026-12-27)
+
+- **What changed:** a Codex discover hunt in a repository that sets no `bughuntLensProviders` reads the owner's
+  `~/.config/pandastack/hunt.json`, exactly `{"lensProviders": {"security": "claude"}}`, and prints that the choice came
+  from there. Without that file nothing changes: Codex runs every lens.
+- **Rules:** the repository's own setting wins, `{}` included. Any other content in the file stops the hunt before
+  intake. Only this process's HOME counts, never the project's `env.vars`. `propose` and `fix` hunts ignore both.
+- **Not covered:** starting the fill by itself, and any change of provider after a decline: a hunt with a retained
+  refusal still stops, whatever the file says.
+- **From the review:** the file is opened once and read into a bounded buffer; escaped JSON is accepted and a repeated key,
+  however spelled, is not; a path that cannot hold the file means no file; the printed note is conditional; and after the
+  owner's decision on a declined hunt, a hunt that would leave out a lens the change needs stops before any hunter runs,
+  because it could never count. The Codex CLI reads settings from the checkout's root, also when started below it.
+- **Tests:** 17 in `lens-default.test.mjs`, 2 in `declined-step.test.mjs`.
+
+## 134. A declined hunt whose receipt is missing says so (2026-12-27)
+
+- **What changed:** only the owner's decision on a receipt releases a declined hunt. When the receipt had been moved, the
+  branch stayed held, `pandastack refusal list` printed `[]`, and nothing said why. The list now shows such a decline as
+  `receipt_missing` with its commit, steps and ledger, and the hold reason prints the full command for that repository.
+- **Rules:** nothing is written, decided or released, and the list does not look for the receipt. A record that cannot be
+  read, a damaged commit id included, is `record_unreadable` and never hides a receipt.
+- **Dropped in review:** a search of an archive folder with "copy this file back" advice, which kept bringing
+  new findings.
+- **Tests:** 3 new in `declined-step.test.mjs`.
+
 ## 133. An unsandboxed Codex worker carries its review gate, so an uninstall cannot take it away (2026-12-27)
 
 - **Bug (critical, hunt):** `/dev` checked the installed gate, then the worker read `hooks.json` again by itself. An
@@ -5691,6 +5743,7 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   None of them let a worker run without its gate.
 - **Checked on the real Codex 0.180.0** with a stand-in for the model: with the hook entry removed after the check, and
   with the entry and the gate file removed, the worker's command was blocked. Without `|| exit 2` it ran.
-- **Limits:** a hook that runs into its 30-second timeout was not tested. The gate covers shell commands only, as before.
+- **Limits:** Codex skips a hook that runs past its 30-second timeout and runs the command (tested); the gate answers
+  within 25 seconds (entry 129). The gate covers shell commands only, as before.
 - **Tests:** 15 in `codex-worker-gate.test.mjs`, 2 in `native-codex-provider.test.mjs`, 1 in
   `native-codex-source-only-provider.test.mjs`.
