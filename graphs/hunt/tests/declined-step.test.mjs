@@ -689,3 +689,49 @@ await test('a hunt that must be a full review runs as usual when no lens it need
   const { sent, ledger } = await hunt(f, { elsewhere: { errors: 'claude' }, wholeReview: 'Next step: the full hunt.' })
   assert.ok(sent.includes('hunt: security')); assert.equal(ledger.status, 'done')
 }))
+
+const listing = (repo, script = 'scripts/pandastack.mjs', args = ['refusal', 'list']) => {
+  const r = spawnSync(process.execPath, [join(REPO, script), ...args, '--repo', repo], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  return JSON.parse(r.stdout)
+}
+await test('a decline with no receipt is listed, and the hold says so with a command for that repository', withFixture(async f => {
+  assert.deepEqual(listing(f.repo), [])
+  const { ledger } = await hunt(f, { decline: ['hunt: security', 'hunt: regression'] }), [run] = ledger.runs
+  assert.deepEqual(listing(f.repo).map(r => r.state), ['active'], 'a receipt in its place answers for every step declined at that commit')
+  assert.doesNotMatch(reviewStatus(f.repo, 'HEAD', { base: 'main' }).reason, /receipt is missing/)
+  dropReceipts(f)
+  const row = { state: 'receipt_missing', head: run.head, at: run.at, steps: run.declined, ledger: `bughunt/${ledger.key}/ledger.json` }
+  for (const got of [listing(f.repo), listing(f.repo, 'graphs/hunt/skills/bughunt/refusal-cli.mjs', ['list'])]) assert.deepEqual(got, [row])
+  // Through a link, `..` leads elsewhere for the shell's path rules than for Git: the command must name the repository Git read.
+  const away = mkdtempSync(join(realpathSync(tmpdir()), 'away-'))
+  try {
+    mkdirSync(join(f.repo, 'child')); fs.symlinkSync(join(f.repo, 'child'), join(away, 'alias'))
+    for (const said of [...gates(f), reviewStatus(`${away}/alias/..`, 'HEAD', { base: 'main' }).reason]) {
+      const command = /A person decides\. Its receipt is missing: see `(node .*pandastack\.mjs' refusal list .+)`/.exec(said)?.[1]
+      const r = spawnSync('/bin/sh', ['-c', command], { cwd: '/', encoding: 'utf8' })
+      assert.deepEqual(JSON.parse(r.stdout), [row], said + r.stderr)
+    }
+  } finally { rmSync(away, { recursive: true, force: true }) }
+}))
+await test('a resolved decline is not missing its receipt; a record that cannot be read is listed as that, beside the receipts', withFixture(async f => {
+  const { ledger } = await hunt(f, { decline: ['hunt: security'] })
+  resolveIncident(f.repo, listing(f.repo)[0].digest, 'Reviewed by the owner')
+  assert.deepEqual(listing(f.repo).map(r => r.state), ['resolved_with_limitation'])
+  saveLedger(f, 'damaged', { ...ledger, runs: [{ ...ledger.runs[0], head: 'abc' }] })
+  const [, damaged, ...more] = listing(f.repo)
+  assert.deepEqual([damaged, more], [{ state: 'record_unreadable', ledger: 'bughunt/damaged/ledger.json', problem: 'a ledger records a declined step at no readable commit' }, []])
+  const { reason } = reviewStatus(f.repo, 'HEAD', { base: 'main' })
+  assert.match(reason, /no readable commit.*A person decides$/)
+  const closed = join(f.repo, '.git/bughunt/closed')
+  mkdirSync(closed, { mode: 0o000 })
+  try {
+    const [receipt, unread] = listing(f.repo)
+    assert.deepEqual([receipt.state, unread.state], ['resolved_with_limitation', 'record_unreadable']); assert.match(unread.problem, /EACCES/)
+  } finally { chmodSync(closed, 0o700) }
+}))
+await test('importing the refusal command never runs it, even when it is the first argument', () => {
+  const file = join(REPO, 'graphs/hunt/skills/bughunt/refusal-cli.mjs')
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', "await import(process.argv[1]); console.log('imported')", file, 'list'], { encoding: 'utf8' })
+  assert.deepEqual([r.status, r.stdout], [0, 'imported\n'], r.stderr)
+})

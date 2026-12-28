@@ -34,3 +34,6 @@ export function safeGit(repo, args, { raw = false } = {}) {
   const error = r.error ? String(r.error.message || r.error) : ok ? null : String(r.stderr ?? '').trim().slice(0, 500) || `git exited ${r.status}`
   return { ok, status: r.status, stdout: r.stdout ?? empty, error }
 }
+
+// One word of a command printed for a person to run.
+export const shellQuote = s => `'${s.replace(/'/g, "'\\''")}'`
