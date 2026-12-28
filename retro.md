@@ -5742,3 +5742,13 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Cost:** about 10 ms per checked command (median of 15 runs, 158 to 168 ms).
 - **Tests:** 3 new in `gate-deadline.test.mjs`, which now also removes its repositories, and 2 in `declined-step.test.mjs`.
   Both files pass when the developer's own session has the gate off.
+
+## 136. Site QA says why a text or value check failed (2026-12-27)
+
+- **What changed:** a lost note, a renamed selector and a duplicate element all gave the same failed row. The row now has a
+  `reason`: `mismatch`, `missing`, `ambiguous`, `hidden` or `unknown`. `run.mjs` writes it to its report as it is.
+- **Rules:** one look, after the check has failed, with a 2-second limit. It never retries or changes the result, and keeps
+  neither the expected nor the found text. When in doubt it says `unknown`, never `mismatch`.
+- **Not covered:** no QA decision reads the reason yet.
+- **Tests:** 5 in `browser-reason.test.mjs`, on a scripted page. The real Chromium test, which is not in normal CI, was run
+  by hand on macOS: a lost note is `mismatch` and a renamed element `missing`, at both widths.

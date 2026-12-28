@@ -28,12 +28,12 @@ test('rejects off-site targets and journeys without an outcome', () => {
 })
 
 test('real Chromium catches lost edits, repeats the unchanged plan and flags gaps', async t => {
-  let fixed = false, extra = ''
+  let fixed = false, extra = '', result = 'result'
   const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html')
     res.end(`<!doctype html><button id="open" onclick="document.querySelector('section').hidden=false">Edit</button>
       <section hidden><input id="note"><button id="save" onclick="${fixed ? "localStorage.note=document.querySelector('#note').value" : 'void 0'}">Save</button></section>
-      <p id="result"></p><script>document.querySelector('#result').textContent=localStorage.note || 'Empty'</script>${extra}`)
+      <p id="${result}"></p><script>document.querySelector('#${result}').textContent=localStorage.note || 'Empty'</script>${extra}`)
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -48,8 +48,12 @@ test('real Chromium catches lost edits, repeats the unchanged plan and flags gap
   for (const row of before.rows) {
     assert.equal(row.at, 'text')
     assert.equal(row.completedSteps, 4)
+    assert.equal(row.reason, 'mismatch')
     assert.ok((await stat(join(before.directory, row.screenshot))).size > 0)
   }
+  result = 'renamed'
+  assert.deepEqual((await run(local, { timeout: 1200 })).rows.map(row => row.reason), ['missing', 'missing'])
+  result = 'result'
   fixed = true
   const after = await run(local)
   assert.equal(after.digest, before.digest)
