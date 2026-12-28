@@ -1,7 +1,7 @@
 export const meta = {
   name: 'bughunt-flow',
   description: 'PR bug discovery and repair graph: impact map, specialist hunters chosen by the change, a blind skeptic per finding, a referee for the contested ones, a reproduction test run by evidence.mjs, then (propose, fix) a root-cause repair proven by evidence.mjs and, in fix mode, an independent fix verifier',
-  whenToUse: 'Run by /bughunt after intake.mjs, from a run script that carries {intake, prior} (workflow-state run-script.mjs, seam INJECTED_INPUT). args: {repo, tree, configDir, stateDir (all absolute), mode: "discover" | "propose" | "fix", fixBranch?, approve?: [F<n>], maxHunters?, leadAlone?, provider?, elsewhere?, only?, priorImpact?, maxFindings?, maxRepros?, maxRepairAttempts?, evidenceTimeoutMs?}',
+  whenToUse: 'Run by /bughunt after intake.mjs, from a run script that carries {intake, prior} (workflow-state run-script.mjs, seam INJECTED_INPUT). args: {repo, tree, configDir, stateDir (all absolute), mode: "discover" | "propose" | "fix", fixBranch?, approve?: [F<n>], maxHunters?, leadAlone?, provider?, elsewhere?, wholeReview?, only?, priorImpact?, maxFindings?, maxRepros?, maxRepairAttempts?, evidenceTimeoutMs?}',
   phases: [
     { title: 'Impact', detail: 'impact-mapper maps callers, contracts, tests, protections, and which lenses apply', model: 'opus' },
     { title: 'Hunt', detail: 'one hunter per routed lens, in parallel; findings merged and deduplicated in code', model: 'opus' },
@@ -356,6 +356,7 @@ const LEAD_ALONE = A.leadAlone === true
 //   provider: who runs this graph ('codex' | 'claude'); stamped on every coverage row it hunted.
 //   elsewhere: {lens: provider}: routed lenses this run must not hunt. Each gets a not_covered row naming the
 //     provider it is assigned to; they take no hunter slot. review-status counts them only when a fill covers them.
+//   wholeReview: text: only an unsplit hunt can count, so a routed lens in elsewhere stops the run with this text.
 //   only: [lens]: a fill run, the split hunt's other leg. It hunts exactly these lenses at the same head, with no
 //     impact mapper (priorImpact, the first leg's impact record, gives the hunters its paths) and no earlier
 //     findings: it saves its own ledger, and no leg settles the other's findings.
@@ -697,6 +698,9 @@ const wanted = LENS_ORDER.filter(l => routed.has(l))
 // Routed lenses assigned to another provider: routed, so they count, but never hunted here, and they take no
 // hunter slot, so the cap never drops an assignment. routing.lenses lists only the lenses run here.
 const assigned = Object.fromEntries(wanted.filter(l => ELSEWHERE && ELSEWHERE[l]).map(l => [l, ELSEWHERE[l]]))
+if (typeof A.wholeReview === 'string' && Object.keys(assigned).length) {
+  return finish('escalate', `${Object.entries(assigned).map(([lens, to]) => `${lens} is left to ${to}`).join(', ')}. ${A.wholeReview}`)
+}
 const huntable = wanted.filter(l => !assigned[l])
 const lenses = huntable.slice(0, MAX_HUNTERS)
 const skipped = [

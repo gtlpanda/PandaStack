@@ -679,6 +679,17 @@ await test('a ledger changed during the hunt is kept for inspection, not overwri
   assert.equal(status(f).blocked, true)
 }))
 
+await test('a hunt that must be a full review stops before any hunter when a lens it needs is assigned elsewhere', withFixture(async f => {
+  const { sent, ledger } = await hunt(f, { elsewhere: { security: 'claude' }, wholeReview: 'Next step: the full hunt.' })
+  assert.deepEqual([sent, ledger.status], [['impact map'], 'escalate'])
+  assert.notEqual(disposition(ledger).disposition, 'pass')
+  assert.match(ledger.reason, /security is left to claude\. Next step: the full hunt\./)
+}))
+await test('a hunt that must be a full review runs as usual when no lens it needs is assigned elsewhere', withFixture(async f => {
+  const { sent, ledger } = await hunt(f, { elsewhere: { errors: 'claude' }, wholeReview: 'Next step: the full hunt.' })
+  assert.ok(sent.includes('hunt: security')); assert.equal(ledger.status, 'done')
+}))
+
 const listing = (repo, script = 'scripts/pandastack.mjs', args = ['refusal', 'list']) => {
   const r = spawnSync(process.execPath, [join(REPO, script), ...args, '--repo', repo], { encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
