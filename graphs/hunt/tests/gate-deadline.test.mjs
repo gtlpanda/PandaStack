@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { decideWithin } from '../skills/bughunt/gate.mjs'
 
+delete process.env.PANDASTACK_REVIEW_GATE // these tests need the gate on, whatever the developer's own session has
 const HOOK = fileURLToPath(new URL('../skills/bughunt/gate.mjs', import.meta.url))
 // Runs `use` in a repository with main and an unhunted branch feat with one code commit, then removes it.
 async function withRepo(use) {
@@ -48,6 +49,19 @@ await test('the off switch allows a command even when no check can be started; w
   for (const on of ['', '1', 'false']) assert.match(hook(on).stdout, /"deny".*EAGAIN/, `"${on}" is not the off switch`)
   const off = hook('0')
   assert.deepEqual([off.status, off.stdout, off.stderr], [0, '', ''])
+}))
+await test('the gate still answers when Node lets it start no thread, and refuses when Node lets it start no process', () => withRepo(repo => {
+  const hook = (command, options) => {
+    const r = spawnSync(process.execPath, [HOOK], { input: input(repo, command), encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: options } })
+    assert.equal(r.status, 0, `the host runs the command after any other exit: ${r.stderr}`)
+    return r.stdout
+  }
+  const brokenThread = "import t from 'node:worker_threads'; import { EventEmitter } from 'node:events'; import { syncBuiltinESMExports } from 'node:module'; t.Worker = class extends EventEmitter { constructor() { super(); setImmediate(() => this.emit('error', new Error('no thread'))) } unref() {} }; syncBuiltinESMExports()"
+  for (const noThread of ['--permission --allow-fs-read=* --allow-child-process', `--import data:text/javascript,${encodeURIComponent(brokenThread)}`]) {
+    assert.equal(hook('git status', noThread), '', noThread)
+    assert.match(hook('gh pr create --base main', noThread), /"deny".*no finished/, noThread)
+  }
+  for (const command of ['git status', 'gh pr create --base main']) assert.match(hook(command, '--permission --allow-fs-read=*'), /"deny".*could not start .*ERR_ACCESS_DENIED.*PANDASTACK_REVIEW_GATE=0/)
 }))
 await test('a hook that is cancelled leaves neither its check nor the git it waits for', () => withRepo(async repo => {
   const table = () => spawnSync('ps', ['-axo', 'pid=,ppid=,pgid=,stat='], { encoding: 'utf8' }).stdout.trim().split('\n').map(line => line.trim().split(/\s+/))

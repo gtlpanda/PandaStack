@@ -411,23 +411,31 @@ function answer(raw) {
 }
 
 // The same answer from a process of its own, which can be stopped: a blocked read, here or in git, cannot be timed out from
-// inside. A check that does not finish or ends any other way than with an answer is a refusal.
+// inside. A check that cannot start, does not finish or ends any other way than with an answer is a refusal, and never an
+// exception: the host runs the command when the hook crashes.
 export function decideWithin(raw, { limitMs = LIMIT_MS, script = SELF } = {}) {
-  const r = spawnSync(process.execPath, [script, '--check', String(process.pid)], { input: raw, encoding: 'utf8', timeout: limitMs, killSignal: 'SIGKILL', detached: true })
+  let r
+  try { r = spawnSync(process.execPath, [script, '--check', String(process.pid)], { input: raw, encoding: 'utf8', timeout: limitMs, killSignal: 'SIGKILL', detached: true }) }
+  catch (error) { r = { status: null, error } } // Node itself may forbid child processes
   if (r.pid) { try { process.kill(-r.pid, 'SIGKILL') } catch { /* it left nothing running */ } }
   if (r.status === 0 && !r.error) return r.stdout
   if (r.error?.code === 'ETIMEDOUT') return denied(deny(`the check of this command did not finish in ${limitMs / 1000} s.`, 'A person should look at the repository: a file in .git may be blocked.'))
+  if (r.error && !r.pid) return denied(deny(`could not start the check of this command (${r.error.code ?? r.error.message}).`, 'Nothing is known to be wrong with the command; this machine or its Node settings did not allow a new process.'))
   return denied(deny(`could not check this command: the check ended without an answer (${r.error?.code ?? r.signal ?? `exit ${r.status}`}).`))
 }
 
 // The check runs in a process group of its own, which a host that cancels the hook does not reach. So the check watches for
 // the hook's end and then stops its whole group, from a thread, because its own code may be stuck in a read or in git.
+// Where no thread can be started, the check still answers; only a cancelled one is then not stopped.
 function endWithHook(hook) {
-  new Worker(`
+  let thread
+  try { thread = new Worker(`
     const hook = require('node:worker_threads').workerData, pause = new Int32Array(new SharedArrayBuffer(4))
     while (process.ppid === hook) Atomics.wait(pause, 0, 0, 200)
     process.kill(-process.pid, 'SIGKILL')
-  `, { eval: true, execArgv: [], workerData: hook }).unref()
+  `, { eval: true, execArgv: [], workerData: hook }) } catch { return }
+  thread.on('error', () => { /* it could not start */ })
+  thread.unref()
 }
 
 function main() {
