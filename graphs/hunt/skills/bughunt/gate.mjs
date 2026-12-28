@@ -389,13 +389,38 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
   return null
 }
 
-function main() {
+const SELF = fileURLToPath(import.meta.url)
+// The host skips a hook that runs past its 30 s and lets the command run, so a check that takes longer is refused first.
+const LIMIT_MS = 25_000
+// Text that can name a gated program once quotes and escapes are gone. Any other command is judged here at once.
+const mayBeGated = command => /gh|hub|git/.test(command.replace(/["'\\\n]/g, ''))
+const denied = reason => JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } })
+
+// The hook's answer to one input, '' to allow.
+function answer(raw) {
   let input
-  try { input = JSON.parse(readFileSync(0, 'utf8')) } catch { return }
-  if (!input || input.tool_name !== 'Bash' || !input.tool_input || typeof input.tool_input.command !== 'string') return
+  try { input = JSON.parse(raw) } catch { return '' }
+  if (!input || input.tool_name !== 'Bash' || !input.tool_input || typeof input.tool_input.command !== 'string') return ''
   let reason
   try { reason = gateDecision(input.tool_input.command, input.cwd || process.cwd()) } catch (e) { reason = deny(`could not check this command: ${e.message}.`) }
-  if (reason) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }))
+  return reason ? denied(reason) : ''
+}
+
+// The same answer from a process of its own, which can be stopped: a blocked read, here or in git, cannot be timed out from
+// inside. A check that does not finish or ends any other way than with an answer is a refusal.
+export function decideWithin(raw, { limitMs = LIMIT_MS, script = SELF } = {}) {
+  const r = spawnSync(process.execPath, [script, '--check'], { input: raw, encoding: 'utf8', timeout: limitMs, killSignal: 'SIGKILL', detached: true })
+  if (r.pid) { try { process.kill(-r.pid, 'SIGKILL') } catch { /* it left nothing running */ } }
+  if (r.status === 0 && !r.error) return r.stdout
+  if (r.error?.code === 'ETIMEDOUT') return denied(deny(`the check of this command did not finish in ${limitMs / 1000} s.`, 'A person should look at the repository: a file in .git may be blocked.'))
+  return denied(deny(`could not check this command: the check ended without an answer (${r.error?.code ?? r.signal ?? `exit ${r.status}`}).`))
+}
+
+function main() {
+  const raw = readFileSync(0, 'utf8')
+  let command = ''
+  try { command = String(JSON.parse(raw)?.tool_input?.command ?? '') } catch { /* answer() allows what is not a command */ }
+  process.stdout.write(process.argv[2] === '--check' || !mayBeGated(command) ? answer(raw) : decideWithin(raw))
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main()

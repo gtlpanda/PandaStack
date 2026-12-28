@@ -63,6 +63,25 @@ Codex uses saved CLI login and Astra/Sol model roles, with host execution replac
 the runner-model leaf. Its timeout and token accounting differ from Claude's
 USD/turn caps. See the [autobuild reference](../autobuild/tool/README.md).
 
+**Leaving a lens to the other provider.** By default a Codex hunt runs every
+lens itself. If Codex declines one, that lens is reported as "not reviewed
+(provider declined)", the hunt exits 12, and a person decides; it is never handed
+to another provider afterwards. To leave a lens to Claude before any hunt starts,
+set `bughuntLensProviders` in a repository's `autobuild.json`, or, for every
+repository on your machine that does not set it, `~/.config/pandastack/hunt.json`:
+
+```json
+{"lensProviders": {"security": "claude"}}
+```
+
+- The hunt prints which file made the choice. The lens stays "not covered", so the
+  hunt cannot pass until you run the `/bughunt --fill` command it prints in Claude Code.
+- The repository's setting wins; `{}` there runs every lens on Codex.
+- The file must say exactly that and nothing more, in at most 4096 bytes. Anything else stops the hunt before it starts.
+- After the owner's decision on a declined hunt, only a full review by one provider counts. A Codex hunt
+  that would leave out a lens the change needs then stops before any hunter runs and prints the full `/bughunt` to run in Claude Code at that commit.
+- `propose` and `fix` hunts, autobuild's included, ignore both settings.
+
 ## The review gate
 
 `gate.mjs` is a PreToolUse hook on Bash. `settings.json` registers it, and
@@ -206,8 +225,9 @@ register it with `codex-hook.mjs`:
 - **Fails open on a crash or timeout, as in Claude Code.** A hook that exits
   with an error or runs past its 30 s is skipped and the command runs. No
   Codex setting was found that makes a failing hook block. `gate.mjs` turns
-  its own errors into a deny for any command it recognizes, so this needs node
-  itself to fail.
+  its own errors into a deny for any command it recognizes, and checks a `gh`
+  or `git` command in a process of its own that it stops after 25 s and then
+  denies, so this needs the hook's own node process to fail.
 
 The probes behind each point are in
 `docs/evidence/codex-review-gate-hook-2026-11-23.md`.
