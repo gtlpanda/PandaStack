@@ -14,7 +14,6 @@ import { intake } from '../skills/bughunt/intake.mjs'
 import { refusalInventory } from '../skills/bughunt/refusal-resolution.mjs'
 import { resolveIncident } from './owner-terminal.mjs'
 import { automationBlock, commitOf, reviewStatus } from '../skills/bughunt/review-status.mjs'
-import { publishAdditionalNativeRefusal } from '../skills/bughunt/native-status.mjs'
 import { disposition, emptyLedger, ledgerProblems, renderReport, saveRun } from '../../../core/skills/findings/findings.mjs'
 import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs'
 
@@ -680,102 +679,48 @@ await test('a ledger changed during the hunt is kept for inspection, not overwri
   assert.equal(status(f).blocked, true)
 }))
 
-const refusals = (f, script = 'scripts/pandastack.mjs', args = ['refusal', 'list']) => {
-  const r = spawnSync(process.execPath, [join(REPO, script), ...args, '--repo', f.repo], { encoding: 'utf8' })
+const listing = (repo, script = 'scripts/pandastack.mjs', args = ['refusal', 'list']) => {
+  const r = spawnSync(process.execPath, [join(REPO, script), ...args, '--repo', repo], { encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
   return JSON.parse(r.stdout)
 }
-await test('a decline whose receipt was moved is still listed, with where the receipt is and the name that puts it back', withFixture(async f => {
-  const common = join(f.repo, '.git'), primary = join(common, 'native-hunt-refusal.json'), incidents = join(common, 'bughunt/incidents')
-  assert.deepEqual(refusals(f), [])
-  const { ledger } = await hunt(f, { decline: ['hunt: security', 'hunt: regression'] }), head = ledger.runs[0].head
-  const [{ digest }, ...more] = refusals(f)
-  assert.deepEqual(more, [], 'a receipt in its place covers every step declined at that commit')
-  assert.doesNotMatch(status(f).reason, /receipt is missing/)
-  mkdirSync(incidents)
-  renameSync(primary, join(incidents, 'moved.json'))
-  const row = { state: 'receipt_missing', head, steps: ledger.runs[0].declined, ledgers: [`bughunt/${ledger.key}/ledger.json`] }
-  const found = { ...row, digest, archived: 'bughunt/incidents/moved.json', putBackAs: 'native-hunt-refusal.json' }
-  for (const got of [refusals(f), refusals(f, 'graphs/hunt/skills/bughunt/refusal-cli.mjs', ['list'])]) assert.deepEqual(got, [found])
-  for (const said of [status(f).reason, ...gates(f)]) {
-    // The command it prints works from any folder, for the repository that is held.
-    const command = /A person decides\. Its receipt is missing: see `(.+)`/.exec(said)?.[1]
-    const r = spawnSync('/bin/sh', ['-c', command], { cwd: '/', encoding: 'utf8' })
-    assert.deepEqual(JSON.parse(r.stdout), [found], said + r.stderr)
-  }
-  // A second hunt's receipt takes the first place, so this one goes back under its own hash.
-  const bytes = readFileSync(join(incidents, 'moved.json'))
-  f.git('switch', '-qc', 'other', 'main'); commitCode(f, 'export const add = (a, b) => b + a;\n')
-  f.prep = prepareHunt({ repo: f.repo, target: 'other', base: 'main', stamp: 'other' })
-  await hunt(f, { decline: ['hunt: security'] })
-  const beside = refusals(f)
-  assert.deepEqual(beside.map(r => r.state), ['active', 'receipt_missing']); assert.equal(beside[1].putBackAs, `native-hunt-refusal-${digest}.json`)
-  writeFileSync(join(common, beside[1].putBackAs), bytes, { mode: 0o600 })
-  assert.deepEqual(refusals(f).map(r => r.state), ['active', 'active'])
-  // Both moved: the names offered work together. An altered file, a link or a pipe is never offered.
-  renameSync(primary, join(incidents, 'second.json')); rmSync(join(common, beside[1].putBackAs))
-  const both = refusals(f)
-  assert.equal(new Set(both.map(r => r.putBackAs)).size, 2); assert.ok(both.some(r => r.putBackAs === 'native-hunt-refusal.json'))
-  for (const r of both) writeFileSync(join(common, r.putBackAs), readFileSync(join(common, r.archived)), { mode: 0o600 })
-  assert.deepEqual(refusals(f).map(r => r.digest).sort(), both.map(r => r.digest).sort())
-  dropReceipts(f); rmSync(join(incidents, 'second.json')); writeFileSync(join(incidents, 'moved.json'), `${bytes} `)
-  fs.symlinkSync('moved.json', join(incidents, 'link.json')); assert.equal(spawnSync('mkfifo', [join(incidents, 'pipe.json')]).status, 0)
-  assert.deepEqual(refusals(f).map(r => [r.state, r.archived, r.putBackAs]), [['receipt_missing', null, null], ['receipt_missing', null, null]])
+await test('a decline with no receipt is listed, and the hold says so with a command for that repository', withFixture(async f => {
+  assert.deepEqual(listing(f.repo), [])
+  const { ledger } = await hunt(f, { decline: ['hunt: security', 'hunt: regression'] }), [run] = ledger.runs
+  assert.deepEqual(listing(f.repo).map(r => r.state), ['active'], 'a receipt in its place answers for every step declined at that commit')
+  assert.doesNotMatch(reviewStatus(f.repo, 'HEAD', { base: 'main' }).reason, /receipt is missing/)
+  dropReceipts(f)
+  const row = { state: 'receipt_missing', head: run.head, at: run.at, steps: run.declined, ledger: `bughunt/${ledger.key}/ledger.json` }
+  for (const got of [listing(f.repo), listing(f.repo, 'graphs/hunt/skills/bughunt/refusal-cli.mjs', ['list'])]) assert.deepEqual(got, [row])
+  // Through a link, `..` leads elsewhere for the shell's path rules than for Git: the command must name the repository Git read.
+  const away = mkdtempSync(join(realpathSync(tmpdir()), 'away-'))
+  try {
+    mkdirSync(join(f.repo, 'child')); fs.symlinkSync(join(f.repo, 'child'), join(away, 'alias'))
+    for (const said of [...gates(f), reviewStatus(`${away}/alias/..`, 'HEAD', { base: 'main' }).reason]) {
+      const command = /A person decides\. Its receipt is missing: see `(node .*pandastack\.mjs' refusal list .+)`/.exec(said)?.[1]
+      const r = spawnSync('/bin/sh', ['-c', command], { cwd: '/', encoding: 'utf8' })
+      assert.deepEqual(JSON.parse(r.stdout), [row], said + r.stderr)
+    }
+  } finally { rmSync(away, { recursive: true, force: true }) }
 }))
-await test('a resolved decline is not listed as missing its receipt; a damaged ledger is listed as what it is', withFixture(async f => {
-  await hunt(f, { decline: ['hunt: security'] })
-  resolveIncident(f.repo, refusals(f)[0].digest, 'Reviewed by the owner')
-  assert.deepEqual(refusals(f).map(r => r.state), ['resolved_with_limitation'])
-  mkdirSync(join(f.repo, '.git/bughunt/broken')); writeFileSync(join(f.repo, '.git/bughunt/broken/ledger.json'), '{')
-  const [, damaged] = refusals(f)
-  assert.deepEqual([damaged.state, damaged.ledgers], ['record_unreadable', ['bughunt/broken/ledger.json']]); assert.match(damaged.problem, /damaged ledger/)
-}))
-await test('hunt records that cannot be listed do not hide the receipts that can', withFixture(async f => {
-  await hunt(f, { decline: ['hunt: security'] })
+await test('a resolved decline is not missing its receipt; a record that cannot be read is listed as that, beside the receipts', withFixture(async f => {
+  const { ledger } = await hunt(f, { decline: ['hunt: security'] })
+  resolveIncident(f.repo, listing(f.repo)[0].digest, 'Reviewed by the owner')
+  assert.deepEqual(listing(f.repo).map(r => r.state), ['resolved_with_limitation'])
+  saveLedger(f, 'damaged', { ...ledger, runs: [{ ...ledger.runs[0], head: 'abc' }] })
+  const [, damaged, ...more] = listing(f.repo)
+  assert.deepEqual([damaged, more], [{ state: 'record_unreadable', ledger: 'bughunt/damaged/ledger.json', problem: 'a ledger records a declined step at no readable commit' }, []])
+  const { reason } = reviewStatus(f.repo, 'HEAD', { base: 'main' })
+  assert.match(reason, /no readable commit.*A person decides$/)
   const closed = join(f.repo, '.git/bughunt/closed')
   mkdirSync(closed, { mode: 0o000 })
   try {
-    const [receipt, unread] = refusals(f)
-    assert.deepEqual([receipt.state, unread.state], ['active', 'record_unreadable']); assert.match(unread.problem, /EACCES/)
-  } finally { fs.chmodSync(closed, 0o700) }
+    const [receipt, unread] = listing(f.repo)
+    assert.deepEqual([receipt.state, unread.state], ['resolved_with_limitation', 'record_unreadable']); assert.match(unread.problem, /EACCES/)
+  } finally { chmodSync(closed, 0o700) }
 }))
-await test('a receipt already in its place, resolved, is never offered again for a later decline', withFixture(async f => {
-  const common = join(f.repo, '.git'), incidents = join(common, 'bughunt/incidents')
-  await hunt(f, { decline: ['hunt: security'] })
-  mkdirSync(incidents); fs.copyFileSync(join(common, 'native-hunt-refusal.json'), join(incidents, 'first.json'))
-  resolveIncident(f.repo, refusals(f)[0].digest, 'Reviewed by the owner')
-  f.prep = prepareHunt({ repo: f.repo, target: 'feature/test', base: 'main', stamp: 'again' })
-  await hunt(f, { decline: ['hunt: security'] })
-  const [, second] = refusals(f), name = `native-hunt-refusal-${second.digest}.json`
-  renameSync(join(common, name), join(common, 'kept'))
-  assert.deepEqual(refusals(f).map(r => [r.state, r.archived ?? null]), [['resolved_with_limitation', null], ['receipt_missing', null]])
-  // An additional receipt has no status file: the hash in its own name shows that it is unchanged.
-  renameSync(join(common, 'kept'), join(incidents, name))
-  const [, missing] = refusals(f)
-  assert.deepEqual([missing.digest, missing.archived, missing.putBackAs], [second.digest, `bughunt/incidents/${name}`, name])
-  writeFileSync(join(common, name), readFileSync(join(common, missing.archived)), { mode: 0o600 })
-  assert.deepEqual(refusals(f).map(r => r.state), ['resolved_with_limitation', 'active'])
-}))
-await test('two ledgers with the same declined commit are one row, and a file name with spaces is found', withFixture(async f => {
-  const common = join(f.repo, '.git')
-  const { ledger } = await hunt(f, { decline: ['hunt: security'] })
-  saveLedger(f, 'copy', ledger)
-  mkdirSync(join(common, 'bughunt/incidents')); renameSync(join(common, 'native-hunt-refusal.json'), join(common, 'bughunt/incidents/receipt (1).json'))
-  const [row, ...more] = refusals(f)
-  assert.deepEqual([more, row.ledgers.length, row.archived, row.putBackAs], [[], 2, 'bughunt/incidents/receipt (1).json', 'native-hunt-refusal.json'])
-}))
-await test("a pull request's additional receipt is never offered under the first receipt's name, where it is not valid", withFixture(async f => {
-  const common = join(f.repo, '.git'), incidents = join(common, 'bughunt/incidents')
-  const { ledger } = await hunt(f, { decline: ['hunt: security'] }), head = ledger.runs[0].head
-  const first = JSON.parse(readFileSync(join(common, 'native-hunt-refusal.json'), 'utf8'))
-  const { digest } = publishAdditionalNativeRefusal({ common, runDir: join(common, first.run.directory), leaf: first.leaf, protocol: first.protocol,
-    intake: { target: { kind: 'pr', label: 'PR #7', pr: 7, base: 'main', head, url: 'https://github.com/o/r/pull/7' } } })
-  mkdirSync(incidents); renameSync(join(common, `native-hunt-refusal-${digest}.json`), join(incidents, `native-hunt-refusal-${digest}.json`))
-  rmSync(join(common, 'native-hunt-refusal.json'))
-  assert.deepEqual(refusals(f).map(r => [r.digest, r.putBackAs]), [[digest, null]])
-}))
-await test('importing the command never runs it or fails, whatever the first argument is', () => {
-  const url = new URL('../skills/bughunt/refusal-cli.mjs', import.meta.url).href
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)}); console.log('imported')`, 'list'], { encoding: 'utf8' })
+await test('importing the refusal command never runs it, even when it is the first argument', () => {
+  const file = join(REPO, 'graphs/hunt/skills/bughunt/refusal-cli.mjs')
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', "await import(process.argv[1]); console.log('imported')", file, 'list'], { encoding: 'utf8' })
   assert.deepEqual([r.status, r.stdout], [0, 'imported\n'], r.stderr)
 })

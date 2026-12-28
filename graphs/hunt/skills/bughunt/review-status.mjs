@@ -231,7 +231,7 @@ function declinesIn(file, text) {
   const textOr = value => (typeof value === 'string' ? value : null)
   const pr = pullRequestOf(ledger.target)
   return ledger.runs.filter(run => run.declined !== undefined).map(run => {
-    const unknown = typeof run.head !== 'string' ? 'commit' : pr === undefined ? 'pull request' : null
+    const unknown = !HEAD_SHA.test(textOr(run.head) ?? '') ? 'commit' : pr === undefined ? 'pull request' : null
     return { file, head: textOr(run.head), at: textOr(run.at), pr: pr ?? null, steps: stepNames(run.declined),
       ...(unknown ? { problem: `a ledger records a declined step at no readable ${unknown}` } : {}) }
   })
@@ -286,16 +286,17 @@ export function declineBlock(repo, common, target) {
   const history = historyReader(repo)
   const holds = d => {
     if (hasReceipt(resolved, d)) return false
-    if (d.problem || !HEAD_SHA.test(d.head)) return true
+    if (d.problem) return true
     if (d.head === target.head || (target.pr && d.pr === Number(target.pr))) return true
     return history(target.head, d.head) !== 'no' && !(target.mergeBase && history(target.mergeBase, d.head) === 'yes')
   }
   const held = declines.find(holds)
   if (!held) return null
   // Blocked and not retryable: the gate prints the reason as it is, and no caller starts another hunt.
-  // The gate prints this in any project, so the command names both the script and the repository by their full paths.
-  const list = ['node', shellQuote(fileURLToPath(new URL('./refusal-cli.mjs', import.meta.url))), 'list', '--repo', shellQuote(resolve(repo))].join(' ')
-  const missing = held.problem || hasReceipt(inventory, held) ? '' : `. Its receipt is missing: see \`${list}\``
+  // The gate prints this in any project, so the command names the script and the held repository's Git folder in full.
+  const cli = fileURLToPath(new URL('../../../../scripts/pandastack.mjs', import.meta.url))
+  const missing = held.problem || hasReceipt(inventory, held) ? ''
+    : `. Its receipt is missing: see \`node ${shellQuote(cli)} refusal list --repo ${shellQuote(common)}\``
   const what = held.problem ?? `the hunt at ${held.head.slice(0, 12)} is incomplete`
   return { blocked: true, retryable: false, kind: 'declined_steps',
     reason: `${what}${held.steps.length ? `: the provider declined ${held.steps.join(', ')}` : ''} (${held.file}). A person decides${missing}` }
@@ -624,7 +625,6 @@ async function main(argv) {
   }
 }
 
-// An import never runs this, whatever argv holds.
-if (import.meta.main ?? (existsSync(process.argv[1] ?? '') && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)))) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code })
 }

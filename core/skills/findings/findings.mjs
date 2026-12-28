@@ -700,7 +700,6 @@ function main(argv) {
 }
 
 // Run as a command, also through the ~/.claude/skills symlink install.sh makes.
-// An import never runs this, whatever argv holds.
-if (import.meta.main ?? (existsSync(process.argv[1] ?? '') && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)))) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   process.exitCode = main(process.argv.slice(2))
 }
