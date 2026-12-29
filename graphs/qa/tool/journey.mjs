@@ -10,6 +10,7 @@ const valueActions = ['fill', 'text', 'value', 'press', 'select']
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 export const isEnrollmentRevision = value => typeof value === 'string' && revisionPattern.test(value)
+export const isEnrollmentFixtureId = value => typeof value === 'string' && value.length > 0
 
 function requireKeys(value, field, allowed) {
   if (!isObject(value)) throw new Error(`${field} must be an object`)
@@ -29,7 +30,7 @@ export function parseEnrollment(text) {
   requireKeys(data, 'enrollment', ['testId', 'fixtureId', 'journey', 'report'])
   const { testId, fixtureId, journey, report } = data
   if (typeof testId !== 'string' || !testIdPattern.test(testId)) throw new Error('Invalid testId')
-  if (typeof fixtureId !== 'string' || !fixtureId.length) throw new Error('Invalid fixtureId')
+  if (!isEnrollmentFixtureId(fixtureId)) throw new Error('Invalid fixtureId')
   if (report !== undefined && !isObject(report)) throw new Error('report must be an object')
   planOf(journey, 'http://127.0.0.1:1')
   return { testId, fixtureId, journey, report: report ?? null }

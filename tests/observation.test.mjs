@@ -2,9 +2,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
-import { pathToFileURL } from 'node:url'
-import { journeyDigest } from '../graphs/qa/tool/journey.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { safeGit } from '../graphs/hunt/skills/bughunt/git-env.mjs'
+import { journeyDigest, readEnrollmentAt } from '../graphs/qa/tool/journey.mjs'
 import { classifyObservation as classify } from '../graphs/qa/tool/observation.mjs'
 import { test as workflowTest } from '../scripts/workflow-harness.mjs'
 
@@ -70,6 +73,37 @@ await test('reports the exact versioned saved observation for both viewport orde
       schemaVersion: 1, status: 'passed', reason: null, binding: payload.binding,
       artifact: { sha256: evidence.sha256, completedAtMs: payload.completedAtMs }
     })
+  }
+})
+
+await test('classifies a complete capture with the exact fixture ID read from the committed enrollment', () => {
+  const { expected, payload } = fixture()
+  const { testId, journey } = expected.enrollment
+  const fixtureId = ' \t'
+  const path = `${testId}.json`
+  const repo = mkdtempSync(fileURLToPath(new URL('./.observation-', import.meta.url)))
+  const git = (...args) => {
+    const result = safeGit(repo, args)
+    assert.ok(result.ok, result.error)
+    return result.stdout.trim()
+  }
+  try {
+    git('init', '-q', '--template=', '--object-format=sha1')
+    writeFileSync(join(repo, path), JSON.stringify({ testId, fixtureId, journey }))
+    git('add', '--', path)
+    git('-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', '-c', 'commit.gpgsign=false',
+      'commit', '-qm', 'Enroll note journey')
+    expected.enrollment = readEnrollmentAt(repo, git('rev-parse', 'HEAD'), path)
+    assert.equal(expected.enrollment.fixtureId, fixtureId)
+    const { revision, enrollmentDigest } = expected.enrollment
+    Object.assign(payload.binding, { fixtureId, revision, enrollmentDigest })
+
+    const observed = classify(expected, capture(payload), now)
+    assert.deepEqual([observed.status, observed.reason, observed.binding?.fixtureId], ['passed', null, fixtureId])
+    payload.binding.fixtureId = ' '
+    assert.equal(classify(expected, capture(payload), now).reason, 'changed-journey')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
   }
 })
 
@@ -140,7 +174,7 @@ await test('binds all identity fields to the independent host request', async ()
     ['expiresAtMs', 1200, 'invalid-time'], ['budgetMs', 0, 'budget']
   ]) await refusal(reason, f => { f.payload.binding[key] = value })
   for (const invalid of [{ revision: 'main' }, { digest: '0'.repeat(64) }, { enrollmentDigest: '' },
-    { journey: altered }, { journey: [] }, { testId: 10 }, { fixtureId: '' }]) {
+    { journey: altered }, { journey: [] }, { testId: 10 }, { fixtureId: '' }, { fixtureId: ['notes-empty'] }]) {
     await refusal('invalid-expected', f => Object.assign(f.expected.enrollment, invalid))
   }
   await refusal('invalid-expected', f => {

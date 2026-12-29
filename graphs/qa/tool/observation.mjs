@@ -1,7 +1,7 @@
 // Classify a captured browser journey against the QA host's independent observation request.
 import { fields, json, nonempty, record, sha } from '../../../core/skills/native-runtime/boundary.mjs'
 import { summarize } from '../../site-qa/optional/site-qa/plan.mjs'
-import { isEnrollmentRevision, journeyDigest, planOf } from './journey.mjs'
+import { isEnrollmentFixtureId, isEnrollmentRevision, journeyDigest, planOf } from './journey.mjs'
 
 const invocation = /^qa-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/
 const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
@@ -17,9 +17,9 @@ function requestOf(expected) {
   const { enrollment, invocationId, resetId, startedAtMs, budgetMs, expiresAtMs } = fields(expected)
   const { testId, fixtureId, revision, digest: enrolledDigest, enrollmentDigest, journey: enrolledJourney } =
     fields(enrollment)
-  if (!nonempty(testId) || !nonempty(fixtureId) || !isEnrollmentRevision(revision) || !digest(enrollmentDigest) ||
-      typeof invocationId !== 'string' || !invocation.test(invocationId) || !nonempty(resetId) ||
-      !millis(startedAtMs) || !millis(expiresAtMs) || expiresAtMs <= startedAtMs) return null
+  if (!nonempty(testId) || !isEnrollmentFixtureId(fixtureId) || !isEnrollmentRevision(revision) ||
+      !digest(enrollmentDigest) || typeof invocationId !== 'string' || !invocation.test(invocationId) ||
+      !nonempty(resetId) || !millis(startedAtMs) || !millis(expiresAtMs) || expiresAtMs <= startedAtMs) return null
   const journey = json(enrolledJourney)
   planOf(journey, 'http://127.0.0.1:1')
   const checkedDigest = journeyDigest(journey)
