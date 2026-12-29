@@ -127,7 +127,8 @@ function ghJson(gh, args) {
   if (!r.ok) throw new Error(`gh ${args.join(' ')} failed: ${r.error}`)
   try { return JSON.parse(r.stdout) } catch { throw new Error(`gh ${args.join(' ')} printed no JSON`) }
 }
-const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,baseRefOid,url,isCrossRepository'
+// gh refuses the whole list for one field it does not know, so ask only for what is read (gh 2.45.0 has no baseRefOid).
+const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,url,isCrossRepository'
 
 // Branch protection's required checks plus the policy's own list: the policy can only add checks. When
 // GitHub says the branch is not protected (404) or cannot be read on this plan or token (403), the policy list
@@ -162,6 +163,8 @@ function checksOf(gh, pr) {
   try { list = JSON.parse(r.stdout) } catch { list = null }
   if (Array.isArray(list) && list.every(checkRow)) return list.map(c => ({ name: c.name, bucket: c.bucket }))
   if (!r.ok && r.stdout.trim() === '' && NO_CHECKS.test(r.error)) return []
+  // gh 2.45.0's `gh pr checks` has no --json. Its plain output is never judged instead: a person merges, or gh is updated.
+  if (!r.ok && /^unknown flag: --json\b/.test(r.error)) throw new Error(`cannot read the checks of PR ${pr}: this gh is too old (\`gh pr checks\` has no --json): install a newer gh, or a person merges it`)
   const why = Array.isArray(list) ? `a check row has no name or a bucket gh does not define (${BUCKETS.join(', ')})`
     : r.ok ? 'gh printed no JSON list' : r.error || `gh exited ${r.status}`
   throw new Error(`cannot read the checks of PR ${pr}: ${why}`)
@@ -222,10 +225,10 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
     checks: checksOf(gh, view.number),
     files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),
   }
-  // Last, in one read: the PR's head and base with its base's tip on GitHub now (view.baseRefOid is only the base at the
-  // PR's last push: am-carry r3 F5). The PR's target and the commit its policy was read at are then one snapshot, and
-  // the base rule refuses a tip that is not origin/<base> (r4 F1, r5 F3). A merge runs this whole function twice and
-  // acts only when both runs agree (S2a hunt r9 F1), so this read ends the check.
+  // Last, in one read: the PR's head and base with its base's tip on GitHub now (gh pr view's baseRefOid is only the
+  // base at the PR's last push: am-carry r3 F5). The PR's target and the commit its policy was read at are then one
+  // snapshot, and the base rule refuses a tip that is not origin/<base> (r4 F1, r5 F3). A merge runs this whole
+  // function twice and acts only when both runs agree (S2a hunt r9 F1), so this read ends the check.
   let look
   try { look = ghJson(gh, ['api', '--hostname', loc.authority, 'graphql', '-f', `query=${FINAL_READ}`, '-f', `owner=${loc.owner}`, '-f', `name=${loc.name}`, '-F', `number=${pr}`])?.data?.repository?.pullRequest
   } catch (e) { throw new Error(`cannot read the tip of ${view.baseRefName} on GitHub: ${e.message}`) }

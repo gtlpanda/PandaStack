@@ -255,7 +255,7 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   const target = positional[0]
   if (target !== undefined && unexpanded(target)) return deny(`cannot tell which PR \`${target}\` is.`, LITERAL)
   const repo = flag(flags, '-R', '--repo')
-  const viewArgs = ['pr', 'view', ...(target ? [target] : []), ...(repo ? ['--repo', repo] : []), '--json', 'number,headRefOid,headRefName,baseRefName,baseRefOid,url']
+  const viewArgs = ['pr', 'view', ...(target ? [target] : []), ...(repo ? ['--repo', repo] : []), '--json', 'number,headRefOid,headRefName,baseRefName,url']
   const env = { ...process.env }
   if (ghHost) env.GH_HOST = ghHost; else delete env.GH_HOST
   if (ghRepo) env.GH_REPO = ghRepo; else delete env.GH_REPO

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
+import { unknownPrField } from './gh-fields.mjs'
 import { buildPolicy } from '../../hunt/skills/bughunt/repo-policy.mjs'
 import { nativeCommonDirectory } from '../../hunt/skills/bughunt/native-status.mjs'
 import { requestApproval, approvePlan } from '../../hunt/skills/bughunt/plan-approval.mjs'
@@ -133,6 +134,8 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
     const ghWith = answers => {
       const all = { ...replies, ...answers }
       return args => {
+        const unknown = unknownPrField(args)
+        if (unknown) return { ok: false, status: 1, stdout: '', error: unknown }
         const line = args.join(' '), key = Object.keys(all).filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0]
         const a = key === undefined ? { fail: `unexpected gh ${line}` } : all[key]
         if (typeof a === 'function') return a(args)
@@ -372,3 +375,9 @@ await test('whether the base requires a merge queue is read as gh pr merge reads
     assert.equal(r.code, 1, J(answer)); assert.match(r.said, /cannot read whether PR 7 goes through a merge queue/, J(answer))
   }
 }, { docs: true }))
+
+await test('a gh whose pr checks has no --json (2.45.0) is a fact not read, and the error says it needs a newer gh', () => prFixture(({ check }) => {
+  const old = check({ 'pr checks': { status: 1, out: '', error: 'unknown flag: --json\n\nUsage:  gh pr checks [<number> | <url> | <branch>] [flags]' } })
+  assert.deepEqual([old.code, old.verdict], [1, null])
+  assert.match(old.said, /cannot read the checks of PR 7: this gh is too old .*install a newer gh, or a person merges it\n$/)
+}))

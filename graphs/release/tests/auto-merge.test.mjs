@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
+import { unknownPrField } from './gh-fields.mjs'
 import { autoMerge, fetchFor, main, runRounds } from '../skills/release-pr/auto-merge.mjs'
 import * as verb from '../skills/release-pr/auto-merge.mjs'
 import { mergeBody } from '../skills/release-pr/merge-record.mjs'
@@ -88,6 +89,8 @@ function fixture(work, { policy = ALL, change = { 'docs/guide.md': 'g\n' }, open
       }
       return args => {
         calls.push(args)
+        const unknown = unknownPrField(args)
+        if (unknown) return { ok: false, status: 1, stdout: '', error: unknown }
         const line = args.join(' '), key = keyOf(all, line)
         const given = key === undefined ? { fail: `unexpected gh ${line}` } : all[key]
         const a = typeof given === 'function' ? given(args) : given // an answer that changes from call to call
