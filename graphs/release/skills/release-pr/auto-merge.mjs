@@ -7,7 +7,7 @@
 // stdout is one JSON line per PR: { status, pr, ... }. status and exit code (sweep: 3 if any round is 3, else 0):
 //   merged, pending (judge it again later; nothing is handed to GitHub),
 //   updated (the branch was behind: GitHub merged the base into it, so it has a new head)   0
-//   person (reasons), needs-hunt (only the hunt rule failed)                                2
+//   person (reasons), needs-hunt (only the hunt rule failed, and a new hunt can pass it)    2
 //   not-merged, escalate (the merge may or may not have happened), unreadable      3
 //   bad usage                                                                       1
 // One round: read the PR's base and head; fetch the base when origin/<base> is not its tip on GitHub (liveBaseTip),
@@ -96,8 +96,9 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   const baseMoved = verdict.action === 'person' && tip !== null && facts.pr.baseRefOid !== tip
     && evaluateAll({ ...facts, pr: { ...facts.pr, baseRefOid: facts.localBaseOid } }, policyResult).action !== 'person'
   if (verdict.action === 'person' && !baseMoved) {
-    const onlyHunt = verdict.reasons.every(r => r.rule === 'hunt')
-    return done(onlyHunt ? 'needs-hunt' : 'person', { ...about, reasons: verdict.reasons })
+    // Not for a PR the hunt records hold (facts.hunt.held): another hunt cannot release it, a person decides.
+    const huntHelps = verdict.reasons.every(r => r.rule === 'hunt') && !Object.hasOwn(facts.hunt, 'held')
+    return done(huntHelps ? 'needs-hunt' : 'person', { ...about, reasons: verdict.reasons })
   }
   // The verdict is about the PR the facts read: it must be the key's, at its head and base (S2a hunt r1 F1). A head that
   // moved after the facts were read is already a person (the rules' headRule).
