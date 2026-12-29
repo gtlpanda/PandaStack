@@ -60,7 +60,9 @@ function binding(repo, candidate) {
 }
 export function huntLocks(common) {
   const file = join(common, 'native-hunt.lock'), hunts = join(common, 'bughunt');
-  return entry(file) ? [file] : names(hunts).map(key => join(hunts, key, 'native.lock')).filter(entry);
+  if (entry(file)) return [file];
+  // A plain file holds no lock. Anything else that is not a readable folder, such as a link, throws in entry().
+  return names(hunts).filter(key => !lstatIfPresent(join(hunts, key))?.isFile()).map(key => join(hunts, key, 'native.lock')).filter(entry);
 }
 function localMarkers({ common, roots }) {
   for (const admin of new Set([common, ...roots.values()])) {

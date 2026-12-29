@@ -10,6 +10,7 @@ import { test as nodeTest } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test as workflowTest } from '../scripts/workflow-harness.mjs';
 import { emptyLedger, saveRun, writeLedger } from '../core/skills/findings/findings.mjs';
+import { huntLocks } from '../graphs/hunt/skills/bughunt/activity.mjs';
 import { inspectHuntTree } from '../graphs/hunt/skills/bughunt/tree-proof.mjs';
 import { gcMain } from '../scripts/gc.mjs';
 const test = pathToFileURL(process.argv[1] ?? '/').href === import.meta.url ? nodeTest : workflowTest;
@@ -290,4 +291,12 @@ await test('apply names the reason when a lock or refusal appears just before it
   try { assert.equal((await f.gc({}, '--apply')).rows.one, 'KEEP hunt-lock'); }
   finally { fs.mkdirSync = mkdirSync; syncBuiltinESMExports(); }
   assert.ok(fs.existsSync(h.tree));
+}));
+await test('a stray file beside the hunt folders holds no lock, a link or an unreadable folder might', () => fixture(async f => {
+  f.hunt('one'); const hunts = join(f.common, 'bughunt'), stray = join(hunts, 'pr-47.started');
+  put(stray, ''); assert.deepEqual(await f.gc(), { status: 0, rows: { one: ready }, err: '' });
+  assert.equal((await f.gc({}, '--apply')).rows.one, removed); fs.rmSync(stray);
+  assert.deepEqual(huntLocks(f.common), []);
+  for (const target of [f.root, 'gone']) { fs.symlinkSync(target, stray); assert.throws(() => huntLocks(f.common), target); fs.unlinkSync(stray); }
+  if (process.getuid() !== 0) { fs.mkdirSync(stray, { mode: 0 }); assert.throws(() => huntLocks(f.common)); fs.rmdirSync(stray); }
 }));
