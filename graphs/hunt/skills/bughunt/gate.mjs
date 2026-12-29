@@ -277,12 +277,13 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   }
   // A hunt carries across a merge of the base only when origin/<base> is the branch's tip on GitHub now: a stale ref
   // could hold a policy the remote base has since changed. A tip that cannot be read means no carry (am-carry r3 F5).
-  // Read only when a merge after the hunt needs it.
+  // Read only when a merge after the hunt needs it. baseSha: the base commit the review read, whose policy decides;
+  // origin/<base> is not read again, since a fetch meanwhile would move it.
   let current = null
-  const carry = () => {
+  const carry = baseSha => {
     const loc = prLocation(pr.url, pr.number)
     const tip = loc ? liveBaseTip(gh, `${loc.owner}/${loc.name}`, pr.baseRefName, loc.authority) : null
-    current = tip !== null && commitOf(dir, `refs/remotes/origin/${pr.baseRefName}`) === tip
+    current = tip !== null && baseSha === tip
     return current
   }
   const s = reviewStatus(dir, head, { base: `origin/${pr.baseRefName}`, pr: pr.number, prUrl: pr.url, carry })

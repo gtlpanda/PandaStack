@@ -157,7 +157,7 @@ function exemptBecause(repo, sha, ledger, cache, isDoc, carry) {
 function carryOverAt(repo, baseSha, allowed) {
   let on
   return () => {
-    if (on === undefined && allowed() !== true) on = false
+    if (on === undefined && allowed(baseSha) !== true) on = false
     if (on === undefined) {
       // Untrimmed: a checkout path may end in a space. git prints the root and one newline.
       const top = safeGit(resolve(repo), ['rev-parse', '--show-toplevel'])
@@ -510,8 +510,9 @@ function receiptState(repo) {
 // {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}. isDoc decides what counts as docs
 // (docs-only changes, and commits after a hunt that keep it): the gate's isDocPath, or the merge policy's isPlainDoc.
 // A receipt published while the records were read means the answer may rest on what it ends: read them again.
-// carry: a function asked at most once per look, and only when a merge after the hunt needs carry-over; anything but
-// true turns carry-over off for that look (the merge hook: origin/<base> is not the base branch's tip on GitHub now).
+// carry: a function asked at most once per look, with the base commit that look reads, and only when a merge after the
+// hunt needs carry-over; anything but true turns carry-over off for that look (the merge hook: that commit is not the
+// base branch's tip on GitHub now).
 // A new look reads everything again, the carry answer included, so no look mixes a stale answer with fresh records.
 export function reviewStatus(repo, head, options = {}) {
   for (let look = 0; look < MAX_LOOKS; look += 1) {
