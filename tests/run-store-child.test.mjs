@@ -39,6 +39,26 @@ await test('appending events never lists the runs that share the store', { skip 
   } finally { Object.assign(fs, saved); syncBuiltinESMExports() }
 }))
 
+await test('a run file or event directory stored under another spelling is refused', { skip }, () => fixture((root, store) => {
+  if (darwin && !foldsCase(root)) return
+  store.putRun(run('run-1')); store.putRun(run('run-2')); store.appendEvent(event('start', 'run-2'))
+  const events = join(root, 'store/events')
+  fs.renameSync(join(root, 'store/runs/run-1.json'), join(root, 'store/runs/RUN-1.json'))
+  fs.renameSync(join(events, 'run-2'), join(events, 'RUN-2'))
+  traceRunStore(() => {
+    const child = createRunStore(join(root, 'store')), corrupt = work => assert.throws(work, { code: 'CORRUPT' })
+    corrupt(() => child.readRun('run-1'))
+    corrupt(() => child.putRun(run('run-1')))
+    corrupt(() => child.appendEvent(event('start', 'run-1')))
+    corrupt(() => child.readEvents('run-2'))
+    corrupt(() => child.appendEvent(event('finish', 'run-2')))
+    corrupt(() => child.listRuns())
+    assert.deepEqual(child.readRun('run-2'), run('run-2'))
+  }, [], { folds: true })
+  assert.deepEqual(fs.readdirSync(events), ['RUN-2'])
+  assert.deepEqual(fs.readdirSync(join(events, 'RUN-2')), ['start.json'])
+}))
+
 await test('a file still being published is accepted when realpath names its temporary link', () => {
   const native = fs.realpathSync.native
   try {

@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { validateRun, validateEvent } from './records.mjs'
-import { withDarwinDirectory } from './store-darwin.mjs'
+import { checkSpelling, withDarwinDirectory } from './store-darwin.mjs'
 
 const error = code => Object.assign(new Error(`Run store: ${code}`), { code })
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value)
@@ -104,6 +104,13 @@ function read(path, validate, expected) {
   } finally { closeSync(fd) }
 }
 
+function readById(dir, validate, expected) {
+  const name = `${expected.id}.json`
+  const value = read(join(dir, name), validate, expected)
+  if (darwinChild && value !== null) checkSpelling(name)
+  return value
+}
+
 function snapshot(input, validate) {
   if (validate(input).length) throw error('INVALID_RECORD')
   try {
@@ -117,12 +124,12 @@ function publish(dir, value, validate, expected) {
   return withDirectory(dir, true, (dir, dirFd) => {
     const target = join(dir, `${value.id}.json`)
     const replay = () => {
-      const existing = read(target, validate, expected)
+      const existing = readById(dir, validate, expected)
       if (!isDeepStrictEqual(existing, value)) throw error('CONFLICT')
       fsyncSync(dirFd)
       return { created: false }
     }
-    if (read(target, validate, expected) !== null) return replay()
+    if (readById(dir, validate, expected) !== null) return replay()
     const temp = join(dir, `.tmp-${randomUUID()}`)
     let fd
     try {
@@ -181,7 +188,7 @@ export function createRunStore(directoryPath) {
   function readRun(id) {
     checkId(id)
     if (remote) return invoke('readRun', id)
-    return guarded(() => withDirectory(runs, false, dir => dir === null ? null : read(join(dir, `${id}.json`), validateRun, { id })))
+    return guarded(() => withDirectory(runs, false, dir => dir === null ? null : readById(dir, validateRun, { id })))
   }
   function requireRun(id) { if (readRun(id) === null) throw error('NOT_FOUND') }
   return {
