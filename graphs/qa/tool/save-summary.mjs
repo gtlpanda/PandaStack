@@ -5,6 +5,8 @@ import { checkCampaign, quoteKey } from './save-campaign.mjs'
 
 const trialKeys = ['index', 'set', 'pair', 'arm', 'build']
 const sampleKeys = new Set([...trialKeys, 'campaignDigest', 'phase', 'status', 'durationMs', 'readbackOk'])
+const microsecondsPerMs = 1000
+const milliseconds = microseconds => microseconds / microsecondsPerMs
 const inconclusive = reason => ({ verdict: 'INCONCLUSIVE', reason, ab: null, aa: null })
 
 function sampleFields(value, label) {
@@ -41,16 +43,23 @@ function measuredDuration(value, trial, { digest, settings }) {
     throw new Error(`${label} duration must be a finite nonnegative number`)
   }
   if (sample.durationMs > settings.trialTimeoutMs) throw new Error(`${label} exceeds the trial timeout`)
-  return sample.durationMs + 0
+  // Round each admitted duration to whole microseconds before pairing.
+  return Math.round(sample.durationMs * microsecondsPerMs) + 0
 }
 
-function statistics(deltasMs) {
-  const sorted = deltasMs.toSorted((a, b) => a - b)
+function statistics(deltasUs) {
+  const sorted = deltasUs.toSorted((a, b) => a - b)
   const middle = sorted.length / 2
+  const minUs = sorted[0]
+  const maxUs = sorted.at(-1)
   return {
-    deltasMs,
-    medianMs: (sorted[middle - 1] + sorted[middle]) / 2,
-    spreadMs: { min: sorted[0], max: sorted.at(-1) }
+    minUs,
+    maxUs,
+    summary: {
+      deltasMs: deltasUs.map(milliseconds),
+      medianMs: milliseconds((sorted[middle - 1] + sorted[middle]) / 2),
+      spreadMs: { min: milliseconds(minUs), max: milliseconds(maxUs) }
+    }
   }
 }
 
@@ -78,12 +87,13 @@ export function summarizeCampaign(campaign, samples) {
   }
   if (Reflect.ownKeys(samples).length !== trials.length + 1) return inconclusive('Samples contain extra properties')
 
-  const ab = statistics(pairs.map(({ A, B }) => B - A))
-  const aa = statistics(pairs.map(({ A1, A2 }) => A2 - A1))
+  const { summary: ab, minUs: abMin, maxUs: abMax } = statistics(pairs.map(({ A, B }) => B - A))
+  const { summary: aa, minUs: aaMin, maxUs: aaMax } = statistics(pairs.map(({ A1, A2 }) => A2 - A1))
+  // The median converts once from exact half-microseconds. Keep the threshold as declared.
   if (Math.abs(ab.medianMs) < settings.thresholdMs) {
     return { verdict: 'NO_MEANINGFUL_CHANGE', reason: 'Median change is inside the threshold', ab, aa }
   }
-  if (ab.spreadMs.min <= aa.spreadMs.max && aa.spreadMs.min <= ab.spreadMs.max) {
+  if (abMin <= aaMax && aaMin <= abMax) {
     return { verdict: 'INCONCLUSIVE', reason: 'A/B spread overlaps the A/A control', ab, aa }
   }
   const slower = ab.medianMs > 0

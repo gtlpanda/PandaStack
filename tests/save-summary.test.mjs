@@ -23,6 +23,11 @@ function samplesFor(ab = 0, aa = 0) {
   })
 }
 
+function withPairDurations(sample, durations, sign) {
+  const baseline = sample.arm === 'A' || sample.arm === 'A1'
+  return { ...sample, durationMs: durations[baseline === (sign > 0) ? 0 : 1] }
+}
+
 const resultFor = samples => summarizeCampaign(campaign, samples)
 const invalid = (samples, reason) => assert.deepEqual(resultFor(samples), {
   verdict: 'INCONCLUSIVE', reason, ab: null, aa: null
@@ -50,6 +55,31 @@ await test('uses the even median and includes both signed threshold boundaries',
   }
 })
 
+await test('checks control overlap when a fractional median reaches either signed threshold', () => {
+  for (const [end, median, verdict] of [
+    [136, 5, 'INCONCLUSIVE'], [135.999, 4.9995, 'NO_MEANINGFUL_CHANGE'], [136.001, 5.0005, 'INCONCLUSIVE']
+  ]) {
+    for (const sign of [1, -1]) {
+      const samples = samplesFor().map(sample => sample.set === 'AA' ? sample
+        : withPairDurations(sample, sample.pair <= 5 ? [126, 0.8] : [0.8, end], sign))
+      const result = resultFor(samples)
+      assert.equal(result.verdict, verdict, 'A fractional median reaching the threshold must check control overlap')
+      assert.equal(result.ab.medianMs, sign * median)
+      assert.equal(result.aa.medianMs, 0)
+      if (verdict === 'INCONCLUSIVE') assert.match(result.reason, /overlaps.*A\/A control/)
+    }
+  }
+})
+
+await test('compares the exact declared threshold with the quantized median', () => {
+  for (const [thresholdMs, verdict] of [[8.0009, 'SLOWER'], [8.001, 'SLOWER'], [8.0011, 'NO_MEANINGFUL_CHANGE']]) {
+    const plan = makeCampaign({ ...campaign.settings, thresholdMs })
+    const samples = samplesFor().map(sample => ({ ...(sample.set === 'AA' ? sample
+      : withPairDurations(sample, [126.2, 134.201], 1)), campaignDigest: plan.digest }))
+    assert.equal(summarizeCampaign(plan, samples).verdict, verdict)
+  }
+})
+
 await test('reports no meaningful change strictly inside the threshold', () => {
   for (const delta of [0, 4.5, -4.5]) {
     const result = resultFor(samplesFor(delta))
@@ -61,14 +91,18 @@ await test('reports no meaningful change strictly inside the threshold', () => {
   assert.deepEqual(resultFor(zeros).ab.deltasMs, Array(10).fill(0))
 })
 
-await test('abstains when spreads overlap or touch and retains both summaries', () => {
-  for (const noise of [8, 9, -8, -9]) {
-    const delta = 8 * Math.sign(noise)
-    const result = resultFor(samplesFor(delta, [noise, ...Array(9).fill(0)]))
-    assert.equal(result.verdict, 'INCONCLUSIVE')
-    assert.match(result.reason, /overlaps.*A\/A control/)
-    assert.equal(result.ab.medianMs, delta)
-    assert.equal(result.aa.medianMs, 0)
+await test('distinguishes both touching spread bounds from separation by one microsecond', () => {
+  const bounds = [[8.8, 8, false], [8.8008, 8.001, true], [8.801, 8.001, true], [8.802, 8.002, true]]
+  for (const sign of [1, -1]) {
+    for (const [end, noise, overlap] of bounds) {
+      const samples = samplesFor().map(sample => sample.set === 'AB' ? withPairDurations(sample, [126, 134.001], sign)
+        : sample.pair === 1 ? withPairDurations(sample, [0.8, end], sign) : sample)
+      const result = resultFor(samples)
+      assert.equal(result.verdict, overlap ? 'INCONCLUSIVE' : sign > 0 ? 'SLOWER' : 'FASTER')
+      if (overlap) assert.match(result.reason, /overlaps.*A\/A control/)
+      assert.deepEqual(result.ab.spreadMs, { min: sign * 8.001, max: sign * 8.001 })
+      assert.deepEqual(result.aa.spreadMs, sign > 0 ? { min: 0, max: noise } : { min: -noise, max: 0 })
+    }
   }
 })
 
@@ -120,8 +154,9 @@ await test('requires finite nonnegative primitive durations within the pinned de
   for (const durationMs of [NaN, Infinity, -Infinity, -1, '', '5', null, Object(5)]) {
     invalid(samples.with(0, { ...samples[0], durationMs }), 'Sample 1 duration must be a finite nonnegative number')
   }
-  invalid(samples.with(0, { ...samples[0], durationMs: 401 }), 'Sample 1 exceeds the trial timeout')
+  invalid(samples.with(0, { ...samples[0], durationMs: 400.0001 }), 'Sample 1 exceeds the trial timeout')
   assert.ok(resultFor(samples.with(0, { ...samples[0], durationMs: 400 })).ab)
+  assert.ok(resultFor(samples.with(0, { ...samples[0], durationMs: 399.9999 })).ab)
 })
 
 await test('rejects malformed sample containers and records without invoking input hooks', () => {
