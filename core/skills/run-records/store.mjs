@@ -1,6 +1,6 @@
 // Synchronous run-record operations with platform-specific directory admission.
 import { constants, mkdirSync, openSync, closeSync, fstatSync,
-  readFileSync, writeFileSync, fsyncSync, linkSync, unlinkSync, readdirSync } from 'node:fs'
+  readFileSync, writeFileSync, fsyncSync, linkSync, unlinkSync, readdirSync, realpathSync } from 'node:fs'
 import { resolve, parse, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -176,8 +176,9 @@ export function createRunStore(directoryPath) {
   const runs = join(root, 'runs')
   const remote = process.platform === 'darwin' && !darwinChild
   const invoke = (method, ...args) => guarded(() => {
+    // Node resolves links in a main script's path, so the child knows itself only by the real one.
     // Terminal SIGINT reaches the caller while the storage child finishes the operation.
-    const child = spawnSync(process.execPath, [storeScript, childFlag], {
+    const child = spawnSync(process.execPath, [realpathSync(storeScript), childFlag], {
       detached: true, env: {}, encoding: 'utf8', input: JSON.stringify({ root, method, args }), maxBuffer: Infinity
     })
     if (child.error || child.status !== 0) throw error('IO_ERROR')

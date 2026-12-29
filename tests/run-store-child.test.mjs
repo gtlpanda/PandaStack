@@ -81,6 +81,16 @@ await test('listRuns filters in the child, and values JSON cannot carry still ma
   assert.deepEqual(results.slice(0, 2).map(({ child }) => JSON.parse(child.stdout).result.map(r => r.id)), [[], ['b']])
 }))
 
+await test('the child runs when the store was imported through a linked checkout', { skip }, () => fixture(root => {
+  fs.symlinkSync(fileURLToPath(new URL('..', import.meta.url)), join(root, 'checkout'))
+  const source = `import { traceRunStore } from ${JSON.stringify(new URL('./run-store-test-support.mjs', import.meta.url).href)}
+    import { createRunStore } from ${JSON.stringify(join(root, 'checkout/core/skills/run-records/store.mjs'))}
+    traceRunStore(() => createRunStore(${JSON.stringify(join(root, 'store'))}).putRun(${JSON.stringify(run('run-1'))}))`
+  const result = spawnSync(process.execPath, ['--preserve-symlinks', '--input-type=module', '-e', source], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(createRunStore(join(root, 'store')).readRun('run-1'), run('run-1'))
+}))
+
 await test('a run-record test file passes on its own under a linked temp directory', { skip }, () => fixture(root => {
   fs.mkdirSync(join(root, 'private')); fs.symlinkSync(join(root, 'private'), join(root, 'var'))
   const suite = fileURLToPath(new URL('./run-store.test.mjs', import.meta.url))
