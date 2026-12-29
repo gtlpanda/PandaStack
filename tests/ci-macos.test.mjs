@@ -38,6 +38,14 @@ await test('a failed suite leaves the next suite eligible and the summary reads 
   assert.match(source, /if: \$\{\{ always\(\) \}\}\n        run: >-\n          node scripts\/ci-macos-summary\.mjs/)
 })
 
+await test('the Mac runner installs ShellCheck and exposes the GNU timeout command', () => {
+  const setup = workflow().split('      - name: Install macOS check tools\n')[1]?.split('\n      - ')[0] ?? ''
+  assert.match(setup, /brew install shellcheck coreutils/)
+  assert.ok(setup.includes('timeout_bin="$(brew --prefix coreutils)/bin/gtimeout"'))
+  assert.ok(setup.includes('ln -s "$timeout_bin" "$tools_dir/timeout"'))
+  assert.ok(setup.includes('echo "$tools_dir" >> "$GITHUB_PATH"'))
+})
+
 await test('counts workflow native output and groups repeated skip reasons across suites', async () => {
   const { summarize } = await summary()
   const { text, ok } = summarize([

@@ -30,6 +30,16 @@ jobs:
           node --version
           bash --version
           git --version
+      - name: Install macOS check tools
+        run: |
+          brew install shellcheck coreutils
+          tools_dir="$RUNNER_TEMP/pandastack-tools"
+          mkdir -p "$tools_dir"
+          timeout_bin="$(brew --prefix coreutils)/bin/gtimeout"
+          "$timeout_bin" --version
+          ln -s "$timeout_bin" "$tools_dir/timeout"
+          echo "$tools_dir" >> "$GITHUB_PATH"
+          shellcheck --version
       - name: Repository validation
         id: validation
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
