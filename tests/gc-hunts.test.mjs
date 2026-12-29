@@ -78,8 +78,9 @@ await test('a process working inside the checkout keeps it, one beside it does n
 }));
 // Feeds each platform's reader captured output, so both are tested on any system.
 async function withFolders(listing, work) {
-  const original = { spawn: cp.spawnSync, readdir: fs.readdirSync, readlink: fs.readlinkSync }, calls = [];
+  const original = { spawn: cp.spawnSync, lstat: fs.lstatSync, readdir: fs.readdirSync, readlink: fs.readlinkSync }, calls = [];
   cp.spawnSync = (command, ...rest) => { if (!command.endsWith('lsof')) return original.spawn(command, ...rest); calls.push([command, rest[0]]); return listing; };
+  fs.lstatSync = (path, ...rest) => original.lstat(path === '/proc' ? '/' : path, ...rest); // macOS has no /proc folder.
   fs.readdirSync = (path, ...rest) => path === '/proc' ? Object.keys(listing) : original.readdir(path, ...rest);
   fs.readlinkSync = (path, ...rest) => {
     const pid = /^\/proc\/(\d+)\/cwd$/.exec(path)?.[1]; if (!pid) return original.readlink(path, ...rest);
@@ -87,7 +88,7 @@ async function withFolders(listing, work) {
   };
   syncBuiltinESMExports();
   try { return await work(calls); }
-  finally { cp.spawnSync = original.spawn; fs.readdirSync = original.readdir; fs.readlinkSync = original.readlink; syncBuiltinESMExports(); }
+  finally { Object.assign(fs, { lstatSync: original.lstat, readdirSync: original.readdir, readlinkSync: original.readlink }); cp.spawnSync = original.spawn; syncBuiltinESMExports(); }
 }
 const lsof = (stdout, patch) => ({ status: 0, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0), ...patch });
 await test('both platform readers find a working process, and an uncertain listing keeps the hunt', () => fixture(async f => {
