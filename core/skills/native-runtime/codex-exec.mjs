@@ -51,6 +51,15 @@ export function endpointProviderArgs(endpoint) {
     '-c', `${key}.requires_openai_auth=false`]
 }
 
+// Whether one `-c key=value` override may turn the sandbox off. A value that is one whole quoted string is only text (an
+// endpoint's address, say). Any other value that names the setting, such as an inline table, counts.
+const QUOTED = /^(?:"(?:[^"\\]|\\.)*"|'[^']*')$/s
+function overrideUnsandboxes(override) {
+  const [, key, value] = /^([^=]*)=\s*(.*?)\s*$/s.exec(override) ?? ['', '', '']
+  if (/^\s*(?:.*\.)?["']?sandbox_mode["']?\s*$/s.test(key)) return !SANDBOXES.includes(value.replace(/^(["'])(.*)\1$/s, '$2'))
+  return !QUOTED.test(value) && value.includes('sandbox_mode')
+}
+
 /**
  * Whether Codex would run these arguments without its sandbox: a bypass flag, or a sandbox mode other than the two
  * known ones, in any spelling Codex accepts (`--sandbox x`, `--sandbox=x`, `-s x`, `-s=x`, `-sx`, or `sandbox_mode` in a
@@ -70,8 +79,7 @@ export function runsUnsandboxed(args) {
     if (arg === BYPASS || arg === BYPASS_ALIAS) return true
     const mode = valueAt(i, '--sandbox', '-s')
     if (mode !== null) return !SANDBOXES.includes(mode)
-    const setting = /^\s*(?:.*\.)?["']?sandbox_mode["']?\s*=\s*(.*?)\s*$/s.exec(valueAt(i, '--config', '-c') ?? '')
-    return setting !== null && !SANDBOXES.includes(setting[1].replace(/^(["'])(.*)\1$/s, '$2'))
+    return overrideUnsandboxes(valueAt(i, '--config', '-c') ?? '')
   })
 }
 
@@ -163,21 +171,35 @@ function runOptions(bin, args, input) {
  */
 export async function runCodexExec(bin, args, input) {
   const o = runOptions(bin, args, input)
-  if (!o.signal?.aborted) recordMode(args, o.logFile)
-  return runSupervised(bin, args, { ...o, group: true })
+  const recorded = o.signal?.aborted ? null : recordMode(args, o.logFile)
+  let started = false
+  const onSpawn = child => {
+    started = child.pid !== undefined
+    return o.onSpawn?.(child)
+  }
+  try { return await runSupervised(bin, args, { ...o, onSpawn, group: true }) }
+  finally { if (recorded && !started) removeRecord(recorded) }
 }
 
 // The record of one launch without a sandbox: a new file `<log>.<time>-<id>.unsandboxed` beside its log, read from the
 // arguments. It is saved before the session starts, and one that cannot be saved stops the launch with the log untouched.
 // Nothing that is already there is ever changed or removed: a log path used again keeps its earlier records, so a record
 // says that an unsandboxed launch used this path at that time, not that the latest one did.
+// Returns the record's path, or null for a sandboxed launch.
 function recordMode(args, logFile) {
-  if (!runsUnsandboxed(args)) return
+  if (!runsUnsandboxed(args)) return null
   const at = new Date(), file = `${logFile}.${at.getTime()}-${randomBytes(4).toString('hex')}.unsandboxed`
   const fd = openPrivateLog(file, 'wx')
   try { writeFileSync(fd, `${at.toISOString()}\n`) }
   catch (error) { rmSync(file, { force: true }); throw error } // its own new file, never an earlier one
   finally { closeSync(fd) }
+  return file
+}
+
+// Take back the record of a session that never started (its logs would not open, or Codex could not be run). A record
+// that cannot be removed stays: one too many, and the launch's own result is what the caller must see.
+function removeRecord(file) {
+  try { rmSync(file, { force: true }) } catch { /* kept */ }
 }
 
 // Provider text is bounded and kept on one line so it cannot forge log lines.

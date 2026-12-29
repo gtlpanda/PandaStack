@@ -5743,6 +5743,8 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   None of them let a worker run without its gate.
 - **Checked on the real Codex 0.180.0** with a stand-in for the model: with the hook entry removed after the check, and
   with the entry and the gate file removed, the worker's command was blocked. Without `|| exit 2` it ran.
+- **Record of unsandboxed launches:** an endpoint address that contains `sandbox_mode=` no longer writes a false record, and
+  a session that never started leaves none.
 - **Limits:** Codex skips a hook that runs past its 30-second timeout and runs the command (tested); the gate answers
   within 25 seconds (entry 129). The gate covers shell commands only, as before.
 - **Tests:** 15 in `codex-worker-gate.test.mjs`, 2 in `native-codex-provider.test.mjs`, 1 in
