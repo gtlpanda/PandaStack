@@ -218,7 +218,10 @@ export function createRunStore(directoryPath) {
     listRuns(filters = {}) {
       if (!filters || typeof filters !== 'object' || Array.isArray(filters) ||
           Reflect.ownKeys(filters).some(key => !['repo', 'backend', 'parentRunId'].includes(key))) throw error('INVALID_RECORD')
-      return guarded(() => (remote ? invoke('listRuns') : records(runs, validateRun))
+      // The child filters too, so unrelated runs never cross the pipe. Only strings and null can match
+      // a record, and JSON cannot carry every other value, so the exact comparison is repeated here.
+      const sendable = () => Object.fromEntries(Object.entries(filters).filter(([, value]) => value === null || typeof value === 'string'))
+      return guarded(() => (remote ? invoke('listRuns', sendable()) : records(runs, validateRun))
         .filter(run => Object.entries(filters).every(([key, value]) => run[key] === value))
         .sort(byId))
     },

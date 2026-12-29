@@ -68,6 +68,19 @@ await test('a file still being published is accepted when realpath names its tem
   } finally { fs.realpathSync.native = native }
 })
 
+await test('listRuns filters in the child, and values JSON cannot carry still match nothing', { skip }, () => fixture((root, store) => {
+  store.putRun(run('a', '/tmp/other')); store.putRun(run('b'))
+  const results = [], ids = []
+  traceRunStore(() => {
+    const child = createRunStore(join(root, 'store'))
+    for (const filters of [{ repo: '/tmp/none' }, { repo: '/tmp/project' }, { repo: undefined }, { parentRunId: NaN }, { repo: 1n }, {}]) {
+      ids.push(child.listRuns(filters).map(r => r.id))
+    }
+  }, [], { results })
+  assert.deepEqual(ids, [[], ['b'], [], [], [], ['a', 'b']])
+  assert.deepEqual(results.slice(0, 2).map(({ child }) => JSON.parse(child.stdout).result.map(r => r.id)), [[], ['b']])
+}))
+
 await test('a run-record test file passes on its own under a linked temp directory', { skip }, () => fixture(root => {
   fs.mkdirSync(join(root, 'private')); fs.symlinkSync(join(root, 'private'), join(root, 'var'))
   const suite = fileURLToPath(new URL('./run-store.test.mjs', import.meta.url))
