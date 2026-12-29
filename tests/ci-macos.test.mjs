@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from '../scripts/workflow-harness.mjs'
+import { settle } from '../scripts/workflow-pool.mjs'
 
 const summary = () => import('../scripts/ci-macos-summary.mjs')
 const workflow = () => readFileSync(new URL('../.github/workflows/test-macos.yml', import.meta.url), 'utf8')
@@ -122,10 +123,13 @@ await test('fails the summary for missing totals or inconsistent success', async
     assert.equal(ok, false)
     assert.match(text, diagnostic)
   }
-  const cancelled = native({ reporter: '#', passed: 0, failed: 1, cancelled: 2, skipped: 0, todo: 0 })
+  const cancelled = ['not ok 1 - autobuild failure', 'not ok 2 - outstanding # TODO later',
+    native({ reporter: '#', passed: 0, failed: 1, cancelled: 2, skipped: 0, todo: 1 })].join('\n')
   const { text, ok } = summarize([{ id: 'autobuild', outcome: 'failure', log: cancelled }])
   assert.equal(ok, false)
   assert.match(text, /\| Autobuild \| 3 \| 0 \| 3 \| 0 \| failure \|/)
+  assert.match(text, /\*\*Autobuild\*\* autobuild failure/)
+  assert.doesNotMatch(text, /outstanding/)
 })
 
 await test('publishes the readable suites when a log read fails', () => {
@@ -176,4 +180,54 @@ await test('publishes the readable suites when a log read fails', () => {
     assert.equal(writeError.status, 1)
     assert.match(writeError.stdout, /\| Workflow \| 3 \| 3 \| 0 \| 0 \| success \|/)
   } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
+await test('counts one native workflow failure once even when the pool records a fallback', async () => {
+  const { summarize } = await summary()
+  const output = [
+    '✖ native workflow test (0.2ms)',
+    native({ reporter: 'ℹ', passed: 0, failed: 1, cancelled: 0, skipped: 0, todo: 0 }),
+    'ℹ duration_ms 4.2', '', '✖ failing tests:', '',
+    'test at tests/native.test.mjs:1:1', '✖ native workflow test (0.2ms)', '  Error: fixture', ''
+  ].join('\n')
+  const file = settle({ countsText: '{"pass":0,"fail":0,"skipped":0}', code: 1, signal: null,
+    output, label: 'tests/native.test.mjs' })
+  const log = `${file.text}TEST-WORKFLOW: 1 passed, ${file.fail} failed\n`
+  const { text, ok } = summarize([{ id: 'workflow', outcome: 'failure', log }])
+  assert.equal(ok, false)
+  assert.match(text, /\| Workflow \| 2 \| 1 \| 1 \| 0 \| failure \|/)
+  assert.match(text, /\| All suites \| 2 \| 1 \| 1 \| 0 \|/)
+  assert.match(text, /### Failures[\s\S]*native workflow test/)
+  assert.equal(text.match(/native workflow test/g).length, 1)
+})
+
+await test('lists crashes and stays red when native and fallback failures are ambiguous', async () => {
+  const { summarize } = await summary()
+  const log = [
+    '  FAIL mixed harness test',
+    '  ✖ native [failure] (1.2ms)',
+    native({ reporter: 'ℹ', passed: 0, failed: 1, cancelled: 0, skipped: 0, todo: 0 }),
+    '  FAIL tests/silent.test.mjs exited 1 after its tests passed',
+    '  FAIL tests/crash.test.mjs reported no test counts (exit SIGABRT)',
+    'TEST-WORKFLOW: 1 passed, 3 failed'
+  ].join('\n')
+  const { text, ok } = summarize([{ id: 'workflow', outcome: 'failure', log }])
+  assert.equal(ok, false)
+  assert.match(text, /\| Workflow \| 4 \| 1 \| 3 \| 0 \| failure \|/)
+  assert.ok(text.includes('native \\[failure\\]'))
+  assert.match(text, /tests\/crash\.test\.mjs reported no test counts/)
+  assert.match(text, /tests\/silent\.test\.mjs exited 1/)
+  const crash = summarize([{ id: 'workflow', outcome: 'failure',
+    log: '  FAIL tests/crash.test.mjs reported no test counts (exit SIGABRT)' }])
+  assert.match(crash.text, /### Failures[\s\S]*tests\/crash\.test\.mjs/)
+})
+
+await test('caps the escaped failure list at 50 entries', async () => {
+  const { summarize } = await summary()
+  const log = [...Array.from({ length: 52 }, (_, index) => `  FAIL <fixture ${index}>`),
+    'TEST-WORKFLOW: 1 passed, 52 failed'].join('\n')
+  const { text } = summarize([{ id: 'workflow', outcome: 'failure', log }])
+  assert.match(text, /&lt;fixture 49&gt;/)
+  assert.doesNotMatch(text, /fixture 50/)
+  assert.match(text, /and 2 more/)
 })
