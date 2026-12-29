@@ -18,6 +18,10 @@ export async function main(args) {
     const { refusalMain } = await import('../graphs/hunt/skills/bughunt/refusal-cli.mjs')
     return refusalMain(args.slice(1))
   }
+  if (args?.[0] === 'gc') {
+    const { gcMain } = await import('./gc.mjs')
+    return gcMain(args.slice(1))
+  }
   if (args?.[0] === 'decision') {
     const { decisionMain } = await import('./decision-cli.mjs')
     return decisionMain(args.slice(1))

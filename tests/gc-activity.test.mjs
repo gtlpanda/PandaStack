@@ -56,6 +56,14 @@ await test('activity retains uncertain or active evidence and clears a complete 
   }
   const foreign = process.getuid() === 0 ? 1 : 0;
   const cases = [
+    ...['locked', 'prunable'].map(flag => ['later ' + flag, 'binding-unavailable', f => { f.late = flag; }]),
+    ['gc explicit default', idle, f => { f.argv = ['node', '/kit/scripts/pandastack.mjs', 'gc', '--repo', f.repo, '--clones-root', join(f.root, 'autobuild')]; }],
+    ...[false, true].map(active => ['gc symlink entry ' + active, active ? 'process-active' : idle, f => {
+      const script = join(f.root, 'pandastack.mjs'), bin = join(f.root, 'pandastack');
+      put(script, ''); fs.symlinkSync(script, bin);
+      f.argv = ['node', bin, 'gc', '--repo', f.repo, '--clones-root', active ? f.tree : join(f.root, 'autobuild')];
+    }]),
+    ['gc path still active', 'process-active', f => { f.argv = ['node', '/kit/scripts/pandastack.mjs', 'gc', '--repo', f.repo, '--clones-root', f.tree]; }],
     ...[false, true].map(active => ['prunable ' + active, active ? 'local-marker' : idle, f => {
       const sibling = join(f.root, 'gone');
       cp.execFileSync('git', ['-C', f.repo, 'worktree', 'add', '-q', '--detach', sibling, 'HEAD']);
@@ -167,6 +175,17 @@ await test('activity retains uncertain or active evidence and clears a complete 
       for (const [suffix, ticks] of [['', 42], ['-reused', 43]]) put(join(proc, String(process.pid), 'stat' + suffix), process.pid + ' (node) S ' + '0 '.repeat(18) + ticks + '\n');
       put(join(proc, String(process.pid), 'cmdline'), f.argv.join('\0') + (f.fault === 'truncated' ? '' : '\0')); fs.symlinkSync(f.cwd, join(proc, String(process.pid), 'cwd'));
       cp.spawnSync = (command, ...args) => command === 'python3' ? { status: f.sql ? 0 : 1, stdout: Buffer.from(JSON.stringify(f.sql ?? {})), stderr: Buffer.alloc(0) } : original.spawn(command, ...args);
+      if (f.late) {
+        let listings = 0;
+        cp.spawnSync = (command, args, opts) => {
+          const result = original.spawn(command, args, opts);
+          if (args.includes('worktree') && args.includes('list') && ++listings === 2) {
+            const target = 'worktree ' + tree + '\0HEAD ' + f.candidate.head + '\0detached';
+            result.stdout = Buffer.from(result.stdout.toString().replace(target, target + '\0' + f.late));
+          }
+          return result;
+        };
+      }
       if (f.legacy) cp.spawnSync = (command, args, options) => original.spawn(command, command !== 'python3' ? args :
         ['-I', '-c', 'import sqlite3\nsqlite3.connect=lambda *a:object()\n' + args.at(-1)], options);
       syncBuiltinESMExports(); const before = snapshot(root, original); process.stdout.write = process.stderr.write = chunk => { output += chunk; return true; };

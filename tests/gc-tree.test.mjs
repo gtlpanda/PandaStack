@@ -102,6 +102,7 @@ await test('inspection binds clean detached Git metadata and local history witho
     ['unsafe key', f => { f.key = '../tree'; }], ['noncanonical repo', f => { f.repo += '/.'; }],
     ...['repo', 'tree', 'stateDir', 'key', 'version'].map(field => [`intake ${field}`, f => { f.intake[field] = 'wrong'; f.publish(); }]),
     ['dirty intake', f => { f.intake.target.dirty = true; f.publish(); }],
+    ['ledger exceeds publication limit', f => fs.appendFileSync(f.proof('ledger.json'), ' '.repeat((8 << 20) + 1))],
     ...['intake.json', 'ledger.json', 'report.md'].flatMap(name => [
       [`missing ${name}`, f => fs.unlinkSync(f.proof(name))], [`linked ${name}`, f => link(f.proof(name))],
       [`invalid ${name}`, f => put(f.proof(name), name === 'report.md' ? '' : '{')],
