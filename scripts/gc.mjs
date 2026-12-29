@@ -303,6 +303,7 @@ const treeReasons = new Set([
   'Checkout admin identity mismatch', 'Git checkout identity mismatch', 'Unsupported Git configuration or history',
   'Unsupported Git history metadata', 'Partial Git history', 'Unverified local history', 'Unsupported tracked entry', 'Invalid tracked path',
   'Index differs from HEAD', 'Cached changes or intent to add', 'Checkout contents differ from HEAD', 'Missing checkout entries',
+  'Commits made in the checkout',
 ]);
 const activityReasons = new Set(['refusal-retained', 'state-unavailable', 'recent-hunt', 'process-active']);
 function treeReason(reason) {

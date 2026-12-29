@@ -1,5 +1,6 @@
 // pandastack gc on real finished hunts, in throwaway repositories.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import cp from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -61,6 +62,9 @@ await linux('a finished hunt is offered only after a quiet day, whichever of its
     assert.equal((await f.gc({ now: () => changed + DAY - 1 })).rows.quiet, 'KEEP recent-hunt', path);
     assert.equal((await f.gc({ now: () => changed + DAY })).rows.quiet, ready, path);
   }
+  await new Promise(done => setTimeout(done, 20)); fs.rmSync(join(h.state, 'evidence'), { recursive: true }); // A deleted record is a change too.
+  const deleted = fs.lstatSync(h.state).ctimeMs;
+  assert.equal((await f.gc({ now: () => deleted + DAY - 1 })).rows.quiet, 'KEEP recent-hunt'); assert.equal((await f.gc({ now: () => deleted + DAY })).rows.quiet, ready);
   assert.equal((await f.gc({ now: () => NaN })).rows.quiet, 'KEEP recent-hunt');
 }));
 await linux('a process working inside the checkout keeps it, one beside it does not', () => fixture(async f => {
@@ -107,3 +111,16 @@ await linux('contents are compared in a few Git processes, and a changed byte is
     fs.writeFileSync(path, original);
   }
 }, { ...large, ...Object.fromEntries(Array.from({ length: 200 }, (_, i) => ['small/' + i, 'text ' + i])) }));
+const second = createHash('sha1').update('blob 4\0two\n').digest('hex') + ' blob 4\n';
+await linux('two changed files cannot pass by lining up as their two committed ones', () => fixture(async f => {
+  const h = f.hunt('shifted'); assert.equal(inspectHuntTree(f.repo, h.key).status, 'CANDIDATE');
+  put(join(h.tree, 'a'), 'one'); put(join(h.tree, 'b'), 'tail\n' + second + 'two\n');
+  assert.deepEqual(inspectHuntTree(f.repo, h.key), { status: 'KEEP', reason: 'Checkout contents differ from HEAD' });
+}, { a: 'one\n' + second + 'tail', b: 'two\n' }));
+await linux('a commit made inside the checkout keeps it, moving between commits does not', () => fixture(async f => {
+  const { tree } = f.hunt('one'), inside = (...args) => f.git('-C', tree, ...args);
+  inside('checkout', '-q', '--detach', 'main'); inside('checkout', '-q', '--detach', f.head); assert.equal((await f.gc()).rows.one, ready);
+  inside('checkout', '-q', '--detach', 'main'); f.git('checkout', '-q', '--detach', 'main'); put(join(f.repo, 'more'), 'more'); f.git('add', 'more'); f.git('commit', '-qm', 'more');
+  inside('cherry-pick', f.git('rev-parse', 'HEAD')); inside('checkout', '-q', '--detach', f.head);
+  assert.equal((await f.gc()).rows.one, 'KEEP commits-made-in-the-checkout');
+}));

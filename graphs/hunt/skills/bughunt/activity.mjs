@@ -270,7 +270,7 @@ export function inspectHuntQuiet(candidate, now = Date.now()) {
     reason = 'refusal-retained'; if (readRefusalAtCommon(common) || recordedDeclines(common).length) return { status: 'KEEP', reason };
     reason = 'state-unavailable';
     const watched = [candidate.adminDir, ...names(state).filter(name => name !== 'tree').map(name => join(state, name))];
-    if (!(now - Math.max(...watched.map(newestChange)) >= QUIET_MS)) return { status: 'KEEP', reason: 'recent-hunt' };
+    if (!(now - Math.max(lstatSync(state).ctimeMs, ...watched.map(newestChange)) >= QUIET_MS)) return { status: 'KEEP', reason: 'recent-hunt' };
     if (workingInside(candidate.path)) return { status: 'KEEP', reason: 'process-active' };
     return { status: 'IDLE' };
   } catch { return { status: 'KEEP', reason }; }

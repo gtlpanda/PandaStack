@@ -38,7 +38,9 @@ function sameContents(tree, files) {
     const output = probe(tree, ['cat-file', '--batch'], undefined, true, batch.map(({ blob }) => blob + '\n').join(''));
     let offset = 0;
     for (const { file, blob, size } of batch) {
-      const committed = Buffer.concat([Buffer.from(`${blob} blob ${size}\n`), readFileSync(file), Buffer.from('\n')]);
+      const current = readFileSync(file);
+      if (current.length !== size) return false; // Otherwise one file could cover the next one's bytes.
+      const committed = Buffer.concat([Buffer.from(`${blob} blob ${size}\n`), current, Buffer.from('\n')]);
       if (!output.subarray(offset, offset += committed.length).equals(committed)) return false;
     }
   }
@@ -132,7 +134,11 @@ export function inspectHuntTree(repo, key) {
       if (['refs', 'logs'].includes(name)) {
         entry(file, true);
         requireProof(isDeepStrictEqual(readdirSync(file), name === 'refs' ? [] : ['HEAD']), 'Unexpected checkout admin directory contents');
-        if (name === 'logs') entry(join(file, 'HEAD'));
+        if (name === 'logs') {
+          // Only this log may hold a commit made here. Hunts just move between commits.
+          entry(join(file, 'HEAD'));
+          requireProof(records(text(join(file, 'HEAD')), '\n').every(row => /^[^\t]*(?:\t(?:checkout: .*)?)?$/.test(row)), 'Commits made in the checkout');
+        }
       } else {
         requireProof(['HEAD', 'index', 'commondir', 'gitdir', 'ORIG_HEAD'].includes(name), 'Unexpected checkout admin entry');
         entry(file);

@@ -24,7 +24,8 @@ KEEP hunt bytes=unknown "/project/.git/bughunt/topic/tree" uncertain registratio
   - The checkout is registered, detached and unlocked, and its contents equal the commit exactly, with no ignored or untracked files.
   - A local branch or remote-tracking ref still holds the commit, so the checkout can be made again. The commit need not be merged.
   - The repository has no hunt lock, refusal receipt or recorded decline.
-  - Nothing in the hunt's folder has changed for 24 hours (`recent-hunt`), and no visible process is working inside the checkout (`process-active`).
+  - No commit was made inside the checkout.
+  - The hunt's records and the checkout's Git metadata have not changed for 24 hours (`recent-hunt`), and no visible process is working inside the checkout (`process-active`).
 - `bytes=unknown` means no reliable total was available. A `display-only` label can represent a partial source, admin directory, hunt state or undecodable filename. Never pass it to a command. Byte suffixes distinguish undecodable names.
 - Exit 0 means the report completed, including any retained uncertain items. Exit 1 means invalid arguments. Exit 2 means incomplete inventory or an output failure. Check the exit code even if the output looks complete. Review every `GC_INCOMPLETE` diagnostic on stderr. Incomplete inventory suppresses all previews, except that a gap in the clones does not hold back hunts.
 
