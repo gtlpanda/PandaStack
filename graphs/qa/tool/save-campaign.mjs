@@ -12,7 +12,7 @@ function invalid(field) {
 }
 
 function readFields(value, field, keys) {
-  if (types.isProxy(value) || !record(value)) invalid(field)
+  if (types.isProxy(value) || types.isBoxedPrimitive(value) || !record(value)) invalid(field)
   const prototype = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) invalid(field)
   for (const key of Reflect.ownKeys(value)) {
@@ -75,7 +75,7 @@ export function makeCampaign(input) {
 // Walk only the regenerated plan's shape, without invoking accessors on a saved trial.
 function matches(value, expected) {
   if (typeof expected !== 'object') return Object.is(value, expected)
-  if (value === null || typeof value !== 'object' || types.isProxy(value)) return false
+  if (value === null || typeof value !== 'object' || types.isProxy(value) || types.isBoxedPrimitive(value)) return false
   if (Array.isArray(value) !== Array.isArray(expected)) return false
   if (Object.getPrototypeOf(value) !== Object.getPrototypeOf(expected)) return false
   const keys = Reflect.ownKeys(expected)

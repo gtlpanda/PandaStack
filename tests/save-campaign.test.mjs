@@ -125,6 +125,30 @@ await test('requires settings to be data and refuses accessors without running t
   assert.throws(() => makeCampaign(Object.defineProperty({ ...settings }, 'resetId', { enumerable: false })), /resetId/)
 })
 
+await test('rejects a trial that serializes as a boolean', () => {
+  const campaign = saved()
+  assert.equal(checkCampaign(campaign), null)
+  const boxedTrial = Object.setPrototypeOf(Object(true), Object.prototype)
+  campaign.trials[0] = Object.assign(boxedTrial, campaign.trials[0])
+  assert.equal(JSON.parse(JSON.stringify(campaign)).trials[0], true)
+
+  const reason = checkCampaign(campaign)
+  assert.ok(typeof reason === 'string' && /trial/i.test(reason),
+    `Expected a trial validation reason before serialization, got ${JSON.stringify(reason)}`)
+})
+
+await test('rejects prototype-masked boxed primitives at each record boundary', () => {
+  const campaign = saved()
+  for (const value of [true, 1, 1n, Symbol('boxed'), '']) {
+    const boxed = data => Object.assign(Object.setPrototypeOf(Object(value), Object.prototype), data)
+    assert.equal(checkCampaign(boxed(campaign)), 'Invalid campaign')
+    assert.throws(() => makeCampaign(boxed(settings)), { message: 'Invalid settings' })
+    assert.throws(() => makeCampaign({ ...settings, viewport: boxed(settings.viewport) }), { message: 'Invalid viewport' })
+    const [first, ...rest] = campaign.trials
+    assert.equal(checkCampaign({ ...campaign, trials: [boxed(first), ...rest] }), 'Campaign trials do not match')
+  }
+})
+
 await test('checks saved campaigns against regenerated settings, digest and trial order', () => {
   assert.equal(checkCampaign(saved()), null)
   for (const [edit, reason] of [
