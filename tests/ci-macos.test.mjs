@@ -1,0 +1,94 @@
+// Exercise the macOS CI wiring and summary with representative suite output.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from '../scripts/workflow-harness.mjs'
+
+const summary = () => import('../scripts/ci-macos-summary.mjs')
+const workflow = () => readFileSync(new URL('../.github/workflows/test-macos.yml', import.meta.url), 'utf8')
+const native = ({ reporter, passed, failed, cancelled, skipped, todo }) => [
+  ['tests', passed + failed + cancelled + skipped + todo], ['suites', 0], ['pass', passed],
+  ['fail', failed], ['cancelled', cancelled], ['skipped', skipped], ['todo', todo]
+].map(([label, count]) => `${reporter} ${label} ${count}`).join('\n')
+
+await test('a standalone macOS check runs on all pull requests with read-only permissions', () => {
+  const source = workflow()
+  assert.match(source, /^on:\n  pull_request:\n(?= {2}\S|\S)/m)
+  assert.doesNotMatch(source, /pull_request_target|secrets\.|continue-on-error/)
+  assert.match(source, /^permissions:\n  contents: read$/m, 'tests/ci-macos.test.mjs requires read-only contents')
+  assert.match(source, /^    runs-on: macos-15$/m)
+  assert.match(source, /^    timeout-minutes: 30$/m)
+  assert.match(source, /^    env:\n      FORCE_COLOR: '0'$/m)
+  assert.match(source, /actions\/checkout@v4\n        with:\n          fetch-depth: 0\n          persist-credentials: false/)
+  assert.match(source, /actions\/setup-node@v4\n        id: node\n        with:\n          node-version: 24/)
+})
+
+await test('a failed suite leaves the next suite eligible and the summary reads each outcome', () => {
+  const source = workflow()
+  assert.match(source, /^defaults:\n  run:\n    shell: bash$/m)
+  for (const [id, command] of [
+    ['validation', 'bash scripts/validate.sh'], ['workflow', 'bash scripts/test-workflow.sh'],
+    ['autobuild', 'node --test --test-reporter=tap test/*.test.mjs']
+  ]) {
+    const step = source.split(`        id: ${id}\n`)[1]?.split('\n      - ')[0] ?? ''
+    assert.ok(step.includes("if: ${{ !cancelled() && steps.node.outcome == 'success' }}"), id)
+    assert.ok(step.includes(`${command} 2>&1 | tee "$RUNNER_TEMP/mac-${id}.log"`), id)
+    if (id === 'autobuild') assert.ok(step.includes('working-directory: graphs/autobuild/tool'))
+    assert.ok(source.includes('"${{ steps.' + id + '.outcome }}"'), id)
+  }
+  assert.match(source, /if: \$\{\{ always\(\) \}\}\n        run: >-\n          node scripts\/ci-macos-summary\.mjs/)
+})
+
+await test('counts workflow native output and groups repeated skip reasons across suites', async () => {
+  const { summarize } = await summary()
+  const { text, ok } = summarize([
+    { id: 'validation', outcome: 'success', log: 'ok    check\nVALIDATE: PASS\n' },
+    { id: 'workflow', outcome: 'success', log: [
+      '  skip test (variant) (Linux required (D22))',
+      '  ﹣ native test (0.2ms) # Linux required (D22)',
+      native({ reporter: 'ℹ', passed: 2, failed: 0, cancelled: 0, skipped: 1, todo: 0 }),
+      'ℹ duration_ms 4.2', 'TEST-WORKFLOW: 8 passed, 0 failed, 1 skipped'
+    ].join('\n') },
+    { id: 'autobuild', outcome: 'success', log: [
+      '    ok 1 - nested test # SKIP Linux required (D22)', 'ok 2 - bare # SKIP',
+      'not ok 3 - future test # TODO pending',
+      native({ reporter: '#', passed: 5, failed: 0, cancelled: 0, skipped: 2, todo: 1 })
+    ].join('\n') }
+  ])
+  assert.equal(ok, true)
+  assert.match(text, /\| All suites \| 16 \| 16 \| 0 \| 4 \|/)
+  assert.match(text, /3 × Linux required \(D22\)/)
+  assert.match(text, /1 × No reason supplied by the test/)
+  assert.match(text, /1 marked TODO by the Node runner/)
+})
+
+await test('prints zero skips and keeps failures visible even when another suite never runs', async () => {
+  const { summarize } = await summary()
+  const { text, ok } = summarize([
+    { id: 'validation', outcome: 'failure', log: 'ok    passed\nFAIL  missing tool\nVALIDATE: FAIL\n' },
+    { id: 'workflow', outcome: 'success', log: 'TEST-WORKFLOW: 3 passed, 0 failed\n' },
+    { id: 'autobuild', outcome: 'skipped', log: '' }
+  ])
+  assert.equal(ok, false)
+  assert.match(text, /\| Validation \| 2 \| 1 \| 1 \| 0 \| failure \|/)
+  assert.match(text, /\| Workflow \| 3 \| 3 \| 0 \| 0 \| success \|/)
+  assert.match(text, /\| Autobuild \| — \| — \| — \| — \| skipped \|/)
+  assert.match(text, /Skip reasons\n\nNone\./)
+})
+
+await test('fails the summary for missing totals, unreconciled skips or inconsistent success', async () => {
+  const { summarize } = await summary()
+  for (const [log, diagnostic] of [
+    ['', /Workflow.*missing suite totals/],
+    ['TEST-WORKFLOW: 1 passed, 0 failed, 2 skipped', /2 skips.*0 reasons/],
+    ['TEST-WORKFLOW: 0 passed, 1 failed', /success with failures/],
+    ['TEST-WORKFLOW: 0 passed, 0 failed', /no checks ran/]
+  ]) {
+    const { text, ok } = summarize([{ id: 'workflow', outcome: 'success', log }])
+    assert.equal(ok, false)
+    assert.match(text, diagnostic)
+  }
+  const cancelled = native({ reporter: '#', passed: 0, failed: 1, cancelled: 2, skipped: 0, todo: 0 })
+  const { text, ok } = summarize([{ id: 'autobuild', outcome: 'failure', log: cancelled }])
+  assert.equal(ok, false)
+  assert.match(text, /\| Autobuild \| 3 \| 0 \| 3 \| 0 \| failure \|/)
+})
