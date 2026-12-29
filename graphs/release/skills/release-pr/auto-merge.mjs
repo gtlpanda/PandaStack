@@ -60,6 +60,7 @@ function keyOf(view, pr) {
 const KEY = ['url', 'pr', 'head', 'base'], sameKey = (a, b) => KEY.every(k => a?.[k] === b?.[k])
 const decide = (repo, pr, gh) => { const r = collectFacts({ repo, pr, gh }); return { ...r, verdict: evaluateAll(r.facts, r.policyResult) } } // one decision; a merge runs it twice
 const keyRecord = key => Object.fromEntries(KEY.map(k => [k, key[k]]))
+const judgedAgain = what => `${what} while it was made: judged again next round`
 const changed = { rule: 'binding', message: 'the PR changed while it was judged: run this again' }
 
 // One round for PR pr in the checkout at repo: { status, pr, ..., code }. gh(args) gives { ok, status, stdout, error }.
@@ -87,10 +88,14 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   const needHead = !hasCommit(repo, key.head)
   if ((tip !== null && tip !== local) || needHead) fetch(repo, key.base, pr, needHead)
 
-  let facts, prUrl, verdict
-  try { ({ facts, prUrl, verdict } = decide(repo, pr, gh)) } catch (e) { return notDecided(e) }
+  let facts, policyResult, prUrl, verdict
+  try { ({ facts, policyResult, prUrl, verdict } = decide(repo, pr, gh)) } catch (e) { return notDecided(e) }
   const checkedAt = new Date(now()).toISOString() // when the policy judged: the record keeps this, never a later time (S2a hunt r2 F11)
-  if (verdict.action === 'person') {
+  // The base moved on GitHub after this round read its tip, and that is all a person would be asked about: the same facts
+  // at the base they were judged on pass every rule. The next round fetches the new tip and judges again.
+  const baseMoved = verdict.action === 'person' && tip !== null && facts.pr.baseRefOid !== tip
+    && evaluateAll({ ...facts, pr: { ...facts.pr, baseRefOid: facts.localBaseOid } }, policyResult).action !== 'person'
+  if (verdict.action === 'person' && !baseMoved) {
     const onlyHunt = verdict.reasons.every(r => r.rule === 'hunt')
     return done(onlyHunt ? 'needs-hunt' : 'person', { ...about, reasons: verdict.reasons })
   }
@@ -105,6 +110,7 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   // /release-pr's merge attempt of this PR, from any worktree, unresolved: never a second merge request (S2a hunt r3 F3).
   const attempt = releaseAttempt(repo, pr)
   if (attempt !== null) return done('person', { ...about, reasons: [{ rule: 'release', message: attempt }] })
+  if (baseMoved) return done('pending', { ...about, next: judgedAgain(`the base ${key.base} moved`) })
   if (verdict.action === 'pending') return done('pending', { ...about, disposition: verdict.disposition, openFindings: verdict.openFindings })
 
   // The decision, run again before any write (S2a hunt r9 F1): another PR is a person, any other change waits a round.
@@ -112,7 +118,7 @@ export function autoMerge({ repo, pr, gh = defaultGh(repo), fetch = fetchFor, no
   try { again = decide(repo, pr, gh) } catch (e) { return notDecided(e) }
   if (!sameKey({ url: again.prUrl, pr, head: again.facts.pr.headRefOid, base: again.facts.pr.baseRefName }, key)) return done('person', { ...about, reasons: [changed] })
   const tipMoved = again.facts.pr.baseRefOid !== facts.pr.baseRefOid // fetched and judged again next round, never a person
-  if (tipMoved || (again.verdict.action !== 'person' && JSON.stringify(again.verdict) !== JSON.stringify(verdict))) return done('pending', { ...about, next: `${tipMoved ? `the base ${key.base} moved` : 'the decision changed'} while it was made: judged again next round` })
+  if (tipMoved || (again.verdict.action !== 'person' && JSON.stringify(again.verdict) !== JSON.stringify(verdict))) return done('pending', { ...about, next: judgedAgain(tipMoved ? `the base ${key.base} moved` : 'the decision changed') })
   if (again.verdict.action === 'person') return done('person', { ...about, reasons: again.verdict.reasons })
   if (verdict.action === 'update') return updateBranch({ gh, key, about, file: join(markers, `${key.head}.update.json`), done, now })
 
