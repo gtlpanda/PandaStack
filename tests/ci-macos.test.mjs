@@ -1,6 +1,10 @@
 // Exercise the macOS CI wiring and summary with representative suite output.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test } from '../scripts/workflow-harness.mjs'
 
 const summary = () => import('../scripts/ci-macos-summary.mjs')
@@ -122,4 +126,54 @@ await test('fails the summary for missing totals or inconsistent success', async
   const { text, ok } = summarize([{ id: 'autobuild', outcome: 'failure', log: cancelled }])
   assert.equal(ok, false)
   assert.match(text, /\| Autobuild \| 3 \| 0 \| 3 \| 0 \| failure \|/)
+})
+
+await test('publishes the readable suites when a log read fails', () => {
+  const cli = fileURLToPath(new URL('../scripts/ci-macos-summary.mjs', import.meta.url))
+  const directory = mkdtempSync(join(tmpdir(), 'mac-summary-'))
+  try {
+    const workflowLog = join(directory, 'mac-workflow.log')
+    const destination = join(directory, 'summary.md')
+    writeFileSync(join(directory, 'mac-validation.log'), 'ok    check\nVALIDATE: PASS\n')
+    writeFileSync(workflowLog, 'TEST-WORKFLOW: 3 passed, 0 failed\n')
+    writeFileSync(join(directory, 'mac-autobuild.log'), [
+      'ok 1 - ordinary check', 'ok 2 - platform check # SKIP Linux required',
+      native({ reporter: '#', passed: 1, failed: 0, cancelled: 0, skipped: 1, todo: 0 })
+    ].join('\n'))
+    const run = (target, args = []) => {
+      const result = spawnSync(process.execPath, [
+        ...args, cli, directory, target, 'success', 'success', 'success'
+      ], { encoding: 'utf8', timeout: 5000 })
+      assert.ifError(result.error)
+      assert.equal(result.signal, null)
+      return result
+    }
+    assert.equal(run(destination).status, 0)
+    assert.match(readFileSync(destination, 'utf8'), /\| Workflow \| 3 \| 3 \| 0 \| 0 \| success \|/)
+    writeFileSync(destination, '')
+    const receipt = join(directory, 'read-error.txt')
+    const hook = `import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const read = fs.readFileSync
+      fs.readFileSync = (file, ...args) => {
+        if (file === ${JSON.stringify(workflowLog)}) {
+          fs.writeFileSync(${JSON.stringify(receipt)}, 'EIO')
+          throw Object.assign(new Error('fixture read failure'), { code: 'EIO' })
+        }
+        return read(file, ...args)
+      }
+      syncBuiltinESMExports()`
+    const result = run(destination, ['--import', 'data:text/javascript,' + encodeURIComponent(hook)])
+    assert.equal(readFileSync(receipt, 'utf8'), 'EIO')
+    assert.equal(result.status, 1, result.stderr)
+    const report = readFileSync(destination, 'utf8')
+    assert.match(report, /\| Validation \| 1 \| 1 \| 0 \| 0 \| success \|/)
+    assert.match(report, /\| Workflow \| — \| — \| — \| — \| success \(log unavailable\) \|/)
+    assert.match(report, /\| Autobuild \| 1 \| 1 \| 0 \| 1 \| success \|/)
+    assert.match(report, /1 × Linux required/)
+    assert.match(report, /Workflow.*EIO/)
+    const writeError = run(directory)
+    assert.equal(writeError.status, 1)
+    assert.match(writeError.stdout, /\| Workflow \| 3 \| 3 \| 0 \| 0 \| success \|/)
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })

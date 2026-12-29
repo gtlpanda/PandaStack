@@ -84,14 +84,17 @@ export function summarize(results) {
   const row = (label, { passed, failed, skipped }, outcome) =>
     `| ${label} | ${passed + failed} | ${passed} | ${failed} | ${skipped} | ${outcome} |`
 
-  for (const { id, outcome, log } of results) {
+  for (const { id, outcome, log, readError } of results) {
     const label = suites[id]
-    const { complete, counts, reasons: skips } = suiteReport(id, log)
-    if (outcome === 'skipped' || !complete) {
-      rows.push(`| ${label} | — | — | — | — | ${outcome} |`)
-      if (outcome !== 'skipped') issues.push(`${label}: missing suite totals`)
+    const report = outcome === 'skipped' || readError ? null : suiteReport(id, log)
+    if (!report?.complete) {
+      const status = readError ? `${outcome} (log unavailable)` : outcome
+      rows.push(`| ${label} | — | — | — | — | ${status} |`)
+      if (readError) issues.push(`${label}: could not read suite log (${readError})`)
+      else if (outcome !== 'skipped') issues.push(`${label}: missing suite totals`)
       continue
     }
+    const { counts, reasons: skips } = report
     rows.push(row(label, counts, outcome))
     for (const key of Object.keys(total)) total[key] += counts[key]
     let reported = 0
@@ -119,15 +122,18 @@ export function summarize(results) {
 function main() {
   const [directory, destination, ...outcomes] = process.argv.slice(2)
   const results = Object.keys(suites).map((id, index) => {
-    let log = ''
     const outcome = outcomes[index] || 'skipped'
-    try { log = readFileSync(join(directory, `mac-${id}.log`), 'utf8') }
-    catch (error) { if (error.code !== 'ENOENT') throw error }
-    return { id, outcome, log }
+    if (outcome === 'skipped') return { id, outcome }
+    try { return { id, outcome, log: readFileSync(join(directory, `mac-${id}.log`), 'utf8') } }
+    catch (error) { return { id, outcome, readError: error.code ?? 'IO_ERROR' } }
   })
   const { text, ok } = summarize(results)
-  appendFileSync(destination, text)
   process.stdout.write(text)
+  try { appendFileSync(destination, text) } catch (error) {
+    console.error(`Could not publish macOS step summary (${error.code ?? 'IO_ERROR'})`)
+    process.exitCode = 1
+    return
+  }
   process.exitCode = ok ? 0 : 1
 }
 
