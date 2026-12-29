@@ -83,8 +83,11 @@ path.
 - **The direct API:** `createRunStore` has no placement restriction.
 
 **Platform and durability.**
-- **Linux or WSL only:** store operations need `/proc/self/fd` directory anchors,
-  and they fail closed when those anchors are unavailable.
+- **Where it works:** run records work on macOS, Linux and WSL. Linux and WSL use
+  `/proc/self/fd` directory anchors; macOS runs each operation in a short child
+  process that checks every directory it enters. Both fail closed if a check fails.
+- **Not on macOS yet:** the decision queue, and the security audit's journal and
+  partial reports, need Linux or WSL.
 - **Syncing:** writes synchronize the directory parents and the publication
   directory. An immutable replay retries the publication sync.
 - **Other processes:** only the store may change its directory. If another process
