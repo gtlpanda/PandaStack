@@ -170,12 +170,15 @@ function checksOf(gh, pr) {
 // reviewStatus's answer as the facts' hunt: head is the commit the status was computed for (target), so a
 // hunt carried to the head by an exemption the gate accepts counts, and an unhunted head is null.
 // open lists the hunt's open findings by id; a hunted status without a readable list gives null, which is not
-// shaped as facts, so every rule refuses it.
+// shaped as facts, so every rule refuses it. held, only when the hunt records hold the PR (a declined step, say), is the
+// reason they give; the rules print it, since another hunt is not what such a PR needs.
 export function huntFact(status) {
   const hunted = status?.hunted === true
   const open = !hunted ? [] : Array.isArray(status.open) && status.open.every(id => typeof id === 'string') ? status.open : null
+  const why = typeof status?.reason === 'string' && status.reason ? status.reason : 'the hunt records hold this PR: a person decides'
   return { hunted, docsOnly: status?.docsOnly === true, head: hunted && typeof status.target === 'string' ? status.target : null,
-    disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null, open }
+    disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null, open,
+    ...(!hunted && status?.blocked === true ? { held: why } : {}) }
 }
 // Whether PR pr's base requires a merge queue: GitHub's isMergeQueueEnabled, the field gh pr merge itself reads
 // (gh 2.89.0) to queue a PR instead of merging it. Anything but a boolean throws.

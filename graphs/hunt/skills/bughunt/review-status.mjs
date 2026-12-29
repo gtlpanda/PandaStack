@@ -21,15 +21,15 @@
 //
 //   node review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n> [--pr-url <url>]]
 // prints one JSON object and exits 0; exits 1 on a git error, 2 on bad usage.
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
 import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
-import { gitEnv, safeGit } from './git-env.mjs'
-import { readLedger, declinedSteps, disposition, findingsCapped, OPEN, uncoveredLenses, withCap } from '../../../../core/skills/findings/findings.mjs'
+import { gitEnv, safeGit, shellQuote } from './git-env.mjs'
+import { readLedger, readRegularFile, declinedSteps, disposition, findingsCapped, OPEN, uncoveredLenses, withCap } from '../../../../core/skills/findings/findings.mjs'
 import { fillLedgerPath } from './lens-providers.mjs'
 import { readRepoPolicy } from './repo-policy.mjs'
 
@@ -205,13 +205,39 @@ function ledgerFiles(common) {
 // A record that may hide a decline: it has no head, so it holds every target.
 const unknownDecline = (file, problem) => ({ file, head: null, at: null, pr: null, steps: [], problem })
 
-// The declines one ledger's text records. The ledger need not be sound: damage elsewhere in it does not undo a decline.
+// The steps a run's `declined` names, as text: what is not a name is counted once, never dropped and never printed.
+function stepNames(declined) {
+  const listed = Array.isArray(declined) ? declined : [], names = listed.filter(step => typeof step === 'string' && step !== '')
+  return names.length && names.length === listed.length ? names : [...names, 'a step it does not name']
+}
+
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+// The pull request a ledger's target names: its number, null for a target that is not one, undefined when that cannot be told.
+function pullRequestOf(target) {
+  if (!isRecord(target)) return undefined
+  const { kind, pr = null } = target
+  if (pr === null) return kind === 'pr' ? undefined : null
+  return ['string', 'number'].includes(typeof pr) && /^[1-9][0-9]*$/.test(String(pr)) ? Number(pr) : undefined
+}
+
+// The declines one ledger's text records. The ledger need not be sound: damage elsewhere in it does not undo a decline,
+// and every value here is safe to print or compare. Whatever cannot be told is a `problem`, which holds every target: runs
+// that cannot be read, or a decline whose commit or pull request cannot. The row for unreadable
+// runs names the steps declined in the runs beside them.
 function declinesIn(file, text) {
   let ledger = null
   try { ledger = JSON.parse(text) } catch { /* judged by its text */ }
-  if (!Array.isArray(ledger?.runs)) return text.includes('"declined"') ? [unknownDecline(file, 'a damaged ledger mentions a declined step')] : []
-  return ledger.runs.filter(run => run?.declined !== undefined).map(run => ({ file, head: run.head, at: run.at, pr: ledger.target?.pr ?? null,
-    steps: Array.isArray(run.declined) && run.declined.length ? run.declined : ['a step it does not name'] }))
+  const runs = Array.isArray(ledger?.runs) ? ledger.runs : [null], readable = runs.filter(isRecord)
+  const textOr = value => (typeof value === 'string' ? value : null)
+  const pr = pullRequestOf(ledger?.target)
+  const declines = readable.filter(run => run.declined !== undefined).map(run => {
+    const unknown = !HEAD_SHA.test(textOr(run.head) ?? '') ? 'commit' : pr === undefined ? 'pull request' : null
+    return { file, head: textOr(run.head), at: textOr(run.at), pr: pr ?? null, steps: stepNames(run.declined),
+      ...(unknown ? { problem: `a ledger records a declined step at no readable ${unknown}` } : {}) }
+  })
+  if (readable.length === runs.length) return declines
+  const problem = text.includes('"declined"') ? 'a damaged ledger mentions a declined step' : 'a damaged ledger cannot show whether a step was declined'
+  return [...declines, { ...unknownDecline(file, problem), steps: [...new Set(declines.flatMap(d => d.steps))] }]
 }
 
 // Every decline a saved hunt recorded, from every run of every ledger: [{file, head, at, pr, steps, problem?}]. A ledger
@@ -221,7 +247,7 @@ export function recordedDeclines(common) {
     const files = ledgerFiles(common), found = []
     let moved = false
     for (const file of files) {
-      try { found.push(...declinesIn(file, readFileSync(join(common, file), 'utf8'))) }
+      try { found.push(...declinesIn(file, readRegularFile(join(common, file)))) }
       catch (e) { if (e.code === 'ENOENT') moved = true; else found.push(unknownDecline(file, `a ledger cannot be read (${e.code ?? e.message})`)) }
     }
     if (!moved && ledgerFiles(common).join('\n') === files.join('\n')) return found
@@ -233,7 +259,8 @@ export function recordedDeclines(common) {
 // shallow, grafted or partial) proves a no; a commit it does not have is then no ancestor either.
 function historyReader(repo) {
   const root = resolve(repo), complete = new Map()
-  const grafted = existsSync(join(nativeCommonDirectory(repo), 'info/grafts'))
+  let grafted = true // unless the file is known to be absent
+  try { lstatSync(join(nativeCommonDirectory(repo), 'info/grafts')) } catch (e) { grafted = e.code !== 'ENOENT' && e.code !== 'ENOTDIR' }
   const isComplete = tip => {
     if (!complete.has(tip)) complete.set(tip, safeGit(root, ['rev-parse', '--is-shallow-repository']).stdout.trim() === 'false'
       && safeGit(root, ['rev-list', '--count', tip]).ok)
@@ -248,26 +275,34 @@ function historyReader(repo) {
   }
 }
 
+// Whether a receipt answers for this decline: one still open at its commit, or one the owner resolved after it.
+export const hasReceipt = (inventory, { head, at }) => inventory.some(({ refusal, decision }) => refusal.target.head === head
+  && (!decision || Date.parse(at) <= Date.parse(decision.at)))
+
 // The stop a recorded decline puts on `target` {head, pr, mergeBase}, or null. It holds that head, the commits after it
 // and the same pull request, as a receipt does, until the owner resolves a receipt for the declined head. A declined
 // head already in the base (mergeBase) no longer counts; without a merge-base every ancestor does.
 export function declineBlock(repo, common, target) {
   const declines = recordedDeclines(common)
   if (!declines.length) return null
-  const resolved = refusalInventory(common).filter(entry => entry.decision)
-  const history = historyReader(repo)
-  const holds = d => {
-    if (resolved.some(e => e.refusal.target.head === d.head && Date.parse(d.at) <= Date.parse(e.decision.at))) return false
-    if (d.head === target.head || (target.pr && Number(d.pr) === Number(target.pr))) return true
-    if (typeof d.head !== 'string' || !HEAD_SHA.test(d.head)) return true
-    return history(target.head, d.head) !== 'no' && !(target.mergeBase && history(target.mergeBase, d.head) === 'yes')
+  const inventory = refusalInventory(common), resolved = inventory.filter(entry => entry.decision)
+  const open = declines.filter(d => !hasReceipt(resolved, d))
+  const holdsByItself = d => d.problem || d.head === target.head || (target.pr && d.pr === Number(target.pr))
+  // Git's answers can take longer than the gate has, so its history is read only when no record settles it.
+  const holdsByHistory = () => {
+    const history = historyReader(repo)
+    return d => history(target.head, d.head) !== 'no' && !(target.mergeBase && history(target.mergeBase, d.head) === 'yes')
   }
-  const held = declines.find(holds)
+  const held = open.find(holdsByItself) ?? open.find(holdsByHistory())
   if (!held) return null
   // Blocked and not retryable: the gate prints the reason as it is, and no caller starts another hunt.
+  // The gate prints this in any project, so the command names the script and the held repository's Git folder in full.
+  const cli = fileURLToPath(new URL('../../../../scripts/pandastack.mjs', import.meta.url))
+  const missing = held.problem || hasReceipt(inventory, held) ? ''
+    : `. Its receipt is missing: see \`node ${shellQuote(cli)} refusal list --repo ${shellQuote(common)}\``
+  const what = held.problem ?? `the hunt at ${held.head.slice(0, 12)} is incomplete`
   return { blocked: true, retryable: false, kind: 'declined_steps',
-    reason: held.problem ? `${held.problem} (${held.file}). A person decides`
-      : `the hunt at ${String(held.head).slice(0, 12)} is incomplete: the provider declined ${held.steps.join(', ')} (${held.file}). A person decides` }
+    reason: `${what}${held.steps.length ? `: the provider declined ${held.steps.join(', ')}` : ''} (${held.file}). A person decides${missing}` }
 }
 
 // The hunted head a ledger stands for: its latest run, if that run finished. A fill is never a hunt on its own.
@@ -276,6 +311,14 @@ function huntedHead(ledger) {
   const last = runs[runs.length - 1]
   if (!last || (ledger.fill ?? null) !== null || (last.fill ?? null) !== null || last.status !== 'done' || ledger.status !== 'done' || !HEAD_SHA.test(last.head || '')) return null
   return last.head
+}
+
+// The steps declined at `head`, for a person to read: the receipt's own, then the others its ledgers list (only the first
+// decline of a hunt gets a receipt). Ledgers that cannot be read add nothing; the receipt already blocks.
+function declinedAt(common, head, step) {
+  let recorded = []
+  try { recorded = recordedDeclines(common).filter(d => d.head === head).flatMap(d => d.steps) } catch { /* the receipt's step is enough */ }
+  return [...new Set([step, ...recorded])].join(', ')
 }
 
 // Only project validated metadata for the selected receipt into the
@@ -309,7 +352,7 @@ function reviewBlock(repo, common, resolveTarget) {
       coverage: partial.status.coverage, findings: partial.status.provisionalFindings,
       counts: partial.status.counts,
     } : null,
-    reason: `Provider refusal at ${target.head.slice(0, 12)} (${leaf.id}). Do not retry. Preserve the receipt for separate review.${detail}`,
+    reason: `Provider refusal at ${target.head.slice(0, 12)} (${leaf.id}): the provider declined ${declinedAt(common, target.head, leaf.label)}. A person decides. Do not retry. Preserve the receipt for separate review.${detail}`,
   }
 }
 

@@ -7,7 +7,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runNativeHunt, withNativeRepoLock } from './native-runner.mjs';
 import { prepareHunt } from './land.mjs';
-import { huntAssignments, awaitingFill, readFillAttempts } from './lens-providers.mjs';
+import { assertWholeReview, chooseAssignments, awaitingFill, readFillAttempts, wholeReviewStep } from './lens-providers.mjs';
+import { automationBlock } from './review-status.mjs';
+import { safeGit } from './git-env.mjs';
 import { loadConfig, codexProjectlessConfig } from '../../../autobuild/tool/lib/config.mjs';
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs';
 import { declinedSteps, disposition } from '../../../../core/skills/findings/findings.mjs';
@@ -20,7 +22,10 @@ export async function main(argv) {
     opts[argv[i].slice(2)] = argv[i + 1];
   }
   if (opts.backend && opts.backend !== 'codex') throw new Error('Native CLI currently accepts --backend codex; Claude uses the same graph through Workflow');
-  const repo = realpathSync(opts.repo || process.cwd());
+  // The checkout's root, where its settings are, also when started in a folder below it.
+  const start = realpathSync(opts.repo || process.cwd()), top = safeGit(start, ['rev-parse', '--show-toplevel']);
+  if (!top.ok) throw new Error(`${start} is not a git checkout`);
+  const repo = realpathSync(top.stdout.replace(/\n$/, ''));
   return withNativeRepoLock(repo, async lockToken => {
   const mode = opts.mode || 'discover';
   if (!['discover', 'propose', 'fix'].includes(mode)) throw new Error('mode must be discover, propose or fix');
@@ -28,7 +33,7 @@ export async function main(argv) {
   if (opts['codex-bin']) config.codexBin = opts['codex-bin'];
   const base = opts.base || config.bughuntBase || defaultBase(repo);
   // Checked before intake, so a malformed assignment stops the hunt before any work.
-  const { elsewhere, note } = huntAssignments(config.bughuntLensProviders, 'codex', mode);
+  const { elsewhere, note } = chooseAssignments(config.bughuntLensProviders, { env: process.env, provider: 'codex', mode });
   if (note) console.log(`note: ${note}`);
   let stateDir, fixBranch;
   if (mode === 'discover') {
@@ -45,13 +50,16 @@ export async function main(argv) {
     fixBranch = prep.branch;
   }
   const intake = JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8'));
+  const { head } = intake.target;
+  const wholeReview = Object.keys(elsewhere).length ? wholeReviewStep(automationBlock(repo, head), { head, base }) : null;
+  assertWholeReview(wholeReview, elsewhere, intake.lenses.routed);
   console.log(`Native hunt: ${mode}; lenses=${intake.lenses.routed.join(',')}; state=${stateDir}`);
   console.log('Reproduction and repair checks execute the reviewed code in isolated exports through evidence.mjs. No push or landing.');
   let stopping = false;
   const stop = () => { stopping = true; };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
   try {
-    const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, elsewhere, lockToken, log: console.log, stopped: () => stopping });
+    const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, elsewhere, wholeReview, lockToken, log: console.log, stopped: () => stopping });
     if (result.outcome?.kind === 'provider_refusal' || result.refusalCode === 'REFUSAL_STATE_INVALID')
       console.error('HUNT_REFUSAL_STOP: Inspect retained refusal evidence in the hunt log. Do not retry.');
     if (result.ledger) console.log(`HUNT: ${result.ledger.status === 'done' && (result.code === 0 || declinedSteps(result.ledger).length) ? disposition(result.ledger).disposition : 'incomplete'}; ledger=${join(stateDir, 'ledger.json')}`);

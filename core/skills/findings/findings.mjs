@@ -8,7 +8,7 @@
 //   node findings.mjs report <ledger.json> [evidence dir]
 //   node findings.mjs input <ledger.json> <intake.json> <out.json>
 // check prints one line per problem, then FINDINGS: PASS|FAIL. Exit 0 pass, 1 fail, 2 usage.
-import { readFileSync, writeFileSync, mkdirSync, renameSync, realpathSync, existsSync, readdirSync } from 'node:fs'
+import { constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -274,10 +274,18 @@ export function ledgerProblems(l) {
   return p
 }
 
+// A file's text, read without blocking and only from a regular file: a plain read of a named pipe would wait for a writer and
+// stop the whole process, and a review gate that never answers is skipped by its host. The flag holds even if the path
+// becomes a pipe after the check.
+export function readRegularFile(path) {
+  if (!statSync(path).isFile()) throw new Error('not a regular file')
+  return readFileSync(path, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NONBLOCK })
+}
+
 export function readLedger(path, key) {
   if (!existsSync(path)) return emptyLedger(key)
   let l
-  try { l = JSON.parse(readFileSync(path, 'utf8')) } catch (e) { throw new Error(`${path} is not valid JSON: ${e.message}`) }
+  try { l = JSON.parse(readRegularFile(path)) } catch (e) { throw new Error(`${path} is not valid JSON: ${e.message}`) }
   const p = ledgerProblems(l)
   if (p.length) throw new Error(`${path} is not a sound findings ledger: ${p.slice(0, 5).join('; ')}`)
   return l
@@ -644,7 +652,7 @@ export function renderReport(ledger, evidence = {}) {
 const USAGE = 'usage: findings.mjs check <ledger.json> | save <ledger.json> <intake.json> <result.json> [--repo <tree>] | report <ledger.json> [evidence dir] | input <ledger.json> <intake.json> <out.json>'
 
 function readJson(path) {
-  try { return JSON.parse(readFileSync(path, 'utf8')) } catch (e) { throw new Error(`${path}: ${e.message}`) }
+  try { return JSON.parse(readRegularFile(path)) } catch (e) { throw new Error(`${path}: ${e.message}`) }
 }
 
 // Reads every <id>.json in the evidence directory evidence.mjs writes, as
@@ -655,7 +663,7 @@ export function readEvidence(dir) {
   for (const f of readdirSync(dir).filter(n => /^F[0-9]+\.json$/.test(n))) {
     const id = f.replace(/\.json$/, '')
     try {
-      const e = JSON.parse(readFileSync(join(dir, f), 'utf8'))
+      const e = JSON.parse(readRegularFile(join(dir, f)))
       out[id] = { head: e.head || null, test_file: e.test_file || null, runs: Array.isArray(e.runs) ? e.runs : [] }
     } catch { out[id] = { head: null, test_file: null, runs: [] } }
   }

@@ -26,12 +26,16 @@ import { readFileSync, existsSync, realpathSync, lstatSync } from 'node:fs'
 import { resolve, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
 import { spawnSync } from 'node:child_process'
+import { Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
 import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/driver/hooks/guard-rules.mjs'
 import { reviewStatus, commitOf } from './review-status.mjs'
 import { mergeForceProblem, disablesAutoMerge, planApprovalProblem, namesPlanApproval } from './merge-guards.mjs'
 import { gitEnv } from './git-env.mjs'
 import { afterCreate, writeIntent } from './opened-record.mjs'
+
+// A person sets this when they start the agent. Off means off: no check runs, so none can fail and refuse a command.
+const switchedOff = env => env.PANDASTACK_REVIEW_GATE === '0'
 
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const OVERRIDE = 'A person can run it themselves in their own terminal (in Claude Code, `! <command>`), or start the agent (Claude Code or Codex) with PANDASTACK_REVIEW_GATE=0.'
@@ -379,7 +383,7 @@ const GATED_TEXT = /\b(gh|hub)\b[\s\S]*\b(pr|api|pull-request|merge|alias)\b|\bp
 
 // The deny reason for a Bash command line run in cwd, or null to allow.
 export function gateDecision(command, cwd, { env = process.env, opened = null } = {}) {
-  if (env.PANDASTACK_REVIEW_GATE === '0') return null
+  if (switchedOff(env)) return null
   const text = String(command || '')
   const ghBin = env.PANDASTACK_GATE_GH || 'gh'
   let dir = cwd && existsSync(cwd) ? cwd : null
@@ -430,20 +434,68 @@ export function gateDecision(command, cwd, { env = process.env, opened = null } 
   return null
 }
 
-function main() {
+const SELF = fileURLToPath(import.meta.url)
+// The host skips a hook that runs past its 30 s and lets the command run, so a check that takes longer is refused first.
+const LIMIT_MS = 25_000
+// Text that can name a gated program once quotes and escapes are gone. Any other command is judged here at once.
+const mayBeGated = command => /gh|hub|git/.test(command.replace(/["'\\\n]/g, ''))
+const denied = reason => JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } })
+
+// The hook's answer to one input, '' to allow.
+function answer(raw) {
   let input
-  try { input = JSON.parse(readFileSync(0, 'utf8')) } catch { return }
-  if (!input || input.tool_name !== 'Bash' || !input.tool_input || typeof input.tool_input.command !== 'string') return
-  // After the call: bind or retire its intent. Prints nothing, so it can never deny. Every other event is gated.
-  if (input.hook_event_name === 'PostToolUse' || input.hook_event_name === 'PostToolUseFailure') {
-    if (process.env.PANDASTACK_REVIEW_GATE !== '0') afterCreate(input, process.env.PANDASTACK_GATE_GH || 'gh')
-    return
-  }
+  try { input = JSON.parse(raw) } catch { return '' }
+  if (!input || input.tool_name !== 'Bash' || !input.tool_input || typeof input.tool_input.command !== 'string') return ''
   let reason
   const opened = []
   try { reason = gateDecision(input.tool_input.command, input.cwd || process.cwd(), { opened }) } catch (e) { reason = deny(`could not check this command: ${e.message}.`) }
-  if (reason) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }))
-  else writeIntent(input, opened, originIdentity) // the allow path only
+  if (reason) return denied(reason)
+  writeIntent(input, opened, originIdentity) // the allow path only
+  return ''
+}
+
+// The same answer from a process of its own, which can be stopped: a blocked read, here or in git, cannot be timed out from
+// inside. A check that cannot start, does not finish or ends any other way than with an answer is a refusal, and never an
+// exception: the host runs the command when the hook crashes.
+export function decideWithin(raw, { limitMs = LIMIT_MS, script = SELF } = {}) {
+  let r
+  try { r = spawnSync(process.execPath, [script, '--check', String(process.pid)], { input: raw, encoding: 'utf8', timeout: limitMs, killSignal: 'SIGKILL', detached: true }) }
+  catch (error) { r = { status: null, error } } // Node itself may forbid child processes
+  if (r.pid) { try { process.kill(-r.pid, 'SIGKILL') } catch { /* it left nothing running */ } }
+  if (r.status === 0 && !r.error) return r.stdout
+  if (r.error?.code === 'ETIMEDOUT') return denied(deny(`the check of this command did not finish in ${limitMs / 1000} s.`, 'A person should look at the repository: a file in .git may be blocked.'))
+  if (r.error && !r.pid) return denied(deny(`could not start the check of this command (${r.error.code ?? r.error.message}).`, 'Nothing is known to be wrong with the command; this machine or its Node settings did not allow a new process.'))
+  return denied(deny(`could not check this command: the check ended without an answer (${r.error?.code ?? r.signal ?? `exit ${r.status}`}).`))
+}
+
+// The check runs in a process group of its own, which a host that cancels the hook does not reach. So the check watches for
+// the hook's end and then stops its whole group, from a thread, because its own code may be stuck in a read or in git.
+// Where no thread can be started, the check still answers; only a cancelled one is then not stopped.
+function endWithHook(hook) {
+  let thread
+  try { thread = new Worker(`
+    const hook = require('node:worker_threads').workerData, pause = new Int32Array(new SharedArrayBuffer(4))
+    while (process.ppid === hook) Atomics.wait(pause, 0, 0, 200)
+    process.kill(-process.pid, 'SIGKILL')
+  `, { eval: true, execArgv: [], workerData: hook }) } catch { return }
+  thread.on('error', () => { /* it could not start */ })
+  thread.unref()
+}
+
+function main() {
+  const raw = readFileSync(0, 'utf8')
+  if (switchedOff(process.env)) return
+  let input = null
+  try { input = JSON.parse(raw) } catch { /* answer() allows what is not a command */ }
+  // After the call: bind or retire its intent. Prints nothing, so it can never deny. Every other event is gated.
+  if (input?.hook_event_name === 'PostToolUse' || input?.hook_event_name === 'PostToolUseFailure') {
+    if (input.tool_name === 'Bash') afterCreate(input, process.env.PANDASTACK_GATE_GH || 'gh')
+    return
+  }
+  const command = typeof input?.tool_input?.command === 'string' ? input.tool_input.command : '' // answer() allows what is not text
+  const checking = process.argv[2] === '--check'
+  if (checking) endWithHook(Number(process.argv[3]))
+  process.stdout.write(checking || !mayBeGated(command) ? answer(raw) : decideWithin(raw))
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main()

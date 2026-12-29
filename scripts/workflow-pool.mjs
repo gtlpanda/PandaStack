@@ -155,19 +155,22 @@ function runChild(file, { cwd, env, label, timeoutMs }) {
     const stateHome = mkdtempSync(join(tmpdir(), 'workflow-tests-state-'))
     const child = spawn(process.execPath, [RUNNER, file], { cwd, env: { ...env, AUTOBUILD_STATE_HOME: stateHome }, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] })
     let output = '', countsText = '', exit = null, finished = false, timedOut = false
+    // A spawn the system refuses (EMFILE, ENFILE) has no pid and no stdio, and emits error later: the file fails
+    // through the error handler below, and only streams that exist are read or destroyed (runner-fix r1 F2).
+    const streams = [child.stdout, child.stderr, child.stdio?.[3]].filter(Boolean)
     const timer = setTimeout(() => {
       timedOut = true
-      const note = killTree(child.pid)
+      const note = child.pid === undefined ? null : killTree(child.pid)
       if (note) output += `  note: ${note}\n`
     }, timeoutMs)
-    child.stdout.on('data', b => { output += b })
-    child.stderr.on('data', b => { output += b })
-    child.stdio[3].on('data', b => { countsText += b })
+    child.stdout?.on('data', b => { output += b })
+    child.stderr?.on('data', b => { output += b })
+    child.stdio?.[3]?.on('data', b => { countsText += b })
     const finish = () => {
       if (finished) return
       finished = true
       clearTimeout(timer)
-      for (const stream of [child.stdout, child.stderr, child.stdio[3]]) stream.destroy()
+      for (const stream of streams) stream.destroy()
       // A leftover writer must not crash the pool: the run still settles and reports.
       try { rmSync(stateHome, { recursive: true, force: true }) }
       catch (error) { output += `  note: could not remove ${stateHome}: ${error.code ?? error.message}\n` }

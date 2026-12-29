@@ -44,9 +44,11 @@ const approvals = (v, at) => {
 
 // The hunt fact. 'open' lists the hunt's open findings by id; an unhunted PR has none, so its fact may leave 'open' out
 // (as facts collected before 'open' existed did). A hunted fact without a readable list is not shaped as facts.
+// 'held' is there only for an unhunted PR that the hunt records hold, and says why.
 const huntShape = (v, at) => {
   const why = shape({ hunted: bool, docsOnly: bool, head: orNull(sha), disposition: orNull(string) })(v, at)
   if (why !== null) return why
+  if (Object.hasOwn(v, 'held') && (v.hunted || typeof v.held !== 'string' || !v.held)) return `${at}.held must be a reason, on an unhunted PR only`
   if (!Object.hasOwn(v, 'open')) return v.hunted ? `${at}.open is missing` : null
   return list(string)(v.open, `${at}.open`)
 }
@@ -94,8 +96,13 @@ export function policyProblem(policyResult) {
 const SHA256 = /^[0-9a-f]{64}$/
 const MERGEABLE = ['CLEAN', 'HAS_HOOKS'] // GitHub's mergeStateStatus values that need nothing else
 const short = s => s.slice(0, 12)
+// Why an unhunted PR fails: always text, whatever a second read of `held` gives, so it can never read as a pass.
+const unhunted = hunt => {
+  const held = Object.hasOwn(hunt, 'held') ? hunt.held : null
+  return typeof held === 'string' && held !== '' ? held : 'no finished /bughunt covers this PR'
+}
 
-// Rules both settings apply, each as [rule, messages]: a message is a string when the rule fails.
+// Rules both settings apply, each as [rule, messages]: a message is false when the rule passes, else a string.
 // The PR gh answered for must be this checkout's: GH_REPO or gh's default repo can name another repository.
 const repoRule = pr => ['repo', [!pr.inCheckout && 'gh answered for a PR that is not this checkout\'s origin repository',
   pr.isCrossRepository && 'the PR comes from a fork: a person merges it',
@@ -126,7 +133,7 @@ function rules(facts, policy, method) {
     headRule(pr),
     baseRule(facts, policy),
     ['hunt', hunt.docsOnly ? [] : [
-      !hunt.hunted && 'no finished /bughunt covers this PR',
+      !hunt.hunted && unhunted(hunt),
       hunt.hunted && hunt.disposition !== 'pass' && `the /bughunt disposition is ${hunt.disposition}, not pass`,
       hunt.hunted && hunt.head !== pr.headRefOid && `the /bughunt ran at ${hunt.head === null ? 'no recorded head' : short(hunt.head)}, not the head ${short(pr.headRefOid)}`]],
     ['checks', required.length === 0 ? ['no required checks: zero required checks is never a pass'] : required.map(name => {
@@ -185,7 +192,8 @@ function judgeWith(facts, policyResult, ruleList, offReason) {
     try {
       method = policy && policy.mergeMethod !== null ? policy.mergeMethod : facts.deployMergeMethod
       for (const [rule, messages] of ruleList(facts, policy, method)) {
-        const failed = messages.filter(m => typeof m === 'string')
+        // Only false passes: a message that is not text is a failure with no reason, never a pass.
+        const failed = messages.filter(m => m !== false).map(m => (typeof m === 'string' && m !== '' ? m : 'the rule failed with no readable reason'))
         if (failed.length) reasons.push({ rule, message: failed.join('; ') })
       }
     } catch (e) { reasons.push({ rule: 'facts', message: `the facts could not be judged: ${errorOf(e)}` }) }
@@ -212,7 +220,7 @@ function allRules(facts, policy, method) {
     baseRule(facts, policy),
     ['files', facts.files.filter(f => f.path.startsWith(GITHUB_DIR)).map(f => `${f.path} is under .github/ (CI and repository settings): a person merges it, even under "all"`)],
     ['hunt', hunt.docsOnly ? [] : [
-      !hunt.hunted && 'no finished /bughunt covers this PR',
+      !hunt.hunted && unhunted(hunt),
       hunt.hunted && hunt.head !== pr.headRefOid && `the /bughunt ran at ${hunt.head === null ? 'no recorded head' : short(hunt.head)}, not the head ${short(pr.headRefOid)}`]],
     ['checks', required.length === 0 ? ['no required checks: zero required checks is never a pass']
       : required.filter(name => facts.checks.some(c => c.name === name && FAILED.includes(c.bucket))).map(name => `required check ${name} failed on the head`)],

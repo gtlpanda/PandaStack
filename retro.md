@@ -5673,3 +5673,86 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   refused; in the files list the root is always refused.
 - **Tests:** 15 in `agent-start-claim.test.mjs`, 58 in `agent-start.test.mjs` and 7 in `agent-start-reach.test.mjs`, on
   macOS and Linux; removing any of 89 pieces of the change makes at least one fail.
+
+## 129. A PR held by a declined step says which step, and that a person decides (2026-12-27)
+
+- **What changed:** the merge check dropped the reason a hunt record holds a PR and said "no finished /bughunt covers
+  this PR", which reads as "hunt it again". `merge-facts.mjs` now keeps the reason (`held`) and both rule sets of
+  `merge-policy.mjs` print it. The verdict is the same: such a PR is never merged.
+- **Also:** a refusal receipt's reason named only an internal step id. It now names every step declined at that head
+  (the receipt's own, then those the ledgers list, since only a hunt's first decline gets a receipt) and says that a
+  person decides. The PR gates print the same text.
+- **Fixed after the hunt (fail-open):** an unhunted PR whose hunt fact inherited a `held` that is not text could be
+  merged, because the rule's message was dropped. Only an own `held` counts now, and any rule message other than
+  `false` is a failure.
+- **Fixed after the hunt:** a value in a ledger that cannot be turned into text (a step, commit, time or PR number) made
+  the status fail, so the receipt's "do not retry" was lost. Such values are replaced where the ledger is read, and a
+  decline at no readable commit holds every PR.
+- **Second hunt round, critical and already on main:** a named pipe in place of a hunt ledger blocked the review gate for
+  good. The host skips a hook that runs past its limit and runs the command (tested on Codex 0.180.0), so an unhunted or
+  declined PR could be opened or merged. Ledgers are now opened without blocking, and the gate checks a `gh` or `git`
+  command in a process of its own that it stops after 25 seconds and then denies, whatever blocked it, git included.
+- **Cannot tell means held:** a ledger that cannot be read or has no readable runs, and a decline whose commit or pull
+  request cannot be read, hold every PR until a person looks. Before, a damaged ledger that did not mention a decline held
+  nothing, and a decline with a damaged PR number was dropped after a force-push.
+- **Also:** an unhunted PR's rule always gives text, so a `held` that changes between two reads cannot read as a pass.
+- **Not covered:** nothing here unblocks a head; only the owner's resolution does. While a second step is being declined, a
+  status can name two steps and count one; the PR is held either way.
+- **Tests:** 7 new and 4 extended.
+
+## 131. The owner can leave a lens to the other provider in every repository (2026-12-27)
+
+- **What changed:** a Codex discover hunt in a repository that sets no `bughuntLensProviders` reads the owner's
+  `~/.config/pandastack/hunt.json`, exactly `{"lensProviders": {"security": "claude"}}`, and prints that the choice came
+  from there. Without that file nothing changes: Codex runs every lens.
+- **Rules:** the repository's own setting wins, `{}` included. Any other content in the file stops the hunt before
+  intake. Only this process's HOME counts, never the project's `env.vars`. `propose` and `fix` hunts ignore both.
+- **Not covered:** starting the fill by itself, and any change of provider after a decline: a hunt with a retained
+  refusal still stops, whatever the file says.
+- **From the review:** the file is opened once and read into a bounded buffer; escaped JSON is accepted and a repeated key,
+  however spelled, is not; a path that cannot hold the file means no file; the printed note is conditional; and after the
+  owner's decision on a declined hunt, a hunt that would leave out a lens the change needs stops before any hunter runs,
+  because it could never count. The Codex CLI reads settings from the checkout's root, also when started below it.
+- **Tests:** 17 in `lens-default.test.mjs`, 2 in `declined-step.test.mjs`.
+
+## 134. A declined hunt whose receipt is missing says so (2026-12-27)
+
+- **What changed:** only the owner's decision on a receipt releases a declined hunt. When the receipt had been moved, the
+  branch stayed held, `pandastack refusal list` printed `[]`, and nothing said why. The list now shows such a decline as
+  `receipt_missing` with its commit, steps and ledger, and the hold reason prints the full command for that repository.
+- **Rules:** nothing is written, decided or released, and the list does not look for the receipt. A record that cannot be
+  read, a damaged commit id included, is `record_unreadable` and never hides a receipt.
+- **Dropped in review:** a search of an archive folder with "copy this file back" advice, which kept bringing
+  new findings.
+- **Tests:** 3 new in `declined-step.test.mjs`.
+
+## 135. The review gate's off switch always works, and a cancelled gate leaves nothing running (2026-12-27)
+
+- **Bug (off switch):** the gate checks a `gh` or `git` command in a process of its own, and only that process read
+  `PANDASTACK_REVIEW_GATE=0`. When it could not start, `git status` was refused with the gate off. The hook now reads the
+  switch first and starts nothing.
+- **Bug (cancel):** a host that stopped the hook left the check, and the git it waited for, running with no time limit.
+  The check now watches for the hook's end, from a thread, and stops its whole process group.
+- **Bug (fail-open, already on main):** where Node's own settings forbid child processes, the hook crashed, and the host runs
+  the command after a crash, so an unhunted PR could be opened. With the gate on, a check that cannot start is now always a
+  refusal that says so. A check that may start no thread still answers; only its stop on cancel is lost.
+- **Bug (hidden steps):** one unreadable run in a hunt record hid the declined steps of the runs beside it. The PR stayed
+  held, but the reason named no step. The unreadable run still holds every PR by itself, and is judged before Git's history
+  is read, which can take longer than the gate has.
+- **Cost:** about 10 ms per checked command (median of 15 runs, 158 to 168 ms).
+- **Tests:** 3 new in `gate-deadline.test.mjs`, which now also removes its repositories, and 2 in `declined-step.test.mjs`.
+  Both files pass when the developer's own session has the gate off.
+
+## 137. CLAUDE.md: plan only when it matters, change only what the task needs (2026-12-28)
+
+- **What changed:** the global rules contradicted themselves in two places. Planning: "plan mode for any non-trivial
+  task" and "check in before starting" sat beside "just fix it". Now the default is to do the work, and a plan with the
+  owner's OK is required only when the work spans more than one PR, touches a locked or frozen file, or cannot be undone.
+  Scope: "leave the codebase better", "refactor duplication now" and the end-of-session techdebt sweep sat beside "touch
+  only what the task needs". Now: change only what the task needs, fix the whole family of a bug, and list other debt
+  instead of fixing it unprompted.
+- **Also:** worktree isolation is for agents that write to a git repo in parallel, no longer for every agent call; the
+  sanity check names the `reviewer` and `qa-auditor` agents; the task and docs files apply to repos that have them;
+  tests are required for behavior changes.
+- **Who it reaches:** `install.sh` links this file as `~/.claude/CLAUDE.md`, so the defaults change for every install.
+- **Size:** 182 to 174 lines. No code changed, so no tests were added.
