@@ -89,11 +89,14 @@ export function inspectHuntTree(repo, key) {
     const ledger = JSON.parse(readNativeArtifact(common, `bughunt/${key}/ledger.json`, 8 << 20).toString('utf8'));
     requireProof(!ledgerProblems(ledger).length, 'Incomplete or mismatched publication');
     const lastRun = ledger.runs.at(-1);
+    // Filling a lens runs intake again with the merge-base as the base's name. The commits must still match.
+    const target = value => ({ ...value, base: null }), report = join(stateDir, 'report.md');
     requireProof(lastRun?.status === 'done' && lastRun.head === head && !declinedSteps(ledger).length
-      && ledger.key === key && ledger.status === 'done' && isDeepStrictEqual(ledger.target, intake.target)
+      && ledger.key === key && ledger.status === 'done' && isDeepStrictEqual(target(ledger.target), target(intake.target))
       && typeof lastRun.at === 'string' && lastRun.at && ledger.reason === lastRun.reason
       && (ledger.reason == null || typeof ledger.reason === 'string') && ledger.reason !== refusalMessage
-      && read(join(stateDir, 'report.md')).length, 'Incomplete or mismatched publication');
+      // A hunt run from Claude Code prints its report and saves none.
+      && (!lstatSync(report, { throwIfNoEntry: false }) || read(report).length), 'Incomplete or mismatched publication');
 
     const registered = records(git(['worktree', 'list', '--porcelain', '-z']), '\0\0');
     const paths = registered.map(record => {
@@ -140,16 +143,11 @@ export function inspectHuntTree(repo, key) {
     }
     entry(join(common, 'objects', 'pack'), true);
     requireProof(!readdirSync(join(common, 'objects', 'pack')).some(name => name.endsWith('.promisor')), 'Partial Git history');
-    const hintRef = 'refs/remotes/origin/HEAD', hint = git(['symbolic-ref', '-q', '--no-recurse', hintRef], 1);
-    requireProof(hint === null ? git(['show-ref', '--exists', hintRef], 2) === null : /^refs\/remotes\/origin\/.+\n$/.test(hint), 'Invalid default branch hint');
-    const refs = (hint === null ? ['main', 'master'] : [line(hint).slice('refs/remotes/origin/'.length)]).map(name => `refs/heads/${name}`);
-    const local = refs.filter(ref => git(['show-ref', '--exists', ref], 2) !== null);
-    requireProof(local.length === 1 && git(['symbolic-ref', '-q', local[0]], 1) === null, 'Missing or ambiguous local default branch');
-    const tip = line(git(['show-ref', '--hash', '--verify', local[0]]));
-    requireProof(oid.test(tip) && git(['cat-file', '-t', tip]) === 'commit\n', 'Invalid local default tip');
-    const history = records(git(['rev-list', '--objects', '--no-object-names', '--missing=print', tip]), '\n');
-    requireProof(history.includes(tip) && history.every(id => oid.test(id) && id.length === tip.length)
-      && git(['merge-base', '--is-ancestor', head, tip]) === '', 'Unverified local history');
+    // The commit must outlive the checkout: complete locally, and held by a branch or remote-tracking ref.
+    const history = records(git(['rev-list', '--objects', '--no-object-names', '--missing=print', head]), '\n');
+    requireProof(history.includes(head) && history.every(id => oid.test(id) && id.length === head.length)
+      && git(['for-each-ref', '--count=1', '--contains', head, '--format=%(refname)', 'refs/heads', 'refs/remotes']) !== '',
+    'Unverified local history');
 
     const tracked = new Map(), dirs = new Set();
     const expected = records(treeGit(['ls-tree', '-rz', '--full-tree', head]), '\0').map(row => {

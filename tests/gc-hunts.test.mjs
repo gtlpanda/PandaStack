@@ -1,0 +1,89 @@
+// pandastack gc on real finished hunts, in throwaway repositories.
+import assert from 'node:assert/strict';
+import cp from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import { dirname, join } from 'node:path';
+import { test as nodeTest } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { test as workflowTest } from '../scripts/workflow-harness.mjs';
+import { emptyLedger, saveRun, writeLedger } from '../core/skills/findings/findings.mjs';
+import { gcMain } from '../scripts/gc.mjs';
+const test = pathToFileURL(process.argv[1] ?? '/').href === import.meta.url ? nodeTest : workflowTest;
+const DAY = 24 * 60 * 60 * 1000, tomorrow = () => Date.now() + DAY + 60_000;
+const put = (path, data) => { fs.mkdirSync(dirname(path), { recursive: true }); fs.writeFileSync(path, data); };
+const env = { PATH: process.env.PATH, TMPDIR: '/tmp', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+
+async function fixture(work) {
+  const root = fs.mkdtempSync(join(fs.realpathSync(os.tmpdir()), 'gc-hunts-')), repo = join(root, 'repo'), clones = join(root, 'clones');
+  const git = (...args) => cp.execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=f@example.invalid', ...args], { env, encoding: 'utf8' }).trim();
+  try {
+    fs.mkdirSync(repo); fs.mkdirSync(clones);
+    git('init', '-qb', 'main'); put(join(repo, '.gitignore'), 'ignored\n'); git('add', '.'); git('commit', '-qm', 'base');
+    git('checkout', '-qb', 'topic'); put(join(repo, 'docs/file'), 'reviewed'); git('add', '.'); git('commit', '-qm', 'topic');
+    git('checkout', '-q', 'main');
+    const head = git('rev-parse', 'topic'), common = join(repo, '.git');
+    // As a hunt run from Claude Code leaves it: no report.md, and a head that is not merged.
+    function hunt(key, result = {}) {
+      const state = join(common, 'bughunt', key), tree = join(state, 'tree');
+      git('worktree', 'add', '-q', '--detach', tree, head);
+      const intake = { version: 1, key, repo, stateDir: state, tree, target: { dirty: false, head, base: 'origin/main' } };
+      put(join(state, 'intake.json'), JSON.stringify(intake)); put(join(state, 'evidence/logs/F1.log'), 'failed as reported');
+      writeLedger(join(state, 'ledger.json'), saveRun(emptyLedger(key), intake, { status: 'done', findings: [], reason: 'no findings', ...result }, '2026-01-01T00:00:00Z'));
+      return { key, state, tree, admin: fs.readFileSync(join(tree, '.git'), 'utf8').trim().slice(8) };
+    }
+    async function gc(options = {}, ...flags) {
+      const out = ['', '', ''];
+      const status = await gcMain(['--repo', repo, '--clones-root', clones, ...flags], { now: tomorrow, ...options,
+        write: (fd, bytes) => { out[fd] += bytes; return bytes.length; } });
+      const rows = Object.fromEntries(out[1].split('\n').filter(line => / hunt /.test(line)).map(line => {
+        const [, action, path, reason] = /^(\S+) hunt \S+ ("[^"]*") (.*)$/.exec(line);
+        return [JSON.parse(path).split('/').at(-2), action + ' ' + reason];
+      }));
+      return { status, rows, err: out[2] };
+    }
+    return await work({ root, repo, clones, common, git, head, hunt, gc });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+const ready = 'WOULD_REMOVE verified-idle';
+const linux = process.platform === 'linux' ? test : () => {};
+
+await linux('a finished hunt is offered only after a quiet day, whichever of its records changed last', () => fixture(async f => {
+  const h = f.hunt('quiet');
+  assert.deepEqual(await f.gc({ now: undefined }), { status: 0, rows: { quiet: 'KEEP recent-hunt' }, err: '' });
+  assert.deepEqual(await f.gc(), { status: 0, rows: { quiet: ready }, err: '' });
+  for (const path of [join(h.state, 'intake.json'), join(h.state, 'evidence/logs/F1.log'), join(h.admin, 'index')]) {
+    await new Promise(done => setTimeout(done, 20));
+    fs.utimesSync(path, 1, 1); // An old modification time does not hide the change.
+    const changed = fs.lstatSync(path).ctimeMs;
+    assert.equal((await f.gc({ now: () => changed + DAY - 1 })).rows.quiet, 'KEEP recent-hunt', path);
+    assert.equal((await f.gc({ now: () => changed + DAY })).rows.quiet, ready, path);
+  }
+  assert.equal((await f.gc({ now: () => NaN })).rows.quiet, 'KEEP recent-hunt');
+}));
+await linux('a process working inside the checkout keeps it, one beside it does not', () => fixture(async f => {
+  const h = f.hunt('busy');
+  for (const [cwd, expected] of [[join(h.tree, 'docs'), 'KEEP process-active'], [h.state, ready]]) {
+    const child = cp.spawn('sleep', ['60'], { cwd, stdio: 'ignore' });
+    try { await new Promise(done => child.once('spawn', done)); assert.equal((await f.gc()).rows.busy, expected); }
+    finally { const closed = new Promise(done => child.once('close', done)); child.kill('SIGKILL'); await closed; }
+  }
+}));
+await linux('locks, declines and refusals anywhere in the repository keep every hunt', () => fixture(async f => {
+  f.hunt('one'); const two = f.hunt('two');
+  for (const [path, reason] of [[join(f.common, 'native-hunt.lock'), 'hunt-lock'], [join(two.state, 'native.lock'), 'hunt-lock'],
+    [join(f.common, 'native-hunt-refusal.json'), 'refusal-retained']]) {
+    put(path, 'held'); assert.equal((await f.gc()).rows.one, 'KEEP ' + reason, path); fs.rmSync(path);
+  }
+  assert.deepEqual((await f.gc()).rows, { one: ready, two: ready });
+  f.hunt('declined', { declined: ['hunt: security'] });
+  assert.deepEqual((await f.gc()).rows, { one: 'KEEP refusal-retained', two: 'KEEP refusal-retained', declined: 'KEEP incomplete-or-mismatched-publication' });
+}));
+await linux('an unreadable clone is reported without holding back hunts, an unreadable worktree is not ignored', () => fixture(async f => {
+  f.hunt('one'); fs.mkdirSync(join(f.clones, 'other/.git'), { recursive: true }); cp.execFileSync('mkfifo', [join(f.clones, 'other/pipe')]);
+  const clone = await f.gc();
+  assert.deepEqual([clone.status, clone.rows], [2, { one: ready }]); assert.match(clone.err, /^GC_INCOMPLETE clones .*size-unavailable\n$/);
+  f.git('worktree', 'add', '-q', '--detach', join(f.root, 'linked')); cp.execFileSync('mkfifo', [join(f.root, 'linked/pipe')]);
+  const worktree = await f.gc();
+  assert.deepEqual([worktree.status, worktree.rows], [2, { one: 'KEEP inventory-incomplete' }]); assert.match(worktree.err, /GC_INCOMPLETE size /);
+}));

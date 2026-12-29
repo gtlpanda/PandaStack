@@ -104,7 +104,7 @@ await test('inspection binds clean detached Git metadata and local history witho
     ['dirty intake', f => { f.intake.target.dirty = true; f.publish(); }],
     ['ledger exceeds publication limit', f => fs.appendFileSync(f.proof('ledger.json'), ' '.repeat((8 << 20) + 1))],
     ...['intake.json', 'ledger.json', 'report.md'].flatMap(name => [
-      [`missing ${name}`, f => fs.unlinkSync(f.proof(name))], [`linked ${name}`, f => link(f.proof(name))],
+      [`missing ${name}`, f => fs.unlinkSync(f.proof(name)), name === 'report.md'], [`linked ${name}`, f => link(f.proof(name))],
       [`invalid ${name}`, f => put(f.proof(name), name === 'report.md' ? '' : '{')],
     ]),
     ...[['key', 'wrong'], ['target', {}], ['status', 'escalate'], ['reason', 'different']].map(([k, v]) => [`ledger ${k}`, f => { f.ledger[k] = v; f.publish(); }]),
@@ -132,11 +132,14 @@ await test('inspection binds clean detached Git metadata and local history witho
       f.git('-C', f.path, '-c', 'filter.guard.clean=', 'add', '-N', 'empty');
     }],
     ['sparse', f => f.git('config', 'core.sparseCheckout', 'true')],
-    ['ambiguous branch', f => f.git('branch', 'master')], ['missing branch', f => f.git('branch', '-m', 'topic')],
+    ['two default names', f => f.git('branch', 'master'), true], ['other branch name', f => f.git('branch', '-m', 'topic'), true],
+    ['head held by a tag only', f => { f.git('tag', 'held'); f.git('update-ref', 'refs/heads/main', f.other); }],
+    ['target base name', f => { f.intake.target = { ...f.intake.target, base: 'a'.repeat(40) }; put(f.proof('intake.json'), JSON.stringify(f.intake)); }, true],
+    ['target merge base', f => { f.intake.target = { ...f.intake.target, mergeBase: f.other }; put(f.proof('intake.json'), JSON.stringify(f.intake)); }],
     ...[false, true].map(tracking => [`unreachable tracking=${tracking}`, f => {
       f.git('update-ref', 'refs/heads/main', f.other);
       if (tracking) { f.git('update-ref', 'refs/remotes/origin/main', f.head); f.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'); }
-    }]),
+    }, tracking]),
     ['shallow', f => put(join(f.common, 'shallow'), f.head + '\n')], ['partial', f => f.git('config', 'remote.origin.promisor', 'true')],
     ['unavailable Git', f => { f.spawn = () => ({ error: Object.assign(new Error('unavailable'), { code: 'ENOENT' }) }); }],
     ['denied report', f => { f.denied = f.proof('report.md'); }],

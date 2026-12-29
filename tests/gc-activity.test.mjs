@@ -99,7 +99,7 @@ await test('activity retains uncertain or active evidence and clears a complete 
     ...[['.0001', '.0002', '.0003', idle], ['.0002', '.0001', '.0003', 'run-active'], ['.0001', '.0003', '.0002', 'run-active'], ['', '.0', '.000', idle]].map(([a,b,c,want]) => ['chronology ' + [a,b,c], want, f => f.run('run', a, [b,c])]),
     ['empty', idle], ['absent candidate', 'binding-unavailable', f => { f.candidate = undefined; }], ['extra field', 'binding-unavailable', f => { f.candidate.stateDir = f.root; }],
     ...['path', 'adminDir', 'latestRun', 'status'].map(field => [field, 'binding-unavailable', f => { f.candidate[field] = 'KEEP'; }]),
-    ['repo alias', 'binding-unavailable', f => { f.repo += '/.'; }], ['metadata denied', 'binding-unavailable', f => { f.denied = join(f.common, 'worktrees'); }], ['publication', 'binding-unavailable', f => fs.unlinkSync(join(f.state, 'report.md'))],    ...['native-hunt.lock', 'bughunt/foreign/native.lock'].flatMap(name => ['empty', 'owner', 'link'].map(type => [name + type, 'hunt-lock', f => {
+    ['repo alias', 'binding-unavailable', f => { f.repo += '/.'; }], ['metadata denied', 'binding-unavailable', f => { f.denied = join(f.common, 'worktrees'); }], ['publication', 'binding-unavailable', f => put(join(f.state, 'report.md'), '')],    ...['native-hunt.lock', 'bughunt/foreign/native.lock'].flatMap(name => ['empty', 'owner', 'link'].map(type => [name + type, 'hunt-lock', f => {
       const p = join(f.common, name); fs.mkdirSync(dirname(p), { recursive: true }); if (type === 'link') fs.symlinkSync('absent', p); else if (type === 'owner') put(join(p, 'owner.json'), { pid: process.pid, secret: sentinel }); else fs.mkdirSync(p);
     }])),
     ...[false, true].map(valid => ['receipt ' + valid, 'refusal-retained', f => {

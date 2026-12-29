@@ -496,9 +496,9 @@ await test('preview requires matching Linux proof and IDLE, and masks raw failur
   const keep = reason => ({ status: 'KEEP', reason });
   for (const [platform, tree, activity, reason] of [
     ['linux', candidate, idle, 'verified-idle'], ['darwin', candidate, idle, 'process-visibility'],
-    ['win32', candidate, idle, 'process-visibility'], ['linux', candidate, keep('process-active'), 'process-active'],
+    ['win32', candidate, idle, 'process-visibility'], ['linux', candidate, keep('recent-hunt'), 'recent-hunt'],
     ['linux', candidate, keep(sentinel), 'activity-unavailable'], ['linux', candidate, null, 'activity-unavailable'],
-    ['linux', keep('Git proof failed for show-ref'), null, 'git-proof-show-ref'],
+    ['linux', keep('Git proof failed for for-each-ref'), null, 'git-proof-for-each-ref'],
     ['linux', keep('Intake identity mismatch'), null, 'intake-identity-mismatch'],
     ['linux', keep(sentinel), null, 'tree-proof-unavailable'], ['linux', null, null, 'tree-proof-unavailable'],
     ['linux', { ...candidate, path: '/other' }, null, 'candidate-path-mismatch'],
@@ -506,11 +506,11 @@ await test('preview requires matching Linux proof and IDLE, and masks raw failur
     const calls = [];
     const result = await report(['--repo', '/repo'], { platform, recordedRoot: () => '/repo', inventory: () => sample(huntItem),
       inspectHuntTree(...args) { calls.push(args); return tree ?? denied(); },
-      inspectHuntActivity(...args) { calls.push(args); return activity ?? denied(); } });
+      inspectHuntQuiet(...args) { calls.push(args); return activity ?? denied(); } });
     const action = reason === 'verified-idle' ? 'WOULD_REMOVE' : 'KEEP';
     assert.deepEqual(result, { status: 0, err: [], out: [action + ' hunt bytes=256 "' + huntItem.path + '" ' + reason] });
     const expectedCalls = [['/repo', 'h']];
-    if (tree === candidate) expectedCalls.push(['/repo', candidate]);
+    if (tree === candidate) expectedCalls.push([candidate, undefined]);
     if (reason === 'verified-idle') expectedCalls.push(['/repo', 'h']);
     assert.deepEqual(calls, expectedCalls);
   }
@@ -530,7 +530,7 @@ await test('gc reports all partial and retained rows without probing labels or p
   data.diagnostics.push({ scope: 'size', path: '/bad\npath', code: 'size-changed' }, { scope: 'repo', path: null, code: 'root-invalid' });
   let calls = 0;
   const result = await report(['--repo', '/repo'], { inventory: () => data, platform: 'linux',
-    inspectHuntTree() { calls++; return { status: 'CANDIDATE', path: huntItem.path }; }, inspectHuntActivity: () => ({ status: 'IDLE' }) });
+    inspectHuntTree() { calls++; return { status: 'CANDIDATE', path: huntItem.path }; }, inspectHuntQuiet: () => ({ status: 'IDLE' }) });
   assert.equal(result.status, 2); assert.equal(result.out.length, data.items.length);
   assert.deepEqual(result.err, ['GC_INCOMPLETE size "/bad\\npath" size-changed', 'GC_INCOMPLETE repo null root-invalid']);
   assert.ok(result.out.every(line => line.startsWith('KEEP ') && !line.includes('\n')));
@@ -605,13 +605,13 @@ await test('primary and linked selections use only the registered intake owner f
     put(join(state, 'intake.json'), JSON.stringify({ repo: owner }));
     const calls = [], options = { platform: 'linux',
       inspectHuntTree(repo) { calls.push(repo); return { status: 'CANDIDATE', path: tree }; },
-      inspectHuntActivity(repo) { calls.push(repo); return { status: 'IDLE' }; } };
+      inspectHuntQuiet({ path }) { calls.push(path); return { status: 'IDLE' }; } };
     const expected = await report(['--repo', f.repo], options);
     for (const root of [[], ['--clones-root', f.clones], ['--clones-root', f.clones + '/']]) {
       assert.deepEqual(await report(['--repo', other, ...root], options), expected);
     }
     const eligible = owner === f.repo || owner === other;
-    assert.deepEqual(calls, eligible ? Array(12).fill(owner) : []);
+    assert.deepEqual(calls, eligible ? Array(4).fill([owner, tree, owner]).flat() : []);
     assert.equal(expected.out.some(line => line.startsWith('WOULD_REMOVE hunt ')), eligible);
   }
 }));
@@ -630,7 +630,7 @@ await test('preview retains a hunt when its proof changes after activity clears'
     const result = await report(['--repo', '/repo'], {
       inventory: () => sample(huntItem), platform: 'linux', recordedRoot: () => '/repo',
       inspectHuntTree() { order.push('proof'); return order.length === 1 ? candidate : current; },
-      inspectHuntActivity() { order.push('activity'); return { status: 'IDLE' }; },
+      inspectHuntQuiet() { order.push('activity'); return { status: 'IDLE' }; },
     });
     assert.deepEqual(result, { status: 0, err: [], out: [`KEEP hunt bytes=256 "${huntItem.path}" ${reason}`] });
     assert.deepEqual(order, ['proof', 'activity', 'proof']);
@@ -655,7 +655,7 @@ await test('preview rechecks repository lock after the final proof', () => fixtu
       if (++checks === 2) fs.mkdirSync(lock);
       return candidate;
     },
-    inspectHuntActivity: () => ({ status: 'IDLE' }),
+    inspectHuntQuiet: () => ({ status: 'IDLE' }),
   });
   assert.equal(checks, 2);
   assert.deepEqual(result, { status: 0, err: [], out: [`KEEP hunt bytes=256 ${JSON.stringify(path)} hunt-lock`] });

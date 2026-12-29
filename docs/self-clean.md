@@ -19,9 +19,14 @@ KEEP hunt bytes=unknown "/project/.git/bughunt/topic/tree" uncertain registratio
 ```
 
 - `KEEP` covers active work, unknown state and items outside the preview scope. Kits, native runs, linked worktrees and clones always stay. Look for `locked`, `prunable`, `size-missing` or `missing` for a vanished checkout, and `registration-missing` for an unregistered hunt. An incomplete listing can produce `registration-unknown`, `lock-unknown` and `prune-unknown`.
-- `WOULD_REMOVE` is a preview for a measured Linux hunt copy only. Its published ledger, registered detached checkout, local default branch ancestry and clean contents must agree. After activity checks report idle, the command checks that the same hunt still qualifies. Selecting a sibling checkout still checks the hunt against the registered checkout recorded in its intake. No files are removed.
+- `WOULD_REMOVE` is a preview for a finished hunt's checkout on Linux. No files are removed. All of these must hold, and the checkout is proven twice:
+  - The saved hunt is done at this commit with no declined step. A hunt run from Claude Code may have no `report.md`.
+  - The checkout is registered, detached and unlocked, and its contents equal the commit exactly, with no ignored or untracked files.
+  - A local branch or remote-tracking ref still holds the commit, so the checkout can be made again. The commit need not be merged.
+  - The repository has no hunt lock, refusal receipt or recorded decline.
+  - Nothing in the hunt's folder has changed for 24 hours (`recent-hunt`), and no visible process is working inside the checkout (`process-active`).
 - `bytes=unknown` means no reliable total was available. A `display-only` label can represent a partial source, admin directory, hunt state or undecodable filename. Never pass it to a command. Byte suffixes distinguish undecodable names.
-- Exit 0 means the report completed, including any retained uncertain items. Exit 1 means invalid arguments. Exit 2 means incomplete inventory or an output failure. Check the exit code even if the output looks complete. Review every `GC_INCOMPLETE` diagnostic on stderr. Incomplete inventory suppresses all previews.
+- Exit 0 means the report completed, including any retained uncertain items. Exit 1 means invalid arguments. Exit 2 means incomplete inventory or an output failure. Check the exit code even if the output looks complete. Review every `GC_INCOMPLETE` diagnostic on stderr. Incomplete inventory suppresses all previews, except that a gap in the clones does not hold back hunts.
 
 Discovery uses Python 3 to read a bounded number of names from ordinary directories without following symlinks. If a read is incomplete, the report shows a diagnostic. An observed worktree registration change invalidates the listed sizes and flags for worktrees and hunts. Stale checkout pointers, symbolic heads outside local branches, and unrecognized bare layouts such as reftable placeholders produce uncertain rows without a size or cleanup preview.
 
@@ -31,12 +36,12 @@ Allocated bytes count each inode once within an item, including the link itself 
 
 - Selecting a primary checkout created with `git init --separate-git-dir` can report `checkout-mismatch` and omit repository inventory. The default clone path can report `root-unavailable` when the home directory permits traversal but denies listing, even if the path is supplied explicitly.
 - A hunt stays at `KEEP` when its intake owner is itself a hunt tree or when the selected linked checkout is backed by a bare repository.
-- A waiting process wrapper can still trigger `process-active` if its arguments contain the explicit default clone path.
+- One refusal or decline keeps every hunt in that repository.
 
 ## Check before acting
 
 Decode the JSON path without shell evaluation. Check `git -C "$repo" worktree list --porcelain` and `GIT_OPTIONAL_LOCKS=0 git -C "$path" -c core.fsmonitor=false status --ignored` for a trusted checkout. Look for open work, untracked files, locks and [managed runs](managed-runs.md). Review the hunt ledger, report and evidence and preserve them for the review gate. Check clone alternates, shared dependencies and other projects using the directory. A branch name alone cannot tell you whether work is disposable.
 
-Tree proof requires Git 2.43+ for `git show-ref --exists`. Older versions yield `KEEP` with `git-proof-show-ref` at that probe. The report uses local history and never fetches.
+The report uses local history and never fetches. It cannot see a hunt that has been idle for 24 hours and only reads the checkout by absolute path. Such a hunt would fail and need another run. Its saved records are outside the checkout.
 
-On macOS, eligible hunts stay at `KEEP process-visibility` after earlier checks pass. On the observed Mac, three long-lived processes with mixed user credentials hid their working directories and arguments. Flattened `ps` output cannot rule out references to the tree. Other unsupported platforms also remain report-only.
+On macOS and other platforms, eligible hunts stay at `KEEP process-visibility` after the earlier checks pass, because the working-process check reads Linux's `/proc`.

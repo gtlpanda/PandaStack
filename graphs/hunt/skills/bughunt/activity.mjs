@@ -58,7 +58,7 @@ function binding(repo, candidate) {
   check(rows.length === roots.size && roots.size === new Set(roots.values()).size && roots.get(repo) === admin && roots.get(candidate.path) === candidate.adminDir);
   return { common, roots, protectedPaths: [candidate.path, state, candidate.adminDir] };
 }
-function huntLocks(common) {
+export function huntLocks(common) {
   const file = join(common, 'native-hunt.lock'), hunts = join(common, 'bughunt');
   return entry(file) ? [file] : names(hunts).map(key => join(hunts, key, 'native.lock')).filter(entry);
 }
@@ -245,6 +245,33 @@ export function inspectHuntActivity(repo, candidate) {
     if (override !== undefined) { check(override && folder(resolve(override))); stores.push(resolve(override)); }
     const store = storeActivity(stores, matches); if (store) return { status: 'KEEP', reason: store };
     reason = 'process-visibility'; if (processActive(protectedPaths)) return { status: 'KEEP', reason: 'process-active' };
+    return { status: 'IDLE' };
+  } catch { return { status: 'KEEP', reason }; }
+}
+
+const QUIET_MS = 24 * 60 * 60 * 1000;
+// Change times also move on renames and mode changes. Links are never followed.
+function newestChange(path) {
+  const stat = lstatSync(path); let newest = stat.ctimeMs;
+  if (stat.isDirectory()) for (const name of readdirSync(path)) newest = Math.max(newest, newestChange(join(path, name)));
+  return newest;
+}
+// Only processes whose working folder is readable are seen. The quiet period covers the rest.
+function workingInside(root) {
+  return names('/proc').filter(name => /^\d+$/.test(name)).some(pid => {
+    try { return contains(root, readlinkSync(join('/proc', pid, 'cwd'))); } catch { return false; }
+  });
+}
+// Whether a proven hunt checkout is out of use. The caller checks or holds the hunt lock.
+export function inspectHuntQuiet(candidate, now = Date.now()) {
+  let reason = 'state-unavailable';
+  try {
+    const state = dirname(candidate.path), common = dirname(dirname(state));
+    reason = 'refusal-retained'; if (readRefusalAtCommon(common) || recordedDeclines(common).length) return { status: 'KEEP', reason };
+    reason = 'state-unavailable';
+    const watched = [candidate.adminDir, ...names(state).filter(name => name !== 'tree').map(name => join(state, name))];
+    if (!(now - Math.max(...watched.map(newestChange)) >= QUIET_MS)) return { status: 'KEEP', reason: 'recent-hunt' };
+    if (workingInside(candidate.path)) return { status: 'KEEP', reason: 'process-active' };
     return { status: 'IDLE' };
   } catch { return { status: 'KEEP', reason }; }
 }
