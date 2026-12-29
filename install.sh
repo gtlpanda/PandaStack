@@ -524,10 +524,16 @@ claude_opened_binding_warning() {
   [ "$CODEX_MODE" -eq 0 ] || return 0
   is_skipped skills/bughunt && return 0
   if [ "$DRY_RUN" -eq 1 ] && ! is_skipped settings.json; then return 0; fi
-  local settings
+  local settings check="$REPO_DIR/scripts/merge-settings.mjs"
   settings="$(claude_settings_path)"
-  if [ -f "$settings" ] && [ -r "$settings" ] && grep -Fq '"PostToolUse"' "$settings" 2>/dev/null \
-    && grep -Fq '"PostToolUseFailure"' "$settings" 2>/dev/null; then return 0; fi
+  if [ -f "$settings" ]; then
+    if node "$check" runs-gate PostToolUse "$settings" >/dev/null 2>&1 \
+      && node "$check" runs-gate PostToolUseFailure "$settings" >/dev/null 2>&1; then return 0; fi
+    if ! node -e '' >/dev/null 2>&1; then
+      warn "node does not run, so $settings was not checked for the review gate after Bash calls (hooks.PostToolUse and hooks.PostToolUseFailure)"
+      return 0
+    fi
+  fi
   warn 'settings.json does not run the review gate after Bash calls, so no PR an agent opens is bound and none merges by itself under autoMerge "all"'
   printf 'Add this entry to hooks.PostToolUse and to hooks.PostToolUseFailure in %s:\n' "$settings" >&2
   printf '%s\n' '{"matcher":"Bash","hooks":[{"type":"command","command":"node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/bughunt/gate.mjs\"","timeout":30}]}' >&2
