@@ -2,13 +2,14 @@
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import fs from 'node:fs'
-import { syncBuiltinESMExports } from 'node:module'
+import { registerHooks, syncBuiltinESMExports } from 'node:module'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NO_LINUX_STORES } from '../scripts/workflow-harness.mjs'
 
 export const NO_RUN_RECORDS = process.platform === 'darwin' ? false : NO_LINUX_STORES
-const storeScript = fileURLToPath(new URL('../core/skills/run-records/store.mjs', import.meta.url))
+const storeUrl = new URL('../core/skills/run-records/store.mjs', import.meta.url)
+const storeScript = fileURLToPath(storeUrl)
 
 export function foldsCase(directory) {
   const probe = fs.mkdtempSync(join(directory, 'case-'))
@@ -31,7 +32,7 @@ export function traceRunStore(work, faults = []) {
       const child = spawn(binary, ['--import', preload, ...args], {
         ...options, stdio: ['pipe', 'pipe', 'pipe', 'pipe']
       })
-      results.push(child)
+      results.push({ child, detached: options.detached })
       return child
     }
     syncBuiltinESMExports()
@@ -41,7 +42,8 @@ export function traceRunStore(work, faults = []) {
     syncBuiltinESMExports()
   }
   assert.ok(results.length, 'the run store launched its real Node child')
-  return results.flatMap(child => {
+  return results.flatMap(({ child, detached }) => {
+    assert.equal(detached, true, 'the record child leaves the terminal’s foreground process group')
     assert.ifError(child.error)
     assert.equal(child.status, 0, child.stderr)
     const { active, trace } = JSON.parse(child.output[3])
@@ -51,6 +53,15 @@ export function traceRunStore(work, faults = []) {
 }
 
 export function installTrace(faults) {
+  // Exercise the real child entry point with the metadata available on Node 24.0.
+  registerHooks({
+    load(url, context, nextLoad) {
+      const loaded = nextLoad(url, context)
+      if (url !== storeUrl.href) return loaded
+      return { ...loaded, source: 'delete import.meta.main;\n' + Buffer.from(loaded.source).toString('utf8') }
+    }
+  })
+
   const names = ['openSync', 'closeSync', 'readFileSync', 'writeFileSync', 'mkdirSync',
     'fsyncSync', 'linkSync', 'unlinkSync', 'readdirSync', 'statSync']
   const saved = Object.fromEntries(names.map(name => [name, fs[name]]))

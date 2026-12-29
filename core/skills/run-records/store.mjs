@@ -21,7 +21,9 @@ function byEventTime(a, b) {
   return seconds || compare(fraction(a.at), fraction(b.at)) || byId(a, b)
 }
 const codes = new Set(['INVALID_RECORD', 'CONFLICT', 'NOT_FOUND', 'CORRUPT', 'IO_ERROR'])
-const darwinChild = process.platform === 'darwin' && import.meta.main
+const storeScript = fileURLToPath(import.meta.url)
+const childFlag = '--run-record-store-child'
+const darwinChild = process.platform === 'darwin' && process.argv[1] === storeScript && process.argv[2] === childFlag
 function guarded(work) {
   try { return work() } catch (e) {
     throw error(codes.has(e.code) ? e.code : 'IO_ERROR')
@@ -169,8 +171,9 @@ export function createRunStore(directoryPath) {
   const runs = join(root, 'runs')
   const remote = process.platform === 'darwin' && !darwinChild
   const invoke = (method, ...args) => guarded(() => {
-    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
-      env: {}, encoding: 'utf8', input: JSON.stringify({ root, method, args }), maxBuffer: Infinity
+    // Terminal SIGINT reaches the caller while the storage child finishes the operation.
+    const child = spawnSync(process.execPath, [storeScript, childFlag], {
+      detached: true, env: {}, encoding: 'utf8', input: JSON.stringify({ root, method, args }), maxBuffer: Infinity
     })
     if (child.error || child.status !== 0) throw error('IO_ERROR')
     const response = JSON.parse(child.stdout)
