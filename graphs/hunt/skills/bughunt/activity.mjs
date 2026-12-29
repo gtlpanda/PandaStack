@@ -256,14 +256,36 @@ function newestChange(path) {
   if (stat.isDirectory()) for (const name of readdirSync(path)) newest = Math.max(newest, newestChange(join(path, name)));
   return newest;
 }
-// Only processes whose working folder is readable are seen. The quiet period covers the rest.
-function workingInside(root) {
-  return names('/proc').filter(name => /^\d+$/.test(name)).some(pid => {
-    try { return contains(root, readlinkSync(join('/proc', pid, 'cwd'))); } catch { return false; }
-  });
+// Each reader returns [pid, working folder] for the processes it can see.
+const folderReaders = {
+  linux: () => names('/proc').filter(name => /^\d+$/.test(name)).flatMap(pid => {
+    try { return [[pid, readlinkSync(join('/proc', pid, 'cwd'))]]; } catch { return []; }
+  }),
+  darwin() {
+    const args = ['-w', '-a', '-d', 'cwd', '-u', String(process.getuid()), '-Fn'];
+    const result = spawnSync('/usr/sbin/lsof', args, { env: { LC_ALL: 'C' }, timeout: 10_000, maxBuffer: 4 << 20 });
+    check(!result.error && result.status === 0);
+    const lines = decoder.decode(result.stdout).split('\n'), rows = []; let pid;
+    check(lines.pop() === '');
+    for (const line of lines) {
+      if (/^p\d+$/.test(line)) pid = line.slice(1);
+      else if (pid && line[0] === 'n') rows.push([pid, line.slice(1).replace(/^\/System\/Volumes\/Data(?=\/)/, '')]);
+      else check(pid && line[0] === 'f');
+    }
+    return rows;
+  },
+};
+// The quiet period covers processes a reader cannot see. A platform without a reader throws, and so does a listing
+// that lacks this process.
+function workingInside(root, platform) {
+  // lsof escapes unusual characters, and a Mac path can differ in case from the one the system reports.
+  check(platform === 'linux' || /^[ -\[\]-~]+$/.test(root));
+  const comparable = path => platform === 'linux' ? path : path.toLowerCase();
+  const rows = folderReaders[platform](); check(rows.some(([pid]) => Number(pid) === process.pid));
+  return rows.some(([, path]) => contains(comparable(root), comparable(path)));
 }
 // Whether a proven hunt checkout is out of use. The caller checks or holds the hunt lock.
-export function inspectHuntQuiet(candidate, now = Date.now()) {
+export function inspectHuntQuiet(candidate, now = Date.now(), platform = process.platform) {
   let reason = 'state-unavailable';
   try {
     const state = dirname(candidate.path), common = dirname(dirname(state));
@@ -271,7 +293,8 @@ export function inspectHuntQuiet(candidate, now = Date.now()) {
     reason = 'state-unavailable';
     const watched = [candidate.adminDir, ...names(state).filter(name => name !== 'tree').map(name => join(state, name))];
     if (!(now - Math.max(lstatSync(state).ctimeMs, ...watched.map(newestChange)) >= QUIET_MS)) return { status: 'KEEP', reason: 'recent-hunt' };
-    if (workingInside(candidate.path)) return { status: 'KEEP', reason: 'process-active' };
+    reason = 'process-visibility';
+    if (workingInside(candidate.path, platform)) return { status: 'KEEP', reason: 'process-active' };
     return { status: 'IDLE' };
   } catch { return { status: 'KEEP', reason }; }
 }

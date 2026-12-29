@@ -19,7 +19,7 @@ KEEP hunt bytes=unknown "/project/.git/bughunt/topic/tree" uncertain registratio
 ```
 
 - `KEEP` covers active work, unknown state and items outside the preview scope. Kits, native runs, linked worktrees and clones always stay. Look for `locked`, `prunable`, `size-missing` or `missing` for a vanished checkout, and `registration-missing` for an unregistered hunt. An incomplete listing can produce `registration-unknown`, `lock-unknown` and `prune-unknown`.
-- `WOULD_REMOVE` is a preview for a finished hunt's checkout on Linux. No files are removed. All of these must hold, and the checkout is proven twice:
+- `WOULD_REMOVE` is a preview for a finished hunt's checkout on Linux or macOS. No files are removed. All of these must hold, and the checkout is proven twice:
   - The saved hunt is done at this commit with no declined step. A hunt run from Claude Code may have no `report.md`.
   - The checkout is registered, detached and unlocked, and its contents equal the commit exactly, with no ignored or untracked files.
   - A local branch or remote-tracking ref still holds the commit, so the checkout can be made again. The commit need not be merged.
@@ -45,4 +45,4 @@ Decode the JSON path without shell evaluation. Check `git -C "$repo" worktree li
 
 The report uses local history and never fetches. It cannot see a hunt that has been idle for 24 hours and only reads the checkout by absolute path. Such a hunt would fail and need another run. Its saved records are outside the checkout.
 
-On macOS and other platforms, eligible hunts stay at `KEEP process-visibility` after the earlier checks pass, because the working-process check reads Linux's `/proc`.
+The working-process check reads `/proc` on Linux and `lsof` on macOS. If it cannot get a listing it trusts, the hunt stays at `KEEP process-visibility`. That includes other platforms, a missing, failing or slow `lsof`, and on macOS a checkout path with a backslash or a character outside plain ASCII.

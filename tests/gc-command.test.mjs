@@ -495,8 +495,8 @@ await test('preview requires matching Linux proof and IDLE, and masks raw failur
   const candidate = { status: 'CANDIDATE', path: huntItem.path }, idle = { status: 'IDLE' };
   const keep = reason => ({ status: 'KEEP', reason });
   for (const [platform, tree, activity, reason] of [
-    ['linux', candidate, idle, 'verified-idle'], ['darwin', candidate, idle, 'process-visibility'],
-    ['win32', candidate, idle, 'process-visibility'], ['linux', candidate, keep('recent-hunt'), 'recent-hunt'],
+    ['linux', candidate, idle, 'verified-idle'], ['darwin', candidate, idle, 'verified-idle'],
+    ['win32', candidate, keep('process-visibility'), 'process-visibility'], ['linux', candidate, keep('recent-hunt'), 'recent-hunt'],
     ['linux', candidate, keep(sentinel), 'activity-unavailable'], ['linux', candidate, null, 'activity-unavailable'],
     ['linux', keep('Git proof failed for for-each-ref'), null, 'git-proof-for-each-ref'],
     ['linux', keep('Intake identity mismatch'), null, 'intake-identity-mismatch'],
@@ -510,7 +510,7 @@ await test('preview requires matching Linux proof and IDLE, and masks raw failur
     const action = reason === 'verified-idle' ? 'WOULD_REMOVE' : 'KEEP';
     assert.deepEqual(result, { status: 0, err: [], out: [action + ' hunt bytes=256 "' + huntItem.path + '" ' + reason] });
     const expectedCalls = [['/repo', 'h']];
-    if (tree === candidate) expectedCalls.push([candidate, undefined]);
+    if (tree === candidate) expectedCalls.push([candidate, undefined, platform]);
     if (reason === 'verified-idle') expectedCalls.push(['/repo', 'h']);
     assert.deepEqual(calls, expectedCalls);
   }

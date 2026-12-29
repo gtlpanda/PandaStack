@@ -305,7 +305,7 @@ const treeReasons = new Set([
   'Index differs from HEAD', 'Cached changes or intent to add', 'Checkout contents differ from HEAD', 'Missing checkout entries',
   'Commits made in the checkout',
 ]);
-const activityReasons = new Set(['refusal-retained', 'state-unavailable', 'recent-hunt', 'process-active']);
+const activityReasons = new Set(['refusal-retained', 'state-unavailable', 'recent-hunt', 'process-active', 'process-visibility']);
 function treeReason(reason) {
   if (treeReasons.has(reason)) return reason.toLowerCase().replaceAll(' ', '-');
   const git = /^Git proof failed for (rev-parse|worktree|config|cat-file|rev-list|for-each-ref|ls-tree|ls-files|diff-index)$/.exec(reason);
@@ -336,9 +336,8 @@ async function preview(item, roots, options) {
     if (candidate.path !== item.path) return 'candidate-path-mismatch';
     unavailable = 'activity-unavailable';
     const activity = await import('../graphs/hunt/skills/bughunt/activity.mjs');
-    const result = (options.inspectHuntQuiet ?? activity.inspectHuntQuiet)(candidate, options.now?.());
+    const result = (options.inspectHuntQuiet ?? activity.inspectHuntQuiet)(candidate, options.now?.(), options.platform);
     if (result.status !== 'IDLE') return activityReasons.has(result.reason) ? result.reason : unavailable;
-    if ((options.platform ?? process.platform) !== 'linux') return 'process-visibility';
     unavailable = 'tree-proof-unavailable';
     const current = tree(repo, item.key);
     if (current.status !== 'CANDIDATE') return treeReason(current.reason);
