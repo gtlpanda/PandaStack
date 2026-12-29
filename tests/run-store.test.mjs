@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { test, NO_LINUX_STORES } from '../scripts/workflow-harness.mjs'
+import { NO_RUN_RECORDS, traceRunStore } from './run-store-test-support.mjs'
 import { createRunStore } from '../core/skills/run-records/store.mjs'
 
 const run = (id = 'run-1') => ({ schemaVersion: 1, id, repo: '/tmp/project', revision: null,
@@ -18,7 +19,7 @@ async function fixture(work) {
 }
 const rejects = (fn, code) => assert.throws(fn, { code })
 
-await test('store is lazy and rejects invalid IDs and records before filesystem access', { skip: NO_LINUX_STORES }, () => fixture((s, dir) => {
+await test('store is lazy and rejects invalid IDs and records before filesystem access', { skip: NO_RUN_RECORDS }, () => fixture((s, dir) => {
   for (const id of ['../escape', '', 'a/b', null, 42, 'a\n']) {
     rejects(() => s.readRun(id), 'INVALID_RECORD')
     rejects(() => s.readEvents(id), 'INVALID_RECORD')
@@ -51,7 +52,7 @@ await test('immutable replay ignores property order, filters exactly, and event 
   assert.deepEqual(s.readRun('run-1'), run())
 }))
 
-await test('corrupt committed data and mismatched filenames fail while abandoned temp files are ignored', { skip: NO_LINUX_STORES }, () => fixture((s, dir) => {
+await test('corrupt committed data and mismatched filenames fail while abandoned temp files are ignored', { skip: NO_RUN_RECORDS }, () => fixture((s, dir) => {
   s.putRun(run()); s.appendEvent(event())
   const events = join(dir, 'store/events/run-1')
   writeFileSync(join(events, '.tmp-abandoned'), '{partial')
@@ -66,7 +67,7 @@ await test('corrupt committed data and mismatched filenames fail while abandoned
   rejects(() => s.listRuns({ repo: '/unrelated' }), 'CORRUPT')
 }))
 
-await test('symlinked roots, ancestor directories, event directories and event files are refused', { skip: NO_LINUX_STORES }, () => fixture((s, dir) => {
+await test('symlinked roots, ancestor directories, event directories and event files are refused', { skip: NO_RUN_RECORDS }, () => fixture((s, dir) => {
   const outside = join(dir, 'outside'); mkdirSync(outside)
   const alias = join(dir, 'alias'); symlinkSync(outside, alias)
   const unsafe = createRunStore(join(alias, 'nested'))
@@ -86,7 +87,7 @@ await test('symlinked roots, ancestor directories, event directories and event f
   assert.equal(readFileSync(target, 'utf8'), JSON.stringify(event()))
 }))
 
-await test('independent writers preserve every run and event and arbitrate conflicting publication', { skip: NO_LINUX_STORES }, () => fixture(async (s, dir) => {
+await test('independent writers preserve every run and event and arbitrate conflicting publication', { skip: NO_RUN_RECORDS }, () => fixture(async (s, dir) => {
   const moduleUrl = new URL('../core/skills/run-records/store.mjs', import.meta.url).href
   const code = `import {createRunStore} from ${JSON.stringify(moduleUrl)};
     const s=createRunStore(process.argv[1]); const r=JSON.parse(process.argv[2]);
@@ -108,7 +109,17 @@ await test('independent writers preserve every run and event and arbitrate confl
   assert.ok(readdirSync(join(dir, 'store/events/run-1')).every(name => name.endsWith('.json')))
 }))
 
-await test('failed atomic publication leaves no committed or temporary record and exposes only safe errors', { skip: NO_LINUX_STORES }, () => fixture(async (s, dir) => {
+await test('failed atomic publication leaves no committed or temporary record and exposes only safe errors', { skip: NO_RUN_RECORDS }, () => fixture(async (s, dir) => {
+  if (process.platform === 'darwin') {
+    const trace = traceRunStore(() => {
+      assert.throws(() => s.putRun(run()), { code: 'IO_ERROR', message: 'Run store: IO_ERROR' })
+      assert.deepEqual(readdirSync(join(dir, 'store/runs')), [])
+      assert.equal(s.readRun('run-1'), null)
+    }, [{ name: 'linkSync', code: 'EIO' }])
+    assert.equal(trace.filter(e => e.name === 'linkSync' && e.injected === 'EIO').length, 1)
+    assert.deepEqual(s.putRun(run()), { created: true })
+    return
+  }
   const fs = (await import('node:fs')).default
   const { syncBuiltinESMExports } = await import('node:module')
   const original = fs.linkSync

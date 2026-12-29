@@ -1,9 +1,13 @@
+// Synchronous run-record operations with platform-specific directory admission.
 import { constants, mkdirSync, openSync, closeSync, fstatSync,
   readFileSync, writeFileSync, fsyncSync, linkSync, unlinkSync, readdirSync } from 'node:fs'
 import { resolve, parse, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { validateRun, validateEvent } from './records.mjs'
+import { withDarwinDirectory } from './store-darwin.mjs'
 
 const error = code => Object.assign(new Error(`Run store: ${code}`), { code })
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value)
@@ -17,6 +21,7 @@ function byEventTime(a, b) {
   return seconds || compare(fraction(a.at), fraction(b.at)) || byId(a, b)
 }
 const codes = new Set(['INVALID_RECORD', 'CONFLICT', 'NOT_FOUND', 'CORRUPT', 'IO_ERROR'])
+const darwinChild = process.platform === 'darwin' && import.meta.main
 function guarded(work) {
   try { return work() } catch (e) {
     throw error(codes.has(e.code) ? e.code : 'IO_ERROR')
@@ -26,6 +31,7 @@ function guarded(work) {
 // Linux/WSL procfs anchors keep every lookup relative to a retained directory.
 // There is deliberately no fallback to check-then-reopen pathname operations.
 function withDirectory(path, create, work) {
+  if (darwinChild) return withDarwinDirectory(path, create, work)
   const descriptors = []
   const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
   const retain = name => {
@@ -158,18 +164,31 @@ export function createRunStore(directoryPath) {
   if (typeof directoryPath !== 'string' || !directoryPath || directoryPath.includes('\0')) throw error('INVALID_RECORD')
   const root = resolve(directoryPath)
   const runs = join(root, 'runs')
+  const remote = process.platform === 'darwin' && !darwinChild
+  const invoke = (method, ...args) => guarded(() => {
+    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+      env: {}, encoding: 'utf8', input: JSON.stringify({ root, method, args }), maxBuffer: Infinity
+    })
+    if (child.error || child.status !== 0) throw error('IO_ERROR')
+    const response = JSON.parse(child.stdout)
+    if (!Object.hasOwn(response, 'result')) throw error(codes.has(response.error) ? response.error : 'IO_ERROR')
+    return response.result
+  })
   function readRun(id) {
     checkId(id)
+    if (remote) return invoke('readRun', id)
     return guarded(() => withDirectory(runs, false, dir => dir === null ? null : read(join(dir, `${id}.json`), validateRun, { id })))
   }
   function requireRun(id) { if (readRun(id) === null) throw error('NOT_FOUND') }
   return {
     putRun(input) {
       const run = snapshot(input, validateRun)
+      if (remote) return invoke('putRun', run)
       return guarded(() => publish(runs, run, validateRun, { id: run.id }))
     },
     appendEvent(input) {
       const event = snapshot(input, validateEvent)
+      if (remote) return invoke('appendEvent', event)
       return guarded(() => {
         requireRun(event.runId)
         return publish(join(root, 'events', event.runId), event, validateEvent, { id: event.id, runId: event.runId })
@@ -178,6 +197,7 @@ export function createRunStore(directoryPath) {
     readRun,
     readEvents(runId) {
       checkId(runId)
+      if (remote) return invoke('readEvents', runId)
       return guarded(() => {
         requireRun(runId)
         return records(join(root, 'events', runId), validateEvent, { runId })
@@ -187,9 +207,20 @@ export function createRunStore(directoryPath) {
     listRuns(filters = {}) {
       if (!filters || typeof filters !== 'object' || Array.isArray(filters) ||
           Reflect.ownKeys(filters).some(key => !['repo', 'backend', 'parentRunId'].includes(key))) throw error('INVALID_RECORD')
-      return guarded(() => records(runs, validateRun)
+      return guarded(() => (remote ? invoke('listRuns') : records(runs, validateRun))
         .filter(run => Object.entries(filters).every(([key, value]) => run[key] === value))
         .sort(byId))
     },
   }
+}
+
+if (darwinChild) {
+  let response
+  try {
+    const { root, method, args } = JSON.parse(readFileSync(0, 'utf8'))
+    const store = createRunStore(root)
+    if (!Object.hasOwn(store, method) || !Array.isArray(args)) throw error('INVALID_RECORD')
+    response = { result: store[method](...args) }
+  } catch (e) { response = { error: codes.has(e?.code) ? e.code : 'IO_ERROR' } }
+  writeFileSync(1, JSON.stringify(response))
 }

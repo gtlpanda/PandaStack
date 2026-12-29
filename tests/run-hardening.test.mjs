@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { Worker } from 'node:worker_threads'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
+import { NO_RUN_RECORDS } from './run-store-test-support.mjs'
 import { test, NO_LINUX_STORES } from '../scripts/workflow-harness.mjs'
 import { inspectDoctor } from '../graphs/autobuild/tool/lib/doctor.mjs'
 import { loadConfig } from '../graphs/autobuild/tool/lib/config.mjs'
@@ -76,6 +79,57 @@ function instrument(work, fault) {
   }
 }
 const anchored = p => /^\/proc\/self\/fd\/\d+(?:\/|$)/.test(String(p))
+
+await test('the isolated directory walk checks the retained identity before record work', () => fixture(root => {
+  const module = new URL('../core/skills/run-records/store-darwin.mjs', import.meta.url).href
+  const source = `import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { withDarwinDirectory } from ${JSON.stringify(module)}
+const root = fs.realpathSync(process.argv[1])
+assert.equal(withDarwinDirectory(root + '/absent', false, dir => dir), null)
+withDarwinDirectory(root + '/nested/store', true, (dir, fd) => {
+  assert.equal(dir, '.')
+  assert.equal(fs.statSync('.').ino, fs.fstatSync(fd).ino)
+  fs.writeFileSync('record', 'fixture')
+})
+assert.equal(fs.readFileSync(root + '/nested/store/record', 'utf8'), 'fixture')
+fs.symlinkSync(root + '/nested', root + '/alias')
+assert.throws(() => withDarwinDirectory(root + '/alias/store', false, assert.fail), { code: 'CORRUPT' })
+const stat = fs.statSync
+fs.statSync = (path, ...args) => stat(path === '.' ? root : path, ...args)
+syncBuiltinESMExports()
+assert.throws(() => withDarwinDirectory(root + '/refused', true, assert.fail), { code: 'IO_ERROR' })
+assert.equal(fs.existsSync(root + '/refused'), false)`
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', source, root], { encoding: 'utf8' })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+}))
+
+await test('a run-record operation inside a Worker preserves both callers’ cwd', { skip: NO_RUN_RECORDS }, () => fixture(async root => {
+  const source = new URL('../core/skills/run-records/store.mjs', import.meta.url).href
+  const script = new URL('data:text/javascript,' + encodeURIComponent(`
+    import { parentPort, workerData } from 'node:worker_threads'
+    import { createRunStore } from ${JSON.stringify(source)}
+    const { root, run, event } = workerData
+    const cwd = process.cwd()
+    const store = createRunStore(root)
+    const put = store.putRun(run)
+    const append = store.appendEvent(event)
+    parentPort.postMessage({ cwd, after: process.cwd(), put, append, events: store.readEvents(run.id) })
+  `))
+  const cwd = process.cwd()
+  const path = fs.realpathSync(root)
+  const worker = new Worker(script, { workerData: { root: path, run, event } })
+  const result = await new Promise((resolve, reject) => {
+    worker.once('message', resolve)
+    worker.once('error', reject)
+    worker.once('exit', code => reject(new Error(`Worker exited before its result (${code})`)))
+  })
+  assert.deepEqual(result, { cwd, after: cwd, put: { created: true }, append: { created: true }, events: [event] })
+  assert.deepEqual(createRunStore(path).readRun(run.id), run)
+  assert.equal(process.cwd(), cwd)
+}))
 
 await test('normal store I/O stays anchored and directory parents sync before publication', { skip: NO_LINUX_STORES }, () => fixture(root => {
   const store = createRunStore(join(root, 'nested/store'))
