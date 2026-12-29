@@ -178,6 +178,7 @@ await test('managed gate refuses an early receipt that expires while a later ans
     answer('second')
     const ready = await waiting
     assert.equal(queue.read('second').state, 'acknowledged')
+    assert.equal(queue.read('choice').state, 'acknowledged')
     assert.throws(() => ready.beforeLaunch(), code('EXPIRED'))
   } finally {
     controller.abort()
