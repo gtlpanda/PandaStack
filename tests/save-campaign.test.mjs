@@ -14,16 +14,24 @@ const settings = {
   candidate: 'b'.repeat(64),
   testId: 'note.persist.v1',
   viewport: { width: 800, height: 600 },
-  thresholdMs: 5,
-  trialTimeoutMs: 2000,
+  thresholdUs: 5_000,
+  trialTimeoutUs: 2_000_000,
   warmupSaves: 2,
   resetId: 'notes-empty'
 }
 const saved = () => JSON.parse(JSON.stringify(makeCampaign(settings)))
 
+await test('rejects the legacy millisecond campaign format', () => {
+  const { thresholdUs, trialTimeoutUs, ...rest } = settings
+  const legacy = { ...rest, thresholdMs: 5, trialTimeoutMs: 2000 }
+  assert.equal(checkCampaign({ ...saved(), version: 1, settings: legacy }), 'Campaign version does not match')
+  assert.equal(checkCampaign({ ...saved(), settings: legacy }), 'Invalid settings key "thresholdMs"')
+  assert.throws(() => makeCampaign(legacy), { message: 'Invalid settings key "thresholdMs"' })
+})
+
 await test('schedules 40 consecutive trials in alternating AB then AA pairs', () => {
   const { version, trials } = makeCampaign(settings)
-  assert.equal(version, 1)
+  assert.equal(version, 2)
   assert.equal(trials.length, 40)
   assert.deepEqual(trials.slice(0, 8).map(t => t.arm), ['A', 'B', 'A1', 'A2', 'B', 'A', 'A2', 'A1'])
   const starts = { A: 0, B: 0, A1: 0, A2: 0 }
@@ -57,7 +65,7 @@ await test('digests the full campaign independent of key order', () => {
   for (const change of [
     { baseline: 'c'.repeat(64) }, { candidate: 'd'.repeat(40) }, { testId: 'other' },
     { viewport: { ...settings.viewport, width: 801 } }, { viewport: { ...settings.viewport, height: 601 } },
-    { thresholdMs: 6 }, { trialTimeoutMs: 2001 }, { warmupSaves: 3 }, { resetId: 'other' }
+    { thresholdUs: 5_001 }, { trialTimeoutUs: 2_000_001 }, { warmupSaves: 3 }, { resetId: 'other' }
   ]) assert.notEqual(makeCampaign({ ...settings, ...change }).digest, digest)
 })
 
@@ -71,6 +79,7 @@ await test('names every missing setting and viewport dimension', () => {
 })
 
 const wrongNumber = [null, '5', '', 0, -1, NaN, Infinity, [], {}]
+const wrongDuration = [...wrongNumber, Object(5), 2 ** 53 + 2]
 const wrongString = [null, 5, '', 0, -1, NaN, Infinity, [], ['x'], {}]
 const wrongCommit = [...wrongString, 'a'.repeat(39), 'a'.repeat(41), 'a'.repeat(63), 'a'.repeat(65),
   'A'.repeat(40), 'g'.repeat(40), 'a'.repeat(39) + '\n', 'a'.repeat(40) + '\n']
@@ -80,8 +89,10 @@ for (const [key, values] of Object.entries({
   candidate: wrongCommit,
   testId: wrongString,
   viewport: [null, [], '', 5],
-  thresholdMs: [...wrongNumber, -0, settings.trialTimeoutMs, settings.trialTimeoutMs + 1],
-  trialTimeoutMs: [...wrongNumber, 10.5, 600001],
+  thresholdUs: [...wrongDuration, -0, settings.thresholdUs - 2 ** -40, settings.thresholdUs + 2 ** -40,
+    settings.trialTimeoutUs - 2 ** -32, settings.trialTimeoutUs, settings.trialTimeoutUs + 1],
+  trialTimeoutUs: [...wrongDuration, 999, 600_000_001,
+    settings.trialTimeoutUs - 2 ** -32, settings.trialTimeoutUs + 2 ** -32],
   warmupSaves: [...wrongNumber, 1.5, 21],
   resetId: wrongString
 })) {
@@ -97,10 +108,13 @@ await test('validates each viewport dimension and accepts the inclusive bounds',
       assert.throws(() => makeCampaign({ ...settings, viewport }), new RegExp(`viewport\\.${key}`))
     }
   }
-  for (const [dimension, trialTimeoutMs, warmupSaves] of [[1, 1, 1], [10000, 600000, 20]]) {
-    const input = { ...settings, viewport: { width: dimension, height: dimension }, trialTimeoutMs, warmupSaves,
-      thresholdMs: 0.5 }
-    assert.deepEqual(makeCampaign(input).settings, input)
+  for (const [dimension, trialTimeoutUs, warmupSaves] of [[1, 1000, 1], [10000, 600_000_000, 20]]) {
+    const input = { ...settings, viewport: { width: dimension, height: dimension }, trialTimeoutUs, warmupSaves,
+      thresholdUs: 1 }
+    for (const thresholdUs of [1, trialTimeoutUs - 1]) {
+      const measured = { ...input, thresholdUs }
+      assert.deepEqual(makeCampaign(measured).settings, measured)
+    }
   }
 })
 
@@ -125,10 +139,34 @@ await test('requires settings to be data and refuses accessors without running t
   assert.throws(() => makeCampaign(Object.defineProperty({ ...settings }, 'resetId', { enumerable: false })), /resetId/)
 })
 
+await test('rejects a trial that serializes as a boolean', () => {
+  const campaign = saved()
+  assert.equal(checkCampaign(campaign), null)
+  const boxedTrial = Object.setPrototypeOf(Object(true), Object.prototype)
+  campaign.trials[0] = Object.assign(boxedTrial, campaign.trials[0])
+  assert.equal(JSON.parse(JSON.stringify(campaign)).trials[0], true)
+
+  const reason = checkCampaign(campaign)
+  assert.ok(typeof reason === 'string' && /trial/i.test(reason),
+    `Expected a trial validation reason before serialization, got ${JSON.stringify(reason)}`)
+})
+
+await test('rejects prototype-masked boxed primitives at each record boundary', () => {
+  const campaign = saved()
+  for (const value of [true, 1, 1n, Symbol('boxed'), '']) {
+    const boxed = data => Object.assign(Object.setPrototypeOf(Object(value), Object.prototype), data)
+    assert.equal(checkCampaign(boxed(campaign)), 'Invalid campaign')
+    assert.throws(() => makeCampaign(boxed(settings)), { message: 'Invalid settings' })
+    assert.throws(() => makeCampaign({ ...settings, viewport: boxed(settings.viewport) }), { message: 'Invalid viewport' })
+    const [first, ...rest] = campaign.trials
+    assert.equal(checkCampaign({ ...campaign, trials: [boxed(first), ...rest] }), 'Campaign trials do not match')
+  }
+})
+
 await test('checks saved campaigns against regenerated settings, digest and trial order', () => {
   assert.equal(checkCampaign(saved()), null)
   for (const [edit, reason] of [
-    [c => { c.settings.thresholdMs++ }, /digest/],
+    [c => { c.settings.thresholdUs++ }, /digest/],
     [c => { [c.trials[0], c.trials[1]] = [c.trials[1], c.trials[0]] }, /trials/],
     [c => { c.trials.pop() }, /trials/],
     [c => { c.trials[0].extra = true }, /trials/],
@@ -142,7 +180,7 @@ await test('checks saved campaigns against regenerated settings, digest and tria
     [c => { Object.defineProperty(c.trials[0], 'build', { enumerable: false }) }, /trials/],
     [c => { c.settings.viewport = null }, /viewport/],
     [c => { c.settings['extra\nline\u2028\u2029'] = true }, /settings.*extra\\nline\\u2028\\u2029/],
-    [c => { c.version = 2 }, /version/],
+    [c => { c.version = 3 }, /version/],
     [c => { c.extra = true }, /extra/]
   ]) {
     const campaign = saved()
