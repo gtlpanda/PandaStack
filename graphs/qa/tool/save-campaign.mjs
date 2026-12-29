@@ -1,11 +1,12 @@
-// Fix the settings and trial order for a repeatable slow-save measurement.
+// Fix the microsecond limits and trial order for a repeatable slow-save measurement.
 import { types } from 'node:util'
 import { canonical, record, sha } from '../../../core/skills/native-runtime/boundary.mjs'
 
 const settingKeys = [
-  'baseline', 'candidate', 'testId', 'viewport', 'thresholdMs', 'trialTimeoutMs', 'warmupSaves', 'resetId'
+  'baseline', 'candidate', 'testId', 'viewport', 'thresholdUs', 'trialTimeoutUs', 'warmupSaves', 'resetId'
 ]
 const campaignKeys = ['version', 'settings', 'trials', 'digest']
+const campaignVersion = 2
 
 function invalid(field) {
   throw new Error(`Invalid ${field}`)
@@ -33,17 +34,17 @@ function readFields(value, field, keys) {
 
 const commitId = value => typeof value === 'string' && [40, 64].includes(value.length) && !/[^a-f0-9]/.test(value)
 const nonEmpty = value => typeof value === 'string' && value.length > 0
-const wholeInRange = (value, max) => Number.isInteger(value) && value >= 1 && value <= max
+const wholeInRange = (value, max, min = 1) => Number.isSafeInteger(value) && value >= min && value <= max
 
 function copySettings(input) {
   const settings = readFields(input, 'settings', settingKeys)
-  const { baseline, candidate, testId, viewport, thresholdMs, trialTimeoutMs, warmupSaves, resetId } = settings
+  const { baseline, candidate, testId, viewport, thresholdUs, trialTimeoutUs, warmupSaves, resetId } = settings
   if (!commitId(baseline)) invalid('baseline')
   if (!commitId(candidate)) invalid('candidate')
   if (candidate === baseline) throw new Error('candidate must differ from baseline')
   if (!nonEmpty(testId)) invalid('testId')
-  if (!wholeInRange(trialTimeoutMs, 600000)) invalid('trialTimeoutMs')
-  if (!Number.isFinite(thresholdMs) || thresholdMs <= 0 || thresholdMs >= trialTimeoutMs) invalid('thresholdMs')
+  if (!wholeInRange(trialTimeoutUs, 600_000_000, 1000)) invalid('trialTimeoutUs')
+  if (!wholeInRange(thresholdUs, trialTimeoutUs - 1)) invalid('thresholdUs')
   if (!wholeInRange(warmupSaves, 20)) invalid('warmupSaves')
   if (!nonEmpty(resetId)) invalid('resetId')
   const dimensions = readFields(viewport, 'viewport', ['width', 'height'])
@@ -69,7 +70,7 @@ function planTrials({ baseline, candidate }) {
 
 export function makeCampaign(input) {
   const settings = copySettings(input)
-  const plan = { version: 1, settings, trials: planTrials(settings) }
+  const plan = { version: campaignVersion, settings, trials: planTrials(settings) }
   return Object.freeze({ ...plan, digest: sha(canonical(plan)) })
 }
 
@@ -92,8 +93,8 @@ function matches(value, expected) {
 export function checkCampaign(campaign) {
   try {
     const saved = readFields(campaign, 'campaign', campaignKeys)
+    if (saved.version !== campaignVersion) return 'Campaign version does not match'
     const planned = makeCampaign(saved.settings)
-    if (saved.version !== planned.version) return 'Campaign version does not match'
     if (!matches(saved.trials, planned.trials)) return 'Campaign trials do not match'
     if (saved.digest !== planned.digest) return 'Campaign digest does not match'
     return null

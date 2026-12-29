@@ -1,12 +1,10 @@
-// Validate a campaign's measured samples and summarize paired save deltas.
+// Validate whole-microsecond samples and summarize paired save deltas.
 import { types } from 'node:util'
 import { fields } from '../../../core/skills/native-runtime/boundary.mjs'
 import { checkCampaign, quoteKey } from './save-campaign.mjs'
 
 const trialKeys = ['index', 'set', 'pair', 'arm', 'build']
-const sampleKeys = new Set([...trialKeys, 'campaignDigest', 'phase', 'status', 'durationMs', 'readbackOk'])
-const microsecondsPerMs = 1000
-const milliseconds = microseconds => microseconds / microsecondsPerMs
+const sampleKeys = new Set([...trialKeys, 'campaignDigest', 'phase', 'status', 'durationUs', 'readbackOk'])
 const inconclusive = reason => ({ verdict: 'INCONCLUSIVE', reason, ab: null, aa: null })
 
 function sampleFields(value, label) {
@@ -39,27 +37,21 @@ function measuredDuration(value, trial, { digest, settings }) {
   if (sample.status === 'failed') throw new Error(`${label} failed`)
   if (sample.status !== 'ok') throw new Error(`${label} has invalid status`)
   if (sample.readbackOk !== true) throw new Error(`${label} failed readback`)
-  if (!Number.isFinite(sample.durationMs) || sample.durationMs < 0) {
-    throw new Error(`${label} duration must be a finite nonnegative number`)
+  if (!Number.isSafeInteger(sample.durationUs) || sample.durationUs < 0) {
+    throw new Error(`${label} durationUs must be a nonnegative safe integer`)
   }
-  if (sample.durationMs > settings.trialTimeoutMs) throw new Error(`${label} exceeds the trial timeout`)
-  // Round each admitted duration to whole microseconds before pairing.
-  return Math.round(sample.durationMs * microsecondsPerMs) + 0
+  if (sample.durationUs > settings.trialTimeoutUs) throw new Error(`${label} exceeds the trial timeout`)
+  return sample.durationUs + 0
 }
 
 function statistics(deltasUs) {
   const sorted = deltasUs.toSorted((a, b) => a - b)
   const middle = sorted.length / 2
-  const minUs = sorted[0]
-  const maxUs = sorted.at(-1)
+  // The campaign timeout bounds both middle deltas, so their sum and any half-microsecond are exact.
   return {
-    minUs,
-    maxUs,
-    summary: {
-      deltasMs: deltasUs.map(milliseconds),
-      medianMs: milliseconds((sorted[middle - 1] + sorted[middle]) / 2),
-      spreadMs: { min: milliseconds(minUs), max: milliseconds(maxUs) }
-    }
+    deltasUs,
+    medianUs: (sorted[middle - 1] + sorted[middle]) / 2,
+    spreadUs: { min: sorted[0], max: sorted.at(-1) }
   }
 }
 
@@ -87,16 +79,15 @@ export function summarizeCampaign(campaign, samples) {
   }
   if (Reflect.ownKeys(samples).length !== trials.length + 1) return inconclusive('Samples contain extra properties')
 
-  const { summary: ab, minUs: abMin, maxUs: abMax } = statistics(pairs.map(({ A, B }) => B - A))
-  const { summary: aa, minUs: aaMin, maxUs: aaMax } = statistics(pairs.map(({ A1, A2 }) => A2 - A1))
-  // The median converts once from exact half-microseconds. Keep the threshold as declared.
-  if (Math.abs(ab.medianMs) < settings.thresholdMs) {
+  const ab = statistics(pairs.map(({ A, B }) => B - A))
+  const aa = statistics(pairs.map(({ A1, A2 }) => A2 - A1))
+  if (Math.abs(ab.medianUs) < settings.thresholdUs) {
     return { verdict: 'NO_MEANINGFUL_CHANGE', reason: 'Median change is inside the threshold', ab, aa }
   }
-  if (abMin <= aaMax && aaMin <= abMax) {
+  if (ab.spreadUs.min <= aa.spreadUs.max && aa.spreadUs.min <= ab.spreadUs.max) {
     return { verdict: 'INCONCLUSIVE', reason: 'A/B spread overlaps the A/A control', ab, aa }
   }
-  const slower = ab.medianMs > 0
+  const slower = ab.medianUs > 0
   return {
     verdict: slower ? 'SLOWER' : 'FASTER',
     reason: `Median ${slower ? 'slowdown' : 'speedup'} reaches the threshold and clears the A/A control`,

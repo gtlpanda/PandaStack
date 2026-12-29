@@ -10,7 +10,7 @@ const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import
 const test = direct ? nodeTest : workflowTest
 const campaign = makeCampaign({
   baseline: 'a'.repeat(40), candidate: 'b'.repeat(64), testId: 'note.persist.v1',
-  viewport: { width: 800, height: 600 }, thresholdMs: 5, trialTimeoutMs: 400, warmupSaves: 2, resetId: 'empty'
+  viewport: { width: 800, height: 600 }, thresholdUs: 5_000, trialTimeoutUs: 400_000, warmupSaves: 2, resetId: 'empty'
 })
 
 function samplesFor(ab = 0, aa = 0) {
@@ -18,14 +18,14 @@ function samplesFor(ab = 0, aa = 0) {
     const deltas = trial.arm === 'B' ? ab : trial.arm === 'A2' ? aa : 0
     return {
       ...trial, campaignDigest: campaign.digest, phase: 'measured', status: 'ok', readbackOk: true,
-      durationMs: 100 + (Array.isArray(deltas) ? deltas[trial.pair - 1] : deltas)
+      durationUs: 100_000 + (Array.isArray(deltas) ? deltas[trial.pair - 1] : deltas)
     }
   })
 }
 
 function withPairDurations(sample, durations, sign) {
   const baseline = sample.arm === 'A' || sample.arm === 'A1'
-  return { ...sample, durationMs: durations[baseline === (sign > 0) ? 0 : 1] }
+  return { ...sample, durationUs: durations[baseline === (sign > 0) ? 0 : 1] }
 }
 
 const resultFor = samples => summarizeCampaign(campaign, samples)
@@ -33,92 +33,101 @@ const invalid = (samples, reason) => assert.deepEqual(resultFor(samples), {
   verdict: 'INCONCLUSIVE', reason, ab: null, aa: null
 })
 
+await test('refuses the legacy fractional sample that rounded across the threshold', () => {
+  const plan = makeCampaign({ ...campaign.settings, thresholdUs: 1061, trialTimeoutUs: 4000 })
+  const legacy = samplesFor().map(({ durationUs, ...sample }) => ({
+    ...sample, campaignDigest: plan.digest, durationMs: sample.arm === 'B' ? 2.0604999999999998 : 1
+  }))
+  assert.equal(summarizeCampaign(plan, legacy).reason, 'Sample 1 has unknown key "durationMs"',
+    'A legacy duration must be refused before the threshold comparison')
+  for (const [candidate, verdict] of [[2060, 'NO_MEANINGFUL_CHANGE'], [2061, 'SLOWER'], [2062, 'SLOWER']]) {
+    const samples = samplesFor().map(sample => ({
+      ...sample, campaignDigest: plan.digest, durationUs: sample.arm === 'B' ? candidate : 1000
+    }))
+    const result = summarizeCampaign(plan, samples)
+    assert.equal(result.verdict, verdict)
+    assert.equal(result.ab.medianUs, candidate - 1000)
+  }
+})
+
 await test('a fixed delay slows the candidate in either run order', () => {
-  const samples = samplesFor(8, [0, 1, -1, 0, 1, -1, 0, 1, -1, 0])
+  const samples = samplesFor(8_000, [0, 1, -1, 0, 1, -1, 0, 1, -1, 0])
   const before = structuredClone(samples)
   const result = resultFor(samples)
   assert.equal(result.verdict, 'SLOWER')
   assert.match(result.reason, /slowdown.*threshold.*control/)
-  assert.deepEqual(result.ab, { deltasMs: Array(10).fill(8), medianMs: 8, spreadMs: { min: 8, max: 8 } })
-  assert.deepEqual(result.aa, { deltasMs: [0, 1, -1, 0, 1, -1, 0, 1, -1, 0], medianMs: 0,
-    spreadMs: { min: -1, max: 1 } })
+  assert.deepEqual(result.ab, { deltasUs: Array(10).fill(8000), medianUs: 8000, spreadUs: { min: 8000, max: 8000 } })
+  assert.deepEqual(result.aa, { deltasUs: [0, 1, -1, 0, 1, -1, 0, 1, -1, 0], medianUs: 0,
+    spreadUs: { min: -1, max: 1 } })
   assert.deepEqual(samples, before)
 })
 
 await test('uses the even median and includes both signed threshold boundaries', () => {
   for (const [sign, verdict] of [[1, 'SLOWER'], [-1, 'FASTER']]) {
-    const deltas = [...Array(5).fill(6 * sign), ...Array(5).fill(4 * sign)]
+    const deltas = [...Array(5).fill(6_000 * sign), ...Array(5).fill(4_000 * sign)]
     const result = resultFor(samplesFor(deltas))
     assert.equal(result.verdict, verdict)
-    assert.equal(result.ab.medianMs, 5 * sign)
-    assert.deepEqual(result.ab.deltasMs, deltas)
+    assert.equal(result.ab.medianUs, 5_000 * sign)
+    assert.deepEqual(result.ab.deltasUs, deltas)
   }
 })
 
 await test('checks control overlap when a fractional median reaches either signed threshold', () => {
   for (const [end, median, verdict] of [
-    [136, 5, 'INCONCLUSIVE'], [135.999, 4.9995, 'NO_MEANINGFUL_CHANGE'], [136.001, 5.0005, 'INCONCLUSIVE']
+    [136_000, 5_000, 'INCONCLUSIVE'], [135_999, 4_999.5, 'NO_MEANINGFUL_CHANGE'], [136_001, 5_000.5, 'INCONCLUSIVE']
   ]) {
     for (const sign of [1, -1]) {
       const samples = samplesFor().map(sample => sample.set === 'AA' ? sample
-        : withPairDurations(sample, sample.pair <= 5 ? [126, 0.8] : [0.8, end], sign))
+        : withPairDurations(sample, sample.pair <= 5 ? [126_000, 800] : [800, end], sign))
       const result = resultFor(samples)
       assert.equal(result.verdict, verdict, 'A fractional median reaching the threshold must check control overlap')
-      assert.equal(result.ab.medianMs, sign * median)
-      assert.equal(result.aa.medianMs, 0)
+      assert.equal(result.ab.medianUs, sign * median)
+      assert.equal(result.aa.medianUs, 0)
       if (verdict === 'INCONCLUSIVE') assert.match(result.reason, /overlaps.*A\/A control/)
     }
   }
 })
 
-await test('compares the exact declared threshold with the quantized median', () => {
-  for (const [thresholdMs, verdict] of [[8.0009, 'SLOWER'], [8.001, 'SLOWER'], [8.0011, 'NO_MEANINGFUL_CHANGE']]) {
-    const plan = makeCampaign({ ...campaign.settings, thresholdMs })
-    const samples = samplesFor().map(sample => ({ ...(sample.set === 'AA' ? sample
-      : withPairDurations(sample, [126.2, 134.201], 1)), campaignDigest: plan.digest }))
-    assert.equal(summarizeCampaign(plan, samples).verdict, verdict)
-  }
-})
-
 await test('reports no meaningful change strictly inside the threshold', () => {
-  for (const delta of [0, 4.5, -4.5]) {
+  for (const delta of [0, 4_500, -4_500]) {
     const result = resultFor(samplesFor(delta))
     assert.equal(result.verdict, 'NO_MEANINGFUL_CHANGE')
     assert.match(result.reason, /inside the threshold/)
-    assert.equal(result.ab.medianMs, delta)
+    assert.equal(result.ab.medianUs, delta)
   }
-  const zeros = samplesFor().map(sample => ({ ...sample, durationMs: sample.arm === 'B' ? -0 : 0 }))
-  assert.deepEqual(resultFor(zeros).ab.deltasMs, Array(10).fill(0))
+  const zeros = samplesFor().map(sample => ({ ...sample, durationUs: sample.arm === 'B' ? -0 : 0 }))
+  assert.deepEqual(resultFor(zeros).ab.deltasUs, Array(10).fill(0))
 })
 
 await test('distinguishes both touching spread bounds from separation by one microsecond', () => {
-  const bounds = [[8.8, 8, false], [8.8008, 8.001, true], [8.801, 8.001, true], [8.802, 8.002, true]]
+  const bounds = [[8800, 8000, false], [8801, 8001, true], [8802, 8002, true]]
   for (const sign of [1, -1]) {
     for (const [end, noise, overlap] of bounds) {
-      const samples = samplesFor().map(sample => sample.set === 'AB' ? withPairDurations(sample, [126, 134.001], sign)
-        : sample.pair === 1 ? withPairDurations(sample, [0.8, end], sign) : sample)
+      const samples = samplesFor().map(sample => sample.set === 'AB'
+        ? withPairDurations(sample, [126_000, 134_001], sign)
+        : sample.pair === 1 ? withPairDurations(sample, [800, end], sign) : sample)
       const result = resultFor(samples)
       assert.equal(result.verdict, overlap ? 'INCONCLUSIVE' : sign > 0 ? 'SLOWER' : 'FASTER')
       if (overlap) assert.match(result.reason, /overlaps.*A\/A control/)
-      assert.deepEqual(result.ab.spreadMs, { min: sign * 8.001, max: sign * 8.001 })
-      assert.deepEqual(result.aa.spreadMs, sign > 0 ? { min: 0, max: noise } : { min: -noise, max: 0 })
+      assert.deepEqual(result.ab.spreadUs, { min: sign * 8001, max: sign * 8001 })
+      assert.deepEqual(result.aa.spreadUs, sign > 0 ? { min: 0, max: noise } : { min: -noise, max: 0 })
     }
   }
 })
 
 await test('keeps outliers in the spread without substituting the mean for the median', () => {
-  const outlier = resultFor(samplesFor([150, ...Array(9).fill(8)]))
+  const outlier = resultFor(samplesFor([150_000, ...Array(9).fill(8000)]))
   assert.equal(outlier.verdict, 'SLOWER')
-  assert.equal(outlier.ab.medianMs, 8)
-  assert.deepEqual(outlier.ab.spreadMs, { min: 8, max: 150 })
-  const overlap = resultFor(samplesFor([0, ...Array(9).fill(8)]))
+  assert.equal(outlier.ab.medianUs, 8000)
+  assert.deepEqual(outlier.ab.spreadUs, { min: 8000, max: 150_000 })
+  const overlap = resultFor(samplesFor([0, ...Array(9).fill(8000)]))
   assert.equal(overlap.verdict, 'INCONCLUSIVE')
-  assert.equal(overlap.ab.medianMs, 8)
-  assert.equal(resultFor(samplesFor([150, ...Array(9).fill(0)])).verdict, 'NO_MEANINGFUL_CHANGE')
+  assert.equal(overlap.ab.medianUs, 8000)
+  assert.equal(resultFor(samplesFor([150_000, ...Array(9).fill(0)])).verdict, 'NO_MEANINGFUL_CHANGE')
 })
 
 await test('requires the unaltered campaign and every scheduled sample in order', () => {
-  const altered = { ...campaign, settings: { ...campaign.settings, thresholdMs: 6 } }
+  const altered = { ...campaign, settings: { ...campaign.settings, thresholdUs: 5001 } }
   assert.deepEqual(summarizeCampaign(altered, samplesFor()), {
     verdict: 'INCONCLUSIVE', reason: 'Campaign digest does not match', ab: null, aa: null
   })
@@ -149,14 +158,16 @@ await test('rejects timeout, failed readback, failed saves and warm-up in either
   }
 })
 
-await test('requires finite nonnegative primitive durations within the pinned deadline', () => {
+await test('requires safe nonnegative whole microseconds within the pinned deadline', () => {
   const samples = samplesFor(8)
-  for (const durationMs of [NaN, Infinity, -Infinity, -1, '', '5', null, Object(5)]) {
-    invalid(samples.with(0, { ...samples[0], durationMs }), 'Sample 1 duration must be a finite nonnegative number')
+  for (const durationUs of [NaN, Infinity, -Infinity, -1, -Number.MIN_VALUE, Number.MIN_VALUE,
+    '', '5', null, Object(5), 2 ** 53 + 2,
+    2060.5 - 2 ** -41, 2060.5, 2060.5 + 2 ** -41, 5000 - 2 ** -40, 5000 + 2 ** -40,
+    400_000 - 2 ** -34, 400_000 + 2 ** -34]) {
+    invalid(samples.with(0, { ...samples[0], durationUs }), 'Sample 1 durationUs must be a nonnegative safe integer')
   }
-  invalid(samples.with(0, { ...samples[0], durationMs: 400.0001 }), 'Sample 1 exceeds the trial timeout')
-  assert.ok(resultFor(samples.with(0, { ...samples[0], durationMs: 400 })).ab)
-  assert.ok(resultFor(samples.with(0, { ...samples[0], durationMs: 399.9999 })).ab)
+  invalid(samples.with(0, { ...samples[0], durationUs: 400_001 }), 'Sample 1 exceeds the trial timeout')
+  for (const durationUs of [0, 399999, 400000]) assert.ok(resultFor(samples.with(0, { ...samples[0], durationUs })).ab)
 })
 
 await test('rejects malformed sample containers and records without invoking input hooks', () => {
@@ -176,7 +187,7 @@ await test('rejects malformed sample containers and records without invoking inp
   invalid(Object.assign([...samples], { extra: true }), 'Samples contain extra properties')
   const boxed = Object.assign(Object.setPrototypeOf(Object(true), Object.prototype), samples[0])
   for (const value of [null, [], 3, '', boxed, Object.assign(Object.create({}), samples[0]),
-    new Proxy(samples[0], { ownKeys: trap }), { ...samples[0], get durationMs() { return trap() } }]) {
+    new Proxy(samples[0], { ownKeys: trap }), { ...samples[0], get durationUs() { return trap() } }]) {
     invalid(samples.with(0, value), 'Sample 1 must be a plain data record')
   }
   assert.equal(read, false)
@@ -184,8 +195,8 @@ await test('rejects malformed sample containers and records without invoking inp
 
 await test('requires exact fields and keeps caller text quoted on one line', () => {
   const samples = samplesFor()
-  const { durationMs: omitted, ...missing } = samples[0]
-  invalid(samples.with(0, missing), 'Sample 1 is missing durationMs')
+  const { durationUs: omitted, ...missing } = samples[0]
+  invalid(samples.with(0, missing), 'Sample 1 is missing durationUs')
   const unknown = { ...samples[0], ['extra\n\u0085\u2028\u2029']: true }
   invalid(samples.with(0, unknown), 'Sample 1 has unknown key "extra\\n\\u0085\\u2028\\u2029"')
 })
