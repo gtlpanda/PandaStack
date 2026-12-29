@@ -178,7 +178,7 @@ await test('the non-checkout fixture uses a writable configured temp directory',
     if (previous === undefined) delete process.env.TMPDIR
     else process.env.TMPDIR = previous
   }
-}))
+}, nonCheckoutHome))
 await test('the non-checkout fixture falls back from a Git directory', () => withHome(null, ({ home }) => {
   const init = spawnSync('git', ['-C', home, 'init', '-q'], { encoding: 'utf8' })
   assert.ifError(init.error)
@@ -188,7 +188,7 @@ await test('the non-checkout fixture falls back from a Git directory', () => wit
     assert.equal(dirname(fallback), dirname(home))
     assert.ok(isOutsideGit(fallback))
   } finally { rmSync(fallback, { recursive: true, force: true }) }
-}))
+}, nonCheckoutHome))
 await test("after the owner's decision on a decline, a hunt that would leave a needed lens out stops before any model runs", async () => {
   const decided = repo => {
     const head = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), common = join(repo, '.git')

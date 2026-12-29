@@ -1,6 +1,7 @@
 // Summarize captured macOS CI suite output and reject incomplete reports.
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const suites = { validation: 'Validation', workflow: 'Workflow', autobuild: 'Autobuild' }
 const failureLimit = 50
@@ -53,9 +54,15 @@ function suiteReport(id, log) {
       if (skip !== null) record(skip)
       const nativeSkip = line.match(/^\s*﹣ .*? \([\d.]+ms\)(?: # (.*))?$/u)
       if (nativeSkip) record(nativeSkip[1] === 'SKIP' ? '' : nativeSkip[1] ?? '')
-      if (line.startsWith('  FAIL ')) {
-        recordFailure(line.slice(7))
-        if (/^  FAIL .+ exited \S+ after its tests passed$/.test(line)) workflowFallbacks++
+      // The pool can append its diagnostic to a child's unterminated output.
+      const appended = line.match(/  FAIL ((?:tests|graphs)\/.+?\.test\.mjs .+)$/)?.[1] ?? ''
+      const exited = / (?:exited \S+ after its tests passed|reported no test counts \(exit \S+\))$/.test(appended)
+      const timedOut = / still running after \d+ ms \(PANDASTACK_TEST_FILE_TIMEOUT_MS\); killed$/.test(appended)
+      let failure = line.startsWith('  FAIL ') ? line.slice(7) : null
+      if (exited || timedOut) failure = appended
+      if (failure !== null) {
+        recordFailure(failure)
+        if (/ exited \S+ after its tests passed$/.test(failure)) workflowFallbacks++
       }
       const nativeFailure = line.match(/^\s*✖ (.+?) \([\d.]+ms\)$/u)
       if (nativeFailure && !nativeFailures.has(line.trim())) {
@@ -178,4 +185,9 @@ function main() {
   process.exitCode = ok ? 0 : 1
 }
 
-if (import.meta.main) main()
+function legacyMain() {
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) }
+  catch { return false }
+}
+
+if (import.meta.main ?? (process.argv[1] && legacyMain())) main()
