@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync, mkdirSync, symlinkSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync, mkdirSync, symlinkSync, readFileSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -84,7 +84,7 @@ await test('symlinked roots, ancestor directories, event directories and event f
   symlinkSync(outside, join(dir, 'store/events'))
   rejects(() => s.appendEvent(event()), 'CORRUPT')
   rejects(() => s.readEvents('run-1'), 'CORRUPT')
-  rmSync(join(dir, 'store/events')); mkdirSync(join(dir, 'store/events/run-1'), { recursive: true })
+  unlinkSync(join(dir, 'store/events')); mkdirSync(join(dir, 'store/events/run-1'), { recursive: true })
   const target = join(outside, 'event.json'); writeFileSync(target, JSON.stringify(event()))
   symlinkSync(target, join(dir, 'store/events/run-1/event-1.json'))
   rejects(() => s.readEvents('run-1'), 'CORRUPT')

@@ -53,12 +53,18 @@ export function traceRunStore(work, faults = []) {
 }
 
 export function installTrace(faults) {
+  let bypass = false
   // Exercise the real child entry point with the metadata available on Node 24.0.
   registerHooks({
     load(url, context, nextLoad) {
-      const loaded = nextLoad(url, context)
-      if (url !== storeUrl.href) return loaded
-      return { ...loaded, source: 'delete import.meta.main;\n' + Buffer.from(loaded.source).toString('utf8') }
+      // Older Node releases close their own module-source descriptors through fs.
+      const prior = bypass
+      bypass = true
+      try {
+        const loaded = nextLoad(url, context)
+        if (url !== storeUrl.href) return loaded
+        return { ...loaded, source: 'delete import.meta.main;\n' + Buffer.from(loaded.source).toString('utf8') }
+      } finally { bypass = prior }
     }
   })
 
@@ -68,7 +74,6 @@ export function installTrace(faults) {
   const descriptors = new Map()
   const trace = []
   let linked = false
-  let bypass = false
   for (const name of names) fs[name] = (...args) => {
     if (bypass) return saved[name](...args)
     if (args[0] instanceof URL ||
