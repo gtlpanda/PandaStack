@@ -243,14 +243,23 @@ await test('lists workflow pool failures after a partial output line', async () 
     { label: 'tests/timeout.test.mjs', code: null, signal: 'SIGTERM', countsText: '', timedOutMs: 500 }
   ].map(file => settle({ output: 'partial output', ...file }))
   const log = files.map(file => file.text).join('') +
-    'info:  FAIL tests/noise.test.mjs exited 9 after its tests passed (quoted)\nTEST-WORKFLOW: 1 passed, 3 failed\n'
+    'TEST-WORKFLOW: 1 passed, 3 failed\n'
   const { text, ok } = summarize([{ id: 'workflow', outcome: 'failure', log }])
   assert.equal(ok, false)
   assert.match(text, /\| Workflow \| 4 \| 1 \| 3 \| 0 \| failure \|/)
   assert.match(text, /tests\/exit\.test\.mjs exited 4/)
   assert.match(text, /tests\/crash\.test\.mjs reported no test counts \(exit SIGABRT\)/)
   assert.match(text, /tests\/timeout\.test\.mjs still running after 500 ms/)
-  assert.doesNotMatch(text, /progress|partial output|noise\.test\.mjs/)
+  assert.doesNotMatch(text, /progress|partial output/)
+})
+
+await test('ignores a quoted workflow pool diagnostic in passing output', async () => {
+  const { summarize } = await summary()
+  const log = 'info:  FAIL tests/noise.test.mjs exited 9 after its tests passed\nTEST-WORKFLOW: 1 passed, 0 failed\n'
+  const { text, ok } = summarize([{ id: 'workflow', outcome: 'success', log }])
+  assert.equal(ok, true)
+  assert.match(text, /\| Workflow \| 1 \| 1 \| 0 \| 0 \| success \|/)
+  assert.doesNotMatch(text, /### Failures|noise\.test\.mjs/)
 })
 
 await test('caps the escaped failure list at 50 entries', async () => {

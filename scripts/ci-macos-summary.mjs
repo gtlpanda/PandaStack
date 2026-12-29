@@ -54,15 +54,9 @@ function suiteReport(id, log) {
       if (skip !== null) record(skip)
       const nativeSkip = line.match(/^\s*﹣ .*? \([\d.]+ms\)(?: # (.*))?$/u)
       if (nativeSkip) record(nativeSkip[1] === 'SKIP' ? '' : nativeSkip[1] ?? '')
-      // The pool can append its diagnostic to a child's unterminated output.
-      const appended = line.match(/  FAIL ((?:tests|graphs)\/.+?\.test\.mjs .+)$/)?.[1] ?? ''
-      const exited = / (?:exited \S+ after its tests passed|reported no test counts \(exit \S+\))$/.test(appended)
-      const timedOut = / still running after \d+ ms \(PANDASTACK_TEST_FILE_TIMEOUT_MS\); killed$/.test(appended)
-      let failure = line.startsWith('  FAIL ') ? line.slice(7) : null
-      if (exited || timedOut) failure = appended
-      if (failure !== null) {
-        recordFailure(failure)
-        if (/ exited \S+ after its tests passed$/.test(failure)) workflowFallbacks++
+      if (line.startsWith('  FAIL ')) {
+        recordFailure(line.slice(7))
+        if (/^  FAIL .+ exited \S+ after its tests passed$/.test(line)) workflowFallbacks++
       }
       const nativeFailure = line.match(/^\s*✖ (.+?) \([\d.]+ms\)$/u)
       if (nativeFailure && !nativeFailures.has(line.trim())) {
