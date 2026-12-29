@@ -3,12 +3,21 @@ import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-import { basename, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NO_LINUX_STORES } from '../scripts/workflow-harness.mjs'
 
 export const NO_RUN_RECORDS = process.platform === 'darwin' ? false : NO_LINUX_STORES
 const storeScript = fileURLToPath(new URL('../core/skills/run-records/store.mjs', import.meta.url))
+
+export function foldsCase(directory) {
+  const probe = fs.mkdtempSync(join(directory, 'case-'))
+  try {
+    fs.writeFileSync(join(probe, 'Probe'), '', { flag: 'wx' })
+    try { return fs.statSync(join(probe, 'probe')).isFile() }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error }
+  } finally { fs.rmSync(probe, { recursive: true, force: true }) }
+}
 
 export function traceRunStore(work, faults = []) {
   const start = `import { installTrace } from ${JSON.stringify(import.meta.url)}

@@ -1,12 +1,12 @@
 // Walk a store path in the isolated macOS record process using its verified cwd.
 import { chdir } from 'node:process'
-import { constants, openSync, closeSync, fstatSync, statSync, mkdirSync, fsyncSync } from 'node:fs'
+import { constants, openSync, closeSync, fstatSync, statSync, mkdirSync, fsyncSync, readdirSync } from 'node:fs'
 
 const error = code => Object.assign(new Error(`Run store: ${code}`), { code })
 const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
 const identity = { bigint: true }
 
-export function withDarwinDirectory(path, create, work) {
+export function withDarwinDirectory(path, create, work, exactLeaf = false) {
   const descriptors = []
   const retain = name => {
     let fd
@@ -27,7 +27,8 @@ export function withDarwinDirectory(path, create, work) {
   try {
     let fd = retain('/')
     enter('/', fd)
-    for (const part of path.split('/').filter(Boolean)) {
+    const parts = path.split('/').filter(Boolean)
+    for (const [index, part] of parts.entries()) {
       let next
       try { next = retain(part) } catch (e) {
         if (e.code !== 'ENOENT') throw e
@@ -35,6 +36,7 @@ export function withDarwinDirectory(path, create, work) {
         try { mkdirSync(part, { mode: 0o700 }) } catch (e) { if (e.code !== 'EEXIST') throw e }
         next = retain(part)
       }
+      if (exactLeaf && index === parts.length - 1 && !readdirSync('.').includes(part)) throw error('CORRUPT')
       if (create) fsyncSync(fd)
       enter(part, next)
       fd = next

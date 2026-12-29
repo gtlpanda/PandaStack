@@ -30,8 +30,8 @@ function guarded(work) {
 
 // Linux/WSL procfs anchors keep every lookup relative to a retained directory.
 // There is deliberately no fallback to check-then-reopen pathname operations.
-function withDirectory(path, create, work) {
-  if (darwinChild) return withDarwinDirectory(path, create, work)
+function withDirectory(path, create, work, exactLeaf = false) {
+  if (darwinChild) return withDarwinDirectory(path, create, work, exactLeaf)
   const descriptors = []
   const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
   const retain = name => {
@@ -53,7 +53,8 @@ function withDirectory(path, create, work) {
     const probe = retain(`${anchor(fd)}/.`)
     const original = fstatSync(fd), resolved = fstatSync(probe)
     if (original.dev !== resolved.dev || original.ino !== resolved.ino) throw error('IO_ERROR')
-    for (const part of path.slice(root.length).split('/').filter(Boolean)) {
+    const parts = path.slice(root.length).split('/').filter(Boolean)
+    for (const [index, part] of parts.entries()) {
       const child = `${anchor(fd)}/${part}`
       let next
       try { next = retain(child) } catch (e) {
@@ -64,6 +65,8 @@ function withDirectory(path, create, work) {
         }
         next = retain(child)
       }
+      // Event directory names carry a case-sensitive run ID, even on a folding volume.
+      if (exactLeaf && index === parts.length - 1 && !readdirSync(anchor(fd)).includes(part)) throw error('CORRUPT')
       // Sync even existing parents on writes: a prior interrupted mkdir or a
       // concurrent creator must not let this operation acknowledge an unsynced tree.
       if (create) fsyncSync(fd)
@@ -145,7 +148,7 @@ function publish(dir, value, validate, expected) {
         try { unlinkSync(temp) } catch (e) { if (e.code !== 'ENOENT') throw e }
       }
     }
-  })
+  }, 'runId' in expected)
 }
 
 function records(dir, validate, expected = {}) {
@@ -157,7 +160,7 @@ function records(dir, validate, expected = {}) {
       if (value === null) throw error('CORRUPT')
       return value
     })
-  })
+  }, 'runId' in expected)
 }
 
 export function createRunStore(directoryPath) {
