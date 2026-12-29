@@ -153,6 +153,30 @@ await test('checks saved campaigns against regenerated settings, digest and tria
   }
 })
 
+await test('escapes NEXT LINE in unknown saved campaign settings', () => {
+  const campaign = saved()
+  assert.equal(checkCampaign(campaign), null)
+  campaign.settings['extra\u0085line'] = true
+  const result = checkCampaign(campaign)
+  assert.match(result, /settings.*extra/)
+  assert.doesNotMatch(result, /[\r\n\u0085\u2028\u2029]/, 'The validation reason must fit on one line')
+  assert.match(result, /extra\\u0085line/)
+})
+
+await test('quotes line breaks in unknown keys at every validation level', () => {
+  const key = 'extra\r\n\v\f\u001c\u001d\u001e\u0085\u2028\u2029line'
+  const quoted = 'extra\\r\\n\\u000b\\f\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029line'
+  const viewport = { ...settings.viewport, [Symbol(key)]: true }
+  for (const [input, message] of [
+    [{ ...settings, [key]: true }, `Invalid settings key "${quoted}"`],
+    [{ ...settings, viewport }, `Invalid viewport key "Symbol(${quoted})"`]
+  ]) {
+    assert.throws(() => makeCampaign(input), { message })
+    assert.equal(checkCampaign({ ...saved(), settings: input }), message)
+  }
+  assert.equal(checkCampaign({ ...saved(), [key]: true }), `Invalid campaign key "${quoted}"`)
+})
+
 await test('returns a reason for malformed records without calling accessors or proxy traps', () => {
   for (const value of [undefined, null, 10, [], {}]) assert.match(checkCampaign(value), /campaign/)
   let read = false

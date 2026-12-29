@@ -17,7 +17,9 @@ function readFields(value, field, keys) {
   if (prototype !== Object.prototype && prototype !== null) invalid(field)
   for (const key of Reflect.ownKeys(value)) {
     if (!keys.includes(key)) {
-      const name = JSON.stringify(String(key)).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')
+      // JSON quoting leaves these Unicode line boundaries literal.
+      const name = JSON.stringify(String(key)).replace(/[\u0085\u2028\u2029]/g,
+        character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))
       invalid(`${field} key ${name}`)
     }
   }
