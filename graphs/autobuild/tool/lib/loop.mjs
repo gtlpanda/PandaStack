@@ -29,7 +29,8 @@ import { claudeAgentSettings, readAgentConfig, validateConcurrency } from "../..
 import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { statePath } from "./config.mjs";
-import { errorChannelVerdict, readClaudeResult } from "../../../../core/skills/native-runtime/claude-result.mjs";
+import { errorChannelVerdict } from "../../../../core/skills/native-runtime/claude-result.mjs";
+import { providerAdapter } from '../../../../core/skills/native-runtime/provider-adapter.mjs'
 import { claudeExecArgs, runClaudeExec } from "../../../../core/skills/native-runtime/claude-exec.mjs";
 import { countPassing, featureById, nextFeature, readBlockers, readFeatures, readProgress, writeFeatures, blockedClosure } from "./features.mjs";
 import { frozenChanges, gateHasPaths, gateLine, gitControlChanges, gitControlDigest, reuseLines, runGate } from "./gate.mjs";
@@ -42,7 +43,7 @@ import { buildEnv, evidencePromptLine, sessionConfigEnv, git, sh, quote } from "
 import { evidenceDirProblem } from "./evidence.mjs";
 import { isOurs } from "../../../build/skills/build-app/driver/proc.mjs";
 import { clearStopFailure, readSession, readStopFailure, writeSession } from "./session.mjs";
-import { runCodex, readCodexResult } from "./codex.mjs";
+import { runCodex } from "./codex.mjs";
 import { checkCodexLaunch } from "./codex-installs.mjs";
 import { observeContextLaunch } from './context-receipt.mjs';
 import { finishCodexBuilder, finishCodexReview } from "./codex-gate.mjs";
@@ -465,7 +466,7 @@ async function runLoopWork(config, options, decisionTrace) {
       } finally { decisionGate?.close(); }
       if (interrupted) return 130;
       const elapsed = Math.round((Date.now() - started) / 1000);
-      const result = config.backend === "codex" ? readCodexResult(iterLog) : readClaudeResult(iterLog);
+      const result = providerAdapter(config.backend, 'claude').readResult(iterLog)
       if (config.backend === "codex") countCodexTokens(codexTokens, result);
       else totalCost += Number(result?.total_cost_usd ?? 0);
 
@@ -861,7 +862,7 @@ async function runProbe(config) {
     : await runClaudeExec(config.claudeBin,
       claudeExecArgs({ prompt: "Reply with OK.", model: config.probeModel, maxTurns: 1, tools: "", strictMcpConfig: true }),
       { cwd: config.root, env, logFile: probeLog, oneLog: true, onSpawn: track });
-  return { code, result: config.backend === "codex" ? readCodexResult(probeLog) : readClaudeResult(probeLog) };
+  return { code, result: providerAdapter(config.backend, 'claude').readResult(probeLog) }
 }
 
 /**
@@ -902,7 +903,7 @@ async function runReview(config, { since, iteration, runId, log, cacheBefore }) 
     allowedTools: config.reviewTools,
     logFile: reviewLog,
   });
-  const result = config.backend === "codex" ? readCodexResult(reviewLog) : readClaudeResult(reviewLog);
+  const result = providerAdapter(config.backend, 'claude').readResult(reviewLog)
   keepOwnGateMemory(config, cacheBefore, "review", log);
   if (config.backend === "codex") finishCodexReview(config, { base, exitCode, result, log });
   if (classifyOutcome({ result }).kind === 'provider_refusal') {
