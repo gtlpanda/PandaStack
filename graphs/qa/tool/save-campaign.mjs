@@ -11,17 +11,18 @@ function invalid(field) {
   throw new Error(`Invalid ${field}`)
 }
 
+export function quoteKey(key) {
+  // JSON quoting leaves these Unicode line boundaries literal.
+  return JSON.stringify(String(key)).replace(/[\u0085\u2028\u2029]/g,
+    character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))
+}
+
 function readFields(value, field, keys) {
   if (types.isProxy(value) || types.isBoxedPrimitive(value) || !record(value)) invalid(field)
   const prototype = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) invalid(field)
   for (const key of Reflect.ownKeys(value)) {
-    if (!keys.includes(key)) {
-      // JSON quoting leaves these Unicode line boundaries literal.
-      const name = JSON.stringify(String(key)).replace(/[\u0085\u2028\u2029]/g,
-        character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))
-      invalid(`${field} key ${name}`)
-    }
+    if (!keys.includes(key)) invalid(`${field} key ${quoteKey(key)}`)
   }
   return Object.fromEntries(keys.map(key => {
     const descriptor = Object.getOwnPropertyDescriptor(value, key)
