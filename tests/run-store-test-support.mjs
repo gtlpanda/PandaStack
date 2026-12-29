@@ -78,7 +78,8 @@ export function installTrace(faults) {
     const value = saved[name](...args)
     if (name === 'openSync') {
       descriptors.set(value, path)
-      entry.directory = fs.fstatSync(value).isDirectory()
+      entry.dir = fs.fstatSync(value).isDirectory()
+      entry.fd = value
     }
     if (name === 'closeSync') assert.ok(descriptors.delete(args[0]), 'descriptor is closed exactly once')
     if (name === 'linkSync') linked = true
