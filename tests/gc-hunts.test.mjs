@@ -2,25 +2,27 @@
 import assert from 'node:assert/strict';
 import cp from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { test as nodeTest } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { test as workflowTest } from '../scripts/workflow-harness.mjs';
 import { emptyLedger, saveRun, writeLedger } from '../core/skills/findings/findings.mjs';
+import { inspectHuntTree } from '../graphs/hunt/skills/bughunt/tree-proof.mjs';
 import { gcMain } from '../scripts/gc.mjs';
 const test = pathToFileURL(process.argv[1] ?? '/').href === import.meta.url ? nodeTest : workflowTest;
 const DAY = 24 * 60 * 60 * 1000, tomorrow = () => Date.now() + DAY + 60_000;
 const put = (path, data) => { fs.mkdirSync(dirname(path), { recursive: true }); fs.writeFileSync(path, data); };
 const env = { PATH: process.env.PATH, TMPDIR: '/tmp', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
 
-async function fixture(work) {
+async function fixture(work, files = {}) {
   const root = fs.mkdtempSync(join(fs.realpathSync(os.tmpdir()), 'gc-hunts-')), repo = join(root, 'repo'), clones = join(root, 'clones');
   const git = (...args) => cp.execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=f@example.invalid', ...args], { env, encoding: 'utf8' }).trim();
   try {
     fs.mkdirSync(repo); fs.mkdirSync(clones);
     git('init', '-qb', 'main'); put(join(repo, '.gitignore'), 'ignored\n'); git('add', '.'); git('commit', '-qm', 'base');
-    git('checkout', '-qb', 'topic'); put(join(repo, 'docs/file'), 'reviewed'); git('add', '.'); git('commit', '-qm', 'topic');
+    git('checkout', '-qb', 'topic'); for (const [name, data] of Object.entries({ 'docs/file': 'reviewed', ...files })) put(join(repo, name), data); git('add', '.'); git('commit', '-qm', 'topic');
     git('checkout', '-q', 'main');
     const head = git('rev-parse', 'topic'), common = join(repo, '.git');
     // As a hunt run from Claude Code leaves it: no report.md, and a head that is not merged.
@@ -87,3 +89,21 @@ await linux('an unreadable clone is reported without holding back hunts, an unre
   const worktree = await f.gc();
   assert.deepEqual([worktree.status, worktree.rows], [2, { one: 'KEEP inventory-incomplete' }]); assert.match(worktree.err, /GC_INCOMPLETE size /);
 }));
+const MiB = 1024 * 1024, large = Object.fromEntries(['a', 'b', 'c'].map(name => [name, Buffer.alloc(9 * MiB, name)]));
+await linux('contents are compared in a few Git processes, and a changed byte is found in any batch', () => fixture(async f => {
+  const h = f.hunt('large'), { spawnSync } = cp; let batches = 0;
+  cp.spawnSync = (command, args, options) => { if (args.includes('cat-file')) batches++; return spawnSync(command, args, options); };
+  syncBuiltinESMExports();
+  try { assert.equal(inspectHuntTree(f.repo, h.key).status, 'CANDIDATE'); }
+  finally { cp.spawnSync = spawnSync; syncBuiltinESMExports(); }
+  assert.equal(batches, 3); // 27 MiB in three large files, with 200 small files among them.
+  for (const [name, position] of [['a', 0], ['c', 9 * MiB - 1], ['docs/file', 0], ['small/199', 0]]) {
+    const path = join(h.tree, name), original = fs.readFileSync(path), changed = Buffer.from(original);
+    changed[position] ^= 1;
+    for (const bytes of [changed, original.subarray(1), Buffer.concat([original, Buffer.from('x')])]) {
+      fs.writeFileSync(path, bytes);
+      assert.deepEqual(inspectHuntTree(f.repo, h.key), { status: 'KEEP', reason: 'Checkout contents differ from HEAD' }, name);
+    }
+    fs.writeFileSync(path, original);
+  }
+}, { ...large, ...Object.fromEntries(Array.from({ length: 200 }, (_, i) => ['small/' + i, 'text ' + i])) }));

@@ -17,15 +17,32 @@ function records(text, delimiter) {
   return text.slice(0, -delimiter.length).split(delimiter);
 }
 const line = text => text.replace(/\n$/, '');
-function probe(repo, args, absent, binary = false) {
+function probe(repo, args, absent, binary = false, input = undefined) {
   const env = { PATH: process.env.PATH, TMPDIR: '/tmp', LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_ALLOW_PROTOCOL: '' };
   const result = spawnSync('git', ['-C', repo, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
-    { env, timeout: 15000, maxBuffer: 32 * 1024 * 1024 });
+    { env, input, timeout: 15000, maxBuffer: 32 * 1024 * 1024 });
   if (!result.error && result.status === absent && !result.stdout?.length
     && (!result.stderr?.length || absent === 2 && String(result.stderr) === 'error: reference does not exist\n')) return null;
   requireProof(!result.error && result.status === 0 && !result.stderr.length, `Git proof failed for ${args[0]}`);
   return binary ? result.stdout : decoder.decode(result.stdout);
+}
+
+const BATCH_BYTES = 16 * 1024 * 1024;
+// Compares every file with its committed bytes. One Git process answers for up to 16 MiB of files.
+function sameContents(tree, files) {
+  for (let start = 0, end; start < files.length; start = end) {
+    let bytes = files[start].size;
+    for (end = start + 1; end < files.length && bytes + files[end].size <= BATCH_BYTES; end++) bytes += files[end].size;
+    const batch = files.slice(start, end);
+    const output = probe(tree, ['cat-file', '--batch'], undefined, true, batch.map(({ blob }) => blob + '\n').join(''));
+    let offset = 0;
+    for (const { file, blob, size } of batch) {
+      const committed = Buffer.concat([Buffer.from(`${blob} blob ${size}\n`), readFileSync(file), Buffer.from('\n')]);
+      if (!output.subarray(offset, offset += committed.length).equals(committed)) return false;
+    }
+  }
+  return true;
 }
 
 function mountPoints() {
@@ -150,31 +167,33 @@ export function inspectHuntTree(repo, key) {
     'Unverified local history');
 
     const tracked = new Map(), dirs = new Set();
-    const expected = records(treeGit(['ls-tree', '-rz', '--full-tree', head]), '\0').map(row => {
-      const match = /^(100644|100755) blob ([0-9a-f]+)\t(.+)$/s.exec(row);
+    const expected = records(treeGit(['ls-tree', '-rlz', '--full-tree', head]), '\0').map(row => {
+      const match = /^(100644|100755) blob ([0-9a-f]+) +(\d+)\t(.+)$/s.exec(row);
       requireProof(match && oid.test(match[2]), 'Unsupported tracked entry');
-      const [, mode, blob, name] = match;
+      const [, mode, blob, size, name] = match;
       requireProof(name.split('/').every(part => part && !['.', '..', '.git'].includes(part.toLowerCase())) && !tracked.has(name), 'Invalid tracked path');
-      tracked.set(name, { mode, blob });
+      tracked.set(name, { mode, blob, size: Number(size) });
       for (let dir = dirname(name); dir !== '.'; dir = dirname(dir)) dirs.add(dir);
       return `H ${mode} ${blob} 0\t${name}`;
     });
     requireProof(isDeepStrictEqual(records(treeGit(['ls-files', '--sparse', '-vz', '--stage']), '\0'), expected), 'Index differs from HEAD');
     requireProof(treeGit(['diff-index', '--cached', '--ita-invisible-in-index', '--no-ext-diff',
       '--no-textconv', '--ignore-submodules=none', head, '--']) === '', 'Cached changes or intent to add');
+    const files = [];
     function walk(dir, prefix = '') {
       for (const bytes of readdirSync(dir, { encoding: 'buffer' })) {
         const name = decoder.decode(bytes), file = join(dir, name), relative = prefix + name;
         if (relative === '.git') continue;
         if (dirs.delete(relative)) { entry(file, true); walk(file, relative + '/'); continue; }
         const trackedFile = tracked.get(relative);
-        requireProof(trackedFile && Boolean(entry(file).mode & 0o100) === (trackedFile.mode === '100755')
-          && readFileSync(file).equals(probe(path, ['cat-file', 'blob', trackedFile.blob], undefined, true)), 'Checkout contents differ from HEAD');
+        requireProof(trackedFile && Boolean(entry(file).mode & 0o100) === (trackedFile.mode === '100755'), 'Checkout contents differ from HEAD');
+        files.push({ file, ...trackedFile });
         tracked.delete(relative);
       }
     }
     walk(path);
     requireProof(!tracked.size && !dirs.size, 'Missing checkout entries');
+    requireProof(sameContents(path, files), 'Checkout contents differ from HEAD');
     return { status: 'CANDIDATE', path, adminDir, head, latestRun: { head, at: lastRun.at } };
   } catch (error) { return { status: 'KEEP', reason: error.message || 'Tree proof unavailable' }; }
 }
