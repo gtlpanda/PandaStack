@@ -5,14 +5,14 @@ import http from 'node:http'
 import nodeTest, { mock } from 'node:test'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, sep } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readLedger, REPRODUCED_CONFIDENCE, UNREPRODUCED_CAP, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { noSymlinks, reference, STEP_LIMIT } from '../../../core/skills/verify/retention.mjs'
 import { test as workflowTest } from '../../../scripts/workflow-harness.mjs'
 import { isolation, markerFor, readEvidenceRecord, recheck, repro, sandboxEnv, wrapIsolation } from '../../hunt/skills/bughunt/evidence.mjs'
-import { safeGit } from '../../hunt/skills/bughunt/git-env.mjs'
+import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
 import { runFixtureAudit } from '../optional/site-qa/fixture-audit.mjs'
 import { probeFixture, renderFixtureTest } from '../optional/site-qa/fixture-browser.mjs'
 import { withFixtureDiscovery, withFixtureSamples } from '../optional/site-qa/fixture-discovery.mjs'
@@ -89,9 +89,20 @@ export function runChild(command, args, options, failure = false, launch = spawn
     `Unexpected child exit ${status} (${signal ?? error ?? 'normal'})\n${stdout}\n${stderr}`)
   return stdout
 }
+// The first git on an absolute PATH entry that is not inside the checkout, links resolved.
+function gitCommand(path = process.env.PATH, repo = checkout) {
+  const root = fs.realpathSync(repo)
+  for (const entry of (path ?? '').split(delimiter).filter(isAbsolute)) try {
+    const file = fs.realpathSync(join(entry, 'git'))
+    fs.accessSync(file, fs.constants.X_OK)
+    if (fs.statSync(file).isFile() && !file.startsWith(join(root, sep))) return join(entry, 'git')
+  } catch { /* No usable git here; try the next entry. */ }
+  throw Error('No git on an absolute PATH entry outside the checkout')
+}
 function gitRead(repo, ...args) {
-  const result = safeGit(repo, args)
-  assert.ok(result.ok, result.error); return result.stdout
+  const { status, error, stdout, stderr } = spawnSync(gitCommand(), ['--no-replace-objects', '-C', repo, ...args],
+    { env: gitEnv(), encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' })
+  assert.ok(!error && status === 0, error?.message ?? stderr); return stdout
 }
 const absolutePath = path => typeof path === 'string' && isAbsolute(path) && !path.includes('\0')
 const resolverProgram = `import { pathToFileURL } from 'node:url'
@@ -411,6 +422,28 @@ export function checkResolver() {
   for (const patch of [{ error: Error('launch error') }, { status: 1 }, { signal: 'SIGKILL' }, { stderr: 'warning' },
     ...['', stdout + '\n', '"relative"\n', '"/missing-LF"', stdout + stdout, '{}\n', '"/bad\\u0000path"\n'].map(stdout => ({ stdout }))])
     assert.throws(() => invoke(patch), /child exit|Chromium resolver output/)
+}
+export function checkGitCommand() {
+  const owned = fs.mkdtempSync(join(ownedTemp(), 'fixture-git-')), { PATH, GIT_DIR } = process.env, cwd = process.cwd()
+  try {
+    const repo = join(owned, 'repo'), wrapper = join(repo, 'tool-bin', 'git'), linked = join(owned, 'linked')
+    fs.mkdirSync(dirname(wrapper), { recursive: true }); fs.symlinkSync(dirname(wrapper), linked)
+    fs.writeFileSync(wrapper, '#!/bin/sh\nexit 9\n', { mode: 0o755 })
+    process.chdir(repo); process.env.GIT_DIR = join(owned, 'other')
+    // A relative PATH entry or a git inside the checkout, also through a link, is passed over.
+    for (const entry of ['./tool-bin', 'tool-bin', '', dirname(wrapper), linked]) {
+      const git = gitCommand([entry, PATH].join(delimiter), repo)
+      assert.ok(isAbsolute(git) && fs.realpathSync(git) !== fs.realpathSync(wrapper), `Selected ${git} for ${entry}`)
+      if (entry) assert.throws(() => gitCommand(entry, repo), /No git/)
+    }
+    assert.throws(() => gitCommand('', repo), /No git/)
+    process.env.PATH = ['./tool-bin', PATH].join(delimiter)
+    assert.match(gitRead(checkout, 'rev-parse', 'HEAD'), /^[0-9a-f]{40}\n$/)
+  } finally {
+    process.chdir(cwd)
+    for (const [key, value] of Object.entries({ PATH, GIT_DIR })) if (value === undefined) delete process.env[key]; else process.env[key] = value
+    fs.rmSync(owned, { recursive: true, force: true })
+  }
 }
 export function checkGitParent() {
   const owned = fs.mkdtempSync(join(ownedTemp(), 'fixture-parent-'))

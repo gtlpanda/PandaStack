@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
-import { checkGitParent, checkObserver, checkPolicy, checkResolver, flags, liveCase, ownedPath, ownedTemp, preflight, runCases, runChild } from './fixture-live-support.mjs'
+import { checkGitCommand, checkGitParent, checkObserver, checkPolicy, checkResolver, flags, liveCase, ownedPath, ownedTemp, preflight, runCases, runChild } from './fixture-live-support.mjs'
 import fs from 'node:fs'
 import { join, relative } from 'node:path'
 import * as liveSupport from './fixture-live-support.mjs'
@@ -160,7 +160,7 @@ const construction = [
       for (const [modes, sticky, uid] of [[{ '/tmp': 0o777 }, true], [{ '/tmp': 0o1777 }, false], [{ '/tmp/work': 0o777 }, true],
         [{ '/tmp': 0o775 }, true], [{}, true, 1001]]) assert.throws(() => walk(modes, sticky, uid))
     }
-    checkResolver(); checkGitParent()
+    checkResolver(); checkGitCommand(); checkGitParent()
     withWorkspace(checkInstalledEntry)
   }],
   ['fixture live case accounting', async () => {
