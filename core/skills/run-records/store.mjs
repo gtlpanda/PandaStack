@@ -56,7 +56,7 @@ function withDirectory(path, create, work, exactLeaf = false) {
     const original = fstatSync(fd), resolved = fstatSync(probe)
     if (original.dev !== resolved.dev || original.ino !== resolved.ino) throw error('IO_ERROR')
     const parts = path.slice(root.length).split('/').filter(Boolean)
-    for (const [index, part] of parts.entries()) {
+    for (const part of parts) {
       const child = `${anchor(fd)}/${part}`
       let next
       try { next = retain(child) } catch (e) {
@@ -67,8 +67,6 @@ function withDirectory(path, create, work, exactLeaf = false) {
         }
         next = retain(child)
       }
-      // Event directory names carry a case-sensitive run ID, even on a folding volume.
-      if (exactLeaf && index === parts.length - 1 && !readdirSync(anchor(fd)).includes(part)) throw error('CORRUPT')
       // Sync even existing parents on writes: a prior interrupted mkdir or a
       // concurrent creator must not let this operation acknowledge an unsynced tree.
       if (create) fsyncSync(fd)

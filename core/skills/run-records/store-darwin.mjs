@@ -1,10 +1,18 @@
 // Walk a store path in the isolated macOS record process using its verified cwd.
 import { chdir } from 'node:process'
-import { constants, openSync, closeSync, fstatSync, statSync, mkdirSync, fsyncSync, readdirSync } from 'node:fs'
+import { constants, openSync, closeSync, fstatSync, statSync, mkdirSync, fsyncSync, readdirSync, realpathSync } from 'node:fs'
+import { basename } from 'node:path'
 
 const error = code => Object.assign(new Error(`Run store: ${code}`), { code })
 const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
 const identity = { bigint: true }
+
+// IDs are case-sensitive but macOS volumes usually are not: refuse a name the working folder stores
+// under another spelling. macOS realpath(3) returns the stored one without a listing. It may name
+// another link of a file being published, so only the listing can refuse.
+export function checkSpelling(name) {
+  if (basename(realpathSync.native(name)) !== name && !readdirSync('.').includes(name)) throw error('CORRUPT')
+}
 
 export function withDarwinDirectory(path, create, work, exactLeaf = false) {
   const descriptors = []
@@ -36,7 +44,7 @@ export function withDarwinDirectory(path, create, work, exactLeaf = false) {
         try { mkdirSync(part, { mode: 0o700 }) } catch (e) { if (e.code !== 'EEXIST') throw e }
         next = retain(part)
       }
-      if (exactLeaf && index === parts.length - 1 && !readdirSync('.').includes(part)) throw error('CORRUPT')
+      if (exactLeaf && index === parts.length - 1) checkSpelling(part)
       if (create) fsyncSync(fd)
       enter(part, next)
       fd = next

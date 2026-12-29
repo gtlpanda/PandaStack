@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from '../scripts/workflow-harness.mjs'
 import { foldsCase, NO_RUN_RECORDS, traceRunStore } from './run-store-test-support.mjs'
 import { createRunStore } from '../core/skills/run-records/store.mjs'
+import { checkSpelling } from '../core/skills/run-records/store-darwin.mjs'
 
 const darwin = process.platform === 'darwin'
 const run = (id, repo = '/tmp/project') => ({ schemaVersion: 1, id, repo, revision: null, runnerRoot: '/tmp/runner',
@@ -19,6 +20,33 @@ async function fixture(work) {
   try { await work(root, createRunStore(join(root, 'store'))) } finally { fs.rmSync(root, { recursive: true, force: true }) }
 }
 const skip = NO_RUN_RECORDS
+
+await test('appending events never lists the runs that share the store', { skip }, () => fixture((root, store) => {
+  const append = store => {
+    store.putRun(run('run-1'))
+    for (const id of ['start', 'finish']) assert.deepEqual(store.appendEvent(event(id, 'run-1')), { created: true })
+    assert.deepEqual(store.appendEvent(event('finish', 'run-1')), { created: false })
+  }
+  const trace = traceRunStore(() => append(createRunStore(join(root, 'child'))))
+  assert.deepEqual(trace.filter(e => e.name === 'readdirSync'), [])
+  if (darwin) return
+  const saved = { readdirSync: fs.readdirSync, realpathSync: fs.realpathSync }
+  try {
+    for (const name of Object.keys(saved)) fs[name] = () => assert.fail(`${name} is extra work on Linux`)
+    fs.realpathSync.native = fs.realpathSync
+    syncBuiltinESMExports()
+    append(store)
+  } finally { Object.assign(fs, saved); syncBuiltinESMExports() }
+}))
+
+await test('a file still being published is accepted when realpath names its temporary link', () => {
+  const native = fs.realpathSync.native
+  try {
+    fs.realpathSync.native = () => '/store/.tmp-1'
+    checkSpelling(fs.readdirSync('.')[0])
+    assert.throws(() => checkSpelling('absent'), { code: 'CORRUPT' })
+  } finally { fs.realpathSync.native = native }
+})
 
 await test('a run-record test file passes on its own under a linked temp directory', { skip }, () => fixture(root => {
   fs.mkdirSync(join(root, 'private')); fs.symlinkSync(join(root, 'private'), join(root, 'var'))
