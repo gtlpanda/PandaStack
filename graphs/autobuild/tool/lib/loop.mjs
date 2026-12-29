@@ -30,7 +30,9 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpath
 import path from "node:path";
 import { statePath } from "./config.mjs";
 import { errorChannelVerdict } from "../../../../core/skills/native-runtime/claude-result.mjs";
-import { providerAdapter } from '../../../../core/skills/native-runtime/provider-adapter.mjs'
+import { installChecks } from '../../../../core/skills/native-runtime/codex-installs.mjs'
+import { providerDetails } from '../../../../core/skills/native-runtime/launch-settings.mjs'
+import { readProviderResult } from '../../../../core/skills/native-runtime/provider-adapter.mjs'
 import { claudeExecArgs, runClaudeExec } from "../../../../core/skills/native-runtime/claude-exec.mjs";
 import { countPassing, featureById, nextFeature, readBlockers, readFeatures, readProgress, writeFeatures, blockedClosure } from "./features.mjs";
 import { frozenChanges, gateHasPaths, gateLine, gitControlChanges, gitControlDigest, reuseLines, runGate } from "./gate.mjs";
@@ -44,7 +46,6 @@ import { evidenceDirProblem } from "./evidence.mjs";
 import { isOurs } from "../../../build/skills/build-app/driver/proc.mjs";
 import { clearStopFailure, readSession, readStopFailure, writeSession } from "./session.mjs";
 import { runCodex } from "./codex.mjs";
-import { checkCodexLaunch } from "./codex-installs.mjs";
 import { observeContextLaunch } from './context-receipt.mjs';
 import { finishCodexBuilder, finishCodexReview } from "./codex-gate.mjs";
 import { runFeatureTests } from "./tests.mjs";
@@ -466,7 +467,7 @@ async function runLoopWork(config, options, decisionTrace) {
       } finally { decisionGate?.close(); }
       if (interrupted) return 130;
       const elapsed = Math.round((Date.now() - started) / 1000);
-      const result = providerAdapter(config.backend, 'claude').readResult(iterLog)
+      const result = readProviderResult(config.backend, iterLog, 'claude')
       if (config.backend === "codex") countCodexTokens(codexTokens, result);
       else totalCost += Number(result?.total_cost_usd ?? 0);
 
@@ -651,17 +652,17 @@ function preflight(config, log) {
       log(`preflight: uncommitted changes from an earlier attempt are kept for the next session:\n${dirty.split("\n").slice(0, 20).join("\n")}`);
     }
   }
-  const bin = config.backend === "codex" ? config.codexBin : config.claudeBin;
-  const claude = sh(config, `command -v ${quote(bin)}`);
-  if (!claude.ok) {
+  const provider = providerDetails(config.backend, 'claude')
+  const bin = config[provider.binKey]
+  const available = sh(config, `command -v ${quote(bin)}`)
+  const installed = installChecks(provider.installLayout)
+  if (!available.ok) {
     log(`preflight: ${bin} not found on PATH`);
     failed = true;
-  } else if (config.backend === "codex") {
-    // Log which Codex runs. Refuse only when it is older than another install on PATH;
-    // a lone outdated Codex is logged, not refused.
-    const codex = checkCodexLaunch(bin, buildEnv(config).PATH, config.root);
-    log(`preflight: ${codex.message}`);
-    if (!codex.ok) failed = true;
+  } else if (installed) {
+    const install = installed.checkLaunch(bin, buildEnv(config).PATH, config.root)
+    log(`preflight: ${install.message}`)
+    if (!install.ok) failed = true
   }
   for (const check of config.preflight ?? []) {
     const result = sh(config, check.command, { timeoutMs: 120_000 });
@@ -862,7 +863,7 @@ async function runProbe(config) {
     : await runClaudeExec(config.claudeBin,
       claudeExecArgs({ prompt: "Reply with OK.", model: config.probeModel, maxTurns: 1, tools: "", strictMcpConfig: true }),
       { cwd: config.root, env, logFile: probeLog, oneLog: true, onSpawn: track });
-  return { code, result: providerAdapter(config.backend, 'claude').readResult(probeLog) }
+  return { code, result: readProviderResult(config.backend, probeLog, 'claude') }
 }
 
 /**
@@ -903,7 +904,7 @@ async function runReview(config, { since, iteration, runId, log, cacheBefore }) 
     allowedTools: config.reviewTools,
     logFile: reviewLog,
   });
-  const result = providerAdapter(config.backend, 'claude').readResult(reviewLog)
+  const result = readProviderResult(config.backend, reviewLog, 'claude')
   keepOwnGateMemory(config, cacheBefore, "review", log);
   if (config.backend === "codex") finishCodexReview(config, { base, exitCode, result, log });
   if (classifyOutcome({ result }).kind === 'provider_refusal') {

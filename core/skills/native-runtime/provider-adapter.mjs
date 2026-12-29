@@ -1,13 +1,14 @@
-// Select the CLI operations supported by each model provider.
+// Read provider results using the wire format selected by managed launch settings.
 import { readClaudeResult } from './claude-result.mjs'
 import { readCodexResult } from './codex-result.mjs'
+import { providerDetails } from './launch-settings.mjs'
 
-const adapters = new Map([
-  ['claude', Object.freeze({ readResult: readClaudeResult })],
-  ['codex', Object.freeze({ readResult: readCodexResult })]
-])
+const readers = {
+  'stream-json': readClaudeResult,
+  'exec-jsonl': readCodexResult
+}
 
-// An explicit default preserves the caller's existing selection for older inputs.
-export function providerAdapter(backend, defaultBackend) {
-  return adapters.get(backend) ?? adapters.get(defaultBackend)
+export function readProviderResult(backend, file, defaultBackend) {
+  const provider = providerDetails(backend, defaultBackend)
+  return readers[provider.resultFormat](file)
 }
