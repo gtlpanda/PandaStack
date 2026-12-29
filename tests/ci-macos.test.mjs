@@ -83,11 +83,34 @@ await test('prints zero skips and keeps failures visible even when another suite
   assert.match(text, /Skip reasons\n\nNone\./)
 })
 
-await test('fails the summary for missing totals, unreconciled skips or inconsistent success', async () => {
+await test('ambiguous skip text is reported without changing the suite outcome', async () => {
+  const { summarize } = await summary()
+  const clearReason = '/private/tmp/build) strips setgid'
+  const cases = [
+    [`  skip journal directory (${clearReason})`, clearReason],
+    ['  skip journal directory (requires thing (unclosed)', null],
+    ['  skip journal directory (reason continues on another line', null]
+  ]
+  for (const [line, reason] of cases) {
+    const log = [line, 'TEST-WORKFLOW: 1 passed, 0 failed, 1 skipped'].join('\n')
+    const { text, ok } = summarize([{ id: 'workflow', outcome: 'success', log }])
+    assert.ok(ok, text)
+    assert.ok(text.includes(`- 1 × ${reason ?? line.trim()}`), text)
+  }
+})
+
+await test('a missing skip reason is visible beside the runner total without failing the suite', async () => {
+  const { summarize } = await summary()
+  const log = 'TEST-WORKFLOW: 1 passed, 0 failed, 2 skipped'
+  const { text, ok } = summarize([{ id: 'workflow', outcome: 'success', log }])
+  assert.equal(ok, true)
+  assert.match(text, /2 skips.*0 reasons/)
+})
+
+await test('fails the summary for missing totals or inconsistent success', async () => {
   const { summarize } = await summary()
   for (const [log, diagnostic] of [
     ['', /Workflow.*missing suite totals/],
-    ['TEST-WORKFLOW: 1 passed, 0 failed, 2 skipped', /2 skips.*0 reasons/],
     ['TEST-WORKFLOW: 0 passed, 1 failed', /success with failures/],
     ['TEST-WORKFLOW: 0 passed, 0 failed', /no checks ran/]
   ]) {

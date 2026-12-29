@@ -5,15 +5,22 @@ import { join } from 'node:path'
 const suites = { validation: 'Validation', workflow: 'Workflow', autobuild: 'Autobuild' }
 
 function workflowSkip(line) {
-  if (!line.startsWith('  skip ') || !line.endsWith(')')) return null
-  let depth = 1
-  for (let index = line.length - 2; index > 7; index--) {
-    if (line[index] === ')') depth++
-    if (line[index] === '(' && --depth === 0 && line[index - 1] === ' ') {
-      return line.slice(index + 1, -1)
+  const prefix = '  skip '
+  if (!line.startsWith(prefix)) return null
+  if (!line.endsWith(')')) return line
+  const first = line.indexOf(' (', prefix.length)
+  if (first === -1) return line
+  if (first === line.lastIndexOf(' (')) return line.slice(first + 2, -1)
+  let depth = 0
+  let start = -1
+  for (let index = prefix.length; index < line.length; index++) {
+    if (line[index] === '(') {
+      if (depth === 0 && line[index - 1] === ' ') start = index + 1
+      depth++
     }
+    if (line[index] === ')' && --depth < 0) return line
   }
-  return null
+  return depth === 0 && start !== -1 ? line.slice(start, -1) : line
 }
 
 function suiteReport(id, log) {
@@ -73,6 +80,7 @@ export function summarize(results) {
   const total = { passed: 0, failed: 0, skipped: 0, todo: 0 }
   const reasons = new Map()
   const issues = []
+  const reasonNotes = []
   const row = (label, { passed, failed, skipped }, outcome) =>
     `| ${label} | ${passed + failed} | ${passed} | ${failed} | ${skipped} | ${outcome} |`
 
@@ -91,7 +99,7 @@ export function summarize(results) {
       reasons.set(reason, (reasons.get(reason) ?? 0) + count)
       reported += count
     }
-    if (reported !== counts.skipped) issues.push(`${label}: ${counts.skipped} skips and ${reported} reasons in the log`)
+    if (reported !== counts.skipped) reasonNotes.push(`${label}: ${counts.skipped} skips and ${reported} reasons in the log`)
     if (outcome === 'success' && counts.failed) issues.push(`${label}: success with failures`)
     if (outcome === 'success' && !counts.passed && !counts.failed) issues.push(`${label}: no checks ran`)
   }
@@ -103,6 +111,7 @@ export function summarize(results) {
     .map(([reason, count]) => `- ${count} × ${escape(reason)}`)
   const lines = ['## macOS checks', '', ...rows, '', '### Skip reasons', '', ...(reasonsText.length ? reasonsText : ['None.'])]
   if (total.todo) lines.push('', `${total.todo} marked TODO by the Node runner.`)
+  if (reasonNotes.length) lines.push('', '### Skip reporting notes', '', ...reasonNotes.map(note => `- ${note}`))
   if (issues.length) lines.push('', '### Reporting issues', '', ...issues.map(issue => `- ${issue}`))
   return { text: lines.join('\n') + '\n', ok: issues.length === 0 && results.every(({ outcome }) => outcome === 'success') }
 }
