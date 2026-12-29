@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { FAKE, loopEnv, project } from '../graphs/autobuild/tool/test-fixtures/project.mjs'
+import { CLI, FAKE, project } from '../graphs/autobuild/tool/test-fixtures/project.mjs'
 import { test as workflowTest } from '../scripts/workflow-harness.mjs'
 
 const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
@@ -67,10 +67,15 @@ await test('a fixture provider handles builder, probe and review launches', () =
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', fixture], {
       cwd: root, encoding: 'utf8', timeout: 30000,
       env: {
-        ...loopEnv(script),
+        PATH: process.env.PATH,
+        HOME: state,
+        AUTOBUILD_CLI: CLI,
         AUTOBUILD_CLAUDE_BIN: join(root, 'unselected'),
         AUTOBUILD_CODEX_BIN: join(root, 'unselected'),
         AUTOBUILD_STATE_HOME: join(state, 'shared'),
+        AUTOBUILD_BUGHUNT: '0',
+        AUTOBUILD_MAX_SLEEP_MS: '300',
+        FAKE_CLAUDE_SCRIPT: script,
         PANDASTACK_RUNS_DIR: join(root, '.git', 'pandastack-runs'),
         FIXTURE_BIN: bin,
         FIXTURE_CALLS: calls
