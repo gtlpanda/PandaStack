@@ -126,6 +126,20 @@ await test('requires explicit final text or value mismatch on both widths to rep
   assert.equal((await classify(expected, capture(payload), now)).reason, 'incomplete-run')
 })
 
+await test('keeps raw final text and value failures at both viewports inconclusive', () => {
+  for (const action of ['text', 'value']) {
+    const { expected, payload } = fixture('failed')
+    expected.enrollment.journey.steps.at(-1).action = action
+    payload.binding.journeyDigest = expected.enrollment.digest = journeyDigest(expected.enrollment.journey)
+    const rows = payload.rows.map(row => ({ ...row, at: action }))
+    const withScreenshots = rows.map((row, index) => ({ ...row, screenshot: `failure-${index}.png` }))
+    for (const evidenceRows of [withScreenshots, rows]) {
+      const observed = classify(expected, capture({ ...payload, rows: evidenceRows }), now)
+      assert.deepEqual([observed.status, observed.reason], ['inconclusive', 'incomplete-run'])
+    }
+  }
+})
+
 await test('flags partial and mixed evidence with exact reasons', async () => {
   for (const patch of [{ status: 'blocked' }, { status: 'review' }, { status: 'inventory' }, { status: 'failed' },
     { status: 'passed', at: 'text' }, { status: true }, { signals: ['budget'] }, { signals: null }, { signals: [3] },
