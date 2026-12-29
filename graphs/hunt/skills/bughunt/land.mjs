@@ -14,7 +14,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
-import { declinedSteps, readLedger, disposition, emptyLedger, writeLedger, cappedHeadsOf } from '../../../../core/skills/findings/findings.mjs'
+import { declinedSteps, readLedger, disposition, emptyLedger, writeLedger, cappedHeadsOf, capsTold } from '../../../../core/skills/findings/findings.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -29,6 +29,7 @@ const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 //   {skip: reason}                          nothing to review
 //   {error: 'intake', detail}               intake failed (its last line)
 //   {error: 'intake-json', detail}          intake wrote no readable intake.json
+//   {error: 'ledger', detail}               the earlier hunt's ledger could not be set aside; it is where it was
 //   {error: 'worktree', branch}             git refused the fix worktree
 //   {stateDir, key, branch, fixDir, head}   ready for the session
 // Sets an earlier hunt's ledger aside as ledger-<stamp>.json. The heads it capped go into a new ledger: a head whose
@@ -53,17 +54,12 @@ export function archiveLedger(stateDir, stamp, key) {
 }
 
 // The heads a ledger's text says were capped (the list and legacy capped rows, S2a hunt r1 F7), even from an unsound
-// ledger; null when that cannot be told: not JSON, not an object, a malformed list or runs, or a finished capped run
-// with no head.
+// ledger; null when that cannot be told: not JSON, not an object, or capsTold says so.
 function capsOf(text) {
   let l
   try { l = JSON.parse(text) } catch { return null }
   if (l === null || typeof l !== 'object' || Array.isArray(l)) return null
-  if (l.cappedHeads !== undefined && (!Array.isArray(l.cappedHeads) || !l.cappedHeads.every(h => typeof h === 'string'))) return null
-  if (l.runs !== undefined && !Array.isArray(l.runs)) return null
-  const finishedCapped = r => r !== null && typeof r === 'object' && r.status === 'done' && r.capped !== undefined && r.capped !== false
-  if ((l.runs || []).some(r => finishedCapped(r) && typeof r.head !== 'string')) return null
-  return cappedHeadsOf(l)
+  return capsTold(l) ? cappedHeadsOf(l) : null
 }
 
 export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
@@ -90,7 +86,8 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
     }
     git(repo, ['branch', '-q', '-D', branch])
   }
-  archiveLedger(stateDir, stamp, key)
+  // Returned, never thrown: a caller that runs unattended must end with a status that names the file to check.
+  try { archiveLedger(stateDir, stamp, key) } catch (e) { return { error: 'ledger', detail: e.message } }
   if (!git(repo, [...SAFE, 'worktree', 'add', '-q', '-b', branch, fixDir, head]).ok) return { error: 'worktree', branch }
   return { stateDir, key, branch, fixDir, head }
 }
