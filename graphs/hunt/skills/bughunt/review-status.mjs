@@ -29,7 +29,7 @@ import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome 
 import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
 import { gitEnv, safeGit, shellQuote } from './git-env.mjs'
-import { readLedger, readRegularFile, declinedSteps, disposition, findingsCapped, OPEN, uncoveredLenses, withCap } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, readRegularFile, declinedSteps, disposition, findingsCapped, capsTold, OPEN, uncoveredLenses, withCap } from '../../../../core/skills/findings/findings.mjs'
 import { fillLedgerPath } from './lens-providers.mjs'
 import { readRepoPolicy } from './repo-policy.mjs'
 
@@ -426,14 +426,17 @@ export function assertIntakeAdmission(repo, target, at, skips) {
 // legs (a fill's ids are prefixed with its provider). Nothing is deduplicated, settled or removed across legs, so
 // the worst of them decides. Every fill saved at this head adds its findings, even when a later hunt at the same
 // head no longer assigns its lenses: a re-hunt never carries a fill's findings forward, so it must not drop them.
-// covered: every commit the answer covers; a fill that recorded a cap at any of them is truncated.
-// Returns {ledger, fills, truncated} or {problem}.
+// covered: every commit the answer covers, the hunted head among them. A fill saved at any of them that recorded a cap
+// makes the answer truncated; one there that cannot be read is a problem, since it may hold a cap.
+// Returns {ledger, fills, truncated, problem?}, or {problem} alone when a fill at the hunted head cannot be used.
 function withFills(stateDir, key, ledger, covered) {
   const head = ledger.target.head
   const byProvider = new Map()
   for (const c of ledger.coverage) if (c && c.assignedTo) byProvider.set(c.assignedTo, [...(byProvider.get(c.assignedTo) || []), c.lens])
   const dir = join(stateDir, 'fills')
-  const saved = existsSync(dir) ? readdirSync(dir).filter(name => name.startsWith(`${head}-`)).map(name => name.slice(head.length + 1)) : []
+  const names = existsSync(dir) ? readdirSync(dir) : []
+  const savedAt = commit => names.filter(name => name.startsWith(`${commit}-`)).map(name => name.slice(commit.length + 1))
+  const saved = savedAt(head)
   let coverage = ledger.coverage
   const findings = [...ledger.findings], fills = []
   let truncated = false // a fill's run dropped findings over its cap
@@ -452,12 +455,24 @@ function withFills(stateDir, key, ledger, covered) {
       if (problem) return { problem: `${what}: ${problem}` }
       coverage = coverage.map(c => (c && c.assignedTo === provider ? fill.coverage.find(r => r.lens === c.lens) : c))
     }
-    if (covered.some(c => findingsCapped(fill, c))) truncated = true
+    if (cappedAtAny(fill, covered)) truncated = true
     findings.push(...fill.findings.map(f => ({ ...f, finding_id: `${provider}:${f.finding_id}` })))
     fills.push(relative(dirname(stateDir), path))
   }
-  return { ledger: { ...ledger, coverage, findings }, fills, truncated }
+  let problem
+  // The fills of the other covered commits add no rows or findings to this hunt, but their caps hold here.
+  for (const commit of covered.filter(c => c !== head)) for (const provider of savedAt(commit)) {
+    try {
+      const fill = readLedger(fillLedgerPath(stateDir, commit, provider), key) // empty when it saved nothing
+      if (cappedAtAny(fill, covered)) truncated = true
+    } catch (e) { problem = `the fill on ${provider} at ${commit.slice(0, 12)}: the fill cannot be read (${e.message})` }
+  }
+  return { ledger: { ...ledger, coverage, findings }, fills, truncated, problem }
 }
+// Whether a leg's findings may be short at any of these commits: a cap recorded there, or caps that cannot be told,
+// which may be at any of them.
+const cappedAtAny = (leg, commits) => !capsTold(leg) || commits.some(c => findingsCapped(leg, c))
+
 // Why a fill cannot stand in for the rows assigned to its provider, or null.
 function fillProblem(ledger, fill, provider, lenses) {
   const last = fill.runs.at(-1)
@@ -584,9 +599,9 @@ function readReviewStatus(repo, head, { base = null, pr = null, prUrl = null, is
     if (legs.problem) d = { disposition: d.disposition === 'pass' ? 'manual_review' : d.disposition, because: [...d.because, legs.problem] }
     // open: the open findings by id, or null when the list is not known in full: a fill missing or unreadable, the
     // last run unfinished, a routed lens not covered (uncoveredLenses, the rule disposition uses), or either leg's last
-    // finished run at this head dropped findings over its cap (findingsCapped). A capped list is never a pass: the
+    // finished run at this head dropped findings over its cap (cappedAtAny). A capped list is never a pass: the
     // dropped findings were never verified (am-carry r3 F4).
-    const capped = legs.truncated || covered.some(c => findingsCapped(read, c))
+    const capped = legs.truncated || cappedAtAny(read, covered)
     if (capped) d = withCap(d)
     const complete = !legs.problem && !capped && read.status === 'done' && uncoveredLenses(read).length === 0
     const open = complete ? findings.filter(OPEN).map(f => f.finding_id) : null

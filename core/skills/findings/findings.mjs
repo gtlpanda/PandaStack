@@ -466,12 +466,22 @@ export function findingsCapped(ledger, head) {
   return typeof head === 'string' && cappedHeadsOf(ledger).includes(head)
 }
 
+const finishedCapped = r => r !== null && typeof r === 'object' && r.status === 'done' && r.capped !== undefined && r.capped !== false
+
+// Whether a ledger object says at which heads its hunts were capped: false for a malformed list or runs, or a finished
+// capped run with no head.
+export function capsTold(ledger) {
+  const { cappedHeads = [], runs = [] } = ledger ?? {}
+  return Array.isArray(cappedHeads) && cappedHeads.every(h => typeof h === 'string') && Array.isArray(runs)
+    && !runs.some(r => finishedCapped(r) && typeof r.head !== 'string')
+}
+
 // Every head at which a finished run dropped findings over its cap: the ledger's cappedHeads list, and the heads of its
 // finished capped run rows (a ledger from before the list has only those). The one reader of caps.
 export function cappedHeadsOf(ledger) {
   const listed = Array.isArray(ledger?.cappedHeads) ? ledger.cappedHeads.filter(h => typeof h === 'string') : []
   const runs = Array.isArray(ledger?.runs) ? ledger.runs : []
-  const fromRuns = runs.filter(r => r !== null && typeof r === 'object' && r.status === 'done' && typeof r.head === 'string' && r.capped !== undefined && r.capped !== false).map(r => r.head)
+  const fromRuns = runs.filter(r => finishedCapped(r) && typeof r.head === 'string').map(r => r.head)
   return [...new Set([...listed, ...fromRuns])]
 }
 
