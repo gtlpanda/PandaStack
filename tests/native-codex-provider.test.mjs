@@ -70,6 +70,26 @@ function assertFailed(envelope, code) {
 }
 
 try {
+  await test('the builder gate gets the leaf\'s signal and remaining time; when either ends it, the leaf ends without a spawn', async () => {
+    const stop = new AbortController()
+    for (const [slow, signal, code] of [[30_000, undefined, 'TIMEOUT'], [0, stop.signal, 'EXIT_NONZERO'], [0, undefined, 'IO_ERROR']]) {
+      const c = makeCase(), start = Date.now(), req = await request({ deadlineMs: start + 30_000, ...(signal ? { signal } : {}) })
+      let now = start, seen
+      const builderGate = async limits => { seen = limits; now += slow; if (signal) stop.abort(); throw new Error('stopped') }
+      assertFailed(await (await provider(c, [{}], { builderGate, nowMs: () => now })).runLeaf(req), code)
+      assert.equal(seen.signal, req.signal)
+      assert.equal(seen.timeoutMs, 30_000 - 100 - 500, 'what the leaf has left')
+      assert.equal(spawns(c), 0)
+    }
+  })
+  await test('a cancel during a gate check that succeeds ends the leaf without a spawn, and an earlier log is not read', async () => {
+    const c = makeCase(), stop = new AbortController(), req = await request({ signal: stop.signal })
+    const first = await (await provider(c, [{ exit: 1 }])).runLeaf(req)
+    assert.ok(first.usage, 'the earlier attempt left a log with usage')
+    const again = await (await provider(c, [{}], { builderGate: async () => { stop.abort(); return null } })).runLeaf(req)
+    assertFailed(again, 'EXIT_NONZERO')
+    assert.deepEqual([again.usage, spawns(c)], [null, 1])
+  })
   await test('a symlink at the schema name is removed, never followed; the new file is 0600', async () => {
     const c = makeCase()
     const req = await request()

@@ -51,15 +51,6 @@ export function endpointProviderArgs(endpoint) {
     '-c', `${key}.requires_openai_auth=false`]
 }
 
-// Whether one `-c key=value` override may turn the sandbox off. A value that is one whole quoted string is only text (an
-// endpoint's address, say). Any other value that names the setting, such as an inline table, counts.
-const QUOTED = /^(?:"(?:[^"\\]|\\.)*"|'[^']*')$/s
-function overrideUnsandboxes(override) {
-  const [, key, value] = /^([^=]*)=\s*(.*?)\s*$/s.exec(override) ?? ['', '', '']
-  if (/^\s*(?:.*\.)?["']?sandbox_mode["']?\s*$/s.test(key)) return !SANDBOXES.includes(value.replace(/^(["'])(.*)\1$/s, '$2'))
-  return !QUOTED.test(value) && value.includes('sandbox_mode')
-}
-
 /**
  * Whether Codex would run these arguments without its sandbox: a bypass flag, or a sandbox mode other than the two
  * known ones, in any spelling Codex accepts (`--sandbox x`, `--sandbox=x`, `-s x`, `-s=x`, `-sx`, or `sandbox_mode` in a
@@ -79,7 +70,8 @@ export function runsUnsandboxed(args) {
     if (arg === BYPASS || arg === BYPASS_ALIAS) return true
     const mode = valueAt(i, '--sandbox', '-s')
     if (mode !== null) return !SANDBOXES.includes(mode)
-    return overrideUnsandboxes(valueAt(i, '--config', '-c') ?? '')
+    const setting = /^\s*(?:.*\.)?["']?sandbox_mode["']?\s*=\s*(.*?)\s*$/s.exec(valueAt(i, '--config', '-c') ?? '')
+    return setting !== null && !SANDBOXES.includes(setting[1].replace(/^(["'])(.*)\1$/s, '$2'))
   })
 }
 
@@ -88,8 +80,9 @@ export function runsUnsandboxed(args) {
  * `--ignore-user-config` is on unless `ignoreUserConfig` is false:
  * autobuild, /build-app and the hunt turn it off because it stops user hooks, and the Codex review gate is one
  * (D128 decision 3, D129).
- * An `unsandboxed` launch that ignores user config must carry the review gate itself: `reviewGate` is the trusted hook's
- * `{key, hash}` (codex-hook.mjs trustedReviewGate). Codex still reads hooks.json then, but not the trust in config.toml.
+ * An `unsandboxed` launch must carry the review gate itself: `reviewGate` is the hook `{key, command, hash}` that
+ * codex-hook.mjs trustedReviewGate checked. Codex then needs no hooks.json, so nothing that changes that file after the
+ * check can leave the session without its gate.
  */
 export function codexExecArgs(input) {
   const o = options(input)
@@ -107,7 +100,7 @@ export function codexExecArgs(input) {
   check(optional(o.unsandboxed, value => typeof value === 'boolean'))
   check(o.unsandboxed !== true || (o.sandbox === 'workspace-write' && o.networkAccess !== true))
   check(optional(o.reviewGate, gateOk) && (o.reviewGate === undefined || o.unsandboxed === true))
-  check(o.unsandboxed !== true || o.ignoreUserConfig === false || o.reviewGate !== undefined)
+  check(o.unsandboxed !== true || o.reviewGate !== undefined)
   // Built before any argv, so a bad endpoint rejects like every other bad input.
   const endpoint = o.endpoint === undefined ? [] : endpointProviderArgs(o.endpoint)
   const args = ['exec', '--json', '--color', 'never',
@@ -117,9 +110,7 @@ export function codexExecArgs(input) {
   args.push('-c', 'approval_policy="never"', '--model', o.model,
     '-c', `model_reasoning_effort=${JSON.stringify(o.reasoningEffort)}`)
   args.push(...endpoint)
-  if (o.reviewGate !== undefined) {
-    args.push('--enable', 'hooks', '-c', `hooks={state={${JSON.stringify(o.reviewGate.key)}={trusted_hash=${JSON.stringify(o.reviewGate.hash)}}}}`)
-  }
+  if (o.reviewGate !== undefined) args.push(...reviewGateArgs(o.reviewGate))
   if (o.networkAccess === true) args.push('-c', 'sandbox_workspace_write.network_access=true')
   if (o.subagentModel !== undefined) args.push('-c', `agents.default_subagent_model=${JSON.stringify(o.subagentModel)}`)
   if (o.maxConcurrentSubagents !== undefined) args.push(...codexConcurrencyArgs(o.maxConcurrentSubagents))
@@ -132,11 +123,20 @@ export function codexExecArgs(input) {
   return args
 }
 
-// Codex names a hook by its file and place, and trusts it by hash.
-const GATE_KEY = /^\/[^\x00-\x1f\x7f]+:pre_tool_use:\d+:\d+$/
+// Codex names a hook by its file and place, and trusts it by hash. This is the place of a hook given with `-c`.
+const SESSION_GATE_KEY = '/<session-flags>/config.toml:pre_tool_use:0:0'
+// Codex lets a command run when its hook fails, so a gate that is gone or crashes must block instead (exit 2).
+const GATE_COMMAND = /^node "\/[^"$`\\\x00-\x1f\x7f]*\/bughunt\/gate\.mjs" \|\| exit 2$/
 const GATE_HASH = /^sha256:[0-9a-f]{64}$/
-const gateOk = value => record(value) && Object.keys(value).sort().join() === 'hash,key'
-  && matches(value.key, GATE_KEY) && matches(value.hash, GATE_HASH)
+const gateOk = value => record(value) && Object.keys(value).sort().join() === 'command,hash,key'
+  && value.key === SESSION_GATE_KEY && matches(value.command, GATE_COMMAND) && matches(value.hash, GATE_HASH)
+
+/** The arguments that give one Codex session the review gate; without a hash Codex lists the hook but does not run it. */
+export function reviewGateArgs({ command, hash }) {
+  const trust = hash === undefined ? '' : `,state={${JSON.stringify(SESSION_GATE_KEY)}={trusted_hash=${JSON.stringify(hash)}}}`
+  return ['--enable', 'hooks', '-c',
+    `hooks={PreToolUse=[{matcher="Bash",hooks=[{type="command",command=${JSON.stringify(command)},timeout=30}]}]${trust}}`]
+}
 
 function runOptions(bin, args, input) {
   check(text(bin) && Array.isArray(args) && args.every(arg => typeof arg === 'string' && !arg.includes('\0')))
@@ -163,35 +163,21 @@ function runOptions(bin, args, input) {
  */
 export async function runCodexExec(bin, args, input) {
   const o = runOptions(bin, args, input)
-  const recorded = o.signal?.aborted ? null : recordMode(args, o.logFile)
-  let started = false
-  const onSpawn = child => {
-    started = child.pid !== undefined
-    return o.onSpawn?.(child)
-  }
-  try { return await runSupervised(bin, args, { ...o, onSpawn, group: true }) }
-  finally { if (recorded && !started) removeRecord(recorded) }
+  if (!o.signal?.aborted) recordMode(args, o.logFile)
+  return runSupervised(bin, args, { ...o, group: true })
 }
 
 // The record of one launch without a sandbox: a new file `<log>.<time>-<id>.unsandboxed` beside its log, read from the
 // arguments. It is saved before the session starts, and one that cannot be saved stops the launch with the log untouched.
 // Nothing that is already there is ever changed or removed: a log path used again keeps its earlier records, so a record
 // says that an unsandboxed launch used this path at that time, not that the latest one did.
-// Returns the record's path, or null for a sandboxed launch.
 function recordMode(args, logFile) {
-  if (!runsUnsandboxed(args)) return null
+  if (!runsUnsandboxed(args)) return
   const at = new Date(), file = `${logFile}.${at.getTime()}-${randomBytes(4).toString('hex')}.unsandboxed`
   const fd = openPrivateLog(file, 'wx')
   try { writeFileSync(fd, `${at.toISOString()}\n`) }
   catch (error) { rmSync(file, { force: true }); throw error } // its own new file, never an earlier one
   finally { closeSync(fd) }
-  return file
-}
-
-// Take back the record of a session that never started (its logs would not open, or Codex could not be run). A record
-// that cannot be removed stays: one too many, and the launch's own result is what the caller must see.
-function removeRecord(file) {
-  try { rmSync(file, { force: true }) } catch { /* kept */ }
 }
 
 // Provider text is bounded and kept on one line so it cannot forge log lines.

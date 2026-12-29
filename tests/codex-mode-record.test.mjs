@@ -2,15 +2,14 @@
 // starts. No launch ever changes or removes a file that was already there, except the logs it is told to write.
 import { test } from '../scripts/workflow-harness.mjs'
 import assert from 'node:assert/strict'
-import fs, { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { syncBuiltinESMExports } from 'node:module'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { codexExecArgs, runCodexExec } from '../core/skills/native-runtime/codex-exec.mjs'
 
 const BASE = { sandbox: 'workspace-write', model: 'm', reasoningEffort: 'high' }
 const BYPASS = '--dangerously-bypass-approvals-and-sandbox'
-const SAFE = codexExecArgs(BASE), OPEN = codexExecArgs({ ...BASE, unsandboxed: true, ignoreUserConfig: false })
+const SAFE = codexExecArgs(BASE), OPEN = codexExecArgs({ ...BASE, unsandboxed: true, reviewGate: { key: '/<session-flags>/config.toml:pre_tool_use:0:0', command: 'node "/h/bughunt/gate.mjs" || exit 2', hash: `sha256:${'a'.repeat(64)}` } })
 const RECORD = /^log\.jsonl\.\d+-[0-9a-f]{8}\.unsandboxed$/
 const ROOT_USER = process.getuid?.() === 0
 // The stub leaves `ran` behind, and `seen` when a record was already there as it started.
@@ -103,47 +102,4 @@ await test('an unsandboxed launch that cannot be recorded does not start, and ch
 await test('a launch already stopped starts nothing and records nothing', () => fixture(async ({ launch, records, ran }) => {
   assert.equal(await launch(OPEN, { signal: AbortSignal.abort() }), 130)
   assert.deepEqual([records(), ran()], [[], false])
-}))
-await test('an endpoint address that contains the setting\'s name is not read as the setting', () => fixture(async ({ launch, records }) => {
-  for (const baseUrl of ['https://gateway.example/api.sandbox_mode=read-only/v1', 'https://gateway.example/api.sandbox_mode=danger-full-access/v1', 'https://gateway.example/sandbox_mode=x']) {
-    const args = codexExecArgs({ ...BASE, endpoint: { name: 'gateway', baseUrl } })
-    assert.ok(args.some(arg => arg.includes(baseUrl)))
-    assert.equal(await launch(args), 0)
-    assert.deepEqual(records(), [], baseUrl)
-  }
-}))
-await test('a config value that is not plain text and names the setting is recorded', () => fixture(async ({ launch, records }) => {
-  const off = ['profiles={x.sandbox_mode="danger-full-access"}', 'profiles.x={sandbox_mode="danger-full-access"}', '"a=b".sandbox_mode="danger-full-access"', 'x="a".sandbox_mode="danger-full-access"']
-  for (const [i, value] of off.entries()) {
-    assert.equal(await launch(['exec', '-c', value]), 0)
-    assert.equal(records().length, i + 1, value)
-  }
-}))
-await test('a launch that never started leaves no record, and earlier files as they were', () => fixture(async ({ dir, launch, logFile, records, read, ran }) => {
-  await launch(OPEN)
-  const [first] = records(), record = read(first), log = read('log.jsonl')
-  rmSync(join(dir, 'ran'))
-  if (!ROOT_USER) { // root ignores the read-only mode
-    chmodSync(logFile, 0o400)
-    await assert.rejects(launch(OPEN))
-    assert.deepEqual([records(), read(first), read('log.jsonl'), ran()], [[first], record, log, false])
-    chmodSync(logFile, 0o600)
-  }
-  rmSync(join(dir, 'codex'))
-  assert.equal(await launch(OPEN), 127)
-  assert.deepEqual([records(), read(first), ran()], [[first], record, false])
-}))
-await test('a session that started keeps its record when it fails or its caller\'s hook throws', () => fixture(async ({ dir, launch, records }) => {
-  await assert.rejects(launch(OPEN, { onSpawn: () => { throw new Error('tracking failed') } }), /tracking failed/)
-  assert.equal(records().length, 1)
-  writeFileSync(join(dir, 'codex'), '#!/bin/sh\nexit 127\n')
-  assert.equal(await launch(OPEN), 127)
-  assert.equal(records().length, 2)
-}))
-await test('a record whose permissions cannot be set is removed, and the launch does not start', () => fixture(async ({ launch, logFile, records, read, ran }) => {
-  writeFileSync(logFile, 'old log\n')
-  const real = fs.fchmodSync
-  fs.fchmodSync = () => { throw Object.assign(new Error('not permitted'), { code: 'EPERM' }) }; syncBuiltinESMExports()
-  try { await assert.rejects(launch(OPEN), /not permitted/) } finally { fs.fchmodSync = real; syncBuiltinESMExports() }
-  assert.deepEqual([records(), ran(), read('log.jsonl')], [[], false, 'old log\n'])
 }))

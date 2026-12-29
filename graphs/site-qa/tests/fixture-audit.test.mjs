@@ -66,7 +66,7 @@ function setup(t, change = () => {}) {
     clean: () => { assert.deepEqual(fs.readdirSync(parent), ['qa-status']); assert.equal(fs.readFileSync(sentinel, 'utf8'), 'unchanged') } }
 }
 
-test('validates options before sampling and detaches healthy measurements without staging', async t => {
+await test('validates options before sampling and detaches healthy measurements without staging', async t => {
   const s = setup(t)
   for (const [patch, deps] of [[{ mode: 'other' }], [{ executablePath: 'relative' }], [{ executablePath: '/bad\0path' }],
     [{ nodeModules: 'relative' }], [{ nodeModules: '/bad\0path' }], [{}, { withFixtureSamples: null }],
@@ -81,7 +81,7 @@ test('validates options before sampling and detaches healthy measurements withou
   s.clean()
 })
 
-test('rejects contradictory or missing handoffs before allocation, including accepted ledger evidence fields', async t => {
+await test('rejects contradictory or missing handoffs before allocation, including accepted ledger evidence fields', async t => {
   const cases = [
     ...[undefined, null].map(value => [String(value), d => { d.ledger = value }, 'Missing regression fixture ledger']),
     ['malformed', d => { d.ledger.runs = false }], ['wrong key', d => { d.ledger.key = 'other' }],
@@ -108,7 +108,7 @@ test('rejects contradictory or missing handoffs before allocation, including acc
   s.clean()
 })
 
-test('awaits private staging and guards the actual recheck boundary with a private baseline', async t => {
+await test('awaits private staging and guards the actual recheck boundary with a private baseline', async t => {
   const s = setup(t, d => { d.ledger.findings[0].description = 'An alternate description.' })
   const entered = Promise.withResolvers(), release = Promise.withResolvers(), opts = { timeoutMs: 7 }, data = { checked: 1 }
   const consumer = async ({ expected, confirmed, publishedDir, recheck }) => {
@@ -148,7 +148,7 @@ test('awaits private staging and guards the actual recheck boundary with a priva
   s.clean()
 })
 
-test('cleans up setup and callback failures and blocks changed staging before recheck', async t => {
+await test('cleans up setup and callback failures and blocks changed staging before recheck', async t => {
   const s = setup(t), error = Error('stage rejected'), denied = Object.assign(Error('write denied'), { code: 'EACCES' })
   const open = fs.openSync, hunt = fs.mkdirSync(join(dirname(s.repo), 'hunt'), { recursive: true })
   fs.symlinkSync(hunt, join(s.common, 'bughunt'))
@@ -286,7 +286,7 @@ async function production(t, exercise) {
   try { await exercise({ ...s, run, data: () => d }) }
   finally { process.umask(ambient) }
 }
-test('checks detached measurements and staged promotion before one private publication', t => production(t, async p => {
+await test('checks detached measurements and staged promotion before one private publication', t => production(t, async p => {
   let inspected
   const output = await p.run('', false, { async inspectPublished(path) {
     await new Promise(resolve => setImmediate(resolve))
@@ -303,7 +303,7 @@ test('checks detached measurements and staged promotion before one private publi
   const change = { field: 'verification_status', from: 'confirmed', to: 'reproduced', why: 'evidence recheck: ' + second.reason }
   assert.deepEqual([finding.history, structuredClone(output), fs.existsSync(root)], [[...baseline.findings[0].history, change], output, false])
 }))
-test('preserves both destination states on every prepublication fault', t => production(t, async p => {
+await test('preserves both destination states on every prepublication fault', t => production(t, async p => {
   const first = ['repro', 'read F1'], second = [...first, 'recheck', 'staged write']
   const cases = [
     [error => error === denied, [], ['denied']], [/Fixture repro failed/, ['repro'], ['marked base', 'bad head', 'repro throws']],
@@ -323,7 +323,7 @@ test('preserves both destination states on every prepublication fault', t => pro
   }
 }))
 
-test('rejects asynchronous publisher results after restoring the umask', t => production(t, async p => {
+await test('rejects asynchronous publisher results after restoring the umask', t => production(t, async p => {
   const results = [
     ['pending promise', () => Promise.withResolvers().promise],
     ['rejected promise', () => Promise.reject(failed)],
@@ -346,7 +346,7 @@ test('rejects asynchronous publisher results after restoring the umask', t => pr
     assert.deepEqual([...counts(publish, inspectPublished), process.umask(), fs.existsSync(p.data().root)], [1, 0, 0o022, false], label)
   }
 }))
-test('validates new inputs early and restores permissions on publication failures', t => production(t, async p => {
+await test('validates new inputs early and restores permissions on publication failures', t => production(t, async p => {
   for (const [patch, overrides] of [
     ...[undefined, 0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1, '7'].map(timeoutMs => [{ timeoutMs }]),
     [{ mode: 'healthy', timeoutMs: null }], [{ inspectPublished: false }], [{}, { publish: async () => {} }],

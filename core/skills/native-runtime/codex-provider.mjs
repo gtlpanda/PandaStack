@@ -64,8 +64,9 @@ export function sandboxForProfile(profile) {
  * A frozen `{runLeaf}` for createNativeRuntime. Touches no file and starts no process.
  *
  * `builderGate` is for a host that honors the owner's builder sandbox setting: an async function asked before each
- * edit leaf (`build-workspace`, no other profile). null keeps the sandbox; the trusted review gate `{key, hash}` runs
- * that leaf without one; a rejection fails the leaf with no spawn.
+ * edit leaf (`build-workspace`, no other profile) with the leaf's `{signal, timeoutMs}`, which it must keep to. null
+ * keeps the sandbox; the trusted review gate `{key, command, hash}` runs that leaf without one; a rejection fails the leaf
+ * with no spawn.
  *
  * `launchers` is for a host that owns a profile this provider cannot launch by itself. Its only key is
  * `audit-source-only`: an async function `({callId, model, effort, files, signal}) => {args, env, cwd, release?}`
@@ -167,9 +168,12 @@ async function runValidLeaf(config, leaf) {
       let reviewGate = null
       if (leaf.profile === 'build-workspace' && config.builderGate !== null) {
         const asked = config.nowMs()
-        reviewGate = await config.builderGate()
+        let refusal = null
+        try { reviewGate = await config.builderGate({ signal: leaf.signal, timeoutMs }) } catch (error) { refusal = { error } }
+        if (leaf.signal.aborted) return failed(CODES.EXIT_NONZERO)
         timeoutMs -= Math.ceil(config.nowMs() - asked)
         if (timeoutMs < 1) return failed(CODES.TIMEOUT)
+        if (refusal) throw refusal.error
       }
       launch = { cwd: config.cwd, env: config.env, release: null,
         args: codexExecArgs({ sandbox, networkAccess: NETWORK_PROFILES.includes(leaf.profile),
@@ -180,6 +184,7 @@ async function runValidLeaf(config, leaf) {
       launch = await launcher({ callId: leaf.callId, model: leaf.receipt.model, effort: leaf.receipt.effort, files, signal: leaf.signal })
       if (typeof launch?.code === 'string' && CODES[launch.code] !== undefined) return failed(launch.code)
       check(Array.isArray(launch?.args) && absolutePath(launch.cwd))
+      if (leaf.signal.aborted) return failed(CODES.EXIT_NONZERO) // as above: the launcher took time
     }
     const exitCode = await runCodexExec(config.codexBin, launch.args, { cwd: launch.cwd, env: launch.env, input: leaf.prompt,
       logFile: files.logFile, timeoutMs: Math.min(timeoutMs, Number.MAX_SAFE_INTEGER), graceMs: config.graceMs,

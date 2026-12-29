@@ -21,15 +21,15 @@
 //
 //   node review-status.mjs status --repo <dir> --head <sha> [--base <ref>] [--pr <n> [--pr-url <url>]]
 // prints one JSON object and exits 0; exits 1 on a git error, 2 on bad usage.
-import { existsSync, readdirSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { nativeCommonDirectory, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
 import { refusalInventory } from './refusal-resolution.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
-import { gitEnv, safeGit } from './git-env.mjs'
-import { readLedger, disposition, findingsCapped, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
+import { gitEnv, safeGit, shellQuote } from './git-env.mjs'
+import { readLedger, readRegularFile, declinedSteps, disposition, findingsCapped, OPEN, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
 import { fillLedgerPath } from './lens-providers.mjs'
 import { readRepoPolicy } from './repo-policy.mjs'
 
@@ -181,12 +181,141 @@ function ledgers(common) {
   return out
 }
 
+const HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+
+// THE RULE FOR A DECLINE. A head is reviewed, or new work on it admitted, only when a look at every record, made after
+// everything the answer relies on was read, shows no unresolved decline that may hold it. Cannot tell counts as held.
+// - The runner saves a decline in the live ledger before the hunt goes on, which also ends any earlier pass in it.
+// - Moving a record never drops it: prepareHunt never reuses an archive name, and a reader that sees names change starts again.
+// - Every reader that asks "was work declined here?" uses the two functions below as well as the receipts, which can be lost.
+const MAX_LOOKS = 5
+
+// The ledgers of every hunt: live, set aside by prepareHunt (ledger-<stamp>.json), and those of its fills.
+function ledgerFiles(common) {
+  const list = path => {
+    try { return readdirSync(path).sort() }
+    catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return []; throw e }
+  }
+  const ledgersIn = dir => list(join(common, dir)).filter(name => /^ledger(?:-.+)?\.json$/.test(name)).map(name => `${dir}/${name}`)
+  return list(join(common, 'bughunt')).map(key => `bughunt/${key}`)
+    .flatMap(dir => [...ledgersIn(dir), ...list(join(common, dir, 'fills')).flatMap(fill => ledgersIn(`${dir}/fills/${fill}`))])
+}
+
+// A record that may hide a decline: it has no head, so it holds every target.
+const unknownDecline = (file, problem) => ({ file, head: null, at: null, pr: null, steps: [], problem })
+
+// The steps a run's `declined` names, as text: what is not a name is counted once, never dropped and never printed.
+function stepNames(declined) {
+  const listed = Array.isArray(declined) ? declined : [], names = listed.filter(step => typeof step === 'string' && step !== '')
+  return names.length && names.length === listed.length ? names : [...names, 'a step it does not name']
+}
+
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+// The pull request a ledger's target names: its number, null for a target that is not one, undefined when that cannot be told.
+function pullRequestOf(target) {
+  if (!isRecord(target)) return undefined
+  const { kind, pr = null } = target
+  if (pr === null) return kind === 'pr' ? undefined : null
+  return ['string', 'number'].includes(typeof pr) && /^[1-9][0-9]*$/.test(String(pr)) ? Number(pr) : undefined
+}
+
+// The declines one ledger's text records. The ledger need not be sound: damage elsewhere in it does not undo a decline,
+// and every value here is safe to print or compare. Whatever cannot be told is a `problem`, which holds every target: runs
+// that cannot be read, or a decline whose commit or pull request cannot.
+function declinesIn(file, text) {
+  let ledger = null
+  try { ledger = JSON.parse(text) } catch { /* judged by its text */ }
+  if (!Array.isArray(ledger?.runs) || !ledger.runs.every(isRecord)) {
+    return [unknownDecline(file, text.includes('"declined"') ? 'a damaged ledger mentions a declined step' : 'a damaged ledger cannot show whether a step was declined')]
+  }
+  const textOr = value => (typeof value === 'string' ? value : null)
+  const pr = pullRequestOf(ledger.target)
+  return ledger.runs.filter(run => run.declined !== undefined).map(run => {
+    const unknown = !HEAD_SHA.test(textOr(run.head) ?? '') ? 'commit' : pr === undefined ? 'pull request' : null
+    return { file, head: textOr(run.head), at: textOr(run.at), pr: pr ?? null, steps: stepNames(run.declined),
+      ...(unknown ? { problem: `a ledger records a declined step at no readable ${unknown}` } : {}) }
+  })
+}
+
+// Every decline a saved hunt recorded, from every run of every ledger: [{file, head, at, pr, steps, problem?}]. A ledger
+// can be renamed between listing and reading, so the list counts only when the names are the same afterwards.
+export function recordedDeclines(common) {
+  for (let look = 0; look < MAX_LOOKS; look += 1) {
+    const files = ledgerFiles(common), found = []
+    let moved = false
+    for (const file of files) {
+      try { found.push(...declinesIn(file, readRegularFile(join(common, file)))) }
+      catch (e) { if (e.code === 'ENOENT') moved = true; else found.push(unknownDecline(file, `a ledger cannot be read (${e.code ?? e.message})`)) }
+    }
+    if (!moved && ledgerFiles(common).join('\n') === files.join('\n')) return found
+  }
+  return [unknownDecline('bughunt', 'the hunt records kept changing while they were read')]
+}
+
+// Returns whether commit `head` is in the history of `tip`: 'yes', 'no' or 'unknown'. Only a complete local history (not
+// shallow, grafted or partial) proves a no; a commit it does not have is then no ancestor either.
+function historyReader(repo) {
+  const root = resolve(repo), complete = new Map()
+  let grafted = true // unless the file is known to be absent
+  try { lstatSync(join(nativeCommonDirectory(repo), 'info/grafts')) } catch (e) { grafted = e.code !== 'ENOENT' && e.code !== 'ENOTDIR' }
+  const isComplete = tip => {
+    if (!complete.has(tip)) complete.set(tip, safeGit(root, ['rev-parse', '--is-shallow-repository']).stdout.trim() === 'false'
+      && safeGit(root, ['rev-list', '--count', tip]).ok)
+    return complete.get(tip)
+  }
+  return (tip, head) => {
+    if (grafted) return 'unknown'
+    const { status } = safeGit(root, ['merge-base', '--is-ancestor', head, tip])
+    if (status === 0) return 'yes'
+    const no = status === 1 || (status !== null && safeGit(root, ['cat-file', '-e', `${head}^{commit}`]).status > 0)
+    return no && isComplete(tip) ? 'no' : 'unknown'
+  }
+}
+
+// Whether a receipt answers for this decline: one still open at its commit, or one the owner resolved after it.
+export const hasReceipt = (inventory, { head, at }) => inventory.some(({ refusal, decision }) => refusal.target.head === head
+  && (!decision || Date.parse(at) <= Date.parse(decision.at)))
+
+// The stop a recorded decline puts on `target` {head, pr, mergeBase}, or null. It holds that head, the commits after it
+// and the same pull request, as a receipt does, until the owner resolves a receipt for the declined head. A declined
+// head already in the base (mergeBase) no longer counts; without a merge-base every ancestor does.
+export function declineBlock(repo, common, target) {
+  const declines = recordedDeclines(common)
+  if (!declines.length) return null
+  const inventory = refusalInventory(common), resolved = inventory.filter(entry => entry.decision)
+  const history = historyReader(repo)
+  const holds = d => {
+    if (hasReceipt(resolved, d)) return false
+    if (d.problem) return true
+    if (d.head === target.head || (target.pr && d.pr === Number(target.pr))) return true
+    return history(target.head, d.head) !== 'no' && !(target.mergeBase && history(target.mergeBase, d.head) === 'yes')
+  }
+  const held = declines.find(holds)
+  if (!held) return null
+  // Blocked and not retryable: the gate prints the reason as it is, and no caller starts another hunt.
+  // The gate prints this in any project, so the command names the script and the held repository's Git folder in full.
+  const cli = fileURLToPath(new URL('../../../../scripts/pandastack.mjs', import.meta.url))
+  const missing = held.problem || hasReceipt(inventory, held) ? ''
+    : `. Its receipt is missing: see \`node ${shellQuote(cli)} refusal list --repo ${shellQuote(common)}\``
+  const what = held.problem ?? `the hunt at ${held.head.slice(0, 12)} is incomplete`
+  return { blocked: true, retryable: false, kind: 'declined_steps',
+    reason: `${what}${held.steps.length ? `: the provider declined ${held.steps.join(', ')}` : ''} (${held.file}). A person decides${missing}` }
+}
+
 // The hunted head a ledger stands for: its latest run, if that run finished. A fill is never a hunt on its own.
 function huntedHead(ledger) {
   const runs = ledger.runs || []
   const last = runs[runs.length - 1]
-  if (!last || (ledger.fill ?? null) !== null || (last.fill ?? null) !== null || last.status !== 'done' || ledger.status !== 'done' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(last.head || '')) return null
+  if (!last || (ledger.fill ?? null) !== null || (last.fill ?? null) !== null || last.status !== 'done' || ledger.status !== 'done' || !HEAD_SHA.test(last.head || '')) return null
   return last.head
+}
+
+// The steps declined at `head`, for a person to read: the receipt's own, then the others its ledgers list (only the first
+// decline of a hunt gets a receipt). Ledgers that cannot be read add nothing; the receipt already blocks.
+function declinedAt(common, head, step) {
+  let recorded = []
+  try { recorded = recordedDeclines(common).filter(d => d.head === head).flatMap(d => d.steps) } catch { /* the receipt's step is enough */ }
+  return [...new Set([step, ...recorded])].join(', ')
 }
 
 // Only project validated metadata for the selected receipt into the
@@ -220,7 +349,7 @@ function reviewBlock(repo, common, resolveTarget) {
       coverage: partial.status.coverage, findings: partial.status.provisionalFindings,
       counts: partial.status.counts,
     } : null,
-    reason: `Provider refusal at ${target.head.slice(0, 12)} (${leaf.id}). Do not retry. Preserve the receipt for separate review.${detail}`,
+    reason: `Provider refusal at ${target.head.slice(0, 12)} (${leaf.id}): the provider declined ${declinedAt(common, target.head, leaf.label)}. A person decides. Do not retry. Preserve the receipt for separate review.${detail}`,
   }
 }
 
@@ -261,8 +390,14 @@ export function refusalPresentation({ refusal, digest, index }) {
   return { outcome, partial }
 }
 
+// What stops new work on a target: an unresolved receipt, else a recorded decline, else a resolved receipt's conditions.
+function workBlock(repo, target) {
+  const common = nativeCommonDirectory(repo), receipt = reviewBlock(repo, common, () => target)
+  return receipt && !receipt.reviewRequired ? receipt : declineBlock(repo, common, target) ?? receipt
+}
+
 export function automationBlock(repo, head) {
-  return reviewBlock(repo, nativeCommonDirectory(repo), () => ({ kind: 'branch', head, label: 'integration' }))
+  return workBlock(repo, { kind: 'branch', head, label: 'integration' })
 }
 
 export function assertFreshStart(resolvedAt, at, skips) {
@@ -274,7 +409,7 @@ export function assertFreshStart(resolvedAt, at, skips) {
 }
 
 export function assertIntakeAdmission(repo, target, at, skips) {
-  const state = reviewBlock(repo, nativeCommonDirectory(repo), () => target)
+  const state = workBlock(repo, target)
   if (!state) return
   if (state.reviewRequired) return assertFreshStart(state.resolvedAt, at, skips)
   throw Object.assign(new Error(state.reason), {
@@ -323,6 +458,7 @@ function withFills(stateDir, key, ledger) {
 function fillProblem(ledger, fill, provider, lenses) {
   const last = fill.runs.at(-1)
   if (fill.status !== 'done' || !last || last.status !== 'done') return `the fill did not finish (${fill.reason || fill.status || 'no run'})`
+  if (declinedSteps(fill).length) return `the provider declined ${declinedSteps(fill).join(', ')} in the fill`
   if (!fill.fill || fill.fill.provider !== provider) return 'the ledger there is not a fill by that provider'
   if (fill.fill.lenses.length !== lenses.length || !lenses.every(l => fill.fill.lenses.includes(l))) {
     return `the fill hunted ${fill.fill.lenses.join(', ')}, not the lenses assigned`
@@ -346,9 +482,25 @@ function freshFullRun(ledger, sha, block) {
     && Date.parse(block.resolvedAt) < Date.parse(row.startedAt) && Date.parse(row.startedAt) <= Date.parse(row.at)
 }
 
+// The receipts and their decisions, as one comparable string; null when they cannot be read.
+function receiptState(repo) {
+  try { return JSON.stringify(refusalInventory(nativeCommonDirectory(repo)).map(e => [e.digest, e.decision?.at ?? null])) }
+  catch { return null }
+}
+
 // {hunted, docsOnly, key, head, target, disposition, because, exempt, reason}. isDoc decides what counts as docs
 // (docs-only changes, and commits after a hunt that keep it): the gate's isDocPath, or the merge policy's isPlainDoc.
-export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null, isDoc = isDocPath } = {}) {
+// A receipt published while the records were read means the answer may rest on what it ends: read them again.
+export function reviewStatus(repo, head, options = {}) {
+  for (let look = 0; look < MAX_LOOKS; look += 1) {
+    const before = receiptState(repo), answer = readReviewStatus(repo, head, options), after = receiptState(repo)
+    if (before === after && !(answer.hunted && after === null)) return answer
+  }
+  return { hunted: false, docsOnly: false, blocked: true, retryable: false, kind: 'invalid_refusal_state',
+    reason: 'The native hunt receipts kept changing while they were read. Do not retry. Preserve the evidence for separate review.' }
+}
+
+function readReviewStatus(repo, head, { base = null, pr = null, prUrl = null, isDoc = isDocPath } = {}) {
   if (pr !== null) {
     if (typeof pr === 'string' && /^[1-9][0-9]*$/.test(pr)) pr = parseInt(pr, 10)
     if (!Number.isSafeInteger(pr) || pr <= 0) return { hunted: false, docsOnly: false, blocked: true,
@@ -388,6 +540,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
   try { candidates = ledgers(common) }
   catch (error) { if (block) return denied(); throw error }
   for (const { key, ledger } of candidates) {
+    if (declinedSteps(ledger).length) continue // never a review, even once the owner has resolved the decline
     const h = huntedHead(ledger)
     if (!h || (h !== sha && !isAncestor(repo, h, sha))) continue
     if (block && !freshFullRun(ledger, sha, block)) continue
@@ -424,6 +577,11 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null,
     const complete = !legs.problem && !capped && read.status === 'done' && uncoveredLenses(read).length === 0
     const open = complete ? findings.filter(OPEN).map(f => f.finding_id) : null
     covering.push({ key, ledger, head: h, exempt, d, open, fills: legs.fills || [] })
+  }
+  // Last, after every ledger and fill the answer rests on. A pass found by branch also answers for its own pull request.
+  for (const asked of new Set([pr, ...covering.map(c => c.ledger.target?.pr ?? null)])) {
+    const declined = declineBlock(repo, common, { head: sha, pr: asked, mergeBase })
+    if (declined) return { hunted: false, docsOnly: false, head: sha, ...declined }
   }
   if (!covering.length && block) return denied()
   if (!covering.length) return { hunted: false, docsOnly: false, head: sha, reason: `no finished /bughunt covers ${sha.slice(0, 12)}` }

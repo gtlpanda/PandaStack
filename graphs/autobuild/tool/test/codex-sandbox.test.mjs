@@ -1,8 +1,8 @@
 // The owner's machine setting for Codex's sandbox reaches autobuild's builder sessions only, and an unsandboxed one starts
-// only when Codex itself reports the review gate trusted. The codex here is a stub that records its arguments.
+// only when Codex itself reports the review gate trusted, and carries that gate on its command line. The codex here is a stub that records its arguments.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { KIT, project, run } from "../test-fixtures/project.mjs";
@@ -14,10 +14,13 @@ import { runSliceSession } from "../../../build/skills/build-app/driver/codex-se
 
 const BYPASS = "--dangerously-bypass-approvals-and-sandbox";
 const OFF = '{"builderSandbox":"off"}';
+const SESSION_KEY = "/<session-flags>/config.toml:pre_tool_use:0:0", SESSION_HASH = `sha256:${"b".repeat(64)}`;
+const gateIn = (home) => path.join(home, ".agents/skills/bughunt/gate.mjs");
 
-function machine({ setting, hook = {} }) {
+// Codex lists the hook given with -c as the session's own; `session` changes that entry.
+function machine({ setting, hook = {}, session = {} }) {
   const home = realpathSync(mkdtempSync(path.join(tmpdir(), "codex-sandbox-")));
-  const gate = path.join(home, ".agents/skills/bughunt/gate.mjs"), hooksFile = path.join(home, ".codex/hooks.json"), bin = path.join(home, "codex");
+  const gate = gateIn(home), hooksFile = path.join(home, ".codex/hooks.json"), bin = path.join(home, "codex");
   for (const file of [gate, hooksFile, path.join(home, MODE_FILE)]) mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(gate, "");
   writeFileSync(hooksFile, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [ourHook(gate)] }] } }));
@@ -31,7 +34,9 @@ if (process.argv[2] !== 'app-server') {
 }
 else require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const { id, method } = JSON.parse(line)
-  if (id) console.log(JSON.stringify({ id, result: method === 'hooks/list' ? { data: [{ hooks: [${JSON.stringify(listed)}] }] } : {} }))
+  const given = /command=("(?:[^"\\\\]|\\\\.)*")/.exec(process.argv.join(' '))
+  const own = given ? [{ key: ${JSON.stringify(SESSION_KEY)}, source: 'sessionFlags', matcher: 'Bash', command: JSON.parse(given[1]), currentHash: ${JSON.stringify(SESSION_HASH)}, ...${JSON.stringify(session)} }] : []
+  if (id) console.log(JSON.stringify({ id, result: method === 'hooks/list' ? { data: [{ hooks: [${JSON.stringify(listed)}, ...own] }] } : {} }))
 })
 `);
   chmodSync(bin, 0o755);
@@ -39,7 +44,7 @@ else require('node:readline').createInterface({ input: process.stdin }).on('line
 }
 
 // Runs one session with the machine's HOME as this process's own; `vars` and `codex` come from the project's autobuild.json.
-async function session({ role = "builder", vars = {}, codex = {}, launch = runCodex, ...on }) {
+async function session({ role = "builder", vars = {}, codex = {}, launch = runCodex, atLaunch = () => {}, ...on }) {
   const m = machine(on), root = project(["F-1"]), file = path.join(root, "autobuild.json");
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), env: { vars }, codex }));
   const names = ["HOME", "CODEX_HOME", "PANDASTACK_CODEX_SKILLS_DIR", "PANDASTACK_REVIEW_GATE", "PANDASTACK_GATE_GH"];
@@ -50,9 +55,9 @@ async function session({ role = "builder", vars = {}, codex = {}, launch = runCo
     const config = loadConfig(root, { ...process.env, AUTOBUILD_BACKEND: "codex", AUTOBUILD_CODEX_BIN: m.bin });
     const logFile = path.join(root, "session.jsonl");
     let launches = 0;
-    const code = await launch(config, { role, prompt: "build", logFile, beforeLaunch: () => { launches += 1; } });
+    const code = await launch(config, { role, prompt: "build", logFile, beforeLaunch: () => { launches += 1; atLaunch(m.home); } });
     const calls = existsSync(path.join(m.home, "calls")) ? readFileSync(path.join(m.home, "calls"), "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
-    return { code, calls, launches, stderr: readFileSync(`${logFile}.stderr`, "utf8"), files: readdirSync(root) };
+    return { home: m.home, code, calls, launches, stderr: readFileSync(`${logFile}.stderr`, "utf8"), files: readdirSync(root) };
   } finally {
     for (const [name, value] of saved) if (value === undefined) delete process.env[name]; else process.env[name] = value;
   }
@@ -67,9 +72,28 @@ test("with the setting off, a builder session loses its sandbox, keeps the user'
   assert.ok(!r.calls[0].includes("--sandbox"));
 });
 
+// The exact hook the check returned: its command, which blocks when the gate file is gone, and the hash Codex gave for it.
+function carriesGate(argv, home) {
+  const at = argv.indexOf("--enable"), command = `node "${gateIn(home)}" || exit 2`;
+  assert.ok(at > 0, "the session carries no gate");
+  assert.deepEqual(argv.slice(at, at + 4), ["--enable", "hooks", "-c", `hooks={PreToolUse=[{matcher="Bash",hooks=[{type="command",command=${JSON.stringify(command)},timeout=30}]}],state={${JSON.stringify(SESSION_KEY)}={trusted_hash=${JSON.stringify(SESSION_HASH)}}}}`]);
+}
+
+test("an unsandboxed builder carries the checked gate, so an uninstall after the check cannot take it away", async () => {
+  const uninstall = (home) => { rmSync(path.join(home, ".codex/hooks.json")); rmSync(gateIn(home)); };
+  for (const atLaunch of [undefined, uninstall]) {
+    const r = await session({ setting: OFF, ...(atLaunch ? { atLaunch } : {}) });
+    assert.equal(sandboxOf(r), "none");
+    carriesGate(r.calls[0], r.home);
+  }
+  assert.ok(!(await session({})).calls[0].includes("--enable"), "a sandboxed builder's arguments do not change");
+});
+
 test("a /build-app slice session follows the setting too", async () => {
   const launch = (config, { prompt, logFile }) => runSliceSession({ config, prompt, rules: "rules", logFile, reportFile: `${logFile}.report`, pidFile: `${logFile}.pid` });
-  assert.equal(sandboxOf(await session({ setting: OFF, launch })), "none");
+  const r = await session({ setting: OFF, launch });
+  assert.equal(sandboxOf(r), "none");
+  carriesGate(r.calls[0], r.home);
 });
 
 test("review and probe sessions stay sandboxed whatever the setting says, and need no gate", async () => {
@@ -108,6 +132,8 @@ test("an unsandboxed builder does not start unless the owner's own gate is trust
   for (const [on, why] of [
     [{ hook: { trustStatus: "untrusted" } }, /untrusted/],
     [{ hook: { command: "node other" } }, /missing/],
+    [{ session: { source: "user" } }, /did not accept/],
+    [{ session: { currentHash: null } }, /did not accept/],
     [{ vars: { PANDASTACK_REVIEW_GATE: "0" } }, /PANDASTACK_REVIEW_GATE/],
     [{ vars: { HOME: other.home } }, /sets HOME/],
     [{ vars: { CODEX_HOME: path.join(other.home, ".codex") } }, /sets CODEX_HOME/],

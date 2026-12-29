@@ -5607,6 +5607,147 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Tests:** 5, each failing on part d: save paths, two review-status reads, head on both result kinds, the mapper.
   `refusal-admission` saved a result from another head and expected a denial; it now expects the save refused.
 
+## 127. A declined hunt step is a recorded outcome, not a failed run (2026-12-26)
+
+- **What changed:** in a native discover hunt, a declined hunter or reproducer no longer stops the other steps. The
+  runner notes it on the lens or finding and lists every declined label on the ledger's run row, finished or not.
+  `disposition` then never returns `pass`, and `reviewStatus` never counts that run as a hunt. The receipt, the block
+  on that head and exit 12 are unchanged. Any other declined step, any decline in a repair hunt, and an unsaved receipt
+  or status still stop the hunt.
+- **Why:** 61 of 108 native hunts stopped on one declined step and lost the steps that had not run yet.
+- **Bug caught by the tests:** a declined reproduction of a LOW finding, with every lens covered, computed as `pass`.
+- **Bugs the hunt caught:** the gate reads the receipt before the ledgers, so a ledger published in between could count as
+  a review; a usage limit after a decline replaced exit 12; when every hunter declined, the ledger lost the labels and
+  the reason, and the earlier head's reproductions ran at the new head; the security-audit acceptance suite, which our
+  bar did not run, still pinned the old behaviour. The second hunt: a malformed decline was dropped when a run was
+  saved, which could leave a pass; a fill could start from a declined hunt; without the receipt the PR gates asked for
+  another hunt; a usage limit hid a changed checkout (now exit 4, with or without a decline); a final status that could
+  not be saved replaced the earlier review; a failed recheck hid the decline in the ledger's reason. The third hunt:
+  with the receipt missing, a cached pass under another key overrode the decline, a direct hunt sent a declined
+  reproduction again, and tree cleanup accepted the run. The ledgers are now the record every reader asks
+  (`recordedDeclines`, `declineBlock`), including earlier runs and the ledgers `prepareHunt` sets aside. The fourth
+  hunt: a ledger renamed while a gate read it hid its decline; an earlier pass still counted while the hunt went on; a
+  shallow clone read as proof that a head was unrelated. So the decline is now saved before the hunt goes on, readers
+  look again when a record moves, and only complete history proves independence.
+- **Tests:** 45 in `graphs/hunt/tests/declined-step.test.mjs`, one each in `lens-providers`, `split-review-status`,
+  `gc-tree` and `gc-activity`; the native-runner test that expected a security decline
+  to admit no other hunter now expects the others to run, and so does the one in `acceptance/security-audit/
+  provider-refusal.test.mjs` (owner-approved edits of two frozen files).
+
+## 130. A scratch folder left by a stopped test run no longer fails the one-copy guard (2026-12-27)
+
+- **Bug:** four suites keep whole copies of the kit in ignored `.dev-native-projects-*` folders of the checkout root. A
+  stopped run left one behind, and the guard in `limits.test.mjs` then reported its copy of `limits.mjs`.
+- **What changed:** the guard skips those folders, only in the checkout root and only when they are folders.
+- **Tried and dropped:** removing leftovers on a signal or in the next run. Two hunts found ways to delete a folder in
+  use: a holder in another container or on the host is invisible, and a CLI that uses absolute paths holds nothing
+  open. No scan proves that a folder is unused, so nothing removes another run's folder.
+- **Limit:** a stopped run's folder (a few MB, ignored by Git) stays until a person deletes it.
+- **Tests:** 4 in `scratch-guards.test.mjs`, on macOS and Linux.
+
+## 132. `agent start --prepare` deletes only its own files, and its printed command starts one worker (2026-12-27)
+
+- **Bugs (critical, six hunts on one family):** cleanup after a failure, and recovery of a stale claim, could delete
+  another worker's checkout, claim or unrelated files. Each narrower check left another way in.
+- **What changed:** recovery is gone, because no scan proves that a folder is unused. The destination is taken only by
+  creating it. One that exists stops the command with its path and claim (worker, process, host, time) for a person to
+  remove. The claim, the log and the clone folder carry the call's nonce in their names, so a call can remove only its
+  own, and its Git steps cannot act on a folder that replaced the destination.
+- **One launch (high):** the printed command renames a ready file before it starts the worker. Only one rename can
+  succeed, so a second run, or a command for a checkout that was replaced, stops with one line.
+- **Links (fail-open, three rounds):** special cases for links kept leaving gaps. One function now lists every real path
+  that a name reaches, the way the file system follows it, and folders include what their links lead to. A name needs a
+  quote when that list holds a frozen path, the repository root or a place outside. The same function finds what is
+  behind frozen links. In 250 random trees it agrees with walking the real files, in both directions.
+- **Spelling of names (fail-open on macOS):** a frozen name with its accents stored the other way, or `AGENTſ.md` with a
+  long s, opened the frozen file without a quote. All names are now compared in one folded form, tested against what
+  the file system itself opens as one file. Accented names in plain task text are no longer split.
+- **Absolute paths in the task (fail-open):** only the source's exact path was recognized. Each absolute, `~` or
+  `file://` path is now located on this machine, where the worker runs, by the identity of its folders, and checked as
+  a repository path when it is in the source or the new checkout. One whose first folder does not exist (`/api/users`)
+  names no file and passes. Any other, and any that starts with a variable, is refused.
+- **Deadline:** a preparation is aborted after 10 minutes and killed 15 seconds later from a second thread, because
+  no timer or signal handler runs while synchronous code is stuck.
+- **Limits:** a killed preparation leaves its folder for a person to remove. A launch that fails after the rename needs
+  a new preparation. A bare `.` or `./` in the task is not checked, or `eslint .` would be
+  refused; in the files list the root is always refused.
+- **Tests:** 15 in `agent-start-claim.test.mjs`, 58 in `agent-start.test.mjs` and 7 in `agent-start-reach.test.mjs`, on
+  macOS and Linux; removing any of 89 pieces of the change makes at least one fail.
+
+## 129. A PR held by a declined step says which step, and that a person decides (2026-12-27)
+
+- **What changed:** the merge check dropped the reason a hunt record holds a PR and said "no finished /bughunt covers
+  this PR", which reads as "hunt it again". `merge-facts.mjs` now keeps the reason (`held`) and both rule sets of
+  `merge-policy.mjs` print it. The verdict is the same: such a PR is never merged.
+- **Also:** a refusal receipt's reason named only an internal step id. It now names every step declined at that head
+  (the receipt's own, then those the ledgers list, since only a hunt's first decline gets a receipt) and says that a
+  person decides. The PR gates print the same text.
+- **Fixed after the hunt (fail-open):** an unhunted PR whose hunt fact inherited a `held` that is not text could be
+  merged, because the rule's message was dropped. Only an own `held` counts now, and any rule message other than
+  `false` is a failure.
+- **Fixed after the hunt:** a value in a ledger that cannot be turned into text (a step, commit, time or PR number) made
+  the status fail, so the receipt's "do not retry" was lost. Such values are replaced where the ledger is read, and a
+  decline at no readable commit holds every PR.
+- **Second hunt round, critical and already on main:** a named pipe in place of a hunt ledger blocked the review gate for
+  good. The host skips a hook that runs past its limit and runs the command (tested on Codex 0.180.0), so an unhunted or
+  declined PR could be opened or merged. Ledgers are now opened without blocking, and the gate checks a `gh` or `git`
+  command in a process of its own that it stops after 25 seconds and then denies, whatever blocked it, git included.
+- **Cannot tell means held:** a ledger that cannot be read or has no readable runs, and a decline whose commit or pull
+  request cannot be read, hold every PR until a person looks. Before, a damaged ledger that did not mention a decline held
+  nothing, and a decline with a damaged PR number was dropped after a force-push.
+- **Also:** an unhunted PR's rule always gives text, so a `held` that changes between two reads cannot read as a pass.
+- **Not covered:** nothing here unblocks a head; only the owner's resolution does. While a second step is being declined, a
+  status can name two steps and count one; the PR is held either way.
+- **Tests:** 7 new and 4 extended.
+
+## 131. The owner can leave a lens to the other provider in every repository (2026-12-27)
+
+- **What changed:** a Codex discover hunt in a repository that sets no `bughuntLensProviders` reads the owner's
+  `~/.config/pandastack/hunt.json`, exactly `{"lensProviders": {"security": "claude"}}`, and prints that the choice came
+  from there. Without that file nothing changes: Codex runs every lens.
+- **Rules:** the repository's own setting wins, `{}` included. Any other content in the file stops the hunt before
+  intake. Only this process's HOME counts, never the project's `env.vars`. `propose` and `fix` hunts ignore both.
+- **Not covered:** starting the fill by itself, and any change of provider after a decline: a hunt with a retained
+  refusal still stops, whatever the file says.
+- **From the review:** the file is opened once and read into a bounded buffer; escaped JSON is accepted and a repeated key,
+  however spelled, is not; a path that cannot hold the file means no file; the printed note is conditional; and after the
+  owner's decision on a declined hunt, a hunt that would leave out a lens the change needs stops before any hunter runs,
+  because it could never count. The Codex CLI reads settings from the checkout's root, also when started below it.
+- **Tests:** 17 in `lens-default.test.mjs`, 2 in `declined-step.test.mjs`.
+
+## 134. A declined hunt whose receipt is missing says so (2026-12-27)
+
+- **What changed:** only the owner's decision on a receipt releases a declined hunt. When the receipt had been moved, the
+  branch stayed held, `pandastack refusal list` printed `[]`, and nothing said why. The list now shows such a decline as
+  `receipt_missing` with its commit, steps and ledger, and the hold reason prints the full command for that repository.
+- **Rules:** nothing is written, decided or released, and the list does not look for the receipt. A record that cannot be
+  read, a damaged commit id included, is `record_unreadable` and never hides a receipt.
+- **Dropped in review:** a search of an archive folder with "copy this file back" advice, which kept bringing
+  new findings.
+- **Tests:** 3 new in `declined-step.test.mjs`.
+
+## 133. An unsandboxed Codex worker carries its review gate, so an uninstall cannot take it away (2026-12-27)
+
+- **Bug (critical, hunt):** `/dev` checked the installed gate, then the worker read `hooks.json` again by itself. An
+  uninstall in between left a worker with no sandbox and no gate. The same gap covered the gate file: when a hook
+  cannot run, Codex lets the command through.
+- **Fix:** the worker gets the whole hook on its command line, with the hash Codex gave for exactly that hook in the
+  same call that reported the installed gate trusted. The hook is `node "<gate>" || exit 2`, so a gate that is gone or
+  crashes blocks. `codexExecArgs` refuses every unsandboxed launch without it, whoever the caller is.
+- **Also fixed:** a gate installed in a custom skills directory was not found (it is now read from `hooks.json`), and a
+  stalled check ignored the worker's deadline and cancel (its app-server is now stopped, by force if needed).
+- **Second hunt round:** a `hooks.json` that is a named pipe stopped the whole process, its deadline included (it is now
+  opened without blocking, and only a regular file is read); an older gate entry that cannot be used hid the trusted one;
+  an explicit `CODEX_HOME` was refused without a `HOME`; a cancel during a check that succeeded reported the token count
+  of an earlier attempt, on the audit launcher's path too; a warning that could not be saved stopped a sandboxed worker.
+  None of them let a worker run without its gate.
+- **Checked on the real Codex 0.180.0** with a stand-in for the model: with the hook entry removed after the check, and
+  with the entry and the gate file removed, the worker's command was blocked. Without `|| exit 2` it ran.
+- **Limits:** Codex skips a hook that runs past its 30-second timeout and runs the command (tested); the gate answers
+  within 25 seconds (entry 129). The gate covers shell commands only, as before.
+- **Tests:** 15 in `codex-worker-gate.test.mjs`, 2 in `native-codex-provider.test.mjs`, 1 in
+  `native-codex-source-only-provider.test.mjs`.
+
 ## 128. The owner can run Codex builders without the sandbox, never without the review gate (2026-12-26)
 
 - **What changed:** `~/.config/pandastack/codex.json`, exactly `{"builderSandbox":"off"}`, starts Codex builders with
@@ -5618,5 +5759,6 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   session's `.stderr`). A project can force the sandbox on, never off, and cannot point the check at another home.
 - **Not covered:** a project's `PATH` or `NODE_OPTIONS` can change the `node` that runs the gate; that project already
   runs its own commands on the host. The checks after a session see the project, not the rest of the machine.
-- **Tests:** part 3 adds 9 in `codex-sandbox.test.mjs`, two of them whole `autobuild run`s; removing any of eight
-  pieces of the change makes at least one fail.
+- **The gate goes along:** an autobuild builder carries the checked hook itself (entry 133), so an uninstall between the
+  check and the start cannot leave it without one. The owner's other trusted hooks still load.
+- **Tests:** part 3 adds 10 in `codex-sandbox.test.mjs`, two of them whole `autobuild run`s.

@@ -57,6 +57,11 @@ try {
     assert.deepEqual(r.because, ['security not covered (assigned to claude)', 'security assigned to claude: no fill at this head'])
     assert.equal(r.fills, undefined)
   })
+  // A fill that cannot be read may record a decline, so it holds the PR; an answer of manual_review could still be merged.
+  const heldByFill = r => {
+    assert.deepEqual([r.hunted, r.blocked, r.retryable], [false, true, false])
+    assert.match(r.reason, /a damaged ledger .*fills\/[0-9a-f]+-claude\/ledger\.json.*A person decides/)
+  }
   await test('split: a fill alone covers nothing: review-status never discovers it as a hunt', () => {
     const r = hunt(null, fill())
     assert.equal(r.hunted, false)
@@ -86,7 +91,7 @@ try {
     const rehunt = leg({ routing: { lenses: ['logic', 'security'], skipped: [], reasons: {} }, coverage: [row('logic', { provider: 'codex' }), row('security')] })
     const r = hunt(rehunt, fill({ findings: [FINDING('F1', { verification_status: 'confirmed' })] }))
     assert.deepEqual([r.disposition, r.because, r.fills], ['changes_requested', ['claude:F1'], [`pr-7/fills/${head}-claude/ledger.json`]])
-    assert.match(hunt(rehunt, '{').because.at(-1), /the fill on claude at this head: the fill cannot be read/)
+    heldByFill(hunt(rehunt, '{'))
     rmSync(join(repo, '.git', 'bughunt'), { recursive: true, force: true })
     writeLedger(join(state, 'ledger.json'), rehunt)
     writeLedger(join(state, 'fills', `${head}-gemini`, 'ledger.json'), fill())
@@ -126,6 +131,14 @@ try {
       assert.equal(r.fills, undefined)
     }
   })
+  await test('split: a fill with a declined step blocks the head, whether or not its lens is still assigned', () => {
+    const second = fill({ runs: [{ ...fill().runs[0], declined: ['hunt: security'] }] })
+    for (const first of [leg(), leg({ coverage: leg().coverage.map(c => row(c.lens)) })]) {
+      const r = hunt(first, second)
+      assert.deepEqual([r.hunted, r.blocked, r.retryable], [false, true, false])
+      assert.match(r.reason, /the provider declined hunt: security \(bughunt\/[^)]*\/fills\/.*A person decides/)
+    }
+  })
   await test('split: a fill path needs a full SHA-1 or SHA-256 head and a known provider', () => {
     assert.equal(fillLedgerPath('/s', 'a'.repeat(64), 'codex'), join('/s', 'fills', `${'a'.repeat(64)}-codex`, 'ledger.json'))
     for (const [h, p] of [['a'.repeat(41), 'claude'], ['A'.repeat(40), 'claude'], ['a'.repeat(39), 'claude'], [null, 'claude'], [head, 'gemini'], [head, undefined]]) {
@@ -147,7 +160,6 @@ try {
     const otherHead = { ...fill(), target: { head: other, mergeBase: base, pr: 7 }, runs: [{ status: 'done', head: other, fill: { lenses: ['security'], provider: 'claude' } }] }
     const unknown = [
       ['no fill at this head', leg(), undefined],
-      ['the fill cannot be read', leg(), '{'],
       ['the assignment kept, its coverage row lost, no fill', leg({ coverage: [row('logic', { provider: 'codex' })] }), undefined],
       ['a routed lens with no row and no assignment', leg({ routing: { lenses: ['logic', 'errors'], skipped: [], reasons: {}, assigned: {} }, coverage: [row('logic', { provider: 'codex' })] }), undefined],
       ['a lens only partly covered', leg({ routing: { lenses: ['logic'], skipped: [], reasons: {}, assigned: {} }, coverage: [row('logic', { status: 'partial', provider: 'codex' })] }), undefined],
@@ -162,6 +174,7 @@ try {
       ['a capped run, then a clean finished retry (r2 F3)', leg({ runs: [{ status: 'done', head, capped: true }, { status: 'done', head }] }), fill()],
     ]
     for (const [why, first, second] of unknown) assert.equal(hunt(first, second).open, null, why)
+    heldByFill(hunt(leg(), '{'))
     assert.deepEqual(hunt(leg(), fill()).open, [], 'a complete split hunt: the combined list')
     // am-carry F2/F3: only the cap truncates the saved list. A node that returned nothing (incomplete), a failed attempt
     // that never finished, or a cap at another head leave the list known.

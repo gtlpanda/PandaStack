@@ -558,7 +558,8 @@ whole machine and the network.
   whether the installed gate is trusted. If it is not, or the project's `env.vars` change `HOME`,
   `CODEX_HOME` or `PANDASTACK_CODEX_SKILLS_DIR`, or switch the gate off, the builder does not
   start: the session ends with exit 127 and its `.stderr` log says why. `./install.sh --codex`
-  installs and trusts the gate.
+  installs and trusts the gate. The builder then carries the checked gate on its command line, so an
+  uninstall after the check cannot take it away; if the gate file is gone, every command is blocked.
 - **The checks after the session do not change.** Edits to frozen files, feature flags or git
   control files still stop the run. They see the project only, not the rest of the machine.
 - **Not covered:** a project's `env.pathPrepend` or `NODE_OPTIONS` can change the `node` that runs

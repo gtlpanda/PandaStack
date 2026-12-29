@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { safeGit } from './git-env.mjs'
+import { safeGit, shellQuote } from './git-env.mjs'
 import { pathProblem } from './repo-path.mjs' // the one path rule, shared with repo-policy.mjs
 
 const MAX_BYTES = 1024 * 1024
@@ -16,7 +16,6 @@ const UTF8 = new TextDecoder('utf-8', { fatal: true })
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x)
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }) }
-const shellQuote = s => `'${s.replace(/'/g, "'\\''")}'`
 
 // Text plans list entries as '- path' bullets after a line that is exactly 'Protected changes:'. The entry is
 // everything after '- ', untrimmed (one pair of backticks around it is markup), so pathProblem judges what is shown.
