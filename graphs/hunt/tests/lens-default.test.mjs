@@ -8,6 +8,7 @@ import { dirname, join, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { test } from '../../../scripts/workflow-harness.mjs'
+import { safeGit } from '../skills/bughunt/git-env.mjs'
 import { chooseAssignments, OWNER_FILE } from '../skills/bughunt/lens-providers.mjs'
 import { publishNativeRefusal } from '../skills/bughunt/native-status.mjs'
 import { resolveIncident } from './owner-terminal.mjs'
@@ -15,9 +16,9 @@ import { resolveIncident } from './owner-terminal.mjs'
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'bughunt', 'native-cli.mjs')
 const SECURITY = '{"lensProviders":{"security":"claude"}}'
 const OFF = { elsewhere: {}, note: null }
-const temp = name => mkdtempSync(join(realpathSync(tmpdir()), name))
-const withHome = async (text, fn) => {
-  const home = temp('lens-default-'), file = join(home, OWNER_FILE)
+const temp = (name, parent = tmpdir()) => mkdtempSync(join(realpathSync(parent), name))
+const withHome = async (text, fn, parent) => {
+  const home = temp('lens-default-', parent), file = join(home, OWNER_FILE)
   mkdirSync(dirname(file), { recursive: true })
   if (text !== null) writeFileSync(file, text)
   try { await fn({ home, file, choose: (own, mode = 'discover', provider = 'codex') => chooseAssignments(own, { env: { HOME: home }, provider, mode }) }) }
@@ -129,10 +130,18 @@ await test("a hunt started in a subdirectory reads the repository's own setting"
   const r = run(sub)
   assert.match(r.stdout, /^Native hunt: discover/m, r.stderr)
 }))
+// Use the system temp root for this case even when TMPDIR is inside a checkout.
 await test('a folder that is not a git checkout is named in the error', () => withHome(null, ({ home }) => {
-  const r = spawnSync(process.execPath, [CLI, '--repo', home], { encoding: 'utf8' })
-  assert.equal(r.status, 12); assert.ok(r.stderr.includes(`${home} is not a git checkout`), r.stderr)
-}))
+  const discovery = safeGit(home, ['rev-parse', '--show-toplevel'])
+  assert.equal(discovery.status, 128)
+  assert.match(discovery.error ?? '', /not a git repository/)
+  const r = spawnSync(process.execPath, [CLI, '--repo', home, '--codex-bin', '/nonexistent'], {
+    encoding: 'utf8', env: { ...process.env, HOME: home }
+  })
+  assert.ifError(r.error)
+  assert.equal(r.status, 12)
+  assert.ok(r.stderr.includes(`${home} is not a git checkout`), r.stderr)
+}, '/tmp'))
 await test("after the owner's decision on a decline, a hunt that would leave a needed lens out stops before any model runs", async () => {
   const decided = repo => {
     const head = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), common = join(repo, '.git')
