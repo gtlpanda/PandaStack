@@ -24,11 +24,15 @@ import { readFileSync, existsSync, realpathSync, lstatSync } from 'node:fs'
 import { resolve, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
 import { spawnSync } from 'node:child_process'
+import { Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
 import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/driver/hooks/guard-rules.mjs'
 import { reviewStatus, commitOf } from './review-status.mjs'
 import { mergeForceProblem, disablesAutoMerge, planApprovalProblem, namesPlanApproval } from './merge-guards.mjs'
 import { gitEnv } from './git-env.mjs'
+
+// A person sets this when they start the agent. Off means off: no check runs, so none can fail and refuse a command.
+const switchedOff = env => env.PANDASTACK_REVIEW_GATE === '0'
 
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 const OVERRIDE = 'A person can run it themselves in their own terminal (in Claude Code, `! <command>`), or start the agent (Claude Code or Codex) with PANDASTACK_REVIEW_GATE=0.'
@@ -338,7 +342,7 @@ const GATED_TEXT = /\b(gh|hub)\b[\s\S]*\b(pr|api|pull-request|merge|alias)\b|\bp
 
 // The deny reason for a Bash command line run in cwd, or null to allow.
 export function gateDecision(command, cwd, { env = process.env } = {}) {
-  if (env.PANDASTACK_REVIEW_GATE === '0') return null
+  if (switchedOff(env)) return null
   const text = String(command || '')
   const ghBin = env.PANDASTACK_GATE_GH || 'gh'
   let dir = cwd && existsSync(cwd) ? cwd : null
@@ -407,20 +411,41 @@ function answer(raw) {
 }
 
 // The same answer from a process of its own, which can be stopped: a blocked read, here or in git, cannot be timed out from
-// inside. A check that does not finish or ends any other way than with an answer is a refusal.
+// inside. A check that cannot start, does not finish or ends any other way than with an answer is a refusal, and never an
+// exception: the host runs the command when the hook crashes.
 export function decideWithin(raw, { limitMs = LIMIT_MS, script = SELF } = {}) {
-  const r = spawnSync(process.execPath, [script, '--check'], { input: raw, encoding: 'utf8', timeout: limitMs, killSignal: 'SIGKILL', detached: true })
+  let r
+  try { r = spawnSync(process.execPath, [script, '--check', String(process.pid)], { input: raw, encoding: 'utf8', timeout: limitMs, killSignal: 'SIGKILL', detached: true }) }
+  catch (error) { r = { status: null, error } } // Node itself may forbid child processes
   if (r.pid) { try { process.kill(-r.pid, 'SIGKILL') } catch { /* it left nothing running */ } }
   if (r.status === 0 && !r.error) return r.stdout
   if (r.error?.code === 'ETIMEDOUT') return denied(deny(`the check of this command did not finish in ${limitMs / 1000} s.`, 'A person should look at the repository: a file in .git may be blocked.'))
+  if (r.error && !r.pid) return denied(deny(`could not start the check of this command (${r.error.code ?? r.error.message}).`, 'Nothing is known to be wrong with the command; this machine or its Node settings did not allow a new process.'))
   return denied(deny(`could not check this command: the check ended without an answer (${r.error?.code ?? r.signal ?? `exit ${r.status}`}).`))
+}
+
+// The check runs in a process group of its own, which a host that cancels the hook does not reach. So the check watches for
+// the hook's end and then stops its whole group, from a thread, because its own code may be stuck in a read or in git.
+// Where no thread can be started, the check still answers; only a cancelled one is then not stopped.
+function endWithHook(hook) {
+  let thread
+  try { thread = new Worker(`
+    const hook = require('node:worker_threads').workerData, pause = new Int32Array(new SharedArrayBuffer(4))
+    while (process.ppid === hook) Atomics.wait(pause, 0, 0, 200)
+    process.kill(-process.pid, 'SIGKILL')
+  `, { eval: true, execArgv: [], workerData: hook }) } catch { return }
+  thread.on('error', () => { /* it could not start */ })
+  thread.unref()
 }
 
 function main() {
   const raw = readFileSync(0, 'utf8')
+  if (switchedOff(process.env)) return
   let command = ''
   try { command = String(JSON.parse(raw)?.tool_input?.command ?? '') } catch { /* answer() allows what is not a command */ }
-  process.stdout.write(process.argv[2] === '--check' || !mayBeGated(command) ? answer(raw) : decideWithin(raw))
+  const checking = process.argv[2] === '--check'
+  if (checking) endWithHook(Number(process.argv[3]))
+  process.stdout.write(checking || !mayBeGated(command) ? answer(raw) : decideWithin(raw))
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main()

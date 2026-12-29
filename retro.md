@@ -5747,3 +5747,34 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   within 25 seconds (entry 129). The gate covers shell commands only, as before.
 - **Tests:** 15 in `codex-worker-gate.test.mjs`, 2 in `native-codex-provider.test.mjs`, 1 in
   `native-codex-source-only-provider.test.mjs`.
+
+## 135. The review gate's off switch always works, and a cancelled gate leaves nothing running (2026-12-27)
+
+- **Bug (off switch):** the gate checks a `gh` or `git` command in a process of its own, and only that process read
+  `PANDASTACK_REVIEW_GATE=0`. When it could not start, `git status` was refused with the gate off. The hook now reads the
+  switch first and starts nothing.
+- **Bug (cancel):** a host that stopped the hook left the check, and the git it waited for, running with no time limit.
+  The check now watches for the hook's end, from a thread, and stops its whole process group.
+- **Bug (fail-open, already on main):** where Node's own settings forbid child processes, the hook crashed, and the host runs
+  the command after a crash, so an unhunted PR could be opened. With the gate on, a check that cannot start is now always a
+  refusal that says so. A check that may start no thread still answers; only its stop on cancel is lost.
+- **Bug (hidden steps):** one unreadable run in a hunt record hid the declined steps of the runs beside it. The PR stayed
+  held, but the reason named no step. The unreadable run still holds every PR by itself, and is judged before Git's history
+  is read, which can take longer than the gate has.
+- **Cost:** about 10 ms per checked command (median of 15 runs, 158 to 168 ms).
+- **Tests:** 3 new in `gate-deadline.test.mjs`, which now also removes its repositories, and 2 in `declined-step.test.mjs`.
+  Both files pass when the developer's own session has the gate off.
+
+## 137. CLAUDE.md: plan only when it matters, change only what the task needs (2026-12-28)
+
+- **What changed:** the global rules contradicted themselves in two places. Planning: "plan mode for any non-trivial
+  task" and "check in before starting" sat beside "just fix it". Now the default is to do the work, and a plan with the
+  owner's OK is required only when the work spans more than one PR, touches a locked or frozen file, or cannot be undone.
+  Scope: "leave the codebase better", "refactor duplication now" and the end-of-session techdebt sweep sat beside "touch
+  only what the task needs". Now: change only what the task needs, fix the whole family of a bug, and list other debt
+  instead of fixing it unprompted.
+- **Also:** worktree isolation is for agents that write to a git repo in parallel, no longer for every agent call; the
+  sanity check names the `reviewer` and `qa-auditor` agents; the task and docs files apply to repos that have them;
+  tests are required for behavior changes.
+- **Who it reaches:** `install.sh` links this file as `~/.claude/CLAUDE.md`, so the defaults change for every install.
+- **Size:** 182 to 174 lines. No code changed, so no tests were added.

@@ -221,20 +221,22 @@ function pullRequestOf(target) {
 
 // The declines one ledger's text records. The ledger need not be sound: damage elsewhere in it does not undo a decline,
 // and every value here is safe to print or compare. Whatever cannot be told is a `problem`, which holds every target: runs
-// that cannot be read, or a decline whose commit or pull request cannot.
+// that cannot be read, or a decline whose commit or pull request cannot. The row for unreadable
+// runs names the steps declined in the runs beside them.
 function declinesIn(file, text) {
   let ledger = null
   try { ledger = JSON.parse(text) } catch { /* judged by its text */ }
-  if (!Array.isArray(ledger?.runs) || !ledger.runs.every(isRecord)) {
-    return [unknownDecline(file, text.includes('"declined"') ? 'a damaged ledger mentions a declined step' : 'a damaged ledger cannot show whether a step was declined')]
-  }
+  const runs = Array.isArray(ledger?.runs) ? ledger.runs : [null], readable = runs.filter(isRecord)
   const textOr = value => (typeof value === 'string' ? value : null)
-  const pr = pullRequestOf(ledger.target)
-  return ledger.runs.filter(run => run.declined !== undefined).map(run => {
+  const pr = pullRequestOf(ledger?.target)
+  const declines = readable.filter(run => run.declined !== undefined).map(run => {
     const unknown = !HEAD_SHA.test(textOr(run.head) ?? '') ? 'commit' : pr === undefined ? 'pull request' : null
     return { file, head: textOr(run.head), at: textOr(run.at), pr: pr ?? null, steps: stepNames(run.declined),
       ...(unknown ? { problem: `a ledger records a declined step at no readable ${unknown}` } : {}) }
   })
+  if (readable.length === runs.length) return declines
+  const problem = text.includes('"declined"') ? 'a damaged ledger mentions a declined step' : 'a damaged ledger cannot show whether a step was declined'
+  return [...declines, { ...unknownDecline(file, problem), steps: [...new Set(declines.flatMap(d => d.steps))] }]
 }
 
 // Every decline a saved hunt recorded, from every run of every ledger: [{file, head, at, pr, steps, problem?}]. A ledger
@@ -283,14 +285,14 @@ export function declineBlock(repo, common, target) {
   const declines = recordedDeclines(common)
   if (!declines.length) return null
   const inventory = refusalInventory(common), resolved = inventory.filter(entry => entry.decision)
-  const history = historyReader(repo)
-  const holds = d => {
-    if (hasReceipt(resolved, d)) return false
-    if (d.problem) return true
-    if (d.head === target.head || (target.pr && d.pr === Number(target.pr))) return true
-    return history(target.head, d.head) !== 'no' && !(target.mergeBase && history(target.mergeBase, d.head) === 'yes')
+  const open = declines.filter(d => !hasReceipt(resolved, d))
+  const holdsByItself = d => d.problem || d.head === target.head || (target.pr && d.pr === Number(target.pr))
+  // Git's answers can take longer than the gate has, so its history is read only when no record settles it.
+  const holdsByHistory = () => {
+    const history = historyReader(repo)
+    return d => history(target.head, d.head) !== 'no' && !(target.mergeBase && history(target.mergeBase, d.head) === 'yes')
   }
-  const held = declines.find(holds)
+  const held = open.find(holdsByItself) ?? open.find(holdsByHistory())
   if (!held) return null
   // Blocked and not retryable: the gate prints the reason as it is, and no caller starts another hunt.
   // The gate prints this in any project, so the command names the script and the held repository's Git folder in full.
