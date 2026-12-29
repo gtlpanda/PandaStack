@@ -54,6 +54,10 @@ shell command the worker tries is blocked.
 A settings file that is not exactly right keeps the sandbox on, and
 `builder-sandbox.txt` in the run directory says why.
 
+If one of these two notes cannot be saved in the run directory, it is saved beside
+it, as `<invocationId>.builder-refused.txt` or `<invocationId>.builder-sandbox.txt`.
+If that fails too, the edit worker does not start, sandboxed or not.
+
 ## Native Codex host verification
 
 **Use only on a trusted project with a separate trusted installation and a

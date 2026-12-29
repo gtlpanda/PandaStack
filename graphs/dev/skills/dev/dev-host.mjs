@@ -172,11 +172,18 @@ function configure(input, instructions, cwd) {
 
 // Asked before every edit worker. The setting comes from this process's own environment, never the args file's; the gate
 // is looked up where the worker will run. An unclear setting keeps the sandbox on; a gate that is not trusted stops the
-// worker. Either way the run directory says why.
+// worker. Either way a note says why.
 const builderGate = file => async ({ signal, timeoutMs }) => {
-  // A reason that cannot be saved is printed: it never changes what happens to the worker.
+  // The reason is saved in the run directory or, when it cannot be, in a file beside it. It is never printed: stderr
+  // holds the host's one JSON error line, or nothing. If neither file can be written this throws, and the worker does
+  // not start.
   const note = (name, text) => {
-    try { writeFileSync(join(file.runDir, name), `${text}\n`, { mode: 0o600 }) } catch (error) { console.error(`${text} (${name} could not be written: ${error.message})`) }
+    try { writeFileSync(join(file.runDir, name), `${text}\n`, { mode: 0o600 }) } catch (error) {
+      const unsaved = `${text} (${name} could not be written: ${error.message})`
+      try { writeFileSync(`${file.runDir}.${name}`, `${unsaved}\n`, { mode: 0o600 }) } catch (e) {
+        throw Error(`${unsaved} (nor could the file beside the run directory: ${e.message})`)
+      }
+    }
   }
   try {
     const { builderSandbox, reason } = readBuilderSandbox({ env: process.env })

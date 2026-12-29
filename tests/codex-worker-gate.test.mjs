@@ -182,10 +182,11 @@ await test('an unclear setting runs the edit worker sandboxed and says why', asy
     assert.match(r.notes.join(), /must be exactly.*sandbox stays on/)
   }
 })
-await test('a reason that cannot be saved does not stop the sandboxed worker', async () => {
+await test('a reason that cannot be saved in the run directory is saved beside it and does not stop the sandboxed worker', async () => {
   const before = `const fs = require('node:fs'), at = process.argv.indexOf('--output-last-message'); fs.mkdirSync(require('node:path').join(process.argv[at + 1], '../../builder-sandbox.txt'), { recursive: true })`
   const r = await dev({ setting: '{', before })
-  assert.deepEqual([r.notes, edits(r).length], [[], 1])
+  assert.deepEqual([r.notes.length, edits(r).length], [1, 1])
+  assert.match(r.notes[0], /must be exactly.*sandbox stays on.*builder-sandbox\.txt could not be written/)
   assert.deepEqual([edits(r)[0].argv.includes(BYPASS), edits(r)[0].argv.includes('--sandbox')], [false, true])
 })
 
