@@ -15,7 +15,7 @@
 // Only a plain single `gh pr create` gets the hands-off merge: no pipe, redirect, list, substitution or prefix.
 // This machine and this clone only: the files live in the git directory, and anything that can write there, an agent
 // included, can write one. It keeps a person's PR from merging by mistake, not an agent set on forging it.
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -36,13 +36,17 @@ const noteFile = (common, id) => join(openedDir(common), 'notes', `${id}.json`)
 const boundFile = (common, authority, owner, name, number) => join(openedDir(common), 'bound', authority.toLowerCase(), owner.toLowerCase(), name.toLowerCase(), `${number}.json`)
 
 // Creates file with text, complete, only if it does not exist: written aside, then linked into place (link fails on an
-// existing name), so no reader ever sees it empty or half written. 'created' or 'exists'; any other failure throws.
+// existing name), so no reader ever sees it empty or half written. 'created' or 'exists'; any other failure throws and
+// leaves neither file. writeFileSync, not writeSync: one writeSync may write only part of the text and say so by a count.
 export function writeOnce(file, text) {
   mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 })
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   const fd = openSync(tmp, 'wx', 0o600)
-  try { writeSync(fd, text); fsyncSync(fd) } finally { closeSync(fd) }
-  try { linkSync(tmp, file); return 'created' } catch (e) { if (e?.code === 'EEXIST') return 'exists'; throw e } finally { unlinkSync(tmp) }
+  try {
+    try { writeFileSync(fd, text); fsyncSync(fd) } finally { closeSync(fd) }
+    linkSync(tmp, file)
+    return 'created'
+  } catch (e) { if (e?.code === 'EEXIST') return 'exists'; throw e } finally { unlinkSync(tmp) }
 }
 
 // True only for one plain `gh pr create ...`: no other command, pipe, list, redirect, subshell, group, comment,

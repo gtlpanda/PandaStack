@@ -10,10 +10,11 @@
 //   landHunt      the checks, then a fast-forward onto the branch, then cleanup
 //   bughuntLine   one paragraph on what was found, fixed, and left open
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
+import { writeOnce } from './opened-record.mjs'
 import { declinedSteps, readLedger, disposition, emptyLedger, writeLedger, cappedHeadsOf, capsTold } from '../../../../core/skills/findings/findings.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
@@ -48,8 +49,9 @@ export function archiveLedger(stateDir, stamp, key) {
   const archive = archivePath(stateDir, stamp)
   if (!cappedHeads.length) { renameSync(file, archive); return }
   // The caps stay in ledger.json at every step: the old ledger is written aside, then replaced in one rename by the
-  // cap-only one. A write that fails throws with ledger.json as it was (S2a hunt r2 F8).
-  writeFileSync(archive, text, { flag: 'wx' })
+  // cap-only one. A write that fails throws with ledger.json as it was (S2a hunt r2 F8), and leaves no part of an archive:
+  // every review reads ledger-*.json, and a damaged one holds every branch.
+  if (writeOnce(archive, text) !== 'created') throw new Error(`${archive} was just made by another hunt: retry`)
   writeLedger(file, { ...emptyLedger(key), cappedHeads })
 }
 
