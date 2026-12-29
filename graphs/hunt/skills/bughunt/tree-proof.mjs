@@ -108,8 +108,9 @@ export function inspectHuntTree(repo, key) {
     const ledger = JSON.parse(readNativeArtifact(common, `bughunt/${key}/ledger.json`, 8 << 20).toString('utf8'));
     requireProof(!ledgerProblems(ledger).length, 'Incomplete or mismatched publication');
     const lastRun = ledger.runs.at(-1);
-    // Filling a lens runs intake again with the merge-base as the base's name. The commits must still match.
-    const target = value => ({ ...value, base: null }), report = join(stateDir, 'report.md');
+    // Filling a lens runs intake again with the merge-base as the base, which rewrites these three fields. The head,
+    // the merge-base and the rest of the target must still match.
+    const target = value => ({ ...value, base: null, baseSha: null, baseFetched: null }), report = join(stateDir, 'report.md');
     requireProof(lastRun?.status === 'done' && lastRun.head === head && !declinedSteps(ledger).length
       && ledger.key === key && ledger.status === 'done' && isDeepStrictEqual(target(ledger.target), target(intake.target))
       && typeof lastRun.at === 'string' && lastRun.at && ledger.reason === lastRun.reason

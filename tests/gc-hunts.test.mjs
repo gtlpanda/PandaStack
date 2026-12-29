@@ -5,7 +5,7 @@ import cp from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { test as nodeTest } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test as workflowTest } from '../scripts/workflow-harness.mjs';
@@ -299,4 +299,36 @@ await test('a stray file beside the hunt folders holds no lock, a link or an unr
   assert.deepEqual(huntLocks(f.common), []);
   for (const target of [f.root, 'gone']) { fs.symlinkSync(target, stray); assert.throws(() => huntLocks(f.common), target); fs.unlinkSync(stray); }
   if (process.getuid() !== 0) { fs.mkdirSync(stray, { mode: 0 }); assert.throws(() => huntLocks(f.common)); fs.rmdirSync(stray); }
+}));
+// Finishes a hunt with the real intake, then runs intake again as a lens fill does: same target, --base <merge-base>.
+async function fillAfterHunt(f, target, path = env.PATH) {
+  const intake = (...args) => {
+    const script = fileURLToPath(new URL('../graphs/hunt/skills/bughunt/intake.mjs', import.meta.url));
+    return JSON.parse(fs.readFileSync(cp.execFileSync(process.execPath, [script, f.repo, ...target, ...args], { env: { ...env, PATH: path }, encoding: 'utf8' }).split('\n')[0], 'utf8'));
+  };
+  const hunt = intake(), row = async () => (await f.gc()).rows[hunt.key];
+  writeLedger(join(hunt.stateDir, 'ledger.json'), saveRun(emptyLedger(hunt.key), hunt, { status: 'done', findings: [], reason: 'no findings' }, hunt.at));
+  assert.equal(await row(), ready);
+  const fill = intake('--base', hunt.target.mergeBase);
+  assert.deepEqual([fill.key, fill.target.head, fill.target.mergeBase], [hunt.key, f.head, hunt.target.mergeBase]); assert.equal(await row(), ready);
+  // Another reviewed range or target is still a mismatch.
+  for (const change of [{ mergeBase: f.head }, { mergeBase: undefined }, { kind: 'other' }]) {
+    put(join(hunt.stateDir, 'intake.json'), JSON.stringify({ ...fill, target: { ...fill.target, ...change } }));
+    assert.equal(await row(), 'KEEP incomplete-or-mismatched-publication', JSON.stringify(change));
+  }
+  return [hunt.target, fill.target];
+}
+await test('a lens fill keeps a finished hunt eligible after the base branch moved on', () => fixture(async f => {
+  put(join(f.repo, 'later'), 'later'); f.git('add', '.'); f.git('commit', '-qm', 'later'); const moved = f.git('rev-parse', 'main');
+  f.git('update-ref', 'refs/remotes/origin/main', moved);
+  const [hunt, fill] = await fillAfterHunt(f, ['--branch', 'topic']);
+  assert.equal(hunt.baseSha, moved); assert.equal(fill.baseSha, hunt.mergeBase); assert.notEqual(moved, hunt.mergeBase);
+}));
+await test('a lens fill keeps a finished hunt of a pull request eligible', () => fixture(async f => {
+  const origin = join(f.root, 'origin.git'), bin = join(f.root, 'bin');
+  f.git('init', '-q', '--bare', '-b', 'main', origin); f.git('remote', 'add', 'origin', origin); f.git('push', '-q', 'origin', 'main', 'topic');
+  const pr = { number: 5, title: 't', body: '', baseRefName: 'main', headRefOid: f.head, url: 'u' };
+  fs.mkdirSync(bin); fs.writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\nconsole.log(${JSON.stringify(JSON.stringify(pr))})\n`, { mode: 0o755 });
+  const [hunt, fill] = await fillAfterHunt(f, ['--pr', '5'], bin + delimiter + env.PATH);
+  assert.deepEqual([hunt.baseFetched, fill.baseFetched], [true, false]);
 }));
