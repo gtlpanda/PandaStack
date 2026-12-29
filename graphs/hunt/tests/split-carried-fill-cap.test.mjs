@@ -7,9 +7,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import nodeTest from 'node:test'
 import { test as workflowTest } from '../../../scripts/workflow-harness.mjs'
-import { emptyLedger, readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
+import { disposition, emptyLedger, readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { reviewStatus } from '../skills/bughunt/review-status.mjs'
 import { fillLedgerPath } from '../skills/bughunt/lens-providers.mjs'
+import { residualDisposition } from '../skills/bughunt/land.mjs'
 
 const test = import.meta.main ? nodeTest : workflowTest
 
@@ -102,3 +103,13 @@ await test('split: a fill that cannot be read at the docs head never hides a bug
   assert.deepEqual([r.disposition, r.open], ['changes_requested', null])
   assert.match(r.because.join('; '), /claude:F1.*the fill cannot be read/)
 }))
+
+await test('a hunt whose caps cannot be told is not a pass in its own report either, before or after its fixes land', () => {
+  const head = 'a'.repeat(40)
+  const ledger = runs => ({ ...emptyLedger('pr-7'), target: { head }, status: 'done', runs, routing: { lenses: ['logic'], skipped: [], reasons: {} },
+    coverage: [{ lens: 'logic', status: 'covered', note: '', areas: 1 }] })
+  for (const judge of [disposition, residualDisposition]) {
+    assert.equal(judge(ledger([{ status: 'done', head }])).disposition, 'pass', judge.name)
+    assert.equal(judge(ledger([{ status: 'done', capped: true }, { status: 'done', head }])).disposition, 'manual_review', judge.name)
+  }
+})

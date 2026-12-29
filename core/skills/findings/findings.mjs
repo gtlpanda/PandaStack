@@ -507,10 +507,10 @@ export function uncoveredLenses(ledger) {
 // HIGH or CRITICAL one is unsettled, a lens was not fully covered, the provider declined a step, or acceptance has not passed; pass
 // otherwise.
 // The disposition of a hunt, with the cap at its hunted head (target.head) held: a capped hunt is never a pass, in its
-// report, its CLI line or after its fixes land (S2a hunt r1 F8).
+// report, its CLI line or after its fixes land (S2a hunt r1 F8). Caps that cannot be told may be at that head.
 export function disposition(ledger) {
   const d = uncappedDisposition(ledger)
-  return findingsCapped(ledger, ledger?.target?.head) ? withCap(d) : d
+  return !capsTold(ledger) || findingsCapped(ledger, ledger?.target?.head) ? withCap(d) : d
 }
 
 function uncappedDisposition(ledger) {
