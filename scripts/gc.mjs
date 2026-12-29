@@ -63,11 +63,12 @@ function clone(path) { if (gitMarker(join(path, '.git'))) return true;
   const value = markerText(head).replace(/\n$/, '');
   require(value !== 'ref: refs/heads/.invalid', 'reftable');
   require(objectId.test(value) || value.startsWith('ref: refs/') && symbolic(value.slice(10))); return true; }
-function git(repo, ...args) {
+const git = (repo, ...args) => runGit(repo, args, 3000);
+function runGit(repo, args, timeout) {
   const env = { LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0',
     GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_ALLOW_PROTOCOL: '' };
   for (const name of ['PATH', 'HOME']) if (process.env[name] !== undefined) env[name] = process.env[name];
-  return spawnSync('git', ['-C', repo, ...SAFE_GIT, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, maxBuffer: 4 << 20 });
+  return spawnSync('git', ['-C', repo, ...SAFE_GIT, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 4 << 20 });
 }
 const success = result => !result.error && result.status === 0 && result.stderr?.length === 0;
 function gitPath(repo, ...args) { const result = git(repo, 'rev-parse', ...args); require(success(result));
@@ -288,7 +289,7 @@ export function inventory(repo, clonesRoot) {
   }
   return { items: measured, diagnostics: ordered, incomplete: diagnostics.size > 0, roots }; }
 
-const usage = 'Usage: pandastack gc --repo ABS [--clones-root ABS]';
+const usage = 'Usage: pandastack gc --repo ABS [--clones-root ABS] [--apply]';
 const label = path => JSON.stringify(path).replace(/[\x7f-\x9f\u2028\u2029\p{Bidi_Control}]/gu,
   c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 
@@ -325,7 +326,26 @@ async function recordedRoot(item, roots) {
   checkout(repo, common);
   return repo;
 }
-async function preview(item, roots, options) {
+const lockReasons = { HUNT_LOCKED: 'hunt-lock', NATIVE_HUNT_REFUSED: 'refusal-retained', REFUSAL_STATE_INVALID: 'refusal-retained' };
+// Removes one proven checkout under the repository's hunt lock. Git refuses changed and untracked files, but deletes
+// ignored ones, so the last step before it lists all three. A warning on stderr is not a failure for either command.
+async function removeCheckout(repo, { path, adminDir }, recheck) {
+  const { withNativeRepoLock } = await import('../graphs/hunt/skills/bughunt/native-runner.mjs');
+  let removing = false;
+  try {
+    return await withNativeRepoLock(repo, () => {
+      const kept = recheck(); if (kept) return kept;
+      const listing = runGit(path, ['status', '--porcelain', '--ignored', '--untracked-files=all'], 60 * 1000);
+      if (listing.status !== 0 || listing.stdout.length) return 'checkout-changed';
+      removing = true;
+      const removal = runGit(repo, ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', path], 10 * 60 * 1000);
+      // The admin folder is Git's registration of the checkout.
+      return removal.status === 0 && !marker(path) && !marker(adminDir) ? 'removed' : 'removal-failed';
+    });
+  } catch (error) { return removing ? 'removal-failed' : lockReasons[error.code] ?? 'lock-unavailable'; }
+}
+// The reason to keep a hunt's checkout, or 'verified-idle'. With apply, 'removed' or 'removal-failed'.
+async function settle(item, roots, options, apply) {
   let unavailable = 'tree-proof-unavailable';
   try {
     const repo = await (options.recordedRoot ?? recordedRoot)(item, roots);
@@ -336,15 +356,21 @@ async function preview(item, roots, options) {
     if (candidate.path !== item.path) return 'candidate-path-mismatch';
     unavailable = 'activity-unavailable';
     const activity = await import('../graphs/hunt/skills/bughunt/activity.mjs');
-    const result = (options.inspectHuntQuiet ?? activity.inspectHuntQuiet)(candidate, options.now?.(), options.platform);
-    if (result.status !== 'IDLE') return activityReasons.has(result.reason) ? result.reason : unavailable;
+    const inUse = () => {
+      const result = (options.inspectHuntQuiet ?? activity.inspectHuntQuiet)(candidate, options.now?.(), options.platform);
+      return result.status === 'IDLE' ? null : activityReasons.has(result.reason) ? result.reason : 'activity-unavailable';
+    };
+    const changed = () => {
+      const current = tree(repo, item.key);
+      if (current.status !== 'CANDIDATE') return treeReason(current.reason);
+      return isDeepStrictEqual(current, candidate) ? null : 'candidate-changed';
+    };
+    const busy = inUse(); if (busy) return busy;
     unavailable = 'tree-proof-unavailable';
-    const current = tree(repo, item.key);
-    if (current.status !== 'CANDIDATE') return treeReason(current.reason);
-    if (!isDeepStrictEqual(current, candidate)) return 'candidate-changed';
+    const stale = apply ? null : changed(); if (stale) return stale;
     unavailable = 'activity-unavailable';
-    const common = dirname(dirname(dirname(item.path)));
-    return activity.huntLocks(common).length ? 'hunt-lock' : 'verified-idle';
+    if (activity.huntLocks(dirname(dirname(dirname(item.path)))).length) return 'hunt-lock';
+    return apply ? await removeCheckout(repo, candidate, () => changed() ?? inUse()) : 'verified-idle';
   } catch { return unavailable; }
 }
 export async function gcMain(args, options = {}) {
@@ -364,37 +390,44 @@ export async function gcMain(args, options = {}) {
   }
 }
 async function render(args, options, line) {
-  const flags = new Map();
+  const flags = new Map(); let apply = false;
   for (let i = 0; i < args.length; i += 2) {
+    if (args[i] === '--apply') { apply = true; i--; continue; }
     const flag = args[i], value = args[i + 1];
     const path = flag === '--clones-root' && typeof value === 'string' ? value.replace(/([^/])\/+$/, '$1') : value;
     if (!['--repo', '--clones-root'].includes(flag) || flags.has(flag) || !canonical(path)) break;
     flags.set(flag, path);
   }
   const repo = flags.get('--repo');
-  if (!repo || 2 * flags.size !== args.length) { line(2, usage); return 1; }
+  if (!repo || 2 * flags.size + Number(apply) !== args.length) { line(2, usage); return 1; }
   let report;
   try { report = (options.inventory ?? inventory)(repo, flags.get('--clones-root')); }
   catch { line(2, 'GC_INCOMPLETE inventory null inventory-unavailable'); return 2; }
 
   // An unreadable clone says nothing about this repository's hunts.
   const uncertainHunts = report.diagnostics.some(gap => gap.scope !== 'clones');
+  let failed = false;
   for (const item of report.items) {
     const { kind, path, bytes, locked, prunable, sizeReason, displayOnly } = item;
     let reason = item.reason;
     if (kind === 'hunt' && item.registered === true && !item.uncertain && !displayOnly &&
         locked === false && prunable === false && !sizeReason && typeof bytes === 'bigint') {
-      reason = uncertainHunts ? 'inventory-incomplete' : await preview(item, report.roots, options);
+      reason = uncertainHunts ? 'inventory-incomplete' : failed ? 'stopped-after-failure' : await settle(item, report.roots, options, apply);
+      failed ||= reason === 'removal-failed';
     }
-    const action = reason === 'verified-idle' ? 'WOULD_REMOVE' : 'KEEP';
+    const action = { 'verified-idle': 'WOULD_REMOVE', removed: 'REMOVED' }[reason] ?? 'KEEP';
     const details = [reason, locked && 'locked', prunable && 'prunable',
       item.registered === false && sizeReason !== 'registration-missing' && 'registration-missing',
       item.registered === null && 'registration-unknown', locked === null && 'lock-unknown', prunable === null && 'prune-unknown',
       sizeReason && sizeReason !== reason && (item.uncertain ? sizeReason : 'size-' + sizeReason), displayOnly && 'display-only'];
-    line(1, [action, kind, 'bytes=' + (bytes ?? 'unknown'), label(path), ...details.filter(Boolean)].join(' '));
+    try { line(1, [action, kind, 'bytes=' + (bytes ?? 'unknown'), label(path), ...details.filter(Boolean)].join(' ')); }
+    catch (error) {
+      if (action === 'REMOVED') line(2, ['GC_INCOMPLETE', 'output', label(path), 'removed-but-not-reported'].join(' '));
+      throw error;
+    }
   }
   for (const { scope, path, code } of report.diagnostics) {
     line(2, ['GC_INCOMPLETE', scope, label(path), code].join(' '));
   }
-  return report.incomplete ? 2 : 0;
+  return report.incomplete || failed ? 2 : 0;
 }

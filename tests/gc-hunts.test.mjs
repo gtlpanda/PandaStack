@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { test as nodeTest } from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test as workflowTest } from '../scripts/workflow-harness.mjs';
 import { emptyLedger, saveRun, writeLedger } from '../core/skills/findings/findings.mjs';
 import { inspectHuntTree } from '../graphs/hunt/skills/bughunt/tree-proof.mjs';
@@ -30,7 +30,7 @@ async function fixture(work, files = {}, name = 'repo') {
     function hunt(key, result = {}) {
       const state = join(common, 'bughunt', key), tree = join(state, 'tree');
       git('worktree', 'add', '-q', '--detach', tree, head);
-      const intake = { version: 1, key, repo, stateDir: state, tree, target: { dirty: false, head, base: 'origin/main' } };
+      const intake = { version: 1, key, repo, stateDir: state, tree, target: { dirty: false, head, base: 'origin/main', mergeBase: git('rev-parse', 'main') } };
       put(join(state, 'intake.json'), JSON.stringify(intake)); put(join(state, 'evidence/logs/F1.log'), 'failed as reported');
       writeLedger(join(state, 'ledger.json'), saveRun(emptyLedger(key), intake, { status: 'done', findings: [], reason: 'no findings', ...result }, '2026-01-01T00:00:00Z'));
       return { key, state, tree, admin: fs.readFileSync(join(tree, '.git'), 'utf8').trim().slice(8) };
@@ -48,6 +48,7 @@ async function fixture(work, files = {}, name = 'repo') {
     return await work({ root, repo, clones, common, git, head, hunt, gc });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
+const removed = 'REMOVED removed';
 const ready = 'WOULD_REMOVE verified-idle';
 
 await test('a finished hunt is offered only after a quiet day, whichever of its records changed last', () => fixture(async f => {
@@ -105,6 +106,12 @@ await test('both platform readers find a working process, and an uncertain listi
     if (platform === 'darwin') assert.deepEqual(calls[0], ['/usr/sbin/lsof', ['-w', '-a', '-d', 'cwd', '-u', String(process.getuid()), '-Fn']]);
   });
 }));
+await test('apply works with the macOS reader', () => fixture(async f => {
+  const { tree } = f.hunt('one'), own = `p${process.pid}\nfcwd\nn/\n`;
+  const apply = listing => withFolders(lsof(listing), async calls => [(await f.gc({ platform: 'darwin' }, '--apply')).rows.one, calls.length, fs.existsSync(tree)]);
+  assert.deepEqual(await apply(own + `p77\nfcwd\nn${tree}\n`), ['KEEP process-active', 1, true]);
+  assert.deepEqual(await apply(own), [removed, 2, false]);
+}));
 await test('a checkout path that lsof would print escaped keeps the hunt', () => fixture(async f => {
   f.hunt('one');
   await withFolders(lsof(`p${process.pid}\nfcwd\nn/\n`), async () => assert.equal((await f.gc({ platform: 'darwin' })).rows.one, 'KEEP process-visibility'));
@@ -157,4 +164,130 @@ await test('a commit made inside the checkout keeps it, moving between commits d
   inside('checkout', '-q', '--detach', 'main'); f.git('checkout', '-q', '--detach', 'main'); put(join(f.repo, 'more'), 'more'); f.git('add', 'more'); f.git('commit', '-qm', 'more');
   inside('cherry-pick', f.git('rev-parse', 'HEAD')); inside('checkout', '-q', '--detach', f.head);
   assert.equal((await f.gc()).rows.one, 'KEEP commits-made-in-the-checkout');
+}));
+const snapshot = root => fs.readdirSync(root, { recursive: true }).sort().map(name => {
+  const path = join(root, name); return [name, fs.lstatSync(path).isFile() ? fs.readFileSync(path, 'utf8') : null];
+});
+// Calls act(tree) during the second proof, the one apply makes while it holds the hunt lock.
+const duringRecheck = act => { const seen = new Set(); return (repo, key) => {
+  const result = inspectHuntTree(repo, key); if (seen.has(key)) act(result.path); seen.add(key); return result; }; };
+async function gitCalls(replace, work, command = 'remove') {
+  const { spawnSync } = cp, calls = [];
+  cp.spawnSync = (program, args, options) => {
+    if (!args.includes(command)) return spawnSync(program, args, options);
+    calls.push([program, ...args]); const run = () => spawnSync(program, args, options);
+    return replace ? replace(args.at(-1), run) : run();
+  };
+  syncBuiltinESMExports();
+  try { await work(calls); } finally { cp.spawnSync = spawnSync; syncBuiltinESMExports(); }
+}
+await test('apply removes finished checkouts with plain git and keeps every record, and a second run finds none', () => fixture(async f => {
+  const one = f.hunt('one'), two = f.hunt('two'), linked = join(f.root, 'linked');
+  f.git('worktree', 'add', '-q', '--detach', linked); put(join(linked, 'open work'), 'mine');
+  put(join(one.state, 'report.md'), 'report'); put(join(one.state, 'repro/F1.test.mjs'), 'repro');
+  assert.deepEqual((await f.gc()).rows, { one: ready, two: ready }); assert.ok(fs.existsSync(one.tree) && fs.existsSync(two.tree));
+  const outside = snapshot(f.root).filter(([name]) => !/\/tree(\/|$)/.test(name) && !name.startsWith('repo/.git/worktrees/tree'));
+  await gitCalls(null, async calls => {
+    assert.deepEqual(await f.gc({}, '--apply'), { status: 0, rows: { one: removed, two: removed }, err: '' });
+    assert.deepEqual(calls.map(call => [call[0], ...call.slice(-4)]), [one, two].map(h => ['git', 'worktree', 'remove', '--', h.tree]));
+    assert.ok(calls.every(call => !call.includes('--force') && !call.includes('-f')));
+  });
+  assert.deepEqual(snapshot(f.root), outside);
+  assert.deepEqual(await f.gc({}, '--apply'), { status: 0, rows: {}, err: '' });
+  f.git('worktree', 'add', '-q', '--detach', one.tree, f.head); assert.equal((await f.gc()).rows.one, ready);
+}));
+await test('apply keeps a hunt that changes, wakes up or is locked before the lock is held', () => fixture(async f => {
+  const h = f.hunt('one'), lock = join(f.common, 'native-hunt.lock'); let child, clock = 0, proofs = 0;
+  const cases = [
+    ['KEEP checkout-contents-differ-from-head', { inspectHuntTree: (repo, key) => { if (proofs++) put(join(h.tree, 'ignored'), 'mine'); return inspectHuntTree(repo, key); } },
+      () => fs.rmSync(join(h.tree, 'ignored'))],
+    ['KEEP recent-hunt', { now: () => clock++ ? Date.now() : tomorrow() }],
+    ['KEEP process-active', { inspectHuntTree: duringRecheck(tree => { child = cp.spawn('sleep', ['60'], { cwd: tree, stdio: 'ignore' }); }) },
+      () => new Promise(done => { child.once('close', done); child.kill('SIGKILL'); })],
+    ['KEEP process-visibility', { platform: 'win32' }],
+  ];
+  await gitCalls(null, async calls => {
+    for (const [expected, options, undo] of cases) {
+      assert.deepEqual(await f.gc(options, '--apply'), { status: 0, rows: { one: expected }, err: '' }); await undo?.(); assert.ok(!fs.existsSync(lock));
+    }
+    fs.symlinkSync('gone', join(h.state, 'native.lock')); assert.equal((await f.gc({}, '--apply')).rows.one, 'KEEP hunt-lock'); fs.unlinkSync(join(h.state, 'native.lock'));
+    for (const path of [lock, join(h.state, 'native.lock')]) {
+      fs.mkdirSync(path); assert.equal((await f.gc({}, '--apply')).rows.one, 'KEEP hunt-lock'); assert.ok(fs.existsSync(path)); fs.rmdirSync(path);
+    }
+    put(join(f.common, 'native-hunt-refusal.json'), 'held'); assert.equal((await f.gc({}, '--apply')).rows.one, 'KEEP refusal-retained');
+    assert.deepEqual(calls, []);
+  });
+}));
+await test('apply holds the hunt lock for the last checks', () => fixture(async f => {
+  f.hunt('one'); const held = [];
+  const inspect = (repo, key) => { held.push(fs.existsSync(join(f.common, 'native-hunt.lock'))); return inspectHuntTree(repo, key); };
+  assert.equal((await f.gc({ inspectHuntTree: inspect }, '--apply')).rows.one, removed); assert.deepEqual(held, [false, true]);
+}));
+const failed = { one: 'KEEP removal-failed', two: 'KEEP stopped-after-failure' };
+await test('apply stops at the first removal that Git refuses, and the checkouts stay whole', () => fixture(async f => {
+  const trees = [f.hunt('one').tree, f.hunt('two').tree], files = trees.map(snapshot);
+  const options = { inspectHuntTree: duringRecheck(tree => f.git('worktree', 'lock', tree)) };
+  assert.deepEqual(await f.gc(options, '--apply'), { status: 2, rows: failed, err: '' });
+  assert.deepEqual(trees.map(snapshot), files); assert.ok(!fs.existsSync(join(f.common, 'native-hunt.lock')));
+}));
+await test('apply reports a removal only when Git succeeded, both folders are gone and its lock was kept', async () => {
+  const claimed = { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+  for (const [name, act, result] of [
+    ['folder left', (f, h) => fs.mkdirSync(h.tree)], ['registration left', (f, h) => fs.mkdirSync(h.admin, { recursive: true })],
+    ['git failed', () => {}, { ...claimed, status: 1 }], ['lock lost', f => fs.rmSync(join(f.common, 'native-hunt.lock'), { recursive: true })],
+  ]) await fixture(async f => {
+    const one = f.hunt('one'), two = f.hunt('two');
+    await gitCalls(tree => { f.git('worktree', 'remove', '--', tree); act(f, one); return result ?? claimed; }, async calls => {
+      assert.deepEqual(await f.gc({}, '--apply'), { status: 2, rows: failed, err: '' }, name); assert.equal(calls.length, 1, name);
+    });
+    assert.ok(fs.existsSync(two.tree), name);
+  });
+});
+await test('apply never deletes a file that appears after the last proof', () => fixture(async f => {
+  const { tree } = f.hunt('one'), late = name => put(join(tree, name), 'mine'), idle = { status: 'IDLE' };
+  f.git('config', 'status.showUntrackedFiles', 'no');
+  for (const name of ['ignored', 'untracked']) {
+    let checks = 0; const inspectHuntQuiet = () => { if (checks++) late(name); return idle; };
+    await gitCalls(null, async calls => {
+      assert.deepEqual(await f.gc({ inspectHuntQuiet }, '--apply'), { status: 0, rows: { one: 'KEEP checkout-changed' }, err: '' }, name); assert.deepEqual(calls, []);
+    });
+    assert.equal(fs.readFileSync(join(tree, name), 'utf8'), 'mine'); fs.rmSync(join(tree, name));
+  }
+  await gitCalls(() => ({ status: 128, stdout: Buffer.alloc(0) }), async () => assert.equal((await f.gc({}, '--apply')).rows.one, 'KEEP checkout-changed'), 'status');
+  // Later still, Git itself refuses an untracked file, whatever the repository's own setting says.
+  await gitCalls((_, run) => { late('untracked'); return run(); }, async () => assert.equal((await f.gc({}, '--apply')).rows.one, failed.one));
+  assert.equal(fs.readFileSync(join(tree, 'untracked'), 'utf8'), 'mine');
+}));
+await test('a warning from Git does not turn a removal into a failure', () => fixture(async f => {
+  const { tree } = f.hunt('one'); let warning;
+  await gitCalls((_, run) => { const result = run(); warning = String(result.stderr); return result; }, async () => {
+    assert.deepEqual(await f.gc({}, '--apply'), { status: 0, rows: { one: removed }, err: '' });
+  });
+  assert.match(warning, /^warning: /); assert.ok(!fs.existsSync(tree));
+}, { '.gitattributes': '!docs/file text\n' }));
+await test('a removal is still named when its report line cannot be written, and none follows it', () => fixture(async f => {
+  const one = f.hunt('one'), two = f.hunt('two'); let err = '';
+  const status = await gcMain(['--repo', f.repo, '--clones-root', f.clones, '--apply'], { now: tomorrow,
+    write(fd, bytes) { if (fd === 1 && String(bytes).startsWith('REMOVED')) throw new Error('closed'); if (fd === 2) err += bytes; return bytes.length; } });
+  assert.equal(status, 2); assert.deepEqual([one, two].map(h => fs.existsSync(h.tree)), [false, true]);
+  assert.equal(err, `GC_INCOMPLETE output ${JSON.stringify(one.tree)} removed-but-not-reported\nGC_INCOMPLETE output null output-unavailable\n`);
+  err = ''; await gcMain(['--repo', f.repo, '--clones-root', f.clones, '--apply'], { write(fd, bytes) { if (fd === 1) throw new Error('closed'); err += bytes; return bytes.length; } });
+  assert.equal(err, 'GC_INCOMPLETE output null output-unavailable\n');
+}));
+await test('the review status of a hunted commit is the same once its checkout is removed', () => fixture(async f => {
+  const h = f.hunt('topic'), script = fileURLToPath(new URL('../graphs/hunt/skills/bughunt/review-status.mjs', import.meta.url));
+  const status = () => JSON.parse(cp.execFileSync(process.execPath, [script, 'status', '--repo', f.repo, '--head', f.head, '--base', 'main'], { env, encoding: 'utf8' }));
+  const before = status(); assert.deepEqual([before.hunted, before.disposition], [true, 'pass']);
+  assert.equal((await f.gc({}, '--apply')).rows.topic, removed); assert.ok(!fs.existsSync(h.tree));
+  assert.deepEqual(status(), before);
+}));
+await test('apply names the reason when a lock or refusal appears just before it takes the lock', () => fixture(async f => {
+  const h = f.hunt('one'), refusal = join(f.common, 'native-hunt-refusal.json'), { mkdirSync } = fs;
+  const inspectHuntQuiet = () => { put(refusal, 'held'); return { status: 'IDLE' }; };
+  assert.equal((await f.gc({ inspectHuntQuiet }, '--apply')).rows.one, 'KEEP refusal-retained'); fs.rmSync(refusal);
+  fs.mkdirSync = (path, ...rest) => { if (String(path).endsWith('native-hunt.lock')) mkdirSync(path); return mkdirSync(path, ...rest); };
+  syncBuiltinESMExports();
+  try { assert.equal((await f.gc({}, '--apply')).rows.one, 'KEEP hunt-lock'); }
+  finally { fs.mkdirSync = mkdirSync; syncBuiltinESMExports(); }
+  assert.ok(fs.existsSync(h.tree));
 }));

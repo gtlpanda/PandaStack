@@ -447,7 +447,7 @@ await test('kit reader preserves complete names received before a timeout', () =
   assert.equal(row(result, kit)?.kind, 'installation');
 }));
 
-const usage = 'Usage: pandastack gc --repo ABS [--clones-root ABS]';
+const usage = 'Usage: pandastack gc --repo ABS [--clones-root ABS] [--apply]';
 const cli = fileURLToPath(new URL('../scripts/pandastack.mjs', import.meta.url));
 await test('gc executable reports the selected clone root in either order without changing fixtures', () => fixture(f => {
   cp.execFileSync('git', ['-C', f.repo, 'init', '-q', '--template='], { env: f.gitEnv });
@@ -460,7 +460,7 @@ await test('gc executable reports the selected clone root in either order withou
     const label = JSON.stringify(expected).replace('\u0085', '\\u0085').replace('\u2028', '\\u2028');
     assert.deepEqual([r.status, r.stderr, r.stdout], [0, '', 'KEEP clone bytes=' + bytes + ' ' + label + ' report-only-clone\n']);
   }
-  const rejected = run(...repo, '--apply');
+  const rejected = run(...repo, '--apply', '--apply');
   assert.deepEqual([rejected.status, rejected.stdout, rejected.stderr], [1, '', usage + '\n']);
   const absent = run(...repo, '--clones-root', join(root, 'absent'));
   assert.equal(absent.status, 2); assert.match(absent.stderr, /^GC_INCOMPLETE clones .* root-unavailable\n$/);
@@ -480,7 +480,7 @@ await test('gc validates the complete argument list before discovery and preserv
   let calls = 0;
   for (const args of [[], clones, ['--repo'], ['--repo', 'relative'], ['--repo', '/a/../b'], ['--repo', '/a\0b'],
     [...repo, ...repo], [...repo, ...clones, ...clones], [...repo, '--clones-root'], [...repo, '--clones-root', '.'],
-    [...repo, '--apply'], [...repo, 'extra'], [...repo, '--unknown', '/x']]) {
+    ['--apply'], [...repo, '--apply', '--apply'], ['--repo', '--apply', '/repo'], [...repo, '--apply', 'extra'], [...repo, 'extra'], [...repo, '--unknown', '/x']]) {
     assert.deepEqual(await report(args, { inventory: () => calls++ }), { status: 1, out: [], err: [usage] });
   }
   assert.equal(calls, 0);
