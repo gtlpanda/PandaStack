@@ -87,6 +87,8 @@ path.
   and they fail closed when those anchors are unavailable.
 - **Syncing:** writes synchronize the directory parents and the publication
   directory. An immutable replay retries the publication sync.
+- **Other processes:** only the store may change its directory. If another process
+  renames or moves part of it during a write, later reads may refuse the record.
 
 **What is stored.** Only allowlisted settings, never prompts, commands, output or
 credentials.
