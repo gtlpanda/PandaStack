@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-if git diff --cached --name-only | grep -qE '(^|/)settings\.local\.json$'; then
+if git diff --cached --name-only | grep -E '(^|/)settings\.local\.json$' >/dev/null; then
   echo "pre-commit: settings.local.json is machine-specific and must not be committed." >&2
   exit 1
 fi
