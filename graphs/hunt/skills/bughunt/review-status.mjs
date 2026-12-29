@@ -25,7 +25,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { nativeCommonDirectory, readRefusalInventoryAtCommon, readPartialStatusAtCommon, nativeRefusalOutcome } from './native-status.mjs'
 import { refusalScopeDecision } from './refusal-scope.mjs'
-import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, disposition, currentLimitations } from '../../../../core/skills/findings/findings.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads.
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
@@ -251,6 +251,7 @@ export function reviewStatus(repo, head, { base = null, pr = null, prUrl = null 
   const best = pool.reduce((a, b) => ((WORST[b.d.disposition] ?? 1) > (WORST[a.d.disposition] ?? 1) ? b : a))
   return {
     hunted: true, docsOnly: false, key: best.key, head: best.head, target: sha, disposition: best.d.disposition, because: best.d.because,
+    limitations: currentLimitations(best.ledger),
     exempt: best.exempt.map(e => ({ commit: e.commit, because: e.because })),
   }
 }

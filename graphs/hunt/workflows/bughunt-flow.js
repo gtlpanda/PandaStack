@@ -327,6 +327,7 @@ const HUNT_SCHEMA = obj({
 // run-script.mjs (the workflow-state skill) writes them into a copy of this
 // script by replacing this one line, and /bughunt runs that copy.
 const INJECTED_INPUT = null
+const accounting = typeof limitedAccounting === 'undefined' ? null : limitedAccounting
 const RAW_ARGS = args && typeof args === 'object' && !Array.isArray(args) ? args : {}
 const INJECTED = INJECTED_INPUT && typeof INJECTED_INPUT === 'object' ? INJECTED_INPUT : {}
 const A = { ...RAW_ARGS, ...INJECTED }
@@ -747,6 +748,7 @@ if (toVerify.length && !overBudget('Verify')) {
   toVerify.forEach((f, i) => {
     const v = verdicts[i]
     if (!v) {
+      accounting?.miss()
       transition(f, 'verification_status', 'contested', 'the skeptic returned nothing')
       contested.push({ f, v: null })
       return
@@ -755,6 +757,7 @@ if (toVerify.length && !overBudget('Verify')) {
     if (v.duplicate_of && v.duplicate_of !== f.finding_id) dupOf.push([f, v])
     if (v.verdict === 'confirmed' && v.introduced_by_change !== 'no') {
       transition(f, 'verification_status', 'confirmed', `skeptic: ${v.execution_path || v.reason}`)
+      if (f.head === T.head) accounting?.confirm(f.finding_id, v)
       return
     }
     if (v.verdict === 'refuted' && v.refute_confidence > REFUTE_BAR && !BLOCKING.includes(f.severity)) {
@@ -784,12 +787,14 @@ if (contested.length && !overBudget('Referee')) {
   phase('Referee')
   const ref = await runNode('referee', `referee: ${contested.length} finding(s)`, refereePrompt(contested), REFEREE_SCHEMA)
   if (!ref) {
+    accounting?.miss()
     log(`${nodeFailure('referee')}; ${contested.length} finding(s) stay contested`)
   } else {
     ledger.history.push({ node: 'referee', findings: contested.length, verdicts: ref.verdicts.length })
     const verdictFor = new Map(ref.verdicts.map(v => [v.finding_id, v]))
     for (const { f } of contested) {
       const v = verdictFor.get(f.finding_id)
+      if (!v) accounting?.miss()
       if (v && v.real === false) { transition(f, 'verification_status', 'refuted', `referee: ${v.reason}`); continue }
       // No verdict for a finding counts as real: a reproduction test settles it next.
       transition(f, 'verification_status', 'confirmed', v ? `referee: ${v.reason}` : 'the referee gave no verdict for it; a missed bug costs more than a test')
@@ -805,6 +810,8 @@ const confirmed = ledger.findings
   .filter(f => !dispatchExcluded.has(f.finding_id) && !f.stale && f.verification_status === 'confirmed')
   .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || b.confidence - a.confidence)
 const toRepro = confirmed.slice(0, MAX_REPROS)
+let limitedFinding = null
+if (confirmed.length > toRepro.length) accounting?.miss()
 if (confirmed.length > toRepro.length) log(`reproducing the ${MAX_REPROS} most severe of ${confirmed.length} confirmed finding(s); the rest keep static evidence only`)
 if (toRepro.length && !overBudget('Reproduce')) {
   phase('Reproduce')
@@ -816,11 +823,22 @@ if (toRepro.length && !overBudget('Reproduce')) {
   toRepro.forEach((f, i) => {
     const o = outcomes[i]
     const id = f.finding_id
-    if (!o || !o.r) { f.reproduction_artifact = { written: false, reason: 'the reproducer returned nothing' }; return }
+    if (accounting?.limitedId === id && !f.stale && f.head === T.head && f.verification_status === 'confirmed') {
+      f.reproduction_artifact = { written: false, reason: 'confirmed, not reproduced (provider declined)' }
+      f.confidence = Math.min(f.confidence, UNREPRODUCED_CAP)
+      limitedFinding = id
+      return
+    }
+    if (!o || !o.r) {
+      accounting?.miss()
+      f.reproduction_artifact = { written: false, reason: 'the reproducer returned nothing' }
+      return
+    }
     if (!o.r.written) { f.reproduction_artifact = { written: false, reason: o.r.reason || 'no reason given' }; return }
     const art = { written: true, test_file: o.r.test_file, path: `${STATE}/repro/${id}/files/${o.r.test_file}`, how_it_fails: o.r.how_it_fails, verdict: null, reason: '' }
     f.reproduction_artifact = art
     const g = gateOf('repro', id, o.out)
+    if (!g.verdict || g.verdict === 'ERROR') accounting?.miss()
     if (!g.verdict) { art.reason = g.reason; return }
     art.verdict = g.verdict
     art.reason = g.reason
@@ -844,11 +862,12 @@ if (toRepro.length && !overBudget('Reproduce')) {
 let repairStopped = null
 if (MODE !== 'discover') {
   const targets = ledger.findings
-    .filter(f => !dispatchExcluded.has(f.finding_id) && !f.stale && ['none', 'proposed', 'rejected', 'unresolved'].includes(f.fix_status))
+    .filter(f => f.finding_id !== limitedFinding && !dispatchExcluded.has(f.finding_id) && !f.stale && ['none', 'proposed', 'rejected', 'unresolved'].includes(f.fix_status))
     .filter(f => f.verification_status === 'reproduced' || (APPROVE.has(f.finding_id) && ['confirmed', 'not_reproduced'].includes(f.verification_status)))
     .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || b.confidence - a.confidence)
   for (const id of APPROVE) {
     if (dispatchExcluded.has(id)) log(`approve: ${id} has a saved run limitation for this head; skipped`)
+    else if (id === limitedFinding) log(`approve: ${id} has a current run limitation because the provider declined reproduction; skipped`)
     else if (!targets.some(f => f.finding_id === id)) log(`approve: ${id} is not a live confirmed, unreproduced finding with a fix still to do; skipped`)
   }
   if (!targets.length) log('nothing to repair: no reproduced or approved finding is open')
@@ -875,6 +894,7 @@ async function repairOne(f) {
     // A rejected attempt is reverted before anything else runs; a revert that
     // fails stops all repair, so no leftover is swept into the next commit.
     const rejectAttempt = async why => {
+      accounting?.miss()
       feedback = why
       transition(f, 'fix_status', 'rejected', `attempt ${attempt}: ${why}`)
       const back = await runEvidence(f, 'revert')
@@ -887,6 +907,7 @@ async function repairOne(f) {
     // ERROR: the check cannot run at all, so all repair stops. BLOCKED: no
     // attempt can pass as things stand, so this finding stops without a retry.
     if (checked.verdict === 'ERROR' || checked.verdict === 'BLOCKED') {
+      accounting?.miss()
       const back = await runEvidence(f, 'revert')
       giveUp(checked.verdict === 'BLOCKED' ? `blocked: ${checked.reason}` : `the fix check could not run: ${checked.reason}`)
       if (checked.verdict === 'ERROR') return checked.reason
@@ -931,4 +952,10 @@ const count = st => ledger.findings.filter(f => !f.stale && f.verification_statu
 const fixes = st => ledger.findings.filter(f => !f.stale && f.fix_status === st).length
 const repairNote = (MODE === 'discover' ? '' : `; repair (${MODE}): ${fixes('verified')} verified, ${fixes('proposed')} proposed, ${fixes('unresolved')} unresolved${repairStopped ? `, stopped: ${repairStopped}` : ''}`)
   + (ledger.budgetStop ? `; stopped before ${ledger.budgetStop}: the token budget was nearly spent` : '')
-return finish('done', `${added.length} new finding(s) across ${lenses.length} lens(es): ${count('reproduced')} reproduced, ${count('confirmed')} confirmed without a reproduction, ${count('contested')} contested, ${count('not_reproduced')} not reproduced, ${count('preexisting')} pre-existing, ${count('refuted')} refuted${repairNote}`)
+if (accounting && (accounting.blocked || accounting.limitedId !== limitedFinding || repairStopped || ledger.budgetStop
+  || !impact || ledger.coverage.some(c => lenses.includes(c.lens) && c.status !== 'covered'))) {
+  return finish('escalate', 'Limited evidence accounting incomplete')
+}
+const result = finish('done', `${added.length} new finding(s) across ${lenses.length} lens(es): ${count('reproduced')} reproduced, ${count('confirmed')} confirmed without a reproduction, ${count('contested')} contested, ${count('not_reproduced')} not reproduced, ${count('preexisting')} pre-existing, ${count('refuted')} refuted${repairNote}`)
+accounting?.complete(result)
+return result

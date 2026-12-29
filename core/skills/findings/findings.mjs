@@ -485,6 +485,11 @@ export function metrics(ledger, truth) {
 
 // ---------- the report ----------
 
+export function currentLimitations(ledger) {
+  const row = ledger.runs?.at(-1)
+  return ledger.status === 'done' && row?.status === 'done' ? row.limitations ?? [] : []
+}
+
 // Markdown for a human. Confirmed bugs, unverified findings, pre-existing ones,
 // refuted ones, and coverage each get their own section, so nothing unverified
 // reads as confirmed. Test results come only from the evidence files that
@@ -504,7 +509,11 @@ export function renderReport(ledger, evidence = {}) {
   }
   L.push(`Disposition: **${d.disposition.replace('_', ' ')}**${d.because.length ? ` (${d.because.join(', ')})` : ''}.`)
   if (ledger.status && ledger.status !== 'done') L.push(`The last run stopped early: ${ledger.reason || ledger.status}.`)
+  const limitations = currentLimitations(ledger)
+  if (limitations.length) L.push('', '## Evidence limitations', '',
+    ...limitations.map(({ role, finding_id, run, head }) => `- ${role} ${finding_id} · ${run} · ${head}`))
   if (ledger.routing) {
+    if (limitations.length) L.push('')
     const r = ledger.routing
     L.push(`Lenses run: ${(r.lenses || []).join(', ') || 'none'}${(r.skipped || []).length ? `; skipped: ${r.skipped.map(s => `${s.lens} (${s.why})`).join(', ')}` : ''}.`)
   }

@@ -17,8 +17,8 @@ import { readNativeArtifact, readRefusalInventoryAtCommon, nativeCommonDirectory
 import { commitOf, refusalPresentation, scopedRefusalPreflight } from './review-status.mjs';
 import { readHunt } from './land.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
-import { types } from 'node:util';
-import { readLedger, priorRunInput, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
+import { isDeepStrictEqual, types } from 'node:util';
+import { ledgerProblems, readLedger, priorRunInput, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../../../..');
@@ -300,6 +300,79 @@ export async function runNativeHunt(options) {
 
 export function nativeGraphInput(ledger, { repo, tree, configDir, stateDir, mode, fixBranch, intake }) {
   return { repo, tree, configDir, stateDir, mode, fixBranch, ...priorRunInput(ledger, intake) };
+}
+
+// Inert harness only. Completion grants one in-memory fold of the exact graph result.
+export function createScriptedHuntSession(ledger, { intake, stopped = () => false, ...host }) {
+  if (ledgerProblems(ledger).length || ledger.key !== intake?.key) throw new Error('Scripted hunt requires a sound ledger and matching intake');
+  const original = structuredClone({ ledger, intake });
+  const input = nativeGraphInput(original.ledger, { ...host, intake: original.intake });
+  const body = readFileSync(GRAPH, 'utf8').replace(/^export const meta/, 'const meta');
+  const graph = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget', 'limitedAccounting', body);
+  const declines = new WeakMap(), authority = new WeakMap(), completed = new Map(), confirmed = new Set();
+  let started = false, halted = false, incomplete = false, limitedId = null;
+  const unavailable = () => halted ||= Boolean(stopped());
+  const accounting = {
+    get blocked() { return unavailable() || incomplete; },
+    get limitedId() { return limitedId; },
+    miss() { incomplete = true; },
+    confirm(id, verdict) {
+      if (completed.get(`skeptic: ${id}`) === verdict) confirmed.add(id);
+    },
+    complete(result) {
+      if (limitedId && !this.blocked) authority.set(result, { id: limitedId, snapshot: structuredClone(result) });
+    },
+  };
+  return {
+    decline(role, label) {
+      const token = Object.freeze({});
+      declines.set(token, { role, label });
+      return token;
+    },
+    async run(scripted, parallel, pipeline, phase, log, { approve, maxRepros, maxRepairAttempts } = {}, budget) {
+      if (started) throw new Error('Scripted hunt session already started');
+      started = true;
+      const agent = async (prompt, opts) => {
+        if (unavailable()) return null;
+        const { agentType, label, schema } = opts;
+        let value;
+        try {
+          value = await scripted(prompt, structuredClone(opts));
+          if (!declines.has(value)) value = structuredClone(value);
+        } catch (error) { accounting.miss(); unavailable(); throw error; }
+        if (unavailable()) return null;
+        const decline = declines.get(value);
+        if (decline) {
+          const id = /^reproduce: (F[1-9][0-9]*)$/.exec(label)?.[1];
+          if (!limitedId && decline.role === 'reproducer' && agentType === decline.role
+            && decline.label === label && confirmed.has(id)) limitedId = id;
+          else halted = true;
+          return null;
+        }
+        if (schemaProblems(value, codexOutputSchema(schema)).length || (agentType === 'runner' && value.exit_code !== 0)) {
+          if (agentType === 'runner' && [124, 130].includes(value?.exit_code)) halted = true;
+          accounting.miss();
+          return null;
+        }
+        completed.set(label, value);
+        return value;
+      };
+      return graph(agent, parallel, pipeline, phase, log, structuredClone({ ...input, approve, maxRepros, maxRepairAttempts }), budget, accounting);
+    },
+    save(current, target, result, at) {
+      const proof = authority.get(result);
+      if (unavailable() || !proof || current !== ledger || target !== intake
+        || !isDeepStrictEqual(current, original.ledger) || !isDeepStrictEqual(target, original.intake)
+        || !isDeepStrictEqual(result, proof.snapshot)) throw new Error('No unchanged limited save authority for this run');
+      const next = saveRun(structuredClone(original.ledger), structuredClone(original.intake), structuredClone(proof.snapshot), at);
+      const row = next.runs.at(-1);
+      row.limitations = [{ role: 'reproducer', finding_id: proof.id, run: row.at, head: row.head }];
+      const invalid = ledgerProblems(next);
+      if (invalid.length) throw new Error(`Unsound limited ledger: ${invalid.join('; ')}`);
+      authority.delete(result);
+      return next;
+    },
+  };
 }
 
 /** Run a prepared intake/fix worktree. Never launches Claude, pushes, or lands.

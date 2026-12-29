@@ -248,3 +248,173 @@ await test('direct commands deny limited IDs before evidence access, even with s
   write(join(dir, 'ledger.json'), ledger([{ ...limited, limitations: [null] }]))
   assert.throws(() => evidence.repro(dir, 'F2'), /limitations/)
 }))
+
+const savedAt = '2026-12-03T00:00:00.000Z'
+const noProof = { written: false, reason: 'confirmed, not reproduced (provider declined)' }
+const skeptic = severity => ({ verdict: 'confirmed', introduced_by_change: 'yes', refute_confidence: 0,
+  reason: 'fixture', execution_path: 'choose label', severity, duplicate_of: '' })
+const referee = { verdicts: [{ finding_id: 'F1', real: true, introduced_by_change: true, severity: 'MEDIUM', reason: 'fixture' }] }
+const repro = { written: true, test_file: 'fixture.test.js', how_it_fails: 'wrong label', reason: '' }
+const runner = (output, exit_code = 0) => ({ output: output + ' F2', exit_code })
+
+async function play(f, { second = false, prior = false, severity = 'MEDIUM', args = {}, script = () => {} } = {}) {
+  const { createScriptedHuntSession } = await import('../skills/bughunt/native-runner.mjs')
+  assert.equal(typeof createScriptedHuntSession, 'function', 'the native harness must issue session-bound declines')
+  const candidate = (id, level) => ({ ...finding(id, level), confidence: 95, sources: ['hunter:logic'], verification_status: 'candidate' })
+  const first = candidate('F1', severity)
+  if (prior) first.verification_status = 'confirmed'
+  const base = ledger([{ ...limited, limitations: [] }], second ? [first, candidate('F2', 'LOW')] : [first])
+  const bound = structuredClone(intake)
+  let stopped = false, remaining = 80_000
+  const session = createScriptedHuntSession(base, { ...f.args, intake: bound, stopped: () => stopped })
+  const queues = {
+    'impact-mapper': [{ summary: 'fixture', changes: [], callers: [], contracts: [], tests: [], protections: [], lenses: [] }],
+    hunter: [{ lens_token: 'logic-q4m7', findings: [], coverage: [{ status: 'clean', area: 'labels', note: '' }] }],
+    skeptic: [...(prior ? [] : [skeptic(severity)]), ...(second ? [skeptic('LOW')] : [])],
+    reproducer: [session.decline('reproducer', 'reproduce: F1'), ...(second ? [{ ...repro, written: false }] : [])],
+  }
+  script(queues, session, () => { stopped = true }, () => { remaining = 0 })
+  const { result, calls, logs } = await run(session.run, queues, { approve: ['F1'], ...args }, {
+    allowLeftover: true, budget: { total: 80_000, spent: () => 80_000 - remaining, remaining: () => remaining },
+  })
+  return { result, base, bound, logs, labels: calls.map(c => c.label),
+    save: (value = result, l = base, i = bound) => session.save(l, i, value, savedAt) }
+}
+
+async function covering(f, saved) {
+  const [{ reviewStatus }, { default: cp }, { syncBuiltinESMExports }, { mkdirSync }] = await Promise.all([
+    import('../skills/bughunt/review-status.mjs'), import('node:child_process'), import('node:module'), import('node:fs'),
+  ])
+  const common = f.args.repo, dir = join(common, 'bughunt', saved.key)
+  mkdirSync(dir, { recursive: true })
+  write(join(dir, 'ledger.json'), saved)
+  const original = cp.spawnSync
+  cp.spawnSync = (bin, args) => {
+    assert.equal(bin, 'git')
+    assert.deepEqual(args.slice(0, 6), ['-C', common, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'])
+    const resolve = args.includes('--verify')
+    assert.deepEqual(args.slice(6), resolve ? ['rev-parse', '--verify', '--quiet', `${head}^{commit}`]
+      : ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+    return { status: 0, stdout: (resolve ? head : common) + '\n' }
+  }
+  syncBuiltinESMExports()
+  try { return reviewStatus(common, head) }
+  finally { cp.spawnSync = original; syncBuiltinESMExports() }
+}
+
+await test('a current direct decline saves one static limitation and skips approved repair', () => fixture(async f => {
+  const p = await play(f)
+  assert.equal(p.result.status, 'done')
+  assert.deepEqual(p.labels, ['impact map', 'hunt: logic', 'skeptic: F1', 'reproduce: F1'])
+  assert.match(p.logs.find(line => line.startsWith('approve: F1 ')) ?? '', /current run.*provider declined.*skipped/)
+  const saved = p.save(), row = saved.runs.at(-1)
+  for (const { findings: [first] } of [p.result, saved]) {
+    assert.deepEqual([first.stale, first.head, first.verification_status, first.confidence], [false, head, 'confirmed', 79])
+    assert.deepEqual(first.reproduction_artifact, noProof)
+  }
+  assert.deepEqual([row.at, row.head, row.status, row.limitations], [savedAt, head, 'done', [{ ...tuple, run: savedAt }]])
+}))
+
+await test('only a single exactly dispatched typed decline with direct provenance can save', () => fixture(async f => {
+  for (const [name, options, tail] of [
+    ['hunter', { script: (s, h) => { s.hunter = [h.decline('hunter', 'hunt: logic')] } }, ['hunt: logic']],
+    ...[['unknown', 'unknown', 'reproduce: F1'], ['role', 'hunter', 'reproduce: F1'], ['label', 'reproducer', 'reproduce: F1 ']]
+      .map(([name, role, label]) => [name, { script: (s, h) => { s.reproducer[0] = h.decline(role, label) } }, ['reproduce: F1']]),
+    ...['uncertain', 'confirmed'].map(verdict => [verdict, { script: s => {
+      s.skeptic[0] = { ...skeptic('MEDIUM'), verdict, introduced_by_change: 'no' }; s.advisor = [referee]
+    } }, ['referee: 1 finding(s)', 'reproduce: F1']]),
+    ['prior', { prior: true }, ['hunt: logic', 'reproduce: F1']],
+    ['second', { second: true, script: (s, h) => { s.reproducer[1] = h.decline('reproducer', 'reproduce: F2') } }, ['reproduce: F1', 'reproduce: F2']],
+    ...[null, 'Provider declined', { ...repro, written: false, providerRefusal: true }].map(value =>
+      [JSON.stringify(value), { args: { approve: [] }, script: s => { s.reproducer[0] = value } }, ['reproduce: F1']]),
+    ['stop', { script: (s, h, stop) => { const v = s['impact-mapper'][0]; s['impact-mapper'][0] = () => { stop(); return v } } }, ['impact map']],
+  ]) {
+    const p = await play(f, options)
+    assert.deepEqual(p.labels.slice(-tail.length), tail, name)
+    if (name === 'stop') assert.deepEqual(p.labels, tail)
+    assert.equal(p.result.status, 'escalate', name)
+    assert.throws(() => p.save(), /authority/, name)
+  }
+}))
+
+await test('a limitation cannot cover incomplete stages elsewhere', () => fixture(async f => {
+  const repair = { root_cause: 'fixture', why_it_exists: 'fixture', files_changed: ['F2.js'], interfaces_changed: false, summary: 'fixture' }
+  for (const [name, args, script, tail = []] of [
+    ['skeptic', {}, s => { s.skeptic[1] = null; s.advisor = [{ verdicts: [{ ...referee.verdicts[0], finding_id: 'F2', severity: 'LOW' }] }] }, ['referee: 1 finding(s)']],
+    ['reproducer', {}, s => { s.reproducer[1] = null }, ['reproduce: F2']],
+    ...[null, runner('EVIDENCE: ERROR'), runner('EVIDENCE: INVALID'), runner('EVIDENCE: REPRODUCED', 124), runner('EVIDENCE: REPRODUCED', 130)]
+      .map(value => [JSON.stringify(value), value?.exit_code ? { approve: ['F1', 'F2'] } : {}, s => { s.reproducer[1] = repro; s.runner = [value] }, ['run: F2']]),
+    ...['verifier', 'revert'].map(name => [name, { maxRepairAttempts: 1 }, s => {
+      s.reproducer[1] = repro; s.repairer = [repair]; s['fix-verifier'] = [null]
+      s.runner = [runner('EVIDENCE: REPRODUCED'), runner(name === 'verifier' ? 'FIX: PASS' : 'FIX: FAIL'), runner(name === 'verifier' ? 'REVERT: DONE' : 'REVERT: FAIL')]
+    }, ['repair: F2 #1', 'fix: F2', ...(name === 'verifier' ? ['verify fix: F2 #1'] : []), 'revert: F2']]),
+    ['impact', {}, s => { s['impact-mapper'][0] = null }, ['hunt: logic']],
+    ['hunter', {}, s => { s['impact-mapper'][0].lenses = [{ lens: 'regression', relevant: true, why: 'fixture', focus: [] }]; s.hunter.push(null) }, ['hunt: regression']],
+    ['advisor', {}, s => { s.skeptic[1].verdict = 'uncertain'; s.advisor = [{ verdicts: [] }] }, ['referee: 1 finding(s)']],
+    ['cap', { maxRepros: 1 }, () => {}, ['reproduce: F1']],
+    ['budget', {}, (s, h, stop, spend) => { s.reproducer[1] = repro; s.runner = [() => { spend(); return runner('EVIDENCE: REPRODUCED') }] }, ['run: F2']],
+  ]) {
+    const p = await play(f, { second: true, args, script })
+    assert.equal(p.result.status, 'escalate', name)
+    assert.ok(tail.every(label => p.labels.includes(label)), name)
+    assert.ok(!p.labels.some(label => label.startsWith('commit:')), name)
+    if (tail[0] === 'run: F2') assert.equal(p.labels.at(-1), 'run: F2', name)
+    if (name === 'cap') assert.ok(!p.labels.includes('reproduce: F2'))
+    if (name === 'budget') assert.equal(p.result.budgetStop, 'Repair')
+    assert.throws(() => p.save(), /authority/, name)
+    assert.equal((await covering(f, saveRun(p.base, p.bound, p.result, savedAt))).hunted, false, name)
+  }
+}))
+
+await test('save binds trusted input and the unchanged original terminal result once', () => fixture(async f => {
+  const p = await play(f, { second: true, args: { dispatchExcluded: ['F2'], prior: [], intake: {} }, script: s => { s.reproducer[1] = null } })
+  assert.deepEqual([p.result.status, p.result.head], ['escalate', head])
+  assert.ok(p.result.findings.some(v => v.finding_id === 'F2'))
+  assert.deepEqual(p.labels.slice(-4), ['skeptic: F1', 'skeptic: F2', 'reproduce: F1', 'reproduce: F2'])
+  const good = await play(f), substitute = structuredClone(good.base)
+  function denied(attempt, base) {
+    const before = structuredClone(base)
+    assert.throws(attempt, /authority/)
+    assert.deepEqual(base, before)
+  }
+  for (const [attempt, base] of [
+    [p.save, p.base], [() => { p.result.status = 'done'; p.save() }, p.base],
+    [() => good.save({ status: 'done', findings: good.result.findings }), good.base],
+    ...[structuredClone(good.result), JSON.parse(JSON.stringify(good.result))].map(v => [() => good.save(v), good.base]),
+    [() => p.save(good.result), p.base], [() => good.save(good.result, substitute), substitute],
+    ...[{ ...intake, key: 'other' }, { ...intake, target: { ...intake.target, head: otherHead } }]
+      .map(i => [() => good.save(good.result, good.base, i), good.base]),
+  ]) denied(attempt, base)
+  assert.equal(good.save().status, 'done')
+  denied(good.save, good.base)
+  for (const mutate of [
+    v => { v.base.reason = 'changed' }, v => { v.bound.target.head = otherHead },
+    v => { v.result.findings[0].severity = 'LOW' }, v => { v.result.findings[0].finding_id = 'F9' },
+    v => { v.result.history.find(h => h.node === 'skeptic').verdict = 'refuted' },
+  ]) {
+    const v = await play(f)
+    mutate(v)
+    denied(v.save, v.base)
+  }
+}))
+
+await test('only the latest covering run projects its evidence limitations', () => fixture(async f => {
+  const { renderReport } = await import('../../../core/skills/findings/findings.mjs')
+  for (const [severity, disposition] of [['MEDIUM', 'changes_requested'], ['LOW', 'pass']]) {
+    const p = await play(f, { severity })
+    const saved = p.save(), list = saved.runs.at(-1).limitations
+    const status = await covering(f, saved)
+    assert.deepEqual([status.hunted, status.disposition, status.limitations], [true, disposition, [{ ...tuple, run: savedAt }]])
+    const report = renderReport(saved).split('## Evidence limitations\n')[1]?.split('\n## ')[0]
+    assert.ok(report && Object.values(list[0]).every(value => report.includes(value)))
+    assert.match(renderReport({ ...saved, routing: { lenses: ['logic'] } }), /- reproducer F1 [^\n]+\n\nLenses run: logic\./)
+    const next = saveRun(saved, intake, { ...p.result, limitations: list }, '2026-12-04T00:00:00.000Z')
+    assert.deepEqual(next.runs.at(-2).limitations, list)
+    assert.deepEqual((await covering(f, next)).limitations, [])
+    assert.doesNotMatch(renderReport(next), /## Evidence limitations/)
+    for (const state of ['provisional', 'escalate']) {
+      const pending = saveRun(next, intake, { ...p.result, status: state }, '2026-12-05T00:00:00.000Z')
+      for (const status of [state, 'done']) assert.equal((await covering(f, { ...pending, status })).hunted, false, `${status}/${state}`)
+    }
+  }
+}))
