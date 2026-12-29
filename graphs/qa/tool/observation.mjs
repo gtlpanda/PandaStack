@@ -1,7 +1,10 @@
 // Classify a captured browser journey against the QA host's independent observation request.
 import { fields, json, nonempty, record, sha } from '../../../core/skills/native-runtime/boundary.mjs'
 import { summarize } from '../../site-qa/optional/site-qa/plan.mjs'
-import { isEnrollmentFixtureId, isEnrollmentRevision, journeyDigest, planOf } from './journey.mjs'
+import {
+  hasOnlyReadEnrollmentFields, isEnrollmentFixtureId, isEnrollmentPath, isEnrollmentReport,
+  isEnrollmentRevision, isEnrollmentTestId, journeyDigest, planOf
+} from './journey.mjs'
 
 const invocation = /^qa-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/
 const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
@@ -15,12 +18,13 @@ const rowKeys = ['name', 'viewport', 'status', 'completedSteps', 'signals', 'dis
 
 function requestOf(expected) {
   const { enrollment, invocationId, resetId, startedAtMs, budgetMs, expiresAtMs } = fields(expected)
-  const { testId, fixtureId, revision, digest: enrolledDigest, enrollmentDigest, journey: enrolledJourney } =
-    fields(enrollment)
-  if (!nonempty(testId) || !isEnrollmentFixtureId(fixtureId) || !isEnrollmentRevision(revision) ||
+  const reviewed = json(enrollment)
+  if (!hasOnlyReadEnrollmentFields(reviewed)) return null
+  const { testId, fixtureId, revision, path, report, digest: enrolledDigest, enrollmentDigest, journey } = reviewed
+  if (!isEnrollmentTestId(testId) || !isEnrollmentFixtureId(fixtureId) || !isEnrollmentRevision(revision) ||
+      !isEnrollmentPath(path, testId) || (report !== null && !isEnrollmentReport(report)) ||
       !digest(enrollmentDigest) || typeof invocationId !== 'string' || !invocation.test(invocationId) ||
       !nonempty(resetId) || !millis(startedAtMs) || !millis(expiresAtMs) || expiresAtMs <= startedAtMs) return null
-  const journey = json(enrolledJourney)
   planOf(journey, 'http://127.0.0.1:1')
   const checkedDigest = journeyDigest(journey)
   if (checkedDigest !== enrolledDigest) return null

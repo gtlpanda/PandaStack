@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { safeGit } from '../graphs/hunt/skills/bughunt/git-env.mjs'
-import { journeyDigest, readEnrollmentAt } from '../graphs/qa/tool/journey.mjs'
+import { journeyDigest, parseEnrollment, readEnrollmentAt } from '../graphs/qa/tool/journey.mjs'
 import { classifyObservation as classify } from '../graphs/qa/tool/observation.mjs'
 import { test as workflowTest } from '../scripts/workflow-harness.mjs'
 
@@ -74,6 +74,36 @@ await test('reports the exact versioned saved observation for both viewport orde
       artifact: { sha256: evidence.sha256, completedAtMs: payload.completedAtMs }
     })
   }
+})
+
+await test('rejects an invalid enrollment test ID even when the capture has the same ID', () => {
+  const { expected, payload } = fixture()
+  assert.equal(classify(expected, capture(payload), now).status, 'passed')
+  for (const testId of ['note.persist', 'note.persist.v0', 'Note.v1', 'note.v1x', 'note.v1\n', null, ['note.v1']]) {
+    expected.enrollment.testId = payload.binding.testId = testId
+    expected.enrollment.path = `journeys/${testId}.json`
+    const { fixtureId, journey } = expected.enrollment
+    assert.throws(() => parseEnrollment(JSON.stringify({ testId, fixtureId, journey })), /Invalid testId/)
+    const result = classify(expected, capture(payload), now)
+    assert.deepEqual([result.status, result.reason], ['inconclusive', 'invalid-expected'],
+      'The request must carry a valid versioned enrollment test ID')
+  }
+})
+
+await test('uses the complete read enrollment shape, including the report and path', async () => {
+  const { expected, payload } = fixture()
+  expected.enrollment.report = { notes: ['Reviewed', null] }
+  assert.equal(classify(expected, capture(payload), now).status, 'passed')
+  for (const report of ['report', [], 4, new Date(0), { notes: undefined }]) {
+    await refusal('invalid-expected', f => { f.expected.enrollment.report = report })
+  }
+  for (const path of ['', null, '/note.persist.v1.json', '-dir/note.persist.v1.json',
+    '../note.persist.v1.json', 'dir\\note.persist.v1.json', 'dir\0/note.persist.v1.json',
+    './note.persist.v1.json', 'dir//note.persist.v1.json', 'note.persist.v1.json/', 'another.v1.json']) {
+    await refusal('invalid-expected', f => { f.expected.enrollment.path = path })
+  }
+  await refusal('invalid-expected', f => { f.expected.enrollment.extra = true })
+  await refusal('invalid-expected', f => { delete f.expected.enrollment.report })
 })
 
 await test('classifies a complete capture with the exact fixture ID read from the committed enrollment', () => {
