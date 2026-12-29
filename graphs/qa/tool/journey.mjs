@@ -9,6 +9,8 @@ const revisionPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const valueActions = ['fill', 'text', 'value', 'press', 'select']
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
+export const isEnrollmentRevision = value => typeof value === 'string' && revisionPattern.test(value)
+
 function requireKeys(value, field, allowed) {
   if (!isObject(value)) throw new Error(`${field} must be an object`)
   for (const key of Object.keys(value)) {
@@ -61,7 +63,7 @@ function git(repo, args, field, options) {
 }
 
 export function readEnrollmentAt(repo, revision, path) {
-  if (typeof revision !== 'string' || !revisionPattern.test(revision)) throw new Error('Invalid revision')
+  if (!isEnrollmentRevision(revision)) throw new Error('Invalid revision')
   if (typeof path !== 'string' || !path || path.startsWith('/') || path.startsWith('-') ||
       /[\\\0]/.test(path) || path.split('/').includes('..')) throw new Error('Invalid enrollment path')
   // Equality also rules out hex refnames, abbreviations in SHA-256 repos and peeled tags.

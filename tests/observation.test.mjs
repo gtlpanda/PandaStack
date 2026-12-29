@@ -1,5 +1,6 @@
 // Check that only complete, current two-viewport evidence yields a definite observation.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { test as nodeTest } from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -47,6 +48,19 @@ async function refusal(reason, mutate = () => {}, time = now) {
   assert.equal(result.status, 'inconclusive', reason)
   assert.equal(result.reason, reason)
 }
+
+await test('imports and calls the classifier from a Node stdin module', () => {
+  const classifier = new URL('../graphs/qa/tool/observation.mjs', import.meta.url)
+  const child = spawnSync(process.execPath, ['--input-type=module', '-'], {
+    cwd: new URL('.', classifier), encoding: 'utf8', timeout: 5000,
+    input: `import { classifyObservation } from ${JSON.stringify(classifier.href)}\n` +
+      'console.log(classifyObservation(null, null, 0).reason)\n'
+  })
+  assert.ifError(child.error)
+  assert.equal(child.signal, null)
+  assert.equal(child.status, 0, child.stderr)
+  assert.equal(child.stdout.trim(), 'invalid-expected')
+})
 
 await test('reports the exact versioned saved observation for both viewport orders', async () => {
   const { expected, payload } = fixture()
