@@ -18,7 +18,7 @@ const event = (id, command, exit_code, aggregated_output) => ({
   type: 'item.completed', item: { id, type: 'command_execution', command, exit_code, aggregated_output },
 })
 
-await test('tests/problems-diff-no-index.test.mjs — git diff --no-index that finds a difference is a normal result', () => {
+await test('tests/problems-diff-no-index.test.mjs — git diff --no-index that finds a difference is not listed as a failure', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'problems-diff-no-index-')))
   try {
     const repo = join(root, 'repository')
@@ -38,7 +38,7 @@ await test('tests/problems-diff-no-index.test.mjs — git diff --no-index that f
     // The log was read: a command that did fail is listed.
     assert.ok(failures.includes('npm exited 1'), 'the failed npm command is missing')
     assert.deepEqual(failures.filter(name => name !== 'npm exited 1'), [],
-      'BUGHUNT-F6 git diff --no-index that found a difference is listed as a failed command')
+      'git diff --no-index that found a difference is listed as a failed command')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

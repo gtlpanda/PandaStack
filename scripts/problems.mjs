@@ -7,8 +7,8 @@ import { readIntake, scanHuntRecords, writeReport } from './provider-report.mjs'
 
 const usage = 'Usage: pandastack problems [--repo PATH]... [--json]'
 const help = 'Reads saved hunt records and local papercuts. An rg or grep exit 1 is a normal search result.\n' +
-  'Git exit 1 can also be a result for grep, show-ref, diff with --quiet, --exit-code or --no-index,\n' +
-  'and merge-base --is-ancestor.\n' +
+  'Git exit 1 can also be a result for grep, show-ref, diff with --quiet or --exit-code, and merge-base --is-ancestor.\n' +
+  'For diff --no-index it is a difference or a path that could not be opened, so it counts as unknown under "Record gaps".\n' +
   'A failed command that cannot be read with certainty gets no name. One line under "Record gaps" counts these.'
 const ROUTINE_READ_SHARE = 0.9
 const groups = [
