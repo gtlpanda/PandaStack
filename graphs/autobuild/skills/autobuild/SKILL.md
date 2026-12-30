@@ -23,7 +23,7 @@ The host checks the current feature's acceptance tests, frozen inputs and Git
 controls before committing. Put fast checks such as secret scanning in
 `commitGate` (the same named-command format as `gate`). Full regressions, periodic
 review and the final hunt are deferred to the PR stage. They remain pending;
-a feature commit is not merge approval. Existing provider refusals stay stopped.
+a feature commit is not merge approval.
 
 `autobuild check --phase commit --feature ID` runs the focused gate.
 `autobuild check --phase full` (also the default `check`) runs the full configured
@@ -147,12 +147,12 @@ Run `autobuild status` in the project.
 | Exit | Fix |
 |---|---|
 | `4` (frozen files or git control files changed) | Stop for a person: show what changed (frozen paths, `.git/config`, `hooks/`, `info/`). Never rerun over it, which would take the change as the new baseline. |
-| `15` (the provider refused the work) | Not retried: report it and stop; a person decides what happens next. |
+| `15` (the provider declined the work) | Not retried by itself, and never to be reworded. Report the feature as open. Any session may give it to another configured provider with `autobuild run --backend <other provider>`. |
 | `2` (no progress) or `3` (blocked) | Read the BLOCKER lines and the last iteration logs. Fix the contracts or tests yourself (a human-level change), then run `autobuild run`. |
 | `8` (usage limit) | The reset is past the wait cap, so the loop has stopped: after the reset, run `autobuild run` (finished features are committed). |
 | `9` (billing) | Stop: billing needs the user. |
 | `10` (login) | A login kept failing for `maxLimitWaitHours` (the loop probes and resumes on its own before that), or failed during the final hunt. Log in again (`claude`, then `/login`), then run `autobuild run`. |
-| `12` (the hunt needs the user) | Read the `BUGHUNT` line in PROGRESS.md and the hunt report it names: open findings, a lens not covered, or a hunt that could not run or land. The loop log says which; the hunt's branch is kept as `attempt/bughunt-<stamp>`. |
+| `12` (the hunt needs the user) | Read the `BUGHUNT` line in PROGRESS.md and the hunt report it names: open findings, a lens not covered (one the provider declined: run a full `/bughunt` on another provider, then `autobuild run` accepts its pass), or a hunt that could not run or land. The loop log says which; the hunt's branch is kept as `attempt/bughunt-<stamp>`. |
 | `13` (final review uncommitted) | The final review ended twice without its commit; run `autobuild run` to start that review again. |
 
 ## Concurrent builds
@@ -176,7 +176,7 @@ wait in FIFO order. Use `--no-wait` for exit 17 when busy. Use
 
 Set the same non-secret AUTOBUILD_ACCOUNT_ID for sandboxes sharing a
 provider account. Check status --all for login and usage waits. Let the
-elected loop probe. Never change providers to bypass a refusal.
+elected loop probe.
 
 Check FROZEN and SHARED paths in status --all and the run progress file
 before choosing a merge order. Inspect late warnings in the state directory.

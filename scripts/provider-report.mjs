@@ -3,9 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, write
 import { basename, dirname, join } from 'node:path'
 import { LENSES, PROVIDERS, ledgerProblems } from '../core/skills/findings/findings.mjs'
 import { schemaProblems } from '../graphs/hunt/skills/bughunt/native-runner.mjs'
-import {
-  inspectRefusalInventoryAtCommon, nativeArtifactPath, nativeCommonDirectory, readNativeArtifact,
-} from '../graphs/hunt/skills/bughunt/native-status.mjs'
+import { nativeArtifactPath, nativeCommonDirectory, readNativeArtifact } from '../graphs/hunt/skills/bughunt/native-status.mjs'
 
 const outcomes = ['completed', 'declined', 'ended', 'unknown']
 const leafId = /^([0-9]{3,})-(impact-mapper|hunter|skeptic|advisor|reproducer|repairer|fix-verifier)$/
@@ -15,8 +13,11 @@ const lensTokens = {
   logic: 'logic-q4m7', contract: 'contract-r8v2', concurrency: 'concurrency-t3x9',
   security: 'security-w6h1', errors: 'errors-b5n4', regression: 'regression-k2c8',
 }
-const archive = 'bughunt/incidents'
+// Folders beside the hunts that hold no hunt. An older version kept its refusal receipts in incidents; they are not read.
 const metadata = new Set(['incidents', 'fill-attempts'])
+// The step a saved run's `declined` label names, by the label's first words (bughunt-flow.js).
+const labelSteps = [[/^impact map$/, 'impact-mapper'], [/^skeptic: /, 'skeptic'], [/^referee: /, 'advisor'], [/^reproduce: /, 'reproducer'],
+  [/^repair: /, 'repairer'], [/^verify fix: /, 'fix-verifier']]
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const MiB = 1024 ** 2
 const protocolLimit = 16 * MiB
@@ -75,64 +76,22 @@ function nativeAssignments(result, leaves) {
   })
 }
 
-// Historical incident archives predate the current receipt inventory.
-function archivedIdentity(record, common) {
-  const { run, leaf, protocol, target } = record ?? {}
-  const directory = run?.directory
-  const runMatch = typeof directory === 'string' && nativePath.exec(directory)
-  const leafMatch = typeof leaf?.id === 'string' && leafId.exec(leaf.id)
-  if (!runMatch || runMatch[1] !== run.id
-      || record.version !== 1 || record.kind !== 'provider_refusal' || record.retryable !== false
-      || record.repository !== common || record.statusPath !== directory + '/status.json'
-      || !leafMatch || leafMatch[2] !== leaf.role
-      || typeof leaf.label !== 'string' || !leaf.label
-      || typeof target?.head !== 'string' || !objectId.test(target.head)
-      || typeof record.observedAt !== 'string' || !Number.isFinite(Date.parse(record.observedAt))
-      || protocol?.path !== directory + '/' + leaf.id + '.jsonl'
-      || !['error', 'turn.failed'].includes(protocol.event)
-      || typeof protocol.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(protocol.sha256) || !Number.isSafeInteger(protocol.bytes) || protocol.bytes < 0
-      || !Number.isSafeInteger(protocol.line) || protocol.line < 1) return null
-  return directory
-}
+const lensOf = label => LENSES.find(name => label === 'hunt: ' + name)
+const declinedLenses = run => Array.isArray(run?.declined) ? LENSES.filter(lens => run.declined.some(label => lensOf(label) === lens)) : []
 
-function collectRefusals(common, count, issue, observer) {
-  const byRun = new Map()
-  function record(refusal, file) {
-    let directory
-    try { directory = archivedIdentity(refusal, common) } catch { /* Reject only this receipt. */ }
-    if (!directory) {
-      count('unknown', 'refusal', 'unknown')
-      return issue(file)
-    }
-    const { id, label } = refusal.leaf
-    if (!byRun.has(directory)) byRun.set(directory, new Set())
-    const seen = byRun.get(directory)
-    if (!seen.has(id)) {
-      const step = leafStep(id, label)
-      const path = refusal.protocol.path
-      count('codex', step, 'declined', path)
-      if (observer?.protocol) {
-        try {
-          if (readStepProtocol(common, path, step, observer, issue) === 'truncated') issue(path, 'truncated')
-        } catch { observer.issue?.({ path, reason: 'unreadable protocol' }) }
-      }
-    }
-    seen.add(id)
+// Counts the steps a saved run lists as declined, and returns the lenses among them. Only the native Codex runner records a
+// decline, so a run that names no provider ran there. Anything but a list of text counts one unknown step.
+function countDeclined(run, count) {
+  if (run?.declined === undefined) return new Set()
+  const provider = run.fill?.provider ?? 'codex', lenses = new Set()
+  if (!Array.isArray(run.declined)) count(provider, 'step', 'unknown')
+  else for (const label of run.declined) {
+    if (typeof label !== 'string') { count(provider, 'step', 'unknown'); continue }
+    const lens = lensOf(label)
+    if (lens) lenses.add(lens)
+    count(provider, lens ?? labelSteps.find(([pattern]) => pattern.test(label))?.[1] ?? 'step', 'declined')
   }
-
-  for (const entry of inspectRefusalInventoryAtCommon(common)) {
-    record(entry.refusal, entry.name ?? 'native-hunt-refusal.json')
-  }
-  try {
-    for (const { name } of entries(common, archive)) {
-      const path = archive + '/' + name
-      if (name.endsWith('.json')) record(readJson(common, path, 65536), path)
-    }
-  } catch {
-    count('unknown', 'refusal', 'unknown')
-    issue(archive)
-  }
-  return byRun
+  return lenses
 }
 
 // Read at most the log limit and one sentinel byte on the same descriptor.
@@ -186,8 +145,8 @@ function readProtocol(common, path, eventRead, damaged) {
   } finally { closeSync(fd) }
 }
 
-function readStepProtocol(common, path, step, observer, issue) {
-  return readProtocol(common, path, observer?.protocol && (event => observer.protocol({ path, step, event })),
+function readStepProtocol(common, path, observer, issue) {
+  return readProtocol(common, path, observer?.protocol && (event => observer.protocol({ path, event })),
     observer && (() => issue(path, 'damaged protocol')))
 }
 
@@ -198,7 +157,7 @@ function readStatus(common, directory) {
   } catch { return { present: true } }
 }
 
-function inspectNative(common, { path: directory, status: snapshot, data: runResult }, declined, count, issue, observer) {
+function inspectNative(common, { path: directory, status: snapshot, data: runResult, run }, count, issue, observer) {
   const names = new Set(entries(common, directory).map(entry => entry.name))
   if (observer && runResult !== undefined && names.has('result.json') && !isGraphResult(runResult)) {
     issue(directory + '/result.json')
@@ -221,7 +180,7 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
     const id = name.replace(/\.jsonl(?:\.stderr)?$/, '')
     if (id !== name && leafId.test(id) && !leaves.has(id)) leaves.set(id, null)
   }
-  const indexed = new Set([...leaves.keys(), ...declined].map(id => id.split('-')[0]))
+  const indexed = new Set([...leaves.keys()].map(id => id.split('-')[0]))
   const unassigned = new Map()
   for (const name of names) {
     const index = /^([0-9]{3,})\.(?:schema|result)\.json$/.exec(name)?.[1]
@@ -240,21 +199,31 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
   const hostSucceeded = graph?.status === 'done'
   const mapperAccepted = graph?.history.some(entry => entry?.node === 'impact'
     && Number.isSafeInteger(entry.callers) && Number.isSafeInteger(entry.protections) && !entry.error)
-  const observed = [...leaves].filter(([id]) => !declined.has(id)).map(([id, row]) => {
+  const observed = [...leaves].map(([id, row]) => {
     const index = id.split('-')[0]
     return { id, index, row, output: readJson(common, directory + '/' + index + '.result.json') }
   })
   const assignments = nativeAssignments(graph, observed)
+  for (const leaf of observed) {
+    leaf.step = leafStep(leaf.id, leaf.row?.label, assignments[hunterSlot(leaf.id)])
+    leaf.logfile = directory + '/' + leaf.id + '.jsonl'
+    try { leaf.protocol = readStepProtocol(common, leaf.logfile, observer, issue) }
+    catch { // It stays unknown.
+      if (observer && !['pending', 'active'].includes(leaf.row?.state)) issue(leaf.logfile, 'unreadable protocol')
+    }
+  }
+  // A log says that a hunter was declined, not which lens it had: the run's own list does, also when it was killed or limited.
+  const lenses = declinedLenses(graph ?? run)
+  const refused = observed.filter(leaf => leaf.protocol === 'declined' && leaf.id.endsWith('-hunter'))
+  const unnamed = lenses.filter(lens => !refused.some(leaf => leaf.step === lens))
+  for (const leaf of refused) if (!lenses.includes(leaf.step)) leaf.step = unnamed.shift() ?? leaf.step
 
-  for (const { id, index, row, output } of observed) {
-    const step = leafStep(id, row?.label, assignments[hunterSlot(id)])
-    const logfile = directory + '/' + id + '.jsonl'
+  for (const { id, index, row, output, step, logfile, protocol } of observed) {
     let outcome = row?.state === 'failed' ? 'ended' : 'unknown'
     try {
-      const protocol = readStepProtocol(common, logfile, step, observer, issue)
       if (protocol === 'truncated') issue(logfile, 'truncated')
-      if (protocol === 'declined' && row?.state === 'blocked') outcome = 'declined'
-      if (row?.state !== 'blocked' && protocol === 'failed') outcome = 'ended'
+      if (protocol === 'declined') outcome = 'declined'
+      if (protocol === 'failed') outcome = 'ended'
       // The protocol event alone does not prove that the worker exited zero.
       const hostAccepted = row ? row.state === 'completed' : hostSucceeded || (id === '001-impact-mapper' && mapperAccepted)
       const tokenAccepted = !id.endsWith('-hunter') || (lensTokens[step] && output?.lens_token === lensTokens[step])
@@ -264,9 +233,7 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
           outcome = 'completed'
         } else if (observer) issue(directory + '/' + index + '.result.json', 'invalid step result or schema')
       }
-    } catch {
-      if (observer && !['pending', 'active'].includes(row?.state)) issue(logfile, 'unreadable protocol')
-    }
+    } catch { /* An unreadable or incomplete step stays unknown. */ }
     const alternate = !names.has(id + '.jsonl') && (snapshot.present ? directory + '/status.json'
       : names.has(id + '.jsonl.stderr') ? logfile + '.stderr' : undefined)
     count('codex', step, outcome, logfile, alternate || undefined)
@@ -279,7 +246,7 @@ function isGraphResult(result) {
     && Array.isArray(result.coverage) && Array.isArray(result.findings) && Array.isArray(result.history)
 }
 
-function inspectLedger(record, count, issue, observeRun) {
+function inspectLedger(record, count, ledgerDeclines, issue, observeRun) {
   const { path, provider, kind, data } = record
   const notify = usable => {
     if (!observeRun) return
@@ -293,6 +260,7 @@ function inspectLedger(record, count, issue, observeRun) {
     issue(path)
     notify(false)
   }
+  const declined = kind === 'workflow-result' ? new Set() : ledgerDeclines(lastRun(data), path)
   let stable
   if (kind === 'workflow-result') {
     if (!isGraphResult(data)) return invalid()
@@ -310,7 +278,7 @@ function inspectLedger(record, count, issue, observeRun) {
   }
   notify(true)
   for (const entry of data.coverage) {
-    if (entry.assignedTo) continue
+    if (entry.assignedTo || entry.declinedBy || declined.has(entry.lens)) continue
     const attributed = entry.provider ?? provider
     if (!PROVIDERS.includes(attributed)) issue(path)
     const completed = PROVIDERS.includes(attributed) && stable && ['partial', 'covered'].includes(entry.status)
@@ -351,15 +319,20 @@ function runKey(run) {
 
 function nativeMirror(run, native) {
   if (typeof run?.head !== 'string') return null
-  return native.find(record => {
-    const head = record.data?.head ?? record.status.data?.run?.head
-    if (run.head !== head) return false
+  const headOf = record => record.data?.head ?? record.status.data?.run?.head
+  const startedWith = record => {
     if (typeof run.startedAt === 'string' && run.startedAt === record.data?.startedAt) return true
     // Native ledgers record their elapsed time rounded to the nearest second;
     // the native directory stores when that attempt started.
     const end = typeof run.at === 'string' ? Date.parse(run.at) : NaN
     return Number.isSafeInteger(run.duration_s) && Math.abs(end - run.duration_s * 1000 - record.time) < 1500
-  })
+  }
+  // A hunt that was killed wrote no head beside its logs: then its start time alone says which run it was.
+  const mirror = native.find(record => headOf(record) === run.head && startedWith(record))
+    ?? native.find(record => headOf(record) === undefined && startedWith(record))
+  // Of several records of one run, the one that lists the most declined lenses names them.
+  if (mirror && declinedLenses(run).length > declinedLenses(mirror.run).length) mirror.run = run
+  return mirror
 }
 
 function addLedgerRecords(common, directory, filenames, workflow, native) {
@@ -406,7 +379,7 @@ function addLedgerRecords(common, directory, filenames, workflow, native) {
       const previousPath = path + '#runs[' + index + ']'
       const previousKey = runKey(previous) ?? previousPath
       if (!summaries.has(previousKey) && !nativeMirror(previous, native)) {
-        summaries.set(previousKey, { record: unknownRun(previousPath), previous })
+        summaries.set(previousKey, { record: { ...unknownRun(previousPath), previous }, previous })
       }
     })
   }
@@ -502,27 +475,27 @@ export function scanHuntRecords(common, observer) {
     if (!diagnostics.has(key)) observer?.issue?.({ path, reason })
     diagnostics.add(key)
   }
-  // Status is published after its receipt. Observe status first so a newly
-  // published blocked leaf can be paired with the receipt from the later scan.
-  const records = [...runRecords(common)]
-  const refusals = collectRefusals(common, count, issue, observer)
-  for (const record of records) {
+  const ledgerDeclines = (run, path) => countDeclined(run, (provider, step, outcome) => {
+    count(provider, step, outcome, path)
+    if (observer) issue(path, 'listed in the ledger, no step records')
+  })
+  for (const record of runRecords(common)) {
     if (record.position) issue(record.path, record.position)
     if (record.kind === 'unknown') {
-      if (refusals.has(record.path)) continue
+      ledgerDeclines(record.previous, record.path)
       count(record.provider, 'run', 'unknown')
       issue(record.path)
     } else if (record.kind.startsWith('native-')) {
       try {
         if (observer && record.unreadableLedger) issue(record.unreadableLedger)
-        inspectNative(common, record, refusals.get(record.path) ?? new Set(), count, issue, observer)
+        inspectNative(common, record, count, issue, observer)
         observer?.run?.({ ...record, usable: isGraphResult(record.data) })
       }
       catch {
         count(record.provider, 'run', 'unknown')
         issue(record.path)
       }
-    } else inspectLedger(record, count, issue, observer?.run)
+    } else inspectLedger(record, count, ledgerDeclines, issue, observer?.run)
   }
 
   return { rows: [...rows.keys()].sort().map(key => rows.get(key)), diagnostics: [...diagnostics].sort() }

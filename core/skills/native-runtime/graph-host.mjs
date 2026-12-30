@@ -414,7 +414,7 @@ function readArgsFile(path) {
 }
 
 // The args file's library values and the CP-02b provider it describes.
-function cliInput(parsed) {
+function cliInput(parsed, builderGate) {
   const file = fields(parsed, INPUT)
   const keys = Object.keys(file)
   check(keys.every(key => ARGS_KEYS.includes(key) || OPTIONAL_ARGS_KEYS.includes(key)))
@@ -429,17 +429,19 @@ function cliInput(parsed) {
   let provider
   try {
     provider = createCodexProvider({ codexBin: file.codexBin, cwd: file.cwd, env: file.env, runDir: join(values.runDir, 'provider'),
-      ...(hasGrace ? { graceMs: file.graceMs } : {}), ...(hasSkip ? { skipGitRepoCheck: file.skipGitRepoCheck } : {}) })
+      ...(hasGrace ? { graceMs: file.graceMs } : {}), ...(hasSkip ? { skipGitRepoCheck: file.skipGitRepoCheck } : {}),
+      ...(builderGate ? { builderGate: builderGate(file) } : {}) })
   } catch { throw new HostInputError() }
   // What the provider takes off each leaf's deadline: the attempt floor adds it (G4 part 2).
   return { values: { ...values, provider }, leafMarginMs: (hasGrace ? file.graceMs : DEFAULT_GRACE_MS) + LEAF_START_MS }
 }
 
-export async function graphHostMain(argv, configure, out = process.stdout, err = process.stderr) {
+// `builderGate(file)` returns the provider's builderGate (codex-provider.mjs); only a host entry passes one, never an args file.
+export async function graphHostMain(argv, configure, out = process.stdout, err = process.stderr, builderGate) {
   let input
   try {
     const file = readArgsFile(argsFilePath(argv))
-    input = cliInput(file)
+    input = cliInput(file, builderGate)
     input.configure = configure && ((host, instructions) => configure(host, instructions, file.cwd))
   } catch { input = null }
   let outcome = outcomeError(1, INPUT)

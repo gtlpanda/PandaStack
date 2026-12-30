@@ -158,3 +158,60 @@ await test('tests/problems.test.mjs — a history larger than the heap is still 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+await test('tests/problems.test.mjs — a declined step counts once, whatever else is saved about it', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'problems-declined-')))
+  try {
+    const init = spawnSync('git', ['init', '-q', '--template=', root], { encoding: 'utf8' })
+    assert.equal(init.status, 0, init.stderr)
+    const hunts = join(root, '.git/bughunt'), head = 'a'.repeat(40), started = Date.parse('2026-01-01T10:00:00Z')
+    const runAt = (minutes, fields) => ({ head, at: new Date(started + minutes * 60_000).toISOString(), duration_s: 60, status: 'done', ...fields })
+    const row = (lens, provider) => ({ lens, status: 'covered', provider })
+    const ledger = (runs, coverage, fields) => ({ version: 1, key: 'sample', findings: [], status: 'done', target: { head }, runs, coverage, ...fields })
+    const gap = { lens: 'security', status: 'not_covered', declinedBy: 'codex' }
+    const steps = (state, minutes, logs, fields) => {
+      const dir = join(state, `native/hunt-${started + (minutes - 1) * 60_000}`)
+      put(join(dir, 'result.json'), { head, status: 'done', coverage: [], findings: [], history: [], ...fields })
+      for (const [id, event] of Object.entries(logs)) put(join(dir, id + '.jsonl'), JSON.stringify(event) + '\n')
+    }
+    const declined = { type: 'error', message: 'This content was flagged for possible cybersecurity risk.' }
+    const labels = ['hunt: security', 'reproduce: F1']
+    const first = runAt(1, { declined: labels }), again = runAt(30)
+    // Hunted, hunted again at the same commit (which sets the first ledger aside, twice when it was stopped once), then filled by the other provider.
+    const save = (state, kept) => {
+      for (const copy of ['ledger-1.json', 'ledger-2.json']) put(join(state, copy), ledger([first], [row('logic', 'codex'), gap]))
+      put(join(state, 'ledger.json'), ledger([first, again], [row('logic', 'codex'), gap]))
+      const fill = { lenses: ['security'], provider: 'claude' }
+      put(join(state, `fills/${head}-claude/ledger.json`), ledger([runAt(50, { fill })], [row('security', 'claude')], { fill }))
+      if (!kept) return
+      steps(state, 1, { '002-hunter': declined, '003-reproducer': declined, '004-skeptic': { type: 'turn.failed' } }, { declined: labels })
+      steps(state, 30, { '002-hunter': { type: 'turn.failed' } })
+    }
+    const problems = () => {
+      const result = spawnSync(process.execPath, [cli, 'problems', '--repo', root, '--json'],
+        { encoding: 'utf8', env: { ...process.env, PANDASTACK_PAPERCUT_DIR: root } })
+      assert.equal(result.status, 0, result.stderr)
+      assert.doesNotMatch(result.stdout, /refus|receipt|resolved|clear/i)
+      const { ranked, tooFewToTell, diagnostics } = JSON.parse(result.stdout)
+      const rows = [...ranked, ...tooFewToTell].filter(r => r.name === 'Step declined')
+      for (const { example } of rows) assert.ok(existsSync(example.path), example.path)
+      return { rows: rows.map(r => [r.provider, r.step, r.count]), gaps: diagnostics.map(d => d.message) }
+    }
+    const once = [['codex', 'reproducer', 1], ['codex', 'security', 1]]
+    save(join(hunts, 'sample'), true)
+    // What an older version kept beside the hunts says nothing new.
+    put(join(root, '.git/native-hunt-refusal.json'), '{}')
+    put(join(hunts, 'incidents/old.json'), '{}')
+    const logged = problems()
+    assert.deepEqual(logged.rows, once)
+    assert.equal(logged.gaps.some(message => message.includes('ledger')), false)
+
+    rmSync(join(hunts, 'sample'), { recursive: true })
+    save(join(hunts, 'sample'), false)
+    const listed = problems()
+    assert.deepEqual(listed.rows, once)
+    assert.ok(listed.gaps.includes('listed in the ledger, no step records'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
