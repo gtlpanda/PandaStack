@@ -1,13 +1,14 @@
 // native-declines.mjs and declined-steps.mjs: which declines a run knows (its own journal, and earlier runs' at the same commit), who they hold back, and what happens when a journal
 // cannot be read or a decline comes together with an ordinary failure.
 import assert from 'node:assert/strict'
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, NO_LINUX_STORES } from '../../../scripts/workflow-harness.mjs'
 import { init, ledgerCli } from './audit-fixtures.mjs'
 import { commitChange, readJsonFile, readLedger } from './ledger-fixtures.mjs'
 import { fakeAudit, reportOf } from './native-fake-audit.mjs'
-import { newInit } from './stage-fixtures.mjs'
+import { RESEARCH, newInit, returnedFile, runScript, stage, stageDirOf } from './stage-fixtures.mjs'
+import { RECON_IDS } from '../skills/security-audit/audit-facts.mjs'
 import { advanceState } from '../skills/security-audit/audit-run.mjs'
 import { STEPS, isDeclined, readDeclined } from '../skills/security-audit/declined-steps.mjs'
 import { openAuditJournal } from '../skills/security-audit/dispatch-journal.mjs'
@@ -50,6 +51,17 @@ await test('an agent of a stage is what the stage gave it: a hunter every unit, 
   projectDeclines(runDir)
   assert.deepEqual(readDeclined(runDir).known, ['unit:one', 'unit:two', 'validate:fp', 'verify:fp', 'replacement:fp'])
   journal.close()
+})
+
+await test('an escalated reconnaissance is settled only when what is missing was declined: with every area answered, or no decline known, it is refused as before', async () => {
+  for (const answered of [RECON_IDS, RECON_IDS.slice(1)]) {
+    const { runDir } = newInit()
+    const dir = stageDirOf(stage(['plan', runDir]), runDir)
+    const ran = await runScript(join(dir, 'run.js'), { 'audit-researcher': RECON_IDS.map((id, i) => (i === 0 ? null : RESEARCH(id))) })
+    const escalated = { ...ran.result, status: 'escalate', results: { part: 'facts', facts: answered.map(id => RESEARCH(id)) } }
+    assert.match(stage(['apply', runDir, returnedFile(dir, escalated)]).last, /^AUDIT: FAIL recon facts escalated/)
+    assert.ok(!existsSync(join(runDir, 'recon-facts.json')))
+  }
 })
 
 await test('a declined.json that is not what the audit wrote is refused, and a run without one knows no decline', () => {
