@@ -215,7 +215,11 @@ await test('evidence says for every run whether its files were limited, and stil
   fs.mkdirSync(repo)
   git('init', '-q', '-b', 'main')
   put(join(repo, 'package.json'), '{"type":"module","scripts":{"test":"node suite.test.mjs"}}')
-  put(join(repo, 'suite.test.mjs'), "console.log('ok')\n")
+  // pnpm must hear of its own store in a limited run, and only there.
+  put(join(repo, 'suite.test.mjs'), `import fs from 'node:fs'
+let limited = false; try { fs.accessSync(${JSON.stringify(repo)}, fs.constants.W_OK) } catch { limited = true }
+if (process.env.pnpm_config_store_dir !== (limited ? '/the user/store/v11' : undefined)) process.exit(1)
+`)
   put(join(repo, 'autobuild.json'), '{"runners":{"node":{"command":"node"}}}')
   put(join(repo, 'features.json'), '{"features":[{"id":"A1","testKind":"node"}]}')
   put(join(repo, 'sum.mjs'), 'export const sum = (a, b) => a + b\n')
@@ -228,6 +232,7 @@ await test('evidence says for every run whether its files were limited, and stil
 import { sum } from '../sum.mjs'
 assert.equal(sum(2, 2), 4, 'BUGHUNT-F1 sum subtracts')
 `)
+  put(join(repo, 'node_modules/.modules.yaml'), '{\n  "storeDir": "/the user/store/v11",\n  "skipped": []\n}')
   const intake = JSON.parse(fs.readFileSync(join(state, 'intake.json'), 'utf8')), { key } = intake, fix = join(state, 'fix')
   const flip = { id: 'A1', test: 'suite.test.mjs' }
   fs.writeFileSync(join(state, 'intake.json'), JSON.stringify({ ...intake, acceptance: { file: 'features.json', flips: [flip] } }))
