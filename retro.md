@@ -5786,3 +5786,8 @@ the same enrollment as `invalid-expected`, so a passing capture read `inconclusi
 cause. `parseEnrollment` now runs the classifier's own copy (`json` in `core/skills/native-runtime/boundary.mjs`)
 as a check, and refuses such a file when it is read. Tests: the deepest accepted report classifies `passed`; one level more, or
 over 1 MiB, is refused by the reader. Found by the bug hunt of the observation record (F3).
+
+## Review gate lookup: an entry that cannot be read no longer ends the search
+
+- `/dev` on Codex looks for a trusted review gate among the registered ones. A missing older entry was skipped, but one behind a symlink loop or in an unreadable directory threw and hid the trusted gate after it. It now counts as refused, with its path and reason, and the search goes on. It failed closed before and still does when no gate is trusted.
+- Tests: `tests/codex-worker-gate-unreadable.test.mjs` (2).
