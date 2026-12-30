@@ -16,6 +16,8 @@ import { readAgentConfig } from '../agent-config.mjs'
 const ENDS_RUN = ['usage_limit', 'billing', 'auth', 'transient']
 // The command is missing or cannot be run. With any other exit it may have sent the step before it ended.
 const NOT_STARTED = [126, 127]
+// The host ended the step itself: a stop, or the time limit.
+const HOST_ENDED = [130, 124]
 // The shared classifier reads any "unauthorized" as a login problem, and a decline could say "unauthorized access".
 const LOGIN = /\b401\b|not logged in|run \/login|failed to authenticate|refresh token/i
 const after = (argv, flag) => argv[argv.indexOf(flag) + 1]
@@ -59,7 +61,8 @@ function endsRun(result) {
 // It counts however the turn then ended, and a usage limit still ends the run. `answer` is null when it is not in the asked form.
 function judge({ declined, success, answer, result, log, exit }) {
   if (declined) return { outcome: 'declined' }
-  const reason = endsRun(result)
+  // An error logged before the host ended the step may be one the command was already past.
+  const reason = HOST_ENDED.includes(exit) ? undefined : endsRun(result)
   if (answer && !answer.written) return { outcome: 'unwritten', unwritten: unwrittenReason(answer), reason }
   if (answer && success && exit === 0) return { outcome: 'finished' }
   if (reason) return { outcome: 'ended', reason }

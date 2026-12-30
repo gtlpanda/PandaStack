@@ -53,10 +53,13 @@ function planLines(plan, providers, canCheck) {
     ...(canCheck ? ['note: a test the model wrote runs as you, with no network but with your write access, as in every hunt'] : []),
     ...strayHolds.map(file => `note: ${file} cannot be read and does not say what it holds, so it holds nothing`),
     ...(canCheck ? [] : ['note: this host cannot run reproductions, so results stay unknown and the answer will be inconclusive']),
-  ]
+  ].map(plain)
 }
 
 const shown = value => value ?? 'unknown'
+// Item names, provider errors and hunt failures can carry text a model or a repository wrote. Each report line stays one
+// line and cannot steer the terminal.
+const plain = line => line.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ')
 function armText(arm) {
   if (arm.declined) return 'declined'
   if (arm.unwritten) return `wrote no test: ${arm.unwritten}`
@@ -85,7 +88,7 @@ export function replayReport({ results, steps }, target) {
     ...(target ? [`target ${target}: better in ${improvements}, worse in ${regressions}, over ${targetPairs} pair(s), p = ${shown(p)}`] : []),
     `answer: ${decision}`,
   ]
-  return { lines, answer, declined, unwritten }
+  return { lines: lines.map(plain), answer, declined, unwritten }
 }
 
 export async function main(args, { env = process.env, print = console.log } = {}) {
@@ -117,5 +120,5 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   // A Git hook exports GIT_DIR and others, which would aim every step at that repository.
   for (const key of Object.keys(process.env)) if (key.startsWith('GIT_')) delete process.env[key]
   try { process.exitCode = await main(process.argv.slice(2)) }
-  catch (error) { console.error(`${error.message}\nSee --help.`); process.exitCode = NOT_RUN }
+  catch (error) { console.error(`${plain(error.message)}\nSee --help.`); process.exitCode = NOT_RUN }
 }

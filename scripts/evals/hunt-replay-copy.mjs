@@ -42,7 +42,9 @@ export function copyHunted({ root, common }, { head, mergeBase }, dir) {
   for (const ref of git(dir, 'for-each-ref', '--format=%(refname)').split('\n').filter(Boolean)) git(dir, 'update-ref', '-d', ref)
   git(dir, 'update-ref', `refs/heads/${REPLAY_BRANCH}`, head)
   git(dir, 'update-ref', `refs/heads/${REPLAY_BASE}`, mergeBase)
-  const manifests = git(dir, 'ls-tree', '-r', '-z', '--name-only', head).split('\0').filter(path => path.endsWith('/package.json'))
+  // A package tracked inside node_modules comes with the link to that folder.
+  const manifests = git(dir, 'ls-tree', '-r', '-z', '--name-only', head).split('\0')
+    .filter(path => path.endsWith('/package.json') && !path.split('/').includes('node_modules'))
   for (const folder of new Set(['.', ...manifests.map(dirname)])) {
     const installed = join(root, folder, 'node_modules')
     if (!existsSync(installed)) continue
