@@ -104,6 +104,9 @@ re-plans, reasons, questions, and the test files it froze when it landed.
   returned questions), or when it is stuck: it escalated twice, was re-planned
   from scratch with every reason so far, and escalated twice again. Every slice
   that depends on a blocked slice is blocked too. The rest keep building.
+- **Declined:** a slice its provider declined is blocked too (`declinedBy` names
+  the provider). It is never sent to that provider again, `unblock` refuses it,
+  and it stays open to another provider.
 - **Frozen tests:** when a slice lands, its test files freeze. A later slice
   that changes one does not land.
 - **Brakes:** the build stops and pings the human on the first of
