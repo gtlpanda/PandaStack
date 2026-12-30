@@ -1549,7 +1549,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "5fde955977c8a47be2f66c92b318421ec3c2e7208b55919612db57b79798f67e",
+      "entrySha256": "db506439a00c237262efef43f5bafdeff0d824f93c33d71df3353f17a63f97a8",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1597,7 +1597,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "e9be6716c5b1787aefffd6e5e256e3a46a030b91667ea3a94c714945210f623d",
+      "entrySha256": "394a13b23797305056cbb0cce5d95fcb0182c50807f1af0f1e0a6d2e1a00f547",
       "providers": {
         "claude": {
           "implementation": "partial",

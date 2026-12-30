@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { REPORT_SCHEMA, INSTALL_ROOT, huntArgs, huntPrep, huntStateDir, readQaReport, readQaError, tokenUsage, codexVerdict, hostCommit, sliceRules, leafEnv } from '../skills/build-app/driver/codex-session.mjs'
+import { REPORT_SCHEMA, INSTALL_ROOT, huntArgs, huntPrep, huntStateDir, qaLoopTimeoutMs, readQaReport, readQaError, tokenUsage, codexVerdict, hostCommit, sliceRules, leafEnv } from '../skills/build-app/driver/codex-session.mjs'
 import { settingsFromEnv } from '../skills/build-app/driver/driver.mjs'
 import { prBody } from '../skills/build-app/driver/finish.mjs'
 import { emptyLedger, recordOutcome, unblock, writeLedger } from '../../../core/skills/backlog/backlog.mjs'
@@ -546,7 +546,7 @@ await test('the real QA loop accepts the driver\'s args file and, on the product
 // the production catalog. The one stand-in is verify.sh: the repository's own is out of bounds, so this runs a copy
 // of the tree whose core/skills/verify/verify.sh is an inert script (cp-05d does the same), and the driver is the copy's.
 const INERT_VERIFY = '# INERT: a test fixture, never the repository\'s verify.sh.\nbash scripts/test.sh\ncode=$?\nprintf \'  [%s] bash scripts/test.sh\\n\' "$code"\n[ "$code" -eq 0 ] && printf \'VERIFY: PASS\\n\' || printf \'VERIFY: FAIL\\n\'\nexit "$code"\n'
-await test('the final QA passes through the real QA loop now that dev is Codex-partial: every slice landed, the loop leaves ran, no OFFERING_UNSUPPORTED', async () => {
+async function finalQaThroughTheRealLoop(envFor = () => ({})) {
   // Match the driver's resolved installation root in role prompts (/var can alias /private/var).
   const copy = realpathSync(mkdtempSync(join(tmpdir(), 'build-codex-root-')))
   for (const dir of ['core', 'graphs', 'spec', 'scripts']) cpSync(join(INSTALL_ROOT, dir), join(copy, dir), { recursive: true, verbatimSymlinks: true })
@@ -575,13 +575,28 @@ await test('the final QA passes through the real QA loop now that dev is Codex-p
   writeFileSync(join(root, 'scripts', 'test.sh'), 'exit 0\n')
   execFileSync('git', ['add', '-A'], { cwd: root })
   execFileSync('git', ['commit', '-q', '-m', 'blueprint: test script'], { cwd: root })
-  const r = drive(b, root, { env: { HARNESS_BUILD_QA_LOOP: '' }, driver: join(copy, 'graphs', 'build', 'skills', 'build-app', 'driver', 'driver.mjs') })
+  const r = drive(b, root, { env: { HARNESS_BUILD_QA_LOOP: '', ...envFor(b) }, driver: join(copy, 'graphs', 'build', 'skills', 'build-app', 'driver', 'driver.mjs') })
   assert.equal(r.code, 0, `${r.out}\n${status(root).message}`)
   assert.equal(status(root).state, 'done')
   assert.doesNotMatch(driverLog(root), /OFFERING_UNSUPPORTED/)
   assert.match(driverLog(root), /final QA/i, 'the driver ran the final QA')
   assert.deepEqual(Object.values(ledger(root).slices).map(x => x.status).sort(), ['done', 'done'], 'every slice landed')
   assert.ok(b.callsOf('checker').length >= 1 && b.callsOf('reviewer').length >= 1 && b.callsOf('qa-auditor').length >= 1, 'the real loop ran its leaves on the fake codex')
+  return b
+}
+await test('the final QA passes through the real QA loop now that dev is Codex-partial: every slice landed, the loop leaves ran, no OFFERING_UNSUPPORTED', async () => {
+  await finalQaThroughTheRealLoop()
+})
+
+// The first host run lasts its whole limit, which is the driver's session timeout; the loop's one more run comes after it.
+await test('a final QA whose first host run ends uncertain with nothing held at its deadline still gets the loop\'s one more run', async () => {
+  const preload = join(INSTALL_ROOT, 'tests', 'fixtures', 'slow-checkpoint-save.mjs')
+  const b = await finalQaThroughTheRealLoop(box => ({ HARNESS_BUILD_SESSION_TIMEOUT_MS: '20000', SLOW_SAVE_DIR: box.dir, SLOW_SAVE_HOSTS: '1',
+    NODE_OPTIONS: `--import=${JSON.stringify(preload)}` }))
+  assert.equal(readFileSync(join(b.dir, 'hosts'), 'utf8').length, 2, 'the host ran twice')
+  assert.equal(b.callsOf('checker').length, 1, 'the saved call is not paid for again')
+  const hours = 3_600_000
+  assert.deepEqual([[6, 6], [24, 72]].map(([host, session]) => qaLoopTimeoutMs(host * hours, session * hours)), [12 * hours + 300_000, 72 * hours])
 })
 
 console.log('== build-app driver on Codex: the provider default')

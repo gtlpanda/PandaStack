@@ -15,7 +15,8 @@ certification.
 
 ## Owners
 
-- graphs/qa/tool/qa-loop.mjs (new): the CLI below. It pins no export. It runs as a
+- graphs/qa/tool/qa-loop.mjs (new): the CLI below. Its one export is `nothingHeld(runDir)`, for
+  /dev's driver (amended 2026-12-30; it had none). It runs as a
   CLI only when `realpathSync(process.argv[1])` is this file, so importing it has no
   effect.
 - New implementation tests under tests/ (scripts/workflow-harness.mjs `test()`),

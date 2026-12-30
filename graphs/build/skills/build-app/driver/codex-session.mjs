@@ -165,6 +165,13 @@ export function writeQaArgs(file, { repo, base, codexBin, timeoutMs, env = proce
   return args
 }
 
+// How long the driver lets qa-loop live. Each host run ends itself at the args file's timeoutMs, and the loop may run
+// the host twice (cp-05d, UNCERTAIN_NOTHING_HELD). The rest is for what comes after a host: its close and the checks.
+// A host does not count its waits for a usage limit in timeoutMs, so this is also what ends such a wait. Never less than
+// the session timeout, which may be longer than a host's own limit can be.
+const QA_LOOP_ROOM_MS = 5 * 60_000
+export const qaLoopTimeoutMs = (hostTimeoutMs, sessionTimeoutMs) => Math.max(2 * hostTimeoutMs + QA_LOOP_ROOM_MS, sessionTimeoutMs)
+
 // qa-loop's one stdout line: its report, or null when it printed none.
 export function readQaReport(stdout) {
   const line = String(stdout || '').trim().split('\n').pop() || ''
