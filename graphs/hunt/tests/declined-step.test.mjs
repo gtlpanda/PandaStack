@@ -46,10 +46,12 @@ function fixture() {
 const sample = s => s.type === 'object' ? Object.fromEntries(Object.entries(s.properties).map(([k, v]) => [k, sample(v)]))
   : s.type === 'array' ? [] : s.enum ? s.enum[0] : s.type === 'string' ? '' : s.type === 'boolean' ? false : 0
 
-// Runs one hunt with a scripted provider. `decline` lists the step labels it declines; `bugs` maps a lens to its findings.
-async function hunt(f, { decline = [], limited = [], bugs = {}, verdict = 'confirmed', mode = 'discover', beforeDecline = () => {}, beforeLimit = () => {}, onStep = () => {}, recheck = null, elsewhere = {}, ...options } = {}) {
+// Runs one hunt with a scripted provider. `decline` lists the step labels it declines; `bugs` maps a lens to its findings;
+// `unread` lists the lenses whose first step leaves an area unread, and `followUp` says how the second one ends.
+async function hunt(f, { decline = [], limited = [], bugs = {}, unread = [], followUp = 'reads', verdict = 'confirmed', mode = 'discover', beforeDecline = () => {}, beforeLimit = () => {}, onStep = () => {}, recheck = null, elsewhere = {}, ...options } = {}) {
   const sent = [], logs = [], commands = []
-  const declines = label => decline === 'hunters' ? label.startsWith('hunt: ') : decline.includes(label)
+  const again = label => unread.some(lens => label === `hunt: ${lens}`) && sent.filter(l => l === label).length > 1
+  const declines = label => again(label) ? followUp === 'declined' : decline === 'hunters' ? label.startsWith('hunt: ') : decline.includes(label)
   const processRunner = async (bin, argv, opts) => {
     if (bin !== 'scripted-codex') {
       commands.push(argv.join(' '))
@@ -61,7 +63,7 @@ async function hunt(f, { decline = [], limited = [], bugs = {}, verdict = 'confi
     sent.push(label)
     onStep(label)
     writeFileSync(`${opts.logFile}.stderr`, '')
-    if (limited.includes(label)) {
+    if (limited.includes(label) || (again(label) && followUp === 'limited')) {
       beforeLimit()
       writeFileSync(opts.logFile, JSON.stringify({ type: 'turn.failed', error: { message: 'usage limit reached' } }) + '\n')
       return 1
@@ -76,7 +78,7 @@ async function hunt(f, { decline = [], limited = [], bugs = {}, verdict = 'confi
     if (role === 'impact-mapper') result.lenses = [{ lens: 'security', relevant: true, why: 'scripted', focus: [] }]
     if (role === 'hunter') {
       const lens = label.replace('hunt: ', '')
-      result = { lens_token: TOKENS[lens], coverage: [{ area: 'add', status: 'clean', note: 'scripted' }], findings: bugs[lens] ?? [] }
+      result = { lens_token: TOKENS[lens], coverage: [{ area: again(label) ? 'U1' : 'add', status: unread.includes(lens) && !again(label) ? 'not_covered' : 'clean', note: 'scripted' }], findings: bugs[lens] ?? [] }
     }
     if (role === 'skeptic') Object.assign(result, { verdict, introduced_by_change: 'yes', execution_path: 'add(null, 1)', severity: 'MEDIUM' })
     writeFileSync(argv[argv.indexOf('--output-last-message') + 1], JSON.stringify(result))
@@ -607,4 +609,34 @@ await test('a lock token that was not issued here does not pass for the lock, an
     const r = await hunt(f, { lockToken })
     assert.deepEqual([r.sent, r.code, hooks], [[], 12, 0])
   }
+}))
+
+const twice = (sent, lens) => sent.filter(label => label === `hunt: ${lens}`).length
+const report = f => JSON.parse(spawnSync(process.execPath, [join(REPO, 'scripts/pandastack.mjs'), 'provider-report', '--repo', f.repo, '--json'], { encoding: 'utf8' }).stdout)
+await test('Codex reads what a hunter left unread in one follow-up step: the hunt passes, and the report counts both steps', withFixture(async f => {
+  const got = await hunt(f, { unread: ['logic', 'security'] })
+  assert.equal(got.code, 0, got.logs.join('\n'))
+  assert.deepEqual([twice(got.sent, 'logic'), twice(got.sent, 'security'), twice(got.sent, 'regression')], [2, 2, 1])
+  assert.deepEqual([row(got.ledger, 'logic').status, row(got.ledger, 'logic').provider, status(f).disposition], ['covered', 'codex', 'pass'])
+  const steps = Object.fromEntries(report(f).map(line => [line.step, [line.completed, line.unknown]]))
+  assert.deepEqual([steps.logic, steps.security, steps.hunter], [[2, 0], [2, 0], undefined])
+}))
+
+await test('a declined follow-up is a declined step: its lens is a gap for another provider, and is not sent again', withFixture(async f => {
+  const got = await hunt(f, { unread: ['logic'], followUp: 'declined', bugs: { logic: [BUG] } })
+  assert.equal(got.code, 0, got.logs.join('\n'))
+  assert.equal(twice(got.sent, 'logic'), 2)
+  assert.deepEqual(declinedIn(got.ledger), ['hunt: logic'])
+  assert.deepEqual([row(got.ledger, 'logic').status, row(got.ledger, 'logic').declinedBy, row(got.ledger, 'logic').note], ['not_covered', 'codex', NOTE])
+  assert.equal(got.ledger.findings.length, 1, 'the bug the first step found is kept')
+  assert.equal(status(f).disposition === 'pass', false)
+  assert.deepEqual(declineCounts(f), ['logic:1'])
+  assert.equal(twice((await hunt(f)).sent, 'logic'), 0)
+}))
+
+await test('a limit ends the hunt with no follow-up after it', withFixture(async f => {
+  const first = await hunt(f, { unread: ['logic'], limited: ['hunt: regression'] })
+  assert.deepEqual([first.code, twice(first.sent, 'logic')], [8, 1])
+  const second = await hunt(f, { unread: ['logic', 'security'], followUp: 'limited' })
+  assert.deepEqual([second.code, twice(second.sent, 'security'), twice(second.sent, 'logic')], [8, 2, 1])
 }))

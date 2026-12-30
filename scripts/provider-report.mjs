@@ -44,7 +44,16 @@ function hunterSlot(id) {
 }
 
 function nativeAssignments(result, leaves) {
-  const lenses = result?.routing?.lenses
+  const routed = result?.routing?.lenses
+  const first = firstAssignments(result, leaves, routed)
+  if (!first.length) return first
+  // Follow-ups start after every first hunter, security first.
+  const followed = result.history.filter(entry => entry?.node === 'hunt' && entry.follow_up && LENSES.includes(entry.lens)).map(entry => entry.lens)
+  return [...first, ...followed.filter(lens => lens === 'security'), ...followed.filter(lens => lens !== 'security')]
+}
+
+// The lens of each hunter in the first batch.
+function firstAssignments(result, leaves, lenses) {
   if (!Array.isArray(lenses) || lenses.some(lens => !LENSES.includes(lens)) || new Set(lenses).size !== lenses.length) return []
   if (lenses.indexOf('security') <= 0) return lenses
 

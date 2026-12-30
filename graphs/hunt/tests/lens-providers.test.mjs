@@ -109,11 +109,14 @@ await test('a fill the hunt admits gets a state dir of its own: the intake, only
     assert.match(r.stdout, new RegExp(`^FILL STATE: ${FILL_DIR(dir)}$`, 'm'))
     const input = JSON.parse(readFileSync(join(FILL_DIR(dir), 'input.json'), 'utf8'))
     assert.deepEqual([input.only, input.provider, input.priorImpact, input.prior], [['security'], 'claude', IMPACT, []])
+    assert.equal(input.followUp, true, 'a fill follows up on unread areas too')
     assert.equal(readFileSync(join(FILL_DIR(dir), 'intake.json'), 'utf8'), readFileSync(join(dir, 'intake.json'), 'utf8'))
     assert.equal(existsSync(join(dir, 'input.json')), false, 'the hunt\'s own state is left alone')
     assert.deepEqual(readFillAttempts(dir).map(a => [a.head, a.provider, a.lenses]), [[HEAD, 'claude', ['security']]], 'recorded before the fill runs')
     assert.equal(graphInput(dir).status, 0)
-    assert.deepEqual(['only', 'provider', 'priorImpact'].filter(k => k in JSON.parse(readFileSync(join(dir, 'input.json'), 'utf8'))), [], 'a plain input carries no fill')
+    const plain = JSON.parse(readFileSync(join(dir, 'input.json'), 'utf8'))
+    assert.deepEqual(['only', 'provider', 'priorImpact'].filter(k => k in plain), [], 'a plain input carries no fill')
+    assert.equal(plain.followUp, true, 'a Claude hunt follows up on unread areas, as the Codex runner does')
   } finally { rmSync(rootOf(dir), { recursive: true, force: true }) }
 })
 await test('a fill that started is never started again on that provider, even when it stopped before it was saved', () => {

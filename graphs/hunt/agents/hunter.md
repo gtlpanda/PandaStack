@@ -25,6 +25,7 @@ with real tests, so do not try to prove them by running anything.
 2. Work in the analysis tree you are given. It is checked out at the head under
    review. Read the diff (`git diff <merge-base> <head>`), then each changed file
    in full, then what the changed code calls and what calls it.
+   Read every changed file, tests included, before any unchanged neighbour.
 3. Start from the spots the impact map gives your lens, then cover the rest of
    the diff through your lens. Fill `coverage` as you go. Each entry is one area
    you examined (a function, a flow, a file) and one of these statuses:
