@@ -83,12 +83,14 @@ await test('keeps holds in one place for the user, whatever the output folder is
   assert.match(replayStateDir({ XDG_STATE_HOME: 'relative' }), /\.local\/state\/pandastack\/hunt-replay$/)
 })
 
-await test('limits steps over both versions and refuses malformed or repeated items', () => withHunt(({ plan, item, ledger }) => {
+await test('limits steps over both versions and refuses malformed or repeated items', () => withHunt(({ plan, item, ledger, save, second }) => {
   const all = ledger.findings.map(({ finding_id }) => item(finding_id))
   assert.equal(plan(all.slice(0, 20)).steps, 40)
   assert.throws(() => plan(all), /42 model steps exceeds the limit of 40/)
   assert.throws(() => plan(all.slice(0, 2), { maxSteps: 3 }), /4 model steps exceeds the limit of 3/)
   assert.throws(() => plan([item(), item()]), /duplicate finding/)
+  save(`${KEY}/fills/one/ledger.json`, { ...ledger, findings: [findingAt(second, 1, { title: 'Another defect' })] })
+  assert.equal(plan([item(), item('F1', `${KEY}/fills/one/ledger.json`)]).steps, 4)
   for (const bad of [null, 1, '', {}, []]) assert.throws(() => plan(bad), /nonempty array/)
   for (const bad of [null, 1, { ...item(), finding: [] }, { ...item(), repo: 3 }, item('F0'), item('F1', '../ledger.json'),
     item('F1', `${KEY}/../x/ledger.json`), item('F1', `${KEY}/native/result.json`)]) {
@@ -163,27 +165,37 @@ await test('skips every hunt with a decline in its records, resolved, archived, 
     assert.equal(skipOf(), 'recorded decline on a finding')
   }))
 
-await test('skips what an earlier replay left held, and stops on a hold it cannot read', () => withHunt(({ root, plan, item }) => {
-  const { branchKey, headKey } = plan([item()]).items[0]
+await test('skips what an earlier replay left held, and stops on a hold it cannot read', () => withHunt(({ root, repo, base, first, second, plan, item }) => {
+  const { branchKey } = plan([item()]).items[0], elsewhere = 'a'.repeat(40)
   const holds = join(root, 'state', 'holds')
   mkdirSync(holds, { recursive: true })
   const hold = value => writeFileSync(join(holds, 'one.json'), JSON.stringify(value))
-  hold({ branchKey, headKey: 'x', status: 'declined' })
+  hold({ branchKey, head: elsewhere, status: 'declined' })
   assert.equal(plan([item('F2')]).items[0].skip, 'declined replay in history')
-  hold({ branchKey: 'x', headKey, status: 'pending' })
+  hold({ branchKey: 'x', head: second, status: 'pending' })
   assert.equal(plan([item('F2')]).items[0].skip, 'unconfirmed replay in history')
-  hold({ branchKey: 'x', headKey: 'x', status: 'declined' })
-  assert.equal(plan([item()]).items[0].skip, null)
-  hold({ branchKey: 'x', headKey: 'x', status: 'fine' })
-  assert.throws(() => plan([item()]), /Invalid replay refusal history: .*one\.json/)
+  // Another branch's declined commit that this hunt builds on is held too. One already in its merge-base is not.
+  hold({ branchKey: 'x', head: first, status: 'declined' })
+  assert.equal(plan([item()]).items[0].skip, 'declined replay in history')
+  for (const head of [base, elsewhere]) {
+    hold({ branchKey: 'x', head, status: 'declined' })
+    assert.equal(plan([item()]).items[0].skip, null)
+  }
+  for (const bad of [{ head: elsewhere, status: 'fine' }, { head: 'x', status: 'declined' }, { status: 'declined' }]) {
+    hold({ branchKey: 'x', ...bad })
+    assert.throws(() => plan([item()]), /Invalid replay refusal history: .*one\.json/)
+  }
 }))
 
 await test('writes nothing, reports uncommitted versions, and keeps output outside every source', () => withHunt(({ root, repo, plan, item }) => {
-  const before = readdirSync(join(repo, '.git')).sort()
   assert.equal(plan([item()]).versions.new.dirty, false)
   writeFileSync(join(repo, 'extra.txt'), 'x')
   assert.equal(plan([item()]).versions.new.dirty, true)
   symlinkSync(repo, join(root, 'link'))
+  gitRead(repo, ['worktree', 'add', '-q', '--detach', join(root, 'linked')])
+  assert.throws(() => plan([{ ...item(), repo: join(root, 'linked') }], { old: join(root, 'linked'), new: join(root, 'linked'), out: join(repo, 'out') }),
+    /outside the source repositories/)
+  const before = readdirSync(join(repo, '.git')).sort()
   for (const out of [join(repo, 'out'), join(repo, '.git', 'a', 'b'), join(root, 'link', 'out')]) {
     assert.throws(() => plan([item()], { out }), /outside the source repositories/)
   }

@@ -15,7 +15,10 @@ const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import
 const test = direct ? nodeTest : workflowTest
 const INTAKE = fileURLToPath(new URL('../graphs/hunt/skills/bughunt/intake.mjs', import.meta.url))
 const done = { finished: true, answered: true }
-const item = (branch, finding = 'F1') => ({ branchKey: `a${branch}`, headKey: `b${branch}`, hunt: `h${branch}`, findingId: finding })
+const REPO = fileURLToPath(new URL('..', import.meta.url))
+// The commits do not exist, so no item is stacked on another.
+const item = (branch, finding = 'F1') => ({ branchKey: `a${branch}`, target: { head: `${branch}`.repeat(40) }, repo: { root: REPO },
+  hunt: `h${branch}`, findingId: finding })
 
 const withFolder = fn => async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-pair-')))

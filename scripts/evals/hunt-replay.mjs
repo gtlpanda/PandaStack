@@ -27,9 +27,11 @@ Usage: node scripts/evals/hunt-replay.mjs --old <checkout> --new <checkout> --it
 --run        Send the steps. Without it only the plan is printed.
 
 The versions are their committed HEADs. The source repositories are only read. Installed packages (node_modules) are
-shared with them, as in a normal hunt; everything else is a private copy, removed at the end. Logs and results stay in --out.
+shared with them, as in a normal hunt, so a test's tool may write its cache there. Everything else is
+a private copy, removed at the end. Logs and results stay in --out.
 A step the provider declines ends its item for both versions, and that hunt is never replayed again. Holds are kept in
 ~/.local/state/pandastack/hunt-replay (XDG_STATE_HOME or PANDASTACK_HUNT_REPLAY_STATE moves them).
+Claude gets no shell, so it cannot check its test before it is run; it was tested with a scripted CLI only.
 Reproductions run only on Linux with namespaces. Elsewhere, macOS included, the step still runs and its tokens and opened
 files are measured, but the result stays unknown, so the answer is inconclusive.
 
@@ -103,6 +105,8 @@ export async function main(args, { env = process.env, print = console.log } = {}
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  // A Git hook exports GIT_DIR and others, which would aim every step at that repository.
+  for (const key of Object.keys(process.env)) if (key.startsWith('GIT_')) delete process.env[key]
   try { process.exitCode = await main(process.argv.slice(2)) }
   catch (error) { console.error(`${error.message}\nSee --help.`); process.exitCode = NOT_RUN }
 }

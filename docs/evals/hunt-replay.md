@@ -20,12 +20,14 @@ This prints the plan and sends nothing. **`--run` starts real, paid model steps.
 
 - **Declined work is never sent again.** A hunt with a decline anywhere in its records is skipped. The two versions of
   an item run one after the other. A decline is saved the moment it is read, and ends that item for both versions and
-  that hunt for every later replay. An answer that cannot be explained is held the same way.
+  that hunt for every later replay, along with hunts of branches that build on it. The hunt's own records are read again
+  before each step. An answer that cannot be explained, or that is not in the asked form, is held the same way.
 - **Limit:** `--max-steps` (default 40) counts both versions together and is checked before anything starts.
 - **Same settings:** each version has its own provider, model and effort. If they differ, or a version would send
   something else, nothing is sent.
 - **Sources are only read.** Work happens in private copies, removed at the end and on a stop signal. Logs stay in
-  `--out`. Installed `node_modules` are shared with the source, as in a normal hunt.
+  `--out`. The exception is installed `node_modules`: they are shared with the source, as in a normal hunt, so a test
+  tool that writes a cache there writes in the source's folder.
 
 A hold is one file in `~/.local/state/pandastack/hunt-replay/holds`. One marked `pending` means the answer was lost,
 for example because the replay was killed. A person decides whether to remove it.
@@ -46,8 +48,9 @@ Declines are printed for both versions beside the answer and never change it. Th
 ## Providers and hosts
 
 - **Codex, and endpoints named in `agent-config.json`:** the step runs as in a native hunt.
-- **Claude:** the same prompt and answer schema through `claude -p`, with read tools and writes only in the reproduction
-  folder. A Claude Code hunt itself runs in the Workflow tool, so this compares the instructions, not that host.
-  Tested with a scripted CLI only: start with one item.
+- **Claude:** the same prompt and answer schema through `claude -p`, with tools to read, and to write only in a folder
+  of its own. It has no shell, so it cannot run the check command the instructions offer: its test is run once, after
+  the step. A Claude Code hunt itself runs in the Workflow tool, so this compares the instructions, not that host.
+  Tested with a scripted CLI only: start with one item, and check that its test was written.
 - **macOS, and Linux without namespaces:** the step runs, and tokens and opened files are measured. The reproduction
   itself is not run, because `evidence.mjs` has no isolation there, so the result is unknown and the answer inconclusive.

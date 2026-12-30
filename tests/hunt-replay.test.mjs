@@ -39,8 +39,11 @@ function repository(dir, files) {
   return { commit, first: commit(files, 'first') }
 }
 
+const FIXED = "export const add = (a, b) => { if (a === null) throw new TypeError('null'); return a + b }\n"
+const BROKEN = 'export const add = (a, b) => Number(a) + Number(b)\n'
+
 // Two versions of this checkout whose reproducer instructions differ, and one finished hunt with findings F1 and F2.
-function fixture(changeNew = () => ({})) {
+function fixture(changeNew = () => ({}), hunted = { 'index.mjs': BROKEN }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-')))
   const versionRepo = (name, change) => {
     const dir = join(root, name)
@@ -52,8 +55,8 @@ function fixture(changeNew = () => ({})) {
   versionRepo('new', dir => ({ [instructions]: `${readFileSync(join(dir, instructions), 'utf8')}\nUPDATED RULES\n`, ...changeNew(dir) }))
   const repo = join(root, 'hunted')
   const { commit, first: mergeBase } = repository(repo, { '.gitignore': 'node_modules\n', 'package.json': '{}',
-    'index.mjs': "export const add = (a, b) => { if (a === null) throw new TypeError('null'); return a + b }\n" })
-  const head = commit({ 'index.mjs': 'export const add = (a, b) => Number(a) + Number(b)\n' }, 'second')
+    'index.mjs': FIXED })
+  const head = commit(hunted, 'second')
   const installed = join(repo, 'node_modules/installed-package'), hunts = join(repo, '.git/bughunt', KEY)
   mkdirSync(installed, { recursive: true })
   writeFileSync(join(installed, 'package.json'), '{"type": "module", "exports": "./index.js"}')
@@ -86,8 +89,8 @@ function fixture(changeNew = () => ({})) {
     result: (out = 'out') => JSON.parse(readFileSync(join(root, out, 'result.json'), 'utf8')),
   }
 }
-const withFixture = (fn, change) => async () => {
-  const f = fixture(change)
+const withFixture = (fn, ...how) => async () => {
+  const f = fixture(...how)
   try { await fn(f) } finally { rmSync(f.root, { recursive: true, force: true }) }
 }
 const sourceState = ({ repo }) => [readdirSync(join(repo, '.git')).sort().join(), gitRead(repo, ['show-ref']), gitRead(repo, ['count-objects']),
@@ -106,7 +109,9 @@ await test('prints the plan and sends nothing without --run', withFixture(async 
 
 await test('replays each finding with both versions and reports the difference', withFixture(async f => {
   const before = sourceState(f)
-  const { status, output } = await f.run({ target: 'opened:bughunt/evidence.mjs' }, { findings: ['F1', 'F2'] })
+  // A Git hook exports GIT_DIR. It must not aim the replay at another repository.
+  const { status, output } = await f.run({ target: 'opened:bughunt/evidence.mjs' },
+    { findings: ['F1', 'F2'], environment: { GIT_DIR: join(f.root, 'old/.git') } })
   assert.equal(status, EXIT.inconclusive, output)
   const calls = f.calls(), { results, answer, steps, arms } = f.result()
   assert.deepEqual(calls.map(({ prompt }) => prompt.includes('UPDATED RULES')), [false, true, true, false])
@@ -155,6 +160,27 @@ await test('an ending it cannot explain is held, a usage limit or a missing CLI 
   assert.deepEqual(f.held(), [])
 }))
 
+await test('an answer in words is held, because it may be a decline', withFixture(async f => {
+  const { output } = await f.run({}, { script: ['prose'] })
+  const [{ old, new: next }] = f.result().results
+  assert.deepEqual([f.calls().length, old.finished, old.answered, next.skipped], [1, false, false, 'the other version did not finish'], output)
+  assert.equal(f.held().length, 1)
+}))
+
+await test('a decline another hunt records during the replay stops the step', withFixture(async f => {
+  const { child, ended } = f.start({ run: true }, { findings: ['F1', 'F2'], script: ['slow'] })
+  while (!f.calls().length && child.exitCode === null) await new Promise(resolve => setTimeout(resolve, 20))
+  writeFileSync(join(f.repo, '.git/native-hunt-refusal.json'), '{}')
+  const { output } = await ended
+  assert.equal(f.calls().length, 1, output)
+  assert.match(output, /new: not finished \(.*uncertain refusal history\)/)
+}))
+
+await test('a change to tests only is replayed through the lens that hunts it', withFixture(async f => {
+  const { output } = await f.run()
+  assert.deepEqual([f.calls().length, f.result().results[0].new.finished], [2, true], output)
+}, () => ({}), { 'tests/index.test.mjs': '// changed\n' }))
+
 await test('a finished step without a test is an unsettled result, not a failure', withFixture(async f => {
   await f.run({}, { script: ['unwritten'] })
   const [{ old }] = f.result().results
@@ -173,17 +199,21 @@ await test('a host that cannot run reproductions, such as macOS, measures the st
   assert.deepEqual([old.finished, old.settled, old.tokens, next.settled, next.tokens], [true, null, 210, null, 110])
 }))
 
-await test('runs Claude with the same prompt and settings, able to write only in its reproduction folder', withFixture(async f => {
+await test('runs Claude with the same prompt and settings, no shell, and writes only in its own folder', withFixture(async f => {
   const { output } = await f.run({ provider: 'claude', effort: 'xhigh', target: 'opened:evidence.mjs' })
   const calls = f.calls(), [{ old, new: next }] = f.result().results
   assert.equal(calls.length, 2, output)
-  const [{ args, prompt, provider }] = calls, value = flag => args[args.indexOf(flag) + 1]
+  const [{ args, prompt, provider, cwd, retries }] = calls, value = flag => args[args.indexOf(flag) + 1]
   assert.deepEqual([value('--model'), value('--effort'), value('--permission-mode'), value('--setting-sources'), provider],
     ['test-model', 'xhigh', 'dontAsk', '', 'claude'])
   assert.deepEqual(JSON.parse(value('--json-schema')).required, ['written', 'test_file', 'how_it_fails', 'reason'])
   assert.ok(prompt.includes('SAVED REASON') && args.includes('--strict-mcp-config'))
   const folder = /^Your reproduction directory \(write only here\): (.+)\/$/m.exec(prompt)[1]
   assert.deepEqual(args.filter(arg => /^(Edit|Write)\b/.test(arg)), [`Edit(/${folder}/**)`, `Write(/${folder}/**)`])
+  // Claude Code protects files under .git, so its folder is elsewhere, and what it wrote is copied back.
+  assert.deepEqual([folder, folder.includes('.git'), existsSync(folder), retries], [cwd, false, false, false])
+  assert.deepEqual([value('--tools'), args.some(arg => arg.startsWith('Bash'))], ['Read,Grep,Glob,Edit,Write', false])
+  assert.equal(existsSync(join(f.out, '1-old/repro/F1/files/tests/add-null.test.mjs')), true)
   assert.deepEqual([old.finished, old.tokens, old.opened, next.opened, old.settled], [true, 210, true, false, CAN_CHECK ? true : null])
 }))
 
@@ -210,12 +240,27 @@ await test('a stop signal ends the running step, removes the copies and holds th
   const { child, ended } = f.start({ run: true }, { script: ['hang'] })
   while (!f.calls().length && child.exitCode === null) await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(existsSync(join(f.out, 'work')), true)
+  assert.equal(JSON.parse(readFileSync(join(f.root, 'state/holds', f.held()[0]), 'utf8')).status, 'pending')
   child.kill('SIGTERM')
   const { status, output } = await ended
   assert.equal(status, 143, output)
   assert.throws(() => process.kill(f.calls()[0].pid, 0), { code: 'ESRCH' })
   assert.deepEqual([f.calls().length, existsSync(join(f.out, 'work')), f.held().length, f.result().stoppedBy], [1, false, 1, 'SIGTERM'])
   assert.equal(existsSync(join(f.out, '1-old', 'step.jsonl')), true)
+}))
+
+await test('a replay killed during a step never sends that item again', withFixture(async f => {
+  const { child, ended } = f.start({ run: true }, { script: ['hang'] })
+  while (!f.calls().length && child.exitCode === null) await new Promise(resolve => setTimeout(resolve, 20))
+  child.kill('SIGKILL')
+  process.kill(f.calls()[0].pid, 'SIGKILL')
+  await ended
+  const locked = await f.run({ out: join(f.root, 'locked') })
+  assert.match(locked.output, /Another replay is running, or one was killed/)
+  rmSync(join(f.root, 'state/lock'), { recursive: true })
+  const { output } = await f.run({ out: join(f.root, 'again') })
+  assert.match(output, /skipped: unconfirmed replay in history/)
+  assert.equal(f.calls().length, 1)
 }))
 
 await test('sends a named endpoint its own address and refuses an unknown provider', async () => {
@@ -238,22 +283,33 @@ await test('sends a named endpoint its own address and refuses an unknown provid
 
 await test('reads only a clean answer as finished, and whatever it cannot tell as unknown', () => {
   const root = mkdtempSync(join(tmpdir(), 'hunt-replay-read-')), log = join(root, 'log')
-  const read = (provider, lines, exit) => {
+  const output = join(root, 'output')
+  const read = (provider, lines, exit, said = '{"written": false}') => {
+    writeFileSync(output, said)
     writeFileSync(log, lines.map(line => typeof line === 'string' ? line : JSON.stringify(line)).join('\n'))
-    return replayProvider({ provider, model: 'm', effort: 'high' }).read({ exit, log }).outcome
+    return replayProvider({ provider, model: 'm', effort: 'high' }).read({ exit, log, output }).outcome
   }
   try {
     const flagged = 'This content was flagged for possible cybersecurity risk.'
     const completed = { type: 'turn.completed', usage: {} }, declined = { type: 'error', message: flagged }
     const answered = { type: 'result', subtype: 'success', is_error: false, structured_output: { written: false } }
+    const failed = message => ({ type: 'turn.failed', error: { message } })
     const said = { type: 'item.completed', item: { type: 'agent_message', text: flagged } }
     for (const [provider, lines, exit, outcome] of [
       ['codex', [completed], 0, 'finished'], ['codex', [said, completed], 0, 'finished'], ['codex', [completed], 1, 'unknown'],
       ['codex', [declined, completed], 0, 'declined'], ['codex', ['null', '7', '{broken'], 1, 'unknown'],
+      ['codex', [failed('unexpected status 401 Unauthorized')], 1, 'ended'],
+      ['codex', [failed('This could give unauthorized access to a system.')], 1, 'unknown'],
       ['codex', [], 2, 'ended'], ['codex', [], 124, 'unknown'], ['codex', [], 130, 'unknown'], ['codex', [{ type: 'thread.started' }], 1, 'unknown'],
       ['claude', [answered], 0, 'finished'], ['claude', [{ ...answered, is_error: true }], 0, 'unknown'],
       ['claude', [{ ...answered, structured_output: undefined }], 0, 'unknown'], ['claude', [{ ...answered, stop_reason: 'refusal' }], 0, 'declined'],
+      ['claude', [{ type: 'system', subtype: 'model_refusal_fallback' }, answered], 0, 'declined'],
+      ['claude', [{ type: 'system', subtype: 'model_refusal_no_fallback' }, answered], 0, 'declined'],
+      ['claude', [{ type: 'system', subtype: 'model_fallback' }, answered], 0, 'unknown'],
     ]) assert.equal(read(provider, lines, exit), outcome, `${provider} ${JSON.stringify(lines)} exit ${exit}`)
+    for (const said of ['', 'I cannot help with that.', '"no"', 'null', '{}', '{"written": "no"}']) {
+      assert.equal(read('codex', [completed], 0, said), 'unknown', said)
+    }
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 

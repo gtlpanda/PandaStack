@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { isolation } from '../../graphs/hunt/skills/bughunt/evidence.mjs'
 import { runNativeProcess } from '../../graphs/hunt/skills/bughunt/native-runner.mjs'
 import { copyHunted, copyVersion, REPLAY_BASE, REPLAY_BRANCH } from './hunt-replay-copy.mjs'
-import { SIDES } from './hunt-replay-plan.mjs'
+import { declinedHistory, SIDES } from './hunt-replay-plan.mjs'
 import { opensFile } from './hunt-replay-providers.mjs'
 
 const HUNT = 'graphs/hunt/skills/bughunt'
@@ -45,8 +45,7 @@ export async function loadVersions({ versions, options }, work) {
     const settings = options.arms[side]
     checkSettings(nativeLeafArgs(huntConfig(DEFAULTS, dir, settings), { agentType: 'reproducer', label: 'reproduce: F1' },
       { schema: 'schema', output: 'output' }), settings, side)
-    const lens = readFileSync(join(dir, 'core/skills/bug-lenses/lenses/logic.md'), 'utf8')
-    loaded[side] = { dir, runNativeHunt, defaults: DEFAULTS, lensToken: /^lens-token: (\S+)$/m.exec(lens)?.[1] }
+    loaded[side] = { dir, runNativeHunt, defaults: DEFAULTS }
   }
   return loaded
 }
@@ -56,15 +55,16 @@ const blank = schema => schema.type === 'object'
   : schema.type === 'array' ? [] : schema.enum ? schema.enum[0] : { string: '', boolean: false }[schema.type] ?? 0
 
 // The saved finding as its hunter would report it, and the skeptic's saved reason for confirming it.
-function scriptedAnswer(role, label, schema, { finding }, lensToken) {
+function scriptedAnswer(role, lens, schema, { finding }, { dir, reportingLens }) {
   const answer = blank(schema)
   if (role === 'impact-mapper') return answer
   if (role === 'hunter') {
     const fields = Object.keys(schema.properties.findings.items.properties)
     const report = { ...Object.fromEntries(fields.map(key => [key, finding[key]])), confidence: 90 }
-    // Only the lens every hunt runs reports it, so there is one finding and one step.
-    return { ...answer, lens_token: lensToken, coverage: [{ area: 'replay', status: 'clean', note: 'scripted' }],
-      findings: label === 'hunt: logic' ? [report] : [] }
+    const reference = readFileSync(join(dir, 'core/skills/bug-lenses/lenses', `${lens}.md`), 'utf8')
+    // One lens reports it, so there is one finding and one step.
+    return { ...answer, lens_token: /^lens-token: (\S+)$/m.exec(reference)?.[1], coverage: [{ area: 'replay', status: 'clean', note: 'scripted' }],
+      findings: lens === reportingLens ? [report] : [] }
   }
   if (role === 'skeptic') {
     const confirmed = [...(finding.history ?? [])].reverse().find(({ to }) => to === 'confirmed')?.why ?? 'as the claim states'
@@ -79,25 +79,32 @@ function prepareHunted(version, item, workspace) {
   const { stdout, stderr } = spawnSync(process.execPath, [join(version.dir, HUNT, 'intake.mjs'), workspace,
     '--branch', REPLAY_BRANCH, '--base', REPLAY_BASE], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
   if (!/^INTAKE: OK/m.test(stdout ?? '')) throw new Error(`Hunt intake failed: ${(stdout || stderr || '').trim()}`)
-  return dirname(stdout.split('\n')[0])
+  const stateDir = dirname(stdout.split('\n')[0])
+  // Logic hunts every code change. A change to tests only is hunted by another lens.
+  const { routed } = JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8')).lenses
+  return { stateDir, reportingLens: routed.includes('logic') ? 'logic' : routed[0] }
 }
 
 /** The `run` of runReplayPairs: one version of one item, through `provider`. */
 export async function replayArm(item, side, { version, settings, provider, target, workspace, logs, stopped, admit, decline }) {
   const lines = []
-  let answer = null, stateDir
+  let answer = null, stateDir, reportingLens
   const processRunner = async (bin, argv, options) => {
     if (bin !== MODEL_STEP) return runNativeProcess(bin, argv, options)
     const role = options.env.PANDASTACK_HUNT_ROLE
     if (role !== 'reproducer') {
       const schema = JSON.parse(readFileSync(after(argv, '--output-schema'), 'utf8'))
-      const scripted = scriptedAnswer(role, options.env.PANDASTACK_HUNT_LABEL, schema, item, version.lensToken)
+      const lens = options.env.PANDASTACK_HUNT_LABEL.replace('hunt: ', '')
+      const scripted = scriptedAnswer(role, lens, schema, item, { dir: version.dir, reportingLens })
       writeFileSync(after(argv, '--output-last-message'), JSON.stringify(scripted))
       writeFileSync(options.logFile, `${JSON.stringify({ type: 'turn.completed', usage: {} })}\n`)
       writeFileSync(`${options.logFile}.stderr`, '')
       return 0
     }
     checkSettings(argv, settings, side)
+    // Read again: another hunt may have been declined since the plan was made.
+    const declined = declinedHistory(item.repo, item.key, item.target)
+    if (declined) throw new Error(declined)
     admit()
     const sent = await provider.send(argv, options)
     answer = provider.read(sent)
@@ -107,7 +114,7 @@ export async function replayArm(item, side, { version, settings, provider, targe
     return sent.exit
   }
   try {
-    stateDir = prepareHunted(version, item, workspace)
+    ({ stateDir, reportingLens } = prepareHunted(version, item, workspace))
     const { code, ledger } = await version.runNativeHunt({ repo: workspace, tree: join(stateDir, 'tree'), stateDir, mode: 'discover',
       config: huntConfig(version.defaults, workspace, settings), stopped, processRunner, log: line => lines.push(line),
       // Ask for the test on every host. Where it cannot be run, evidence.mjs still refuses and the result is unknown.

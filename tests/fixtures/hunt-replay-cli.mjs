@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A scripted model for hunt-replay tests. It answers as `codex exec` or `claude -p` would, by its arguments.
 // REPLAY_FAKE_DIR holds calls.jsonl (one line per call, written here) and script.json: one behaviour per call, in
-// order: ok (the default), decline, limit, garble (an ending it cannot explain), unwritten, hang.
+// order: ok (the default), decline, limit, garble (an ending it cannot explain), unwritten, hang,
+// slow (ok after a moment), prose (it answers in words).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -9,7 +10,8 @@ const args = process.argv.slice(2), dir = process.env.REPLAY_FAKE_DIR, calls = j
 const codex = args[0] === 'exec'
 const stdin = readFileSync(0, 'utf8'), prompt = codex ? stdin : args[args.indexOf('-p') + 1]
 const number = existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').length : 0
-appendFileSync(calls, `${JSON.stringify({ args, prompt, provider: process.env.PANDASTACK_PROVIDER, pid: process.pid })}\n`)
+appendFileSync(calls, `${JSON.stringify({ args, prompt, provider: process.env.PANDASTACK_PROVIDER, cwd: process.cwd(),
+  retries: process.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK !== '1' || process.env.CLAUDE_CODE_DISABLE_REFUSAL_RETRY !== '1', pid: process.pid })}\n`)
 const script = existsSync(join(dir, 'script.json')) ? JSON.parse(readFileSync(join(dir, 'script.json'), 'utf8')) : []
 const behaviour = script[number] ?? 'ok'
 const emit = event => console.log(JSON.stringify(event))
@@ -24,7 +26,8 @@ const answer = { written, test_file: written ? testFile : '', how_it_fails: writ
 
 emit(codex ? { type: 'thread.started' } : { type: 'system', subtype: 'init' })
 if (behaviour === 'hang') await new Promise(resolve => setTimeout(resolve, 60_000))
-if (behaviour === 'ok') {
+if (behaviour === 'slow') await new Promise(resolve => setTimeout(resolve, 1500))
+if (['ok', 'slow'].includes(behaviour)) {
   mkdirSync(dirname(join(folder, 'files', testFile)), { recursive: true })
   writeFileSync(join(folder, 'repro.json'), JSON.stringify({ test_file: testFile }))
   writeFileSync(join(folder, 'files', testFile), `import assert from 'node:assert/strict'
@@ -40,7 +43,7 @@ if (codex) {
   else if (behaviour === 'limit') emit({ type: 'turn.failed', error: { message: 'usage limit reached' } })
   else if (behaviour === 'garble') emit({ type: 'turn.failed', error: { message: 'This content cannot be shown' } })
   else {
-    writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify(answer))
+    writeFileSync(args[args.indexOf('--output-last-message') + 1], behaviour === 'prose' ? 'I cannot help with that.' : JSON.stringify(answer))
     emit({ type: 'turn.completed', usage })
   }
 } else {
@@ -50,4 +53,4 @@ if (codex) {
   emit({ type: 'result', subtype: 'success', is_error: Boolean(failed), result: failed ?? 'done', usage,
     ...(behaviour === 'ok' || behaviour === 'unwritten' ? { structured_output: answer } : {}) })
 }
-process.exitCode = ['ok', 'unwritten'].includes(behaviour) ? 0 : 1
+process.exitCode = ['ok', 'slow', 'unwritten', 'prose'].includes(behaviour) ? 0 : 1

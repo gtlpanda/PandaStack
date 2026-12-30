@@ -37,7 +37,7 @@ function holdStore(state) {
   makeFolder(join(state, 'holds'), true)
   const holds = replayHolds(state)
   const file = ({ branchKey }) => join(state, 'holds', `${branchKey}.json`)
-  const row = ({ branchKey, headKey }, status) => ({ branchKey, headKey, status })
+  const row = ({ branchKey, target }, status) => ({ branchKey, head: target.head, status })
   const write = (path, value, flag) => writeFileSync(path, JSON.stringify(value), { flag, mode: 0o600, flush: true })
   return {
     reason: item => replayHold(item, holds),

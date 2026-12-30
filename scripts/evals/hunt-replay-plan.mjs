@@ -73,7 +73,7 @@ export function outsideSources(path, sources) {
     missing.unshift(path.split(sep).at(-1))
     path = dirname(path)
   }
-  const destination = join(realpathSync(path), ...missing)
+  const destination = join(realpathSync.native(path), ...missing) // native: the name as the disk spells it, on macOS too
   if (sources.some(source => destination === source || destination.startsWith(source + sep))) {
     throw new Error('Replay output and state must be outside the source repositories')
   }
@@ -88,8 +88,11 @@ export function replayStateDir(env = process.env) {
 }
 
 function source(repo) {
-  const root = realpathSync(gitRead(resolve(repo), ['rev-parse', '--show-toplevel']))
-  return { root, common: refusalCommon(root), revision: gitRead(root, ['rev-parse', '--verify', 'HEAD^{commit}']) }
+  const root = realpathSync.native(gitRead(resolve(repo), ['rev-parse', '--show-toplevel']))
+  // Every checkout of the repository, so output cannot land in another one.
+  const checkouts = gitRead(root, ['worktree', 'list', '--porcelain']).split('\n')
+    .filter(line => line.startsWith('worktree ')).map(line => line.slice('worktree '.length))
+  return { root, common: refusalCommon(root), checkouts, revision: gitRead(root, ['rev-parse', '--verify', 'HEAD^{commit}']) }
 }
 
 function version(repo) {
@@ -97,19 +100,23 @@ function version(repo) {
   return { ...found, dirty: gitRead(found.root, ['--no-optional-locks', 'status', '--porcelain']) !== '' }
 }
 
+function contains(root, ancestor, tip) {
+  const { status } = safeGit(root, ['merge-base', '--is-ancestor', ancestor, tip])
+  if (![0, 1].includes(status)) throw new Error('unknown decline ancestry')
+  return status === 0
+}
+
+// The hunt's own rule: declined work is part of what `target` changes.
+const changes = (root, target, head) => contains(root, head, target.head) && !contains(root, head, target.mergeBase)
+
 // Why a past hunt may not be sent again, or null. The only reader of the hunt's own decline records: resolved
 // declines count too, and a record that cannot be read holds the item.
 export function declinedHistory({ root, common }, key, target) {
   try {
     const history = recordedDeclines(common)
     if (history.some(decline => decline.problem)) return 'uncertain refusal history'
-    const contains = (ancestor, tip) => {
-      const { status } = safeGit(root, ['merge-base', '--is-ancestor', ancestor, tip])
-      if (![0, 1].includes(status)) throw new Error('unknown decline ancestry')
-      return status === 0
-    }
     const matches = ({ head, pr, file }) => file.startsWith(`bughunt/${key}/`) || (pr && Number(target.pr) === pr) ||
-      (contains(head, target.head) && !contains(head, target.mergeBase))
+      changes(root, target, head)
     if (history.some(matches) || scopedRefusals(root, refusalInventory(common), () => target).length) {
       return 'recorded decline in hunt history'
     }
@@ -125,14 +132,17 @@ export function replayHolds(state) {
     const path = join(state, 'holds', file)
     let row = null
     try { row = JSON.parse(readRegularFile(path)) } catch { /* refused below */ }
-    if (typeof row?.headKey !== 'string' || typeof row.branchKey !== 'string' ||
+    if (!SHA.test(row?.head) || typeof row.branchKey !== 'string' ||
         !['pending', 'declined'].includes(row.status)) throw new Error(`Invalid replay refusal history: ${path}`)
     return row
   })
 }
 
 export function replayHold(item, holds) {
-  const row = holds.find(({ headKey, branchKey }) => headKey === item.headKey || branchKey === item.branchKey)
+  const { repo: { root }, target } = item
+  // A commit this repository does not have (status 1) belongs to another one.
+  const stacked = head => safeGit(root, ['cat-file', '-e', head]).status !== 1 && changes(root, target, head)
+  const row = holds.find(({ head, branchKey }) => branchKey === item.branchKey || stacked(head))
   return row ? (row.status === 'declined' ? 'declined replay in history' : 'unconfirmed replay in history') : null
 }
 
@@ -168,8 +178,8 @@ function planItem(row, number, repoOf) {
       !REACHED_REPRODUCTION.includes(finding.verification_status))) {
     throw new Error(`Replay items: item ${number} must name a confirmed finding of a finished hunt, at the commit it hunted`)
   }
-  const headKey = digest(target.head)
-  return { id: digest(headKey, row.finding), branchKey: digest(repo.common, key), headKey, repo, target, finding,
+  // A hunt and its fill both number findings from F1, so the title tells two apart.
+  return { id: digest(target.head, row.finding, finding?.title), key, branchKey: digest(repo.common, key), repo, target, finding,
     hunt: row.hunt, findingId: row.finding, skip }
 }
 
@@ -183,7 +193,7 @@ export function planReplay(options, rows, stateDir) {
   }
   const items = rows.map((row, index) => planItem(row, index + 1, repoOf))
   if (new Set(items.map(({ id }) => id)).size !== items.length) throw new Error('duplicate finding in replay items')
-  const sources = [...Object.values(versions), ...repos.values()].flatMap(({ root, common }) => [root, common])
+  const sources = [...Object.values(versions), ...repos.values()].flatMap(({ root, common, checkouts }) => [root, common, ...checkouts])
   const state = outsideSources(stateDir, sources)
   const holds = replayHolds(state)
   for (const item of items) item.skip ??= replayHold(item, holds)
