@@ -44,10 +44,12 @@ PR. A clean checked head produces `ready_for_pr` and `mergeReady: false` in
 for a focused check. Set the repository config as well to allow explicit draft
 PR creation through the review hook. See the [setup and recovery guide](../../docs/pr-first-delivery.md).
 
-Provider refusals are nonretryable (exit15 for builder/review/probe, exit12 for
-native hunt). Saved native refusal receipts stop later hunt entry; partial
-reports remain provisional, and corrupt optional report data cannot hide a
-known refusal. No provider fallback or automatic refusal clearing is provided.
+When the provider declines builder, review or probe work, autobuild ends with exit 15 and
+never retries it by itself or switches providers; any session may start it with another
+`--backend`. In the final hunt a declined step is a gap in that hunt
+([what each one means](../hunt/README.md#the-review-gate)), not a stop for later hunts.
+A lens it left uncovered needs a full `/bughunt` on another provider, because the hunt's
+PROGRESS line is a new commit; the next `autobuild run` accepts that pass.
 
 **Autobuild or `/build-app`?** Autobuild builds from a hand-written feature list with frozen
 tests, on one branch, for as long as it takes (it pauses on usage limits and resumes). `/build-app`

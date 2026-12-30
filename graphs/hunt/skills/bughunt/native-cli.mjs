@@ -3,16 +3,16 @@
 // branch switch, PR write or automatic landing is needed for discover mode.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runNativeHunt, withNativeRepoLock } from './native-runner.mjs';
 import { prepareHunt } from './land.mjs';
-import { assertWholeReview, chooseAssignments, awaitingFill, readFillAttempts, wholeReviewStep } from './lens-providers.mjs';
-import { automationBlock } from './review-status.mjs';
+import { refusedStart } from './earlier-declines.mjs';
+import { chooseAssignments, awaitingFill, readFillAttempts } from './lens-providers.mjs';
 import { safeGit } from './git-env.mjs';
 import { loadConfig, codexProjectlessConfig } from '../../../autobuild/tool/lib/config.mjs';
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs';
-import { declinedSteps, disposition } from '../../../../core/skills/findings/findings.mjs';
+import { disposition } from '../../../../core/skills/findings/findings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export async function main(argv) {
@@ -35,6 +35,8 @@ export async function main(argv) {
   // Checked before intake, so a malformed assignment stops the hunt before any work.
   const { elsewhere, note } = chooseAssignments(config.bughuntLensProviders, { env: process.env, provider: 'codex', mode });
   if (note) console.log(`note: ${note}`);
+  const refused = refusedStart(repo, safeGit(repo, ['rev-parse', 'HEAD']).stdout.trim(), 'codex', mode);
+  if (refused) { console.log(refused); return 12; }
   let stateDir, fixBranch;
   if (mode === 'discover') {
     const p = spawnSync(process.execPath, [join(HERE, 'intake.mjs'), repo, '--base', base], { encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
@@ -50,28 +52,22 @@ export async function main(argv) {
     fixBranch = prep.branch;
   }
   const intake = JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8'));
-  const { head } = intake.target;
-  const wholeReview = Object.keys(elsewhere).length ? wholeReviewStep(automationBlock(repo, head), { head, base }) : null;
-  assertWholeReview(wholeReview, elsewhere, intake.lenses.routed);
   console.log(`Native hunt: ${mode}; lenses=${intake.lenses.routed.join(',')}; state=${stateDir}`);
   console.log('Reproduction and repair checks execute the reviewed code in isolated exports through evidence.mjs. No push or landing.');
   let stopping = false;
   const stop = () => { stopping = true; };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
   try {
-    const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, elsewhere, wholeReview, lockToken, log: console.log, stopped: () => stopping });
-    if (result.outcome?.kind === 'provider_refusal' || result.refusalCode === 'REFUSAL_STATE_INVALID')
-      console.error('HUNT_REFUSAL_STOP: Inspect retained refusal evidence in the hunt log. Do not retry.');
-    if (result.ledger) console.log(`HUNT: ${result.ledger.status === 'done' && (result.code === 0 || declinedSteps(result.ledger).length) ? disposition(result.ledger).disposition : 'incomplete'}; ledger=${join(stateDir, 'ledger.json')}`);
+    const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, elsewhere, lockToken, log: console.log, stopped: () => stopping });
+    if (result.ledger) console.log(`HUNT: ${result.ledger.status === 'done' && result.code === 0 ? disposition(result.ledger).disposition : 'incomplete'}; ledger=${join(stateDir, 'ledger.json')}`);
     if (result.code === 0) for (const line of awaitingFill(result.ledger, stateDir, readFillAttempts(stateDir))) console.log(line);
     return result.code || (disposition(result.ledger).disposition === 'pass' ? 0 : 12);
   } finally { process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop); }
-  });
+  }, console.log);
 }
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(error => {
-    const stop = ['NATIVE_HUNT_REFUSED', 'REFUSAL_STATE_INVALID'].includes(error.code);
-    console.error(stop ? 'HUNT_REFUSAL_STOP: ' + error.message : error.message);
+    console.error(error.message);
     process.exitCode = 12;
   });
 }

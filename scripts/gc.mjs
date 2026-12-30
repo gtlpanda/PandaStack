@@ -306,7 +306,7 @@ const treeReasons = new Set([
   'Index differs from HEAD', 'Cached changes or intent to add', 'Checkout contents differ from HEAD', 'Missing checkout entries',
   'Commits made in the checkout',
 ]);
-const activityReasons = new Set(['refusal-retained', 'state-unavailable', 'recent-hunt', 'process-active', 'process-visibility']);
+const activityReasons = new Set(['state-unavailable', 'recent-hunt', 'process-active', 'process-visibility']);
 function treeReason(reason) {
   if (treeReasons.has(reason)) return reason.toLowerCase().replaceAll(' ', '-');
   const git = /^Git proof failed for (rev-parse|worktree|config|cat-file|rev-list|for-each-ref|ls-tree|ls-files|diff-index)$/.exec(reason);
@@ -326,7 +326,7 @@ async function recordedRoot(item, roots) {
   checkout(repo, common);
   return repo;
 }
-const lockReasons = { HUNT_LOCKED: 'hunt-lock', NATIVE_HUNT_REFUSED: 'refusal-retained', REFUSAL_STATE_INVALID: 'refusal-retained' };
+const lockReasons = { HUNT_LOCKED: 'hunt-lock' };
 // Removes one proven checkout under the repository's hunt lock. Git refuses changed and untracked files, but deletes
 // ignored ones, so the last step before it lists all three. A warning on stderr is not a failure for either command.
 async function removeCheckout(repo, { path, adminDir }, recheck) {

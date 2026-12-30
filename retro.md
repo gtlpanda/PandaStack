@@ -5787,6 +5787,18 @@ cause. `parseEnrollment` now runs the classifier's own copy (`json` in `core/ski
 as a check, and refuses such a file when it is read. Tests: the deepest accepted report classifies `passed`; one level more, or
 over 1 MiB, is refused by the reader. Found by the bug hunt of the observation record (F3).
 
+## A step a provider declines no longer freezes the branch (2026-12-29)
+
+- **What:** when a provider declined one hunt step, the whole branch was held (no gate pass, no intake, no new hunt, no clean-up) until a
+  person typed a code in a terminal. The owner ordered that rule removed. A declined step is now a gap in that one hunt or build slice.
+- **Who takes it:** any other provider, with the normal fill or its own hunt. Autobuild and /build-app accept that provider's pass.
+- **Unchanged:** a merge needs a finished hunt that covers the head and passes; an uncovered lens or an open finding above LOW is not a
+  pass; a declined step is never sent again to the provider that declined it at that commit, and never reworded.
+- **Trap:** preparing a hunt sets the saved ledger aside, so anything that may refuse to start must ask first.
+- **Trap:** removing a guard also removes what its tests protected by accident. Two audits found four such assertions; they are back.
+- **Limit:** a decline known only from a receipt written before 2026-12-26 is no longer known.
+- **Size:** 64 files, +1521 / -4081. Workflow tests 3383, acceptance 1057.
+
 ## Review gate lookup: an entry that cannot be read no longer ends the search
 
 - `/dev` on Codex looks for a trusted review gate among the registered ones. A missing older entry was skipped, but one behind a symlink loop or in an unreadable directory threw and hid the trusted gate after it. It now counts as refused, with its path and reason, and the search goes on. It failed closed before and still does when no gate is trusted.
