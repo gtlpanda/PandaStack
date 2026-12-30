@@ -280,10 +280,11 @@ await test('evidence says for every run whether its files were limited, and stil
   fs.mkdirSync(repo)
   git('init', '-q', '-b', 'main')
   put(join(repo, 'package.json'), '{"type":"module","scripts":{"test":"node suite.test.mjs"}}')
-  // pnpm must hear of its own store in a limited run, and only there.
+  // In a limited run pnpm must keep its own store and start no install before the suite.
   put(join(repo, 'suite.test.mjs'), `import fs from 'node:fs'
 let limited = false; try { fs.accessSync(${JSON.stringify(repo)}, fs.constants.W_OK) } catch { limited = true }
-if (process.env.pnpm_config_store_dir !== (limited ? '/the user/store/v11' : undefined)) process.exit(1)
+const { pnpm_config_store_dir: store, pnpm_config_verify_deps_before_run: install } = process.env
+if (store !== (limited ? '/the user/store/v11' : undefined) || (limited && install !== 'false')) process.exit(1)
 `)
   put(join(repo, 'autobuild.json'), '{"runners":{"node":{"command":"node"}}}')
   put(join(repo, 'features.json'), '{"features":[{"id":"A1","testKind":"node"}]}')
