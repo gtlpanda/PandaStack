@@ -19,8 +19,10 @@ This prints the plan and sends nothing. **`--run` starts real, paid model steps.
 ## What it keeps
 
 - **Declined work is never sent again.** A hunt with a decline in its records is skipped, whichever provider
-  declined, at any commit of the change or any commit that branch was hunted at. This is stricter than a hunt, which
-  asks only about its own commit and provider. The two versions of an item run one after the other. A decline is
+  declined, at any commit of the change or any commit hunted under the same name. This is stricter than a hunt, which
+  asks only about its own commit and provider. In a shallow or grafted repository every item is skipped, because
+  commits may be missing. **Not found:** a decline on a branch that was then rebased and hunted under another name, for
+  example as a pull request. The two versions of an item run one after the other. A decline is
   saved the moment it is read, and ends that item for both versions and that hunt for every later replay, along with
   hunts of branches that build on it. The hunt's own records are read again before each step. An answer that cannot be
   explained, or that is not in the asked form, is held the same way.

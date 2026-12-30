@@ -109,7 +109,8 @@ function contains(root, ancestor, tip) {
 // Whether the commit `head` is part of what `target` changes.
 const changes = (root, target, head) => contains(root, head, target.head) && !contains(root, head, target.mergeBase)
 
-// Every commit this branch was hunted at, from its own ledgers: the latest, those set aside, and its fills'.
+// Every commit hunted under this hunt's name, from its ledgers: the latest, those set aside, and its fills'. A branch
+// hunted by itself and as a pull request has two names, and no record links them.
 function huntedHeads(common, key) {
   const own = join(common, 'bughunt', key), fills = join(own, 'fills')
   const folders = [own, ...(existsSync(fills) ? readdirSync(fills).map(name => join(fills, name)) : [])]
@@ -118,10 +119,13 @@ function huntedHeads(common, key) {
 }
 
 // Why a past hunt may not be sent again, or null. A hunt itself asks only about its own commit and provider. A replay
-// asks about both providers, every commit of the change, and every commit the branch was hunted at. A record that
-// cannot be read holds the item.
+// asks about both providers, every commit of the change, and every commit hunted under the same name. A record
+// that cannot be read holds the item, and so does a cut history, where Git leaves out commits without saying so.
 export function declinedHistory({ root, common }, key, { mergeBase, head }) {
   try {
+    if (gitRead(root, ['rev-parse', '--is-shallow-repository']) !== 'false' || existsSync(join(common, 'info', 'grafts'))) {
+      return 'uncertain refusal history'
+    }
     const heads = new Set([...gitRead(root, ['rev-list', `${mergeBase}..${head}`]).split('\n'), ...huntedHeads(common, key)])
     const found = [...heads].flatMap(commit => PROVIDERS.map(provider => earlierDeclines(common, commit, provider)))
     if (found.some(({ unreadable }) => unreadable.length)) return 'uncertain refusal history'

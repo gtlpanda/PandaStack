@@ -126,7 +126,7 @@ await test('an earlier run of the hunt can be replayed at the commit it hunted',
 }))
 
 await test('skips every hunt with a decline in its records, by either provider, archived, on a finding or unreadable', () =>
-  withHunt(({ plan, item, ledger, save, hunts, base, first, second, commit }) => {
+  withHunt(({ plan, item, ledger, save, hunts, repo, base, first, second, commit }) => {
     const skipOf = () => plan([item()]).items[0].skip
     const other = declined => ({ ...ledger, key: 'other', findings: [], runs: [declined] })
     assert.equal(skipOf(), null)
@@ -155,6 +155,14 @@ await test('skips every hunt with a decline in its records, by either provider, 
     save('other/ledger.json', null)
     assert.equal(skipOf(), 'uncertain refusal history', 'an unreadable ledger')
     rmSync(join(hunts, 'other'), { recursive: true })
+    for (const [name, file, text] of [['its own ledger, set aside unread', join(hunts, KEY, 'ledger-unreadable-1.json'), '{'],
+      ['a shallow repository', join(repo, '.git/shallow'), `${base}\n`], ['a grafted repository', join(repo, '.git/info/grafts'), '']]) {
+      mkdirSync(join(file, '..'), { recursive: true })
+      writeFileSync(file, text)
+      assert.equal(skipOf(), 'uncertain refusal history', name)
+      rmSync(file)
+      assert.equal(skipOf(), null, name)
+    }
     for (const mark of [{ reason: DECLINED_NOTE }, { reason: 'provider declined', declinedBy: 'codex' }]) {
       save(`${KEY}/ledger.json`, { ...ledger, findings: [ledger.findings[0], findingAt(second, 2, { reproduction_artifact: { written: false, ...mark } })] })
       assert.equal(skipOf(), 'recorded decline on a finding')
