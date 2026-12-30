@@ -42,6 +42,7 @@ function binding(repo, candidate) {
   const rows = listing.slice(0, -2).split('\0\0'), roots = new Map();
   for (const row of rows) {
     check(row.startsWith('worktree ')); const root = row.split('\0', 1)[0].slice(9);
+    if (root === candidate.path) check(row === 'worktree ' + root + '\0HEAD ' + candidate.head + '\0detached');
     if (/\0prunable(?: |$)/.test(row) && root !== repo && root !== candidate.path && !entry(join(root, '.git'))) {
       // The checkout vanished, but its private metadata can still hold a lock or run.
       const parent = join(common, 'worktrees');
@@ -57,9 +58,11 @@ function binding(repo, candidate) {
   check(rows.length === roots.size && roots.size === new Set(roots.values()).size && roots.get(repo) === admin && roots.get(candidate.path) === candidate.adminDir);
   return { common, roots, protectedPaths: [candidate.path, state, candidate.adminDir] };
 }
-function huntLocks(common) {
+export function huntLocks(common) {
   const file = join(common, 'native-hunt.lock'), hunts = join(common, 'bughunt');
-  return entry(file) ? [file] : names(hunts).map(key => join(hunts, key, 'native.lock')).filter(entry);
+  if (entry(file)) return [file];
+  // A plain file holds no lock. Anything else that is not a readable folder, such as a link, throws in entry().
+  return names(hunts).filter(key => !lstatIfPresent(join(hunts, key))?.isFile()).map(key => join(hunts, key, 'native.lock')).filter(entry);
 }
 function localMarkers({ common, roots }) {
   for (const admin of new Set([common, ...roots.values()])) {
@@ -163,6 +166,12 @@ function alias(path) {
   catch (error) { if (error.code !== 'ENOENT' || lstatIfPresent(path)) throw error; return join(alias(dirname(path)), basename(path)); }
 }
 function lstatIfPresent(path) { try { return lstatSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
+function gcEntrypoint(path, cwd) {
+  if (basename(path) === 'pandastack.mjs') return true;
+  if (!cwd && !isAbsolute(path)) return false;
+  try { return basename(realpathSync.native(resolve(cwd ?? '/', path))) === 'pandastack.mjs'; }
+  catch { return false; }
+}
 const huntCommand = /(?:^|[\/\s'"])(?:bughunt|hunt|autobuild|intake\.mjs|native-(?:cli|runner|status)\.mjs|review-status\.mjs|gate\.mjs|(?:land|findings|evidence)(?:\.mjs)?)(?:$|[\s'"])/;
 function privatePath(path) {
   for (; path !== '/'; path = dirname(path)) {
@@ -199,8 +208,13 @@ function processActive(protectedPaths) {
       check(cwd.endsWith(' (deleted)') && !entry(cwd));
       cwd = null; // No live base for relative paths. Still inspect absolute arguments and commands.
     }
-    const args = argv.slice(0, -1).split('\0'), commands = [...args];
-    for (const arg of args) {
+    const args = argv.slice(0, -1).split('\0'), commands = [];
+    const gc = +pid === process.pid ? args.findIndex((arg, i) =>
+      arg === 'gc' && i > 0 && gcEntrypoint(args[i - 1], cwd)) : -1;
+    for (const [i, arg] of args.entries()) {
+      // A path option on this report is not a command. Still check the path and its aliases.
+      const option = gc >= 0 && i > gc && ['--repo', '--clones-root'].includes(args[i - 1]);
+      if (!option) commands.push(arg);
       const value = arg.replace(/^--?[^=]+=/, ''); if (!value) continue;
       if (!cwd && !isAbsolute(value)) continue;
       const literal = resolve(cwd ?? '/', value);
@@ -209,7 +223,7 @@ function processActive(protectedPaths) {
       try {
         const resolved = value.split('/').includes('..') ? realpathSync.native(isAbsolute(value) ? value : cwd + '/' + value) : alias(literal);
         if (touches(resolved)) return true;
-        commands.push(resolved);
+        if (!option) commands.push(resolved);
       } catch (error) {
         if (!['ENOENT', 'ENAMETOOLONG', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error;
       }
@@ -233,6 +247,56 @@ export function inspectHuntActivity(repo, candidate) {
     if (override !== undefined) { check(override && folder(resolve(override))); stores.push(resolve(override)); }
     const store = storeActivity(stores, matches); if (store) return { status: 'KEEP', reason: store };
     reason = 'process-visibility'; if (processActive(protectedPaths)) return { status: 'KEEP', reason: 'process-active' };
+    return { status: 'IDLE' };
+  } catch { return { status: 'KEEP', reason }; }
+}
+
+const QUIET_MS = 24 * 60 * 60 * 1000;
+// Change times also move on renames and mode changes. Links are never followed.
+function newestChange(path) {
+  const stat = lstatSync(path); let newest = stat.ctimeMs;
+  if (stat.isDirectory()) for (const name of readdirSync(path)) newest = Math.max(newest, newestChange(join(path, name)));
+  return newest;
+}
+// Each reader returns [pid, working folder] for the processes it can see.
+const folderReaders = {
+  linux: () => names('/proc').filter(name => /^\d+$/.test(name)).flatMap(pid => {
+    try { return [[pid, readlinkSync(join('/proc', pid, 'cwd'))]]; } catch { return []; }
+  }),
+  darwin() {
+    const args = ['-w', '-a', '-d', 'cwd', '-u', String(process.getuid()), '-Fn'];
+    const result = spawnSync('/usr/sbin/lsof', args, { env: { LC_ALL: 'C' }, timeout: 10_000, maxBuffer: 4 << 20 });
+    check(!result.error && result.status === 0);
+    const lines = decoder.decode(result.stdout).split('\n'), rows = []; let pid;
+    check(lines.pop() === '');
+    for (const line of lines) {
+      if (/^p\d+$/.test(line)) pid = line.slice(1);
+      else if (pid && line[0] === 'n') rows.push([pid, line.slice(1).replace(/^\/System\/Volumes\/Data(?=\/)/, '')]);
+      else check(pid && line[0] === 'f');
+    }
+    return rows;
+  },
+};
+// The quiet period covers processes a reader cannot see. A platform without a reader throws, and so does a listing
+// that lacks this process.
+function workingInside(root, platform) {
+  // lsof escapes unusual characters, and a Mac path can differ in case from the one the system reports.
+  check(platform === 'linux' || /^[ -\[\]-~]+$/.test(root));
+  const comparable = path => platform === 'linux' ? path : path.toLowerCase();
+  const rows = folderReaders[platform](); check(rows.some(([pid]) => Number(pid) === process.pid));
+  return rows.some(([, path]) => contains(comparable(root), comparable(path)));
+}
+// Whether a proven hunt checkout is out of use. The caller checks or holds the hunt lock.
+export function inspectHuntQuiet(candidate, now = Date.now(), platform = process.platform) {
+  let reason = 'state-unavailable';
+  try {
+    const state = dirname(candidate.path), common = dirname(dirname(state));
+    reason = 'refusal-retained'; if (readRefusalAtCommon(common) || recordedDeclines(common).length) return { status: 'KEEP', reason };
+    reason = 'state-unavailable';
+    const watched = [candidate.adminDir, ...names(state).filter(name => name !== 'tree').map(name => join(state, name))];
+    if (!(now - Math.max(lstatSync(state).ctimeMs, ...watched.map(newestChange)) >= QUIET_MS)) return { status: 'KEEP', reason: 'recent-hunt' };
+    reason = 'process-visibility';
+    if (workingInside(candidate.path, platform)) return { status: 'KEEP', reason: 'process-active' };
     return { status: 'IDLE' };
   } catch { return { status: 'KEEP', reason }; }
 }

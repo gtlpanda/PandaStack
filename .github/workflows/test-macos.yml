@@ -1,0 +1,65 @@
+# Runs the macOS checks and reports test skips for each pull request.
+name: macOS checks
+on:
+  pull_request:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  macos:
+    name: macOS checks
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      FORCE_COLOR: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: 24
+      - name: Runner versions
+        run: |
+          sw_vers
+          uname -m
+          node --version
+          bash --version
+          git --version
+      - name: Install macOS check tools
+        run: |
+          brew install shellcheck coreutils
+          tools_dir="$RUNNER_TEMP/pandastack-tools"
+          mkdir -p "$tools_dir"
+          timeout_bin="$(brew --prefix coreutils)/bin/gtimeout"
+          "$timeout_bin" --version
+          ln -s "$timeout_bin" "$tools_dir/timeout"
+          echo "$tools_dir" >> "$GITHUB_PATH"
+          shellcheck --version
+      - name: Repository validation
+        id: validation
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: bash scripts/validate.sh 2>&1 | tee "$RUNNER_TEMP/mac-validation.log"
+      - name: Workflow tests
+        id: workflow
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: bash scripts/test-workflow.sh 2>&1 | tee "$RUNNER_TEMP/mac-workflow.log"
+      - name: Autobuild tests
+        id: autobuild
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        working-directory: graphs/autobuild/tool
+        run: |
+          TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+          export TMPDIR
+          AUTOBUILD_STATE_HOME="$(mktemp -d "${TMPDIR%/}/pandastack-autobuild.XXXXXXXX")"
+          export AUTOBUILD_STATE_HOME
+          node --test --test-reporter=tap test/*.test.mjs 2>&1 | tee "$RUNNER_TEMP/mac-autobuild.log"
+      - name: Summarize macOS checks
+        if: ${{ always() }}
+        run: >-
+          node scripts/ci-macos-summary.mjs "$RUNNER_TEMP" "$GITHUB_STEP_SUMMARY"
+          "${{ steps.validation.outcome }}" "${{ steps.workflow.outcome }}" "${{ steps.autobuild.outcome }}"
