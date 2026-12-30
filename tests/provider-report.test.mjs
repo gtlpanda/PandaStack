@@ -279,6 +279,8 @@ await test('counts a decline from the saved list when its own log is gone or dam
     ['both logs damaged', [saved, log('002-hunter', '{'), log('003-reproducer', '{'), log('004-skeptic', failedLog)], [...once, ended]],
     ['another reproducer failed', [saved, log('002-hunter', '{'), log('003-reproducer', failedLog), log('004-reproducer', '{')],
       [row('codex', 'reproducer', 0, 1, 1), row('codex', 'security', 0, 1)]],
+    ['another reproducer succeeded', [[saved[0], { ...saved[1], status: 'escalate' }], log('002-hunter', '{'),
+      log('004-reproducer', { type: 'turn.completed' })], [row('codex', 'reproducer', 0, 1, 0, 1), row('codex', 'security', 0, 1)]],
     ['no list', [log('002-hunter', '{')], [row('codex', 'hunter', 0, 0, 0, 1)]],
     ['one of two damaged', [[saved[0], { ...saved[1], declined: ['reproduce: F1', 'reproduce: F2'] }],
       log('003-reproducer', declinedLog), log('004-reproducer', '{')], [row('codex', 'reproducer', 0, 2)]],

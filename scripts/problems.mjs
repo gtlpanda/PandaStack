@@ -70,7 +70,7 @@ function reproductionRows(record, unassigned) {
 }
 
 function huntProblems(common, tally, diagnostic) {
-  const steps = [], commands = new Map(), contexts = new Map()
+  const steps = [], commands = new Map(), contexts = new Map(), unfinished = new Set()
   const note = (path, message, extra) => diagnostic(join(common, path), message, extra)
   const contextOf = directory => {
     if (!contexts.has(directory)) contexts.set(directory, commandContext(common, directory, readIntake(common, directory)))
@@ -80,6 +80,11 @@ function huntProblems(common, tally, diagnostic) {
     step: row => steps.push(row),
     run: row => {
       const native = row.kind.startsWith('native-')
+      if (native && row.state !== 'ended') {
+        unfinished.add(row.path)
+        note(row.path, row.state === 'running' ? 'hunt still running, open steps not counted'
+          : 'hunt may still be running, open steps not counted')
+      }
       if (row.provider === 'claude') note(row.path, 'no step records', { provider: row.provider })
       const path = native ? row.path + '/result.json' : row.graph?.path ?? row.path
       for (const verdict of reproductionRows(row, () => note(path, 'reproduction run unknown'))) {
@@ -108,8 +113,10 @@ function huntProblems(common, tally, diagnostic) {
   })
   for (const { provider, step, outcome, path, alternate, othersUnknown } of steps) {
     const location = join(common, path)
-    const hits = outcome === 'completed' ? [] : [{ name: 'Step ' + outcome }]
-    tally.count('step-outcome', provider, step, true, alternate ? join(common, alternate) : location, hits, othersUnknown)
+    // A step of a hunt that still runs is not lost: its outcome is not known yet.
+    const known = outcome !== 'unknown' || !unfinished.has(dirname(path))
+    const hits = outcome === 'completed' || !known ? [] : [{ name: 'Step ' + outcome }]
+    tally.count('step-outcome', provider, step, known, alternate ? join(common, alternate) : location, hits, othersUnknown)
     const leaf = commands.get(path)
     if (!leaf?.size) continue
     const files = new Set()

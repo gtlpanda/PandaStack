@@ -226,3 +226,57 @@ await test('tests/problems.test.mjs — a declined step counts once, whatever el
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+await test('tests/problems.test.mjs — open steps are lost work only when their hunt ended', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'problems-open-')))
+  const now = Date.now(), minute = 60_000, day = 24 * 60 * minute
+  const owner = (pid, ago) => ({ pid, at: new Date(now - ago).toISOString() })
+  const gone = spawnSync(process.execPath, ['-e', '']).pid
+  const running = 'hunt still running, open steps not counted', unclear = 'hunt may still be running, open steps not counted'
+  try {
+    for (const [name, { lock, ago = minute, files = {} }, open, gap] of [
+      ['a hunt that runs', { lock: owner(process.pid, 2 * minute) }, 0, running],
+      ['a killed hunt', { lock: owner(gone, 2 * minute) }, 3],
+      ['a hunt that ended without a result', {}, 3],
+      ['an earlier hunt beside one that runs', { lock: owner(process.pid, minute), ago: 9 * minute }, 3],
+      ['a lock older than any hunt', { lock: owner(process.pid, 2 * day), ago: 2 * day - minute }, 0, unclear],
+      ['an old lock of a killed hunt', { lock: owner(gone, 2 * day), ago: 2 * day - minute }, 3],
+      ['a hunt that is saving its result', { lock: owner(process.pid, 2 * minute), files: { 'result.json': '{' } }, 0, running],
+      ['a hunt that saved its result', { lock: owner(process.pid, 2 * minute),
+        files: { 'result.json': { head: 'a'.repeat(40), status: 'escalate', coverage: [], findings: [], history: [] } } }, 3],
+      ['a lock without an owner', { lock: '' }, 0, unclear],
+      ['a lock that names no process', { lock: owner(0, 2 * minute) }, 0, unclear],
+      ['a lock without a time', { lock: { pid: process.pid } }, 0, unclear],
+    ]) {
+      const repo = join(root, name.replaceAll(' ', '-')), state = join(repo, '.git/bughunt/sample')
+      assert.equal(spawnSync('git', ['init', '-q', '--template=', repo]).status, 0)
+      const run = join(state, 'native/hunt-' + (now - ago))
+      for (const id of ['002', '003', '004']) put(join(run, id + '-skeptic.jsonl'), '')
+      put(join(run, '005-skeptic.jsonl'), { type: 'error', message: 'This content was flagged for possible cybersecurity risk.' })
+      for (const [file, data] of Object.entries(files)) put(join(run, file), data)
+      if (lock !== undefined) put(join(state, 'native.lock/owner.json'), lock)
+      const result = spawnSync(process.execPath, [cli, 'problems', '--repo', repo, '--json'],
+        { encoding: 'utf8', env: { ...process.env, PANDASTACK_PAPERCUT_DIR: root } })
+      assert.equal(result.status, 0, result.stderr)
+      const { ranked, tooFewToTell, diagnostics } = JSON.parse(result.stdout)
+      const steps = [...ranked, ...tooFewToTell].filter(row => row.kind === 'step-outcome')
+      assert.equal(steps.find(row => row.name === 'Step unknown')?.count ?? 0, open, name)
+      // What is not known yet is said beside the total, or a rate of the known steps would look too high.
+      const { count, total, unknown } = steps.find(row => row.name === 'Step declined')
+      assert.deepEqual([count, total, unknown], open ? [1, 4, 0] : [1, 1, 3], name)
+      assert.deepEqual(diagnostics.map(row => row.message).filter(message => /running/.test(message)), gap ? [gap] : [], name)
+    }
+    // A hunt has its folder before its first step.
+    for (const [name, lock, gap] of [['just started', owner(process.pid, 2 * minute), running], ['killed at once', owner(gone, 2 * minute), 'unreadable or unclassified record']]) {
+      const repo = join(root, name.replaceAll(' ', '-')), state = join(repo, '.git/bughunt/sample')
+      assert.equal(spawnSync('git', ['init', '-q', '--template=', repo]).status, 0)
+      mkdirSync(join(state, 'native/hunt-' + (now - minute)), { recursive: true })
+      put(join(state, 'native.lock/owner.json'), lock)
+      const result = spawnSync(process.execPath, [cli, 'problems', '--repo', repo, '--json'],
+        { encoding: 'utf8', env: { ...process.env, PANDASTACK_PAPERCUT_DIR: root } })
+      assert.deepEqual(JSON.parse(result.stdout).diagnostics.map(row => row.message), [gap], name)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

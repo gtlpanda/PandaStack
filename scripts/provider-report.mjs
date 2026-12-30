@@ -2,7 +2,7 @@
 import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, writeSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { LENSES, PROVIDERS, ledgerProblems } from '../core/skills/findings/findings.mjs'
-import { schemaProblems } from '../graphs/hunt/skills/bughunt/native-runner.mjs'
+import { processGone, schemaProblems } from '../graphs/hunt/skills/bughunt/native-runner.mjs'
 import { nativeArtifactPath, nativeCommonDirectory, readNativeArtifact } from '../graphs/hunt/skills/bughunt/native-status.mjs'
 
 const outcomes = ['completed', 'declined', 'ended', 'unknown']
@@ -21,6 +21,7 @@ const labelSteps = [[/^impact map$/, 'impact-mapper'], [/^skeptic: /, 'skeptic']
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const MiB = 1024 ** 2
 const protocolLimit = 16 * MiB
+const lockLimit = 24 * 60 * 60_000
 const decoder = new TextDecoder('utf-8', { fatal: true })
 const ledgerFilename = /^ledger(?:-[a-zA-Z0-9_-]+)?\.json$/
 
@@ -172,7 +173,7 @@ function readStatus(common, directory) {
   } catch { return { present: true } }
 }
 
-function inspectNative(common, { path: directory, status: snapshot, data: runResult, run }, count, issue, observer) {
+function inspectNative(common, { path: directory, status: snapshot, data: runResult, run, state }, count, issue, observer) {
   const names = new Set(entries(common, directory).map(entry => entry.name))
   if (observer && runResult !== undefined && names.has('result.json') && !isGraphResult(runResult)) {
     issue(directory + '/result.json')
@@ -207,7 +208,8 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
   }
   if (!indexed.size && !unassigned.size) {
     count('codex', 'run', 'unknown')
-    issue(directory)
+    // A hunt that has just started has no step yet.
+    if (state === 'ended') issue(directory)
   }
 
   const graph = isGraphResult(runResult) ? runResult : null
@@ -263,7 +265,8 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
     } catch { /* An unreadable or incomplete step stays unknown. */ }
     const alternate = !names.has(id + '.jsonl') && (snapshot.present ? directory + '/status.json'
       : names.has(id + '.jsonl.stderr') ? logfile + '.stderr' : undefined)
-    const listed = outcome === 'completed' || ['declined', 'failed'].includes(protocol) ? null : settle(step)
+    // Only a step without a readable end can be the one that a listed decline is about.
+    const listed = ['success', 'declined', 'failed'].includes(protocol) ? null : settle(step)
     count('codex', listed ?? step, listed ? 'declined' : outcome, logfile, alternate || undefined)
   }
   for (const step of unlogged) {
@@ -329,15 +332,32 @@ function listRecords(common, path, problems) {
   }
 }
 
+// Whether the hunt that made a run folder still runs: 'running', 'ended', or 'unclear'. A hunt holds native.lock until it
+// has saved its result, so without the lock it ended. A killed hunt leaves the lock, and its process is gone.
+function huntState(common, state, started) {
+  try { if (!entries(common, state).some(entry => entry.name === 'native.lock')) return 'ended' } catch { return 'unclear' }
+  const owner = readJson(common, state + '/native.lock/owner.json')
+  const locked = Date.parse(owner?.at)
+  if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0 || !Number.isFinite(locked)) return 'unclear'
+  if (started < locked) return 'ended' // The lock belongs to a later hunt.
+  if (processGone(owner.pid)) return 'ended'
+  // Hunts have a time limit, so the process that has the number of an old lock is most likely another one.
+  return Date.now() - locked > lockLimit ? 'unclear' : 'running'
+}
+
 function nativeRecord(common, directory, entry) {
   const path = directory + '/' + entry.name
   if (!entry.isDirectory() || !nativePath.test(path)) return unknownRun(path)
   const name = nativeName.exec(entry.name)
   const status = readStatus(common, path)
+  // Read before the result: a hunt that ends in between has saved it by then.
+  const state = huntState(common, dirname(directory), name ? Number(name[2]) : NaN)
   const data = readJson(common, path + '/result.json', 16 * MiB, { absent: true })
   if (!name && !isGraphResult(data) && status.data?.run?.id !== entry.name) return unknownRun(path)
   const kind = !name ? 'native-legacy' : name[1] === 'hunt' ? 'native-standalone' : 'native-autobuild'
-  return { path, kind, provider: 'codex', time: name ? Number(name[2]) : NaN, status, data }
+  return { path, kind, provider: 'codex', time: name ? Number(name[2]) : NaN, status, data,
+    // A result that cannot be read may be one that is being written.
+    state: data == null && !status.present ? state : 'ended' }
 }
 
 function lastRun(data) {
