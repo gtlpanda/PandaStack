@@ -17,7 +17,7 @@ The host checks the current feature's acceptance tests, frozen inputs and Git
 controls before committing. Put fast checks such as secret scanning in
 `commitGate` (the same named-command format as `gate`). Full regressions, periodic
 review and the final hunt are deferred to the PR stage. They remain pending;
-a feature commit is not merge approval. Existing provider refusals stay stopped.
+a feature commit is not merge approval.
 
 `autobuild check --phase commit --feature ID` runs the focused gate.
 `autobuild check --phase full` (also the default `check`) runs the full configured
@@ -423,7 +423,7 @@ sleeping steps.
 | 12 | The bug hunt needs a human (findings left open, or it could not run or land) |
 | 13 | The final review ended twice without its `chore(review)` commit; rerun to retry it |
 | 14 | A managed decision could not safely release the selected builder |
-| 15 | The provider refused the work (not retried) |
+| 15 | The provider declined the work (not retried; another provider may take it with `--backend`) |
 | 16 | Every feature is flagged passing, but the final full gate (CI parity included) failed |
 | 130 | Interrupted |
 

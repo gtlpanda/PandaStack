@@ -14,10 +14,6 @@ export async function main(args) {
     const { providerReportMain } = await import('./provider-report.mjs')
     return providerReportMain(args.slice(1))
   }
-  if (args?.[0] === 'refusal') {
-    const { refusalMain } = await import('../graphs/hunt/skills/bughunt/refusal-cli.mjs')
-    return refusalMain(args.slice(1))
-  }
   if (args?.[0] === 'gc') {
     const { gcMain } = await import('./gc.mjs')
     return gcMain(args.slice(1))

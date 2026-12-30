@@ -14,7 +14,7 @@ import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
-import { declinedSteps, readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -60,8 +60,8 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
   return { stateDir, key, branch, fixDir, head }
 }
 
-// A free name for the ledger being set aside: two hunts can share a stamp, and an earlier ledger may record a decline.
-function archivePath(stateDir, stamp) {
+// A free name for a ledger kept beside the live one: two hunts can share a stamp, and an earlier ledger may record a decline.
+export function archivePath(stateDir, stamp) {
   let path = join(stateDir, `ledger-${stamp}.json`)
   for (let n = 2; existsSync(path); n += 1) path = join(stateDir, `ledger-${stamp}-${n}.json`)
   return path
@@ -75,12 +75,12 @@ export function keepAttempt(repo, branch, stamp) {
 }
 
 // What the session saved: {ledger, lastRun, finished}. finished means its last
-// run is done at `head`, the commit the hunt was prepared at, with no step its provider declined.
+// run is done at `head`, the commit the hunt was prepared at.
 export function readHunt({ stateDir, key, head }) {
   let ledger = null
   try { ledger = readLedger(join(stateDir, 'ledger.json'), key) } catch { ledger = null }
   const lastRun = ledger && ledger.runs.length ? ledger.runs[ledger.runs.length - 1] : null
-  return { ledger, lastRun, finished: Boolean(lastRun && lastRun.status === 'done' && lastRun.head === head && !declinedSteps(ledger).length) }
+  return { ledger, lastRun, finished: Boolean(lastRun && lastRun.status === 'done' && lastRun.head === head) }
 }
 
 // The fix commits the ledger calls verified.
