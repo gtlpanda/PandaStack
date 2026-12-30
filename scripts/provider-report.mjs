@@ -21,9 +21,13 @@ const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const MiB = 1024 ** 2
 const protocolLimit = 16 * MiB
 const decoder = new TextDecoder('utf-8', { fatal: true })
+const ledgerFilename = /^ledger(?:-[a-zA-Z0-9_-]+)?\.json$/
 
-function readJson(common, path, limit = MiB) {
-  try { return JSON.parse(decoder.decode(readNativeArtifact(common, path, limit))) }
+function readJson(common, path, limit = MiB, { absent = false } = {}) {
+  try {
+    const bytes = readNativeArtifact(common, path, limit, { absent })
+    return bytes === null ? undefined : JSON.parse(decoder.decode(bytes))
+  }
   catch { return null }
 }
 
@@ -196,7 +200,9 @@ function readStatus(common, directory) {
 
 function inspectNative(common, { path: directory, status: snapshot, data: runResult }, declined, count, issue, observer) {
   const names = new Set(entries(common, directory).map(entry => entry.name))
-  if (observer && names.has('result.json') && !isGraphResult(runResult)) issue(directory + '/result.json')
+  if (observer && runResult !== undefined && names.has('result.json') && !isGraphResult(runResult)) {
+    issue(directory + '/result.json')
+  }
   const status = snapshot.data
   const leaves = new Map()
   if (status?.version === 1 && status.state === 'blocked'
@@ -280,7 +286,7 @@ function inspectLedger(record, count, issue, observeRun) {
     const providers = new Set(Array.isArray(data?.coverage)
       ? data.coverage.map(entry => entry?.provider).filter(value => PROVIDERS.includes(value)) : [])
     observeRun({ ...record, provider: provider === 'unknown' && providers.size === 1 ? [...providers][0] : provider,
-      usable: usable || Boolean(record.graph) })
+      usable: usable || Boolean(record.graph) || (kind === 'workflow-result' && isGraphResult(data)) })
   }
   const invalid = () => {
     count(provider, 'ledger', 'unknown')
@@ -298,12 +304,11 @@ function inspectLedger(record, count, issue, observeRun) {
     // A failed ledger save can carry coverage from an earlier completed head.
     if (!stable) return invalid()
   }
-  notify(true)
-
   const lenses = data.coverage.map(entry => entry?.lens)
   if (!lenses.length || lenses.some(lens => !LENSES.includes(lens)) || new Set(lenses).size !== lenses.length) {
     return invalid()
   }
+  notify(true)
   for (const entry of data.coverage) {
     if (entry.assignedTo) continue
     const attributed = entry.provider ?? provider
@@ -328,7 +333,7 @@ function nativeRecord(common, directory, entry) {
   if (!entry.isDirectory() || !nativePath.test(path)) return unknownRun(path)
   const name = nativeName.exec(entry.name)
   const status = readStatus(common, path)
-  const data = readJson(common, path + '/result.json', 16 * MiB)
+  const data = readJson(common, path + '/result.json', 16 * MiB, { absent: true })
   if (!name && !isGraphResult(data) && status.data?.run?.id !== entry.name) return unknownRun(path)
   const kind = !name ? 'native-legacy' : name[1] === 'hunt' ? 'native-standalone' : 'native-autobuild'
   return { path, kind, provider: 'codex', time: name ? Number(name[2]) : NaN, status, data }
@@ -361,13 +366,25 @@ function addLedgerRecords(common, directory, filenames, workflow, native) {
   const records = []
   const represented = new Set()
   const summaries = new Map()
-  const ledgerFiles = filenames.filter(name => /^ledger(?:-[a-zA-Z0-9_-]+)?\.json$/.test(name))
+  const ledgerFiles = filenames.filter(name => ledgerFilename.test(name))
   // Claim a duplicated snapshot in the current ledger before archived copies.
   ledgerFiles.sort((a, b) => Number(b === 'ledger.json') - Number(a === 'ledger.json') || a.localeCompare(b))
-  let current = null
+  let current = null, refreshed
   for (const name of ledgerFiles) {
     const path = directory + '/' + name
-    const data = readJson(common, path, 16 * MiB)
+    let data = readJson(common, path, 16 * MiB, { absent: true })
+    if (data === undefined) {
+      // A ledger may move to an archive between listing and reading its old name.
+      if (refreshed === undefined) {
+        try {
+          refreshed = new Set(entries(common, directory).map(entry => entry.name).filter(file => ledgerFilename.test(file)))
+          for (const file of refreshed) if (!ledgerFiles.includes(file)) ledgerFiles.push(file)
+          if (refreshed.has(name)) data = readJson(common, path, 16 * MiB)
+        } catch { refreshed = null }
+      }
+      if (data === undefined && refreshed && !refreshed.has(name)) continue
+      data ??= null
+    }
     const run = lastRun(data)
     const key = runKey(run)
     const provider = workflow ? 'claude' : 'unknown'

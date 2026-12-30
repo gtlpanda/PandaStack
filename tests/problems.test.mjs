@@ -41,7 +41,8 @@ await test('tests/problems.test.mjs — counts opportunities and gaps without ch
     symlinkSync(dirname(join(installed, name)), join(run, 'config/skills/sample'))
     mkdirSync(join(state, 'repro/F1'), { recursive: true })
     const review = 'a'.repeat(40)
-    const outcome = { head: review, status: 'escalate', coverage: [], findings: [], history: [
+    const inherited = [{ finding_id: 'F1', head: review, reproduction_artifact: { written: true, verdict: 'ERROR' } }]
+    const outcome = { head: review, status: 'escalate', coverage: [], findings: inherited, history: [
       { node: 'run', kind: 'repro', finding: 'F1', verdict: 'ERROR' },
       { node: 'run', kind: 'repro', finding: 'F2', verdict: 'REPRODUCED' },
     ] }
@@ -50,6 +51,7 @@ await test('tests/problems.test.mjs — counts opportunities and gaps without ch
       { node: 'run', kind: 'repro', finding: 'F4', verdict: 'ERROR' },
     ] })
     const rates = join(state, 'native/hunt-124')
+    put(join(rates, 'result.json'), { ...outcome, history: [{ node: 'hunt', error: 'no result' }] })
     const routine = join(installed, 'graphs/check/skills/sample/routine.md')
     const close = join(installed, 'graphs/check/skills/sample/close.md')
     for (const file of [routine, close]) put(file, '')
@@ -74,6 +76,10 @@ await test('tests/problems.test.mjs — counts opportunities and gaps without ch
     const claude = join(second, '.git/bughunt/claude')
     put(join(claude, 'run.js'), '')
     put(join(claude, 'input.json'), '{}')
+    const coverage = { lens: 'logic', provider: 'claude', status: 'covered' }
+    const ledger = join(claude, 'ledger.json')
+    put(ledger, { version: 1, key: 'claude', findings: [], status: 'done', target: { head: review },
+      runs: [{ head: review, status: 'done' }], coverage: [coverage, coverage] })
     put(join(claude, 'result.json'), outcome)
     const store = join(root, 'papercuts.jsonl')
     const reports = [1, 2, 3].map(i => JSON.stringify({
@@ -81,7 +87,8 @@ await test('tests/problems.test.mjs — counts opportunities and gaps without ch
       agent: i === 2 ? 'claude' : 'codex', tried: 'fixture scan', expected: 'ok',
       actual: 'Authorization: Bearer TestSecret12345\u001b[0m\nPRIVATE_SECOND_LINE', fix: 'describe error',
     }))
-    const bytes = '{\n' + reports.join('\n') + '\n'
+    const otherTool = JSON.stringify({ ...JSON.parse(reports[0]), tool: 'Fixture' })
+    const bytes = '{\n' + [...reports, otherTool].join('\n') + '\n'
     put(store, bytes)
     chmodSync(store, 0o644)
     const call = (...args) => spawnSync(process.execPath, [cli, 'problems', ...args], {
@@ -112,7 +119,9 @@ await test('tests/problems.test.mjs — counts opportunities and gaps without ch
     assert.equal(papercut.example.path, store)
     assert.equal(papercut.example.line, 4)
     assert.equal(papercut.example.text, 'Authorization: Bearer <redacted: credential>')
+    assert.deepEqual(tooFewToTell.filter(r => r.kind === 'papercut').map(r => [r.step, r.count, r.total]), [['Fixture', 1, 1]])
     assert.ok(diagnostics.some(d => d.provider === 'claude' && d.total === null && d.message === 'no step records'))
+    assert.ok(diagnostics.some(d => d.path === ledger && d.message === 'unreadable or unclassified record'))
     assert.ok(diagnostics.some(d => d.message === 'damaged protocol'))
     assert.ok(diagnostics.some(d => d.message.includes('unreadable papercut')))
     assert.ok(diagnostics.some(d => d.message.includes('hunt store')))

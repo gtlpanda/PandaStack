@@ -293,10 +293,10 @@ await test('reports a truncated protocol log without counting its terminal event
   assert.equal(result.stderr.includes(privateText), false)
 }))
 
-function callWithHook({ dir, repo }, source, env = {}) {
+function callWithHook({ dir, repo }, source, env = {}, command = 'provider-report') {
   const file = join(dir, 'hook.mjs')
   writeFileSync(file, source)
-  return spawnSync(process.execPath, ['--import', file, cli, 'provider-report', '--json'], {
+  return spawnSync(process.execPath, ['--import', file, cli, command, '--json'], {
     cwd: repo, encoding: 'utf8', timeout: 15000, env: { ...process.env, ...env },
   })
 }
@@ -503,6 +503,62 @@ syncBuiltinESMExports()
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'logic', 0, 1)])
   assert.doesNotMatch(result.stderr, /unknown.*status\.json/)
+}))
+
+await test('counts an archived reproduction once when a newer ledger inherits it', () => fixture(f => {
+  const live = 'bughunt/sample/ledger.json'
+  const covered = [{ ...logicCoverage[0], provider: 'codex' }]
+  const findings = [{
+    finding_id: 'F1', head, file_path: 'src/example.js', line_range: [1, 1],
+    bug_category: 'logic', severity: 'MEDIUM', confidence: 75, title: 'Empty item', description: 'An empty item is saved.',
+    failure_scenario: { trigger: 'Empty item', path: 'Save', observable: 'An empty item is saved' },
+    expected_behavior: 'No item is saved.', actual_behavior: 'The empty item is saved.',
+    evidence: [{ file: 'src/example.js', line: 1, quote: 'save(item)' }],
+    verification_status: 'confirmed', fix_status: 'none', history: [], test_results: [],
+    reproduction_artifact: { written: true, verdict: 'ERROR' },
+  }]
+  f.put(live, logicLedger([runAt(11, head)], { coverage: covered, findings }))
+  f.put('bughunt/sample/ledger-later.json', logicLedger([runAt(11, head), runAt(12, head)], { coverage: covered, findings }))
+  const result = callWithHook(f, `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const readdir = fs.readdirSync
+let moved = false
+fs.readdirSync = (file, ...args) => {
+  const entries = readdir(file, ...args)
+  if (!moved && file === process.env.FIXTURE_STATE) {
+    moved = true
+    fs.renameSync(file + '/ledger.json', file + '/ledger-first.json')
+  }
+  return entries
+}
+syncBuiltinESMExports()
+`, { FIXTURE_STATE: join(f.repo, '.git/bughunt/sample'), PANDASTACK_PAPERCUT_DIR: f.dir }, 'problems')
+  assert.equal(result.status, 0, result.stderr)
+  const { diagnostics, tooFewToTell } = JSON.parse(result.stdout)
+  const errors = tooFewToTell.filter(r => r.kind === 'reproduction-error')
+  assert.deepEqual(errors.map(r => [r.count, r.total, r.example.path]),
+    [[1, 1, join(f.repo, '.git/bughunt/sample/ledger-first.json')]])
+  assert.ok(diagnostics.some(d => d.message === 'reproduction run unknown' && d.path.endsWith('/ledger-later.json')))
+  assert.equal(diagnostics.some(d => d.path.endsWith('/ledger.json')), false)
+}))
+
+await test('does not diagnose a native result published after its absent snapshot', () => fixture(f => {
+  f.put(runDir + '/001-advisor.jsonl', failedLog)
+  f.put('staged-result.json', graphResult('done'))
+  const result = callWithHook(f, `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const readdir = fs.readdirSync
+fs.readdirSync = (file, ...args) => {
+  if (file === process.env.FIXTURE_RUN) fs.copyFileSync(process.env.FIXTURE_STAGED, file + '/result.json')
+  return readdir(file, ...args)
+}
+syncBuiltinESMExports()
+`, { FIXTURE_RUN: join(f.repo, '.git', runDir), FIXTURE_STAGED: join(f.repo, '.git/staged-result.json'),
+    PANDASTACK_PAPERCUT_DIR: f.dir }, 'problems')
+  assert.equal(result.status, 0, result.stderr)
+  const { diagnostics, tooFewToTell } = JSON.parse(result.stdout)
+  assert.equal(diagnostics.some(({ path }) => path.endsWith('/result.json')), false)
+  assert.ok(tooFewToTell.some(row => row.kind === 'step-outcome' && row.name === 'Step ended'))
 }))
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = summary().fail ? 1 : 0

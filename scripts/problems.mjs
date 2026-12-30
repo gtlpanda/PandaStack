@@ -51,23 +51,20 @@ function tally() {
   }
 }
 
-function reproductionRows(record) {
+function reproductionRows(record, unassigned) {
   if (!record.usable) return []
-  const rows = []
-  const findings = new Set()
-  const { history, findings: saved } = record.graph?.data ?? record.data
-  for (const entry of Array.isArray(history) ? history : []) {
-    if (entry?.node === 'run' && entry.kind === 'repro') {
-      rows.push(entry.verdict)
-      findings.add(entry.finding)
-    }
+  const data = record.graph?.data ?? record.data
+  if (record.graph || record.kind === 'workflow-result' || record.kind.startsWith('native-')) {
+    return data.history.filter(entry => entry?.node === 'run' && entry.kind === 'repro').map(entry => entry.verdict)
   }
-  for (const finding of Array.isArray(saved) ? saved : []) {
-    const artifact = finding?.reproduction_artifact
-    if (!artifact || finding.stale === true || findings.has(finding.finding_id)) continue
-    if (artifact.written === true || artifact.verdict != null) rows.push(artifact.verdict)
+  // A ledger with one run can attribute its findings. A later snapshot can carry them forward.
+  const attempts = data.findings.filter(finding => finding.head === data.target.head && finding.stale !== true)
+    .map(finding => finding.reproduction_artifact).filter(artifact => artifact?.written === true || artifact?.verdict != null)
+  if (attempts.length && data.runs.length !== 1) {
+    unassigned()
+    return []
   }
-  return rows
+  return attempts.map(artifact => artifact.verdict)
 }
 
 function huntProblems(common, tally, diagnostic) {
@@ -80,7 +77,7 @@ function huntProblems(common, tally, diagnostic) {
       if (native) runs.set(row.path, row.intake)
       if (row.provider === 'claude') note(row.path, 'no step records', { provider: row.provider })
       const path = native ? row.path + '/result.json' : row.graph?.path ?? row.path
-      for (const verdict of reproductionRows(row)) {
+      for (const verdict of reproductionRows(row, () => note(path, 'reproduction run unknown'))) {
         const hits = verdict === 'ERROR' ? [{ name: 'Reproduction ended ERROR' }] : []
         const known = reproVerdicts.has(verdict)
         tally.count('reproduction-error', row.provider, 'reproduction', known, join(common, path), hits)
@@ -136,7 +133,7 @@ function papercuts(diagnostic) {
     const groups = summarize(reports)
     const totals = new Map(), locations = new Map(reports.map((report, i) => [report, lineNumbers[i]]))
     for (const group of groups) {
-      const tool = group.tool.toLowerCase()
+      const { tool } = group
       totals.set(tool, (totals.get(tool) ?? 0) + group.count)
     }
     return groups.map(group => {
@@ -144,7 +141,7 @@ function papercuts(diagnostic) {
       if (!providers.length) providers.push('unknown')
       return {
         kind: 'papercut', name: 'Papercut', step: safe(group.tool), subject: safe(group.signature),
-        provider: providers.join(', '), providers, count: group.count, total: totals.get(group.tool.toLowerCase()),
+        provider: providers.join(', '), providers, count: group.count, total: totals.get(group.tool),
         unknown: skipped ? null : 0,
         example: { ...example(path), line: locations.get(group.latest), text: exampleLine(group.latest.actual) },
       }

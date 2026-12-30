@@ -23,8 +23,18 @@ await test('tests/problem-commands.test.mjs — only explicit reads of a differe
     const facts = (command, exit = 0, output = false, ctx = context) => commandFacts({ command, exit, output }, ctx)
     assert.deepEqual([...facts('cat "' + path + '"').files], [name])
     assert.deepEqual([...facts('cd "' + dirname(path) + '" && head -n 1 "read me.js"').files], [name])
+    assert.deepEqual([...facts('cd "' + root + '" && cd core/skills/example && cat "read me.js"').files], [name])
+    assert.deepEqual([...facts('cd "' + dirname(path) + '" && cd ../example && cat "read me.js"').files], [name])
     assert.deepEqual([...facts('/bin/zsh -lc \'cat "' + path + '"\'').files], [name])
+    assert.deepEqual([...facts('/bin/bash -l -c \'cat "' + path + '"\'').files], [name])
     assert.deepEqual([...facts('rg --color never absent "' + path + '"', 1).files], [name])
+    for (const command of [
+      'test -f generated.json && rg marker "' + path + '"',
+      'cd missing && rg marker "' + path + '"',
+    ]) {
+      const result = facts(command, 1)
+      assert.deepEqual([result.tool, result.failed, result.files.size], ['shell command', true, 0], command)
+    }
     for (const command of [
       'rg "' + path + '" README.md', 'echo "' + path + '"', 'rg --files "' + path + '"',
       'cat --help "' + path + '"', 'sed -n "' + path + '"', 'true || cat "' + path + '"',
@@ -56,6 +66,6 @@ await test('tests/problem-commands.test.mjs — names Git subcommands and preser
   check('git merge-base HEAD main', 1, false, 'git merge-base', true)
   check('git grep example', 1, true, 'git grep', true)
   check('git show-ref', 1, null, 'git show-ref', true)
-  check('false && git diff --quiet', 1, false, 'git diff', true)
+  check('false && git diff --quiet', 1, false, 'shell command', true)
   check('git --unknown-option diff --quiet', 1, false, 'git', true)
 })

@@ -281,7 +281,17 @@ await test('regroups old reports on specific failure markers without merging nea
   assert.equal(signature(rows[0]), signature(rows[1]))
   assert.notEqual(signature({ ...rows[0], tried: 'example scan1 --fast' }),
     signature({ ...rows[0], tried: 'example scan2 --fast' }))
+  const withPath = (path, flag = '--fast') => signature({
+    ...GOOD, tool: 'example', tried: `example scan --input=${path} ${flag}`, actual: `Unknown option: ${flag}`,
+  })
+  assert.equal(withPath('"/tmp/run-a/input file"'), withPath('relative/run-b/input'))
+  assert.notEqual(withPath('/tmp/run-a/input'), withPath('/tmp/run-b/input', '--slow'))
   assert.equal(signature({ tool: 'example', tried: null, actual: '' }), signature({ tool: 'example', tried: '', actual: null }))
+})
+
+await test('keeps papercuts for tooling names that differ only by case separate', () => {
+  const rows = ['Codec', 'codec'].map(tool => ({ ...GOOD, tool, at: '2026-01-01', signature: 'same' }))
+  assert.deepEqual(summarize(rows).map(({ tool, count }) => [tool, count]), [['Codec', 1], ['codec', 1]])
 })
 
 await test('read-only reports keep permissions and bytes and retain physical line numbers', () => {

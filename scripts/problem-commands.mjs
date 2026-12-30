@@ -1,11 +1,13 @@
 // Classify saved shell command metadata and recognize explicit reads of PandaStack files.
 import { readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { simpleCommands, shellWords } from '../graphs/autobuild/tool/lib/shell-words.mjs'
+import { shellWords } from '../graphs/autobuild/tool/lib/shell-words.mjs'
 
 const search = new Set(['grep', 'rg'])
 const readers = new Set(['cat', 'head', 'tail', 'nl', 'wc', 'sed', ...search])
 const shell = /(?:^|\/)(?:bash|sh|zsh)$/
+const shellFlags = /^-[a-z]*c[a-z]*$/i
+const shellOperators = new Set(['&&', '||', ';', '|', '&', '\n', '(', ')'])
 const plainPath = value => typeof value === 'string' && value.length > 0 && !/[\p{Cc}$`*?\[\]{}<>~]/u.test(value)
 const below = (root, path) => root === '/' || path.startsWith(root + '/')
 const physical = path => { try { return realpathSync(path) } catch { return null } }
@@ -99,39 +101,51 @@ function pandaFile(cwd, operand, context) {
   return null
 }
 
+// A successful straight chain establishes which literal readers ran and where.
+function readChain(tokens) {
+  const reads = []
+  let cwd = '.'
+  for (let start = 0; start < tokens.length;) {
+    const next = tokens.indexOf('&&', start)
+    const words = tokens.slice(start, next === -1 ? tokens.length : next)
+    if (words.some(word => shellOperators.has(word))) return []
+    const [bin, ...args] = words[0] === 'builtin' ? words.slice(1) : words
+    if (bin === 'cd') {
+      const [dir] = args
+      if (args.length !== 1 || !plainPath(dir) || dir.startsWith('-')) return []
+      if (!isAbsolute(cwd) && !isAbsolute(dir) && dir.split('/').includes('..')) return []
+      cwd = isAbsolute(dir) ? resolve(dir) : join(cwd, dir)
+    } else if (bin && readers.has(basename(bin))) reads.push({ cwd, bin: basename(bin), args })
+    else return []
+    if (next === -1) break
+    start = next + 1
+  }
+  return reads
+}
+
 export function commandFacts({ command, exit, output }, context) {
-  let commands = []
-  let uncertain = false
-  let compound = false
+  let tokens = []
   if (typeof command === 'string' && command.length <= 32768) {
     try {
       const words = shellWords(command)
-      const zsh = /(?:^|\/)zsh$/.test(words[0]) && /^-[a-z]*c[a-z]*$/i.test(words[1]) && words.length === 3
-      const script = zsh ? words[2] : command
-      const tokens = zsh ? shellWords(script) : words
-      compound = tokens.some(word => ['&&', '||', ';', '|', '&', '\n'].includes(word))
-      // An OR branch may be skipped. The shared tokenizer also discards a leading
-      // parent traversal in relative cd, so it cannot anchor those operands.
-      uncertain = tokens.includes('||') || tokens.some((word, i) => word === 'cd' &&
-        typeof tokens[i + 1] === 'string' && !isAbsolute(tokens[i + 1]) && tokens[i + 1].split('/').includes('..'))
-      commands = simpleCommands(script)
-        .filter(({ words }) => !(words.length === 2 && shell.test(words[0]) && /^-[a-z]*c[a-z]*$/i.test(words[1])))
+      const zsh = /(?:^|\/)zsh$/.test(words[0]) && shellFlags.test(words[1]) && words.length === 3
+      const script = words.indexOf('(')
+      const wrapped = shell.test(words[0]) && script > 1 && shellFlags.test(words[script - 1]) && words.at(-1) === ')'
+      tokens = zsh ? shellWords(words[2]) : wrapped ? words.slice(script + 1, -1) : words
     } catch { /* Unparsed shell text supplies no file or command name. */ }
   }
-  const words = commands.at(-1)?.words ?? []
-  const last = basename(words[0] ?? '')
-  const git = last === 'git' ? gitCommand(words) : null
-  const tool = git ? 'git ' + git.subcommand : toolWord.test(last) ? last : 'command'
-  const noMatch = search.has(last) && output === false
-  const answer = exit === 1 && (noMatch || (!compound && commands.length === 1 && gitExitIsAnswer(git, output)))
-  const failed = !Number.isInteger(exit) || exit < 0 || (search.has(last) && exit === 1 && output === null)
+  const compound = tokens.some(word => shellOperators.has(word))
+  const bin = compound ? '' : basename(tokens[0] ?? '')
+  const git = bin === 'git' ? gitCommand(tokens) : null
+  const tool = compound ? 'shell command' : git ? 'git ' + git.subcommand : toolWord.test(bin) ? bin : 'command'
+  const noMatch = search.has(bin) && output === false
+  const answer = exit === 1 && (noMatch || gitExitIsAnswer(git, output))
+  const failed = !Number.isInteger(exit) || exit < 0 || (search.has(bin) && exit === 1 && output === null)
     ? null : exit !== 0 && !answer
   const files = new Set()
-  if (failed === false && context && !uncertain) {
-    for (const { cwd, words: [bin, ...args] } of commands) {
-      const reader = basename(bin)
-      if (!readers.has(reader)) continue
-      for (const operand of operands(reader, args)) {
+  if (failed === false && context) {
+    for (const { cwd, bin, args } of readChain(tokens)) {
+      for (const operand of operands(bin, args)) {
         const path = pandaFile(cwd, operand, context)
         if (path) files.add(path)
       }

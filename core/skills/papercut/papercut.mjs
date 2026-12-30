@@ -256,6 +256,12 @@ function groupTool(fields) {
     ? tool.replace(/^shell/i, 'bash') : tool
 }
 
+function optionWord(word) {
+  const prefix = /^-{1,2}[\w-]+=/.exec(word)?.[0] ?? ''
+  const value = word.slice(prefix.length).replace(/^(['"])(.*)\1$/, '$2')
+  return value.includes('/') && !value.startsWith('-') ? prefix + '<path>' : word
+}
+
 function failureKey(fields) {
   if (typeof fields.tried !== 'string' || typeof fields.actual !== 'string') return null
   const tool = groupTool(fields)
@@ -263,8 +269,9 @@ function failureKey(fields) {
   const markers = new Set(Array.from(fields.actual.matchAll(optionError), match => match[1]))
   if (markers.size === 1) {
     const [flag] = markers
-    if (command.split(/\s+/).some(word => word === flag || word.startsWith(flag + '='))) {
-      return ['unsupported option', tool.toLowerCase(), command.replace(/\s+/g, ' '), flag]
+    const words = command.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []
+    if (words.some(word => word === flag || word.startsWith(flag + '='))) {
+      return ['unsupported option', tool, words.map((word, i) => i ? optionWord(word) : word).join(' '), flag]
     }
   }
   const hook = /^bash profile \(([\w.-]+) ([\w.-]+) hook\)$/i.exec(tool)
@@ -394,7 +401,7 @@ export function summarize(reports) {
     const diagnosis = failureKey(r)
     const tool = groupTool(r)
     const sig = diagnosis ? digest(diagnosis) : r.signature
-    const key = JSON.stringify([tool.toLowerCase(), sig])
+    const key = JSON.stringify([tool, sig])
     const g = groups.get(key) ?? { tool, signature: sig, count: 0, first: r.at, last: r.at, agents: new Set(), repos: new Set(), latest: r }
     g.count++
     if (r.at < g.first) g.first = r.at
