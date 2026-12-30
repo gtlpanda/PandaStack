@@ -160,14 +160,14 @@ function readProtocol(common, path, eventRead, damaged, open) {
       if (event?.type === 'error' || event?.type === 'turn.failed') {
         const message = event.type === 'error' ? event.message : event.error?.message
         if (isDeclineMessage(message)) {
-          if (!eventRead) return 'declined'
           terminal = 'declined'
+          if (!eventRead) break
           continue
         }
         terminal = 'failed'
       }
     }
-    return terminal
+    return grew ? 'unknown' : terminal
   } finally { closeSync(fd) }
 }
 
