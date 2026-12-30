@@ -2,7 +2,7 @@
 // never sent to that provider again at the same commit, another provider may take it, and the gap itself is never a pass.
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -86,11 +86,11 @@ async function hunt(f, { decline = [], limited = [], bugs = {}, verdict = 'confi
     mode, fixBranch: f.prep.branch, processRunner, elsewhere, log: line => logs.push(line), isolationProbe: () => ({ pidns: true }), ...options })
   return { ...run, sent, logs, commands }
 }
-// How often provider-report counts a declined step, one number per row.
+// Each declined step provider-report counts, as step:count.
 function declineCounts(f) {
   const r = spawnSync(process.execPath, [join(REPO, 'scripts/pandastack.mjs'), 'provider-report', '--repo', f.repo, '--json'], { encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
-  return JSON.parse(r.stdout).map(line => line.declined).filter(Boolean)
+  return JSON.parse(r.stdout).filter(line => line.declined).map(line => `${line.step}:${line.declined}`)
 }
 const withFixture = fn => async () => { const f = fixture(); try { await fn(f) } finally { f.close() } }
 const declinedIn = ledger => [...(ledger.runs.at(-1).declined ?? [])].sort()
@@ -428,13 +428,40 @@ await test('old receipts, their decisions and an old declined lens stop nothing:
 console.log('== what else reads a hunt')
 await test('a decline kept beside the ledger is counted once, and a ledger set aside unread does not stop the report', withFixture(async f => {
   const { ledger } = await hunt(f)
+  // Runs are told apart by when they started: the hunts before and after the declined one are dated an hour away from it.
+  const native = join(f.prep.stateDir, 'native'), move = by => renameSync(join(native, readdirSync(native).sort().at(-1)), join(native, `hunt-${Date.now() + by}`))
+  move(-3_600_000)
   await hunt(f, { decline: ['hunt: security'], beforeDecline: () => writeFileSync(ledgerAt(f, ledger.key), '{') })
   const names = () => readdirSync(f.prep.stateDir).filter(name => /^ledger-/.test(name)).map(name => name.split('-')[1])
   assert.deepEqual(names(), ['declined'])
-  assert.deepEqual(declineCounts(f), [1])
-  await hunt(f)
+  assert.deepEqual(declineCounts(f), ['security:1'])
+  await hunt(f); move(3_600_000)
   assert.deepEqual(names(), ['declined', 'unreadable'])
-  assert.deepEqual(declineCounts(f), [1])
+  assert.deepEqual(declineCounts(f), ['security:1'])
+}))
+await test('provider-report names every lens declined in a hunt that a usage limit ended, or that lost its result', withFixture(async f => {
+  const declines = ['hunt: security', 'hunt: regression']
+  const r = await hunt(f, { decline: declines, limited: ['hunt: logic'] })
+  assert.deepEqual(declinedIn(r.ledger), [...declines].sort())
+  assert.deepEqual(declineCounts(f), ['regression:1', 'security:1'])
+  const dir = join(f.prep.stateDir, 'native', readdirSync(join(f.prep.stateDir, 'native'))[0]), result = join(dir, 'result.json')
+  const file = ledgerAt(f, r.ledger.key), side = join(f.prep.stateDir, 'ledger-declined-1.json'), full = readFileSync(file, 'utf8'), graph = JSON.parse(readFileSync(result, 'utf8'))
+  const edited = change => { const ledger = JSON.parse(full); change(ledger.runs); return ledger }
+  put(file, '{'); assert.deepEqual(declineCounts(f), ['regression:1', 'security:1'], 'the result names them without the ledger')
+  put(file, full); rmSync(result)
+  assert.deepEqual(declineCounts(f), ['regression:1', 'security:1'], 'after a kill the ledger names them')
+  const first = edited(runs => { runs[0].declined = ['hunt: security'] })
+  for (const [a, b] of [[file, side], [side, file]]) { put(a, first); put(b, full); assert.deepEqual(declineCounts(f), ['regression:1', 'security:1'], 'one record took only the first decline') }
+  rmSync(side)
+  put(file, edited(runs => { runs.unshift({ ...runs[0], at: '2020-01-01T00:00:00.000Z' }) }))
+  assert.deepEqual(declineCounts(f), ['regression:2', 'security:2'], 'a run that started at another time is another hunt')
+  put(result, graph); put(file, edited(runs => { runs.unshift({ ...runs[0], head: 'a'.repeat(40) }) }))
+  assert.deepEqual(declineCounts(f), ['regression:2', 'security:2'], 'and so is one at another commit')
+  put(file, full)
+  // The order of the routed lenses settles the third hunter alone; the first one's log is gone.
+  put(result, { ...graph, routing: { ...graph.routing, lenses: ['logic', 'security', 'regression'] } })
+  assert.deepEqual(declineCounts(f), ['regression:1', 'security:1'])
+  rmSync(join(dir, '002-hunter.jsonl')); assert.deepEqual(declineCounts(f), ['regression:1'], 'a hunter known by its place keeps its lens')
 }))
 await test('provider-report counts each declined step of recorded hunts once', withFixture(async f => {
   await hunt(f, { decline: ['hunt: security', 'reproduce: F1'], bugs: { logic: [BUG] } })

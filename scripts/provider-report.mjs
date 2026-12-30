@@ -71,6 +71,9 @@ function nativeAssignments(result, leaves) {
   })
 }
 
+const lensOf = label => LENSES.find(name => label === 'hunt: ' + name)
+const declinedLenses = run => Array.isArray(run?.declined) ? LENSES.filter(lens => run.declined.some(label => lensOf(label) === lens)) : []
+
 // Counts the steps a saved run lists as declined, and returns the lenses among them. Only the native Codex runner records a
 // decline, so a run that names no provider ran there. Anything but a list of text counts one unknown step.
 function countDeclined(run, count) {
@@ -79,7 +82,7 @@ function countDeclined(run, count) {
   if (!Array.isArray(run.declined)) count(provider, 'step', 'unknown')
   else for (const label of run.declined) {
     if (typeof label !== 'string') { count(provider, 'step', 'unknown'); continue }
-    const lens = LENSES.find(name => label === 'hunt: ' + name)
+    const lens = lensOf(label)
     if (lens) lenses.add(lens)
     count(provider, lens ?? labelSteps.find(([pattern]) => pattern.test(label))?.[1] ?? 'step', 'declined')
   }
@@ -129,7 +132,7 @@ function readStatus(common, directory) {
   } catch { return { present: true } }
 }
 
-function inspectNative(common, { path: directory, status: snapshot, data: runResult }, count, issue) {
+function inspectNative(common, { path: directory, status: snapshot, data: runResult, run }, count, issue) {
   const names = new Set(entries(common, directory).map(entry => entry.name))
   const status = snapshot.data
   const leaves = new Map()
@@ -173,13 +176,20 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
     return { id, index, row, output: readJson(common, directory + '/' + index + '.result.json') }
   })
   const assignments = nativeAssignments(graph, observed)
+  for (const leaf of observed) {
+    leaf.step = leafStep(leaf.id, leaf.row?.label, assignments[hunterSlot(leaf.id)])
+    try { leaf.protocol = readProtocol(common, directory + '/' + leaf.id + '.jsonl') } catch { /* It stays unknown. */ }
+  }
+  // A log says that a hunter was declined, not which lens it had: the run's own list does, also when it was killed or limited.
+  const lenses = declinedLenses(graph ?? run)
+  const refused = observed.filter(leaf => leaf.protocol === 'declined' && leaf.id.endsWith('-hunter'))
+  const unnamed = lenses.filter(lens => !refused.some(leaf => leaf.step === lens))
+  for (const leaf of refused) if (!lenses.includes(leaf.step)) leaf.step = unnamed.shift() ?? leaf.step
 
-  for (const { id, index, row, output } of observed) {
-    const step = leafStep(id, row?.label, assignments[hunterSlot(id)])
+  for (const { id, index, row, output, step, protocol } of observed) {
     let outcome = row?.state === 'failed' ? 'ended' : 'unknown'
     try {
       const logfile = directory + '/' + id + '.jsonl'
-      const protocol = readProtocol(common, logfile)
       if (protocol === 'truncated') issue(logfile, 'truncated')
       if (protocol === 'declined') outcome = 'declined'
       if (protocol === 'failed') outcome = 'ended'
@@ -267,15 +277,20 @@ function runKey(run) {
 
 function nativeMirror(run, native) {
   if (typeof run?.head !== 'string') return null
-  return native.find(record => {
-    const head = record.data?.head ?? record.status.data?.run?.head
-    if (run.head !== head) return false
+  const headOf = record => record.data?.head ?? record.status.data?.run?.head
+  const startedWith = record => {
     if (typeof run.startedAt === 'string' && run.startedAt === record.data?.startedAt) return true
     // Native ledgers record their elapsed time rounded to the nearest second;
     // the native directory stores when that attempt started.
     const end = typeof run.at === 'string' ? Date.parse(run.at) : NaN
     return Number.isSafeInteger(run.duration_s) && Math.abs(end - run.duration_s * 1000 - record.time) < 1500
-  })
+  }
+  // A hunt that was killed wrote no head beside its logs: then its start time alone says which run it was.
+  const mirror = native.find(record => headOf(record) === run.head && startedWith(record))
+    ?? native.find(record => headOf(record) === undefined && startedWith(record))
+  // Of several records of one run, the one that lists the most declined lenses names them.
+  if (mirror && declinedLenses(run).length > declinedLenses(mirror.run).length) mirror.run = run
+  return mirror
 }
 
 function addLedgerRecords(common, directory, filenames, workflow, native) {
