@@ -123,16 +123,25 @@ function readChain(tokens) {
   return reads
 }
 
+// shellWords splits at every & and |, also inside a redirection such as 2>&1, &>file, or >|file. Only their own
+// & or | is dropped here: quoted text and escapes stay as they are.
+const redirection = /\\[^]|'[^']*'|"(?:\\[^]|[^"\\])*"|(&>>?|[<>]&|>\|)/g
+const plainRedirections = text => text.replace(redirection, (match, operator) =>
+  !operator ? match : operator[0] === '&' ? ' >' : operator[0])
+
+// The words of a saved command, without the `bash -lc` around it.
+function commandWords(command) {
+  // shellWords puts the script of a bash or sh in place of its quoted word. Named zsh, it stays one word.
+  const words = shellWords(command.trimStart().replace(/^(['"]?)((?:[^\s'"]*\/)?)(?:ba)?sh\1(?=\s)/, '$1$2zsh$1'))
+  const wrapped = words.length > 2 && shell.test(words[0]) && shellFlags.test(words.at(-2)) &&
+    words.slice(1, -2).every(word => /^-[a-z]+$/i.test(word))
+  return shellWords(plainRedirections(wrapped ? words.at(-1) : command))
+}
+
 export function commandFacts({ command, exit, output }, context) {
   let tokens = []
   if (typeof command === 'string' && command.length <= 32768) {
-    try {
-      const words = shellWords(command)
-      const zsh = /(?:^|\/)zsh$/.test(words[0]) && shellFlags.test(words[1]) && words.length === 3
-      const script = words.indexOf('(')
-      const wrapped = shell.test(words[0]) && script > 1 && shellFlags.test(words[script - 1]) && words.at(-1) === ')'
-      tokens = zsh ? shellWords(words[2]) : wrapped ? words.slice(script + 1, -1) : words
-    } catch { /* Unparsed shell text supplies no file or command name. */ }
+    try { tokens = commandWords(command) } catch { /* Unparsed shell text supplies no file or command name. */ }
   }
   const compound = tokens.some(word => shellOperators.has(word))
   const bin = compound ? '' : basename(tokens[0] ?? '')

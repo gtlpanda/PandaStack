@@ -22,6 +22,9 @@ await test('tests/problem-commands.test.mjs — only explicit reads of a differe
     const context = { candidates: [root], review: [] }
     const facts = (command, exit = 0, output = false, ctx = context) => commandFacts({ command, exit, output }, ctx)
     assert.deepEqual([...facts('cat "' + path + '"').files], [name])
+    for (const redirection of [' 2>&1', '&>/dev/null', ' >|out']) {
+      assert.deepEqual([...facts('cat "' + path + '"' + redirection).files], [name], redirection)
+    }
     assert.deepEqual([...facts('cd "' + dirname(path) + '" && head -n 1 "read me.js"').files], [name])
     assert.deepEqual([...facts('cd "' + root + '" && cd core/skills/example && cat "read me.js"').files], [name])
     assert.deepEqual([...facts('cd "' + dirname(path) + '" && cd ../example && cat "read me.js"').files], [name])
@@ -68,4 +71,33 @@ await test('tests/problem-commands.test.mjs — names Git subcommands and preser
   check('git show-ref', 1, null, 'git show-ref', true)
   check('false && git diff --quiet', 1, false, 'shell command', true)
   check('git --unknown-option diff --quiet', 1, false, 'git', true)
+})
+
+await test('tests/problem-commands.test.mjs — a redirection is no background operator', () => {
+  const check = (command, tool, failed) => {
+    const facts = commandFacts({ command, exit: 1, output: false })
+    assert.deepEqual([facts.tool, facts.failed], [tool, failed], command)
+  }
+  const redirections = ['2>&1', '>&2', '&>out', '&>>out', '>|out', '>| out', '1>&2 2>/dev/null', '2>&-', '<&0']
+  for (const redirection of redirections) {
+    check('rg nothing src ' + redirection, 'rg', false)
+    for (const shell of ['/bin/bash -lc', 'sh -c', 'bash -l -c', '/bin/zsh -lc']) {
+      check(shell + " 'grep nothing src " + redirection + "'", 'grep', false)
+    }
+  }
+  check('/bin/bash -lc "rg \\"a b\\" src 2>&1"', 'rg', false)
+  check(" /bin/bash -lc 'rg nothing src 2>&1'", 'rg', false)
+  check("'/bin/bash' -lc 'rg nothing src'", 'rg', false)
+  check('rg nothing src&>out', 'rg', false)
+  for (const command of ['rg a & 1', 'rg a 2>&1 | head', 'rg a && head b', 'rg a 2>&1 & head b', 'rg a &', 'rg a|head',
+    'rg a >out & head b', 'rg a || head b', 'rg a |& head', 'rg a 2>&1; head b']) {
+    check(command, 'shell command', true)
+    check("/bin/bash -lc '" + command + "'", 'shell command', true)
+  }
+  // Quoted, escaped and commented look-alikes are the search text, or nothing. A quote inside other quotes opens nothing.
+  for (const command of ["rg '2>&1' src", 'rg "&>" src', 'rg a\\&\\>b src', "rg a src # don't 2>&1", "rg '>' src",
+    `rg 'a"b' src 2>&1 "c"`, `rg "it's" src 2>&1 'c'`, `rg \\" src 2>&1 "c"`]) {
+    check(command, 'rg', false)
+  }
+  check("rg '>' | head", 'shell command', true)
 })
