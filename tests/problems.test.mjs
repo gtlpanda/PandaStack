@@ -195,7 +195,7 @@ await test('tests/problems.test.mjs — a declined step counts once, whatever el
       const { ranked, tooFewToTell, diagnostics } = JSON.parse(result.stdout)
       const rows = [...ranked, ...tooFewToTell].filter(r => r.name === 'Step declined')
       for (const { example } of rows) assert.ok(existsSync(example.path), example.path)
-      return { rows: rows.map(r => [r.provider, r.step, r.count]), gaps: diagnostics.map(d => d.message) }
+      return { rows: rows.map(r => [r.provider, r.step, r.count]), totals: rows.map(r => r.total), gaps: diagnostics.map(d => d.message) }
     }
     const once = [['codex', 'reproducer', 1], ['codex', 'security', 1]]
     save(join(hunts, 'sample'), true)
@@ -204,12 +204,23 @@ await test('tests/problems.test.mjs — a declined step counts once, whatever el
     put(join(hunts, 'incidents/old.json'), '{}')
     const logged = problems()
     assert.deepEqual(logged.rows, once)
+    assert.deepEqual(logged.totals, [1, 1])
     assert.equal(logged.gaps.some(message => message.includes('ledger')), false)
+
+    const logs = join(hunts, `sample/native/hunt-${started}`)
+    for (const id of ['002-hunter', '003-reproducer']) rmSync(join(logs, id + '.jsonl'))
+    const lost = problems()
+    assert.deepEqual([lost.rows, lost.totals], [once, [1, 1]])
+    assert.ok(lost.gaps.includes('declined step without its log'))
+    rmSync(join(logs, '004-skeptic.jsonl'))
+    const allLost = problems()
+    assert.deepEqual([allLost.rows, allLost.totals], [once, [null, null]])
 
     rmSync(join(hunts, 'sample'), { recursive: true })
     save(join(hunts, 'sample'), false)
     const listed = problems()
     assert.deepEqual(listed.rows, once)
+    assert.deepEqual(listed.totals, [null, null])
     assert.ok(listed.gaps.includes('listed in the ledger, no step records'))
   } finally {
     rmSync(root, { recursive: true, force: true })

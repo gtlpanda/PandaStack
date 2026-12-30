@@ -30,11 +30,12 @@ const reproVerdicts = new Set(['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'E
 function tally() {
   const totals = new Map(), problems = new Map()
   return {
-    count(kind, provider, step, known, path, hits) {
+    count(kind, provider, step, known, path, hits, othersUnknown = false) {
       const scope = JSON.stringify([kind, provider, step])
       const total = totals.get(scope) ?? { total: 0, unknown: 0 }
       if (known) total.total++
       else total.unknown++
+      if (othersUnknown) total.partial = true
       totals.set(scope, total)
       for (const { name, subject = name } of hits) {
         const key = JSON.stringify([scope, subject])
@@ -44,9 +45,10 @@ function tally() {
       }
     },
     rows() {
-      return [...problems.values()].map(row => ({
-        ...row, ...totals.get(JSON.stringify([row.kind, row.provider, row.step])),
-      }))
+      return [...problems.values()].map(row => {
+        const { total, unknown, partial } = totals.get(JSON.stringify([row.kind, row.provider, row.step]))
+        return { ...row, total: partial ? null : total, unknown }
+      })
     },
   }
 }
@@ -104,10 +106,10 @@ function huntProblems(common, tally, diagnostic) {
       leaf.set(item.id, { exit, ...commandFacts({ command: item.command, exit, output }, contextOf(dirname(path))) })
     },
   })
-  for (const { provider, step, outcome, path, alternate } of steps) {
+  for (const { provider, step, outcome, path, alternate, othersUnknown } of steps) {
     const location = join(common, path)
     const hits = outcome === 'completed' ? [] : [{ name: 'Step ' + outcome }]
-    tally.count('step-outcome', provider, step, true, alternate ? join(common, alternate) : location, hits)
+    tally.count('step-outcome', provider, step, true, alternate ? join(common, alternate) : location, hits, othersUnknown)
     const leaf = commands.get(path)
     if (!leaf?.size) continue
     const files = new Set()

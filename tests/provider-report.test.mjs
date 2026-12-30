@@ -264,6 +264,35 @@ await test('counts the declines a ledger lists when no step log is left, and a m
   ])
 }))
 
+await test('counts a decline from the saved list when its own log is gone or damaged', () => {
+  const listed = ['hunt: security', 'reproduce: F1'], ended = row('codex', 'skeptic', 0, 0, 1)
+  const once = [row('codex', 'reproducer', 0, 1), row('codex', 'security', 0, 1)]
+  const log = (name, text) => [runDir + '/' + name + '.jsonl', text]
+  const saved = [runDir + '/result.json', { ...graphResult('done'), declined: listed }]
+  // A hunt that was killed left no result: only its ledger has the list.
+  const killed = declined => ['bughunt/sample/ledger.json', logicLedger([{ ...runAt(11, head), status: 'escalate', duration_s: 0, declined }])]
+  const at = 'bughunt/sample/native/hunt-' + Date.parse(runAt(11, head).at)
+  for (const [name, files, expected] of [
+    ['both logs', [saved, log('002-hunter', declinedLog), log('003-reproducer', declinedLog), log('004-skeptic', failedLog)], [...once, ended]],
+    ['both logs gone', [saved, log('004-skeptic', failedLog)], [...once, ended]],
+    ['one log gone', [saved, log('003-reproducer', declinedLog), log('004-skeptic', failedLog)], [...once, ended]],
+    ['both logs damaged', [saved, log('002-hunter', '{'), log('003-reproducer', '{'), log('004-skeptic', failedLog)], [...once, ended]],
+    ['another reproducer failed', [saved, log('002-hunter', '{'), log('003-reproducer', failedLog), log('004-reproducer', '{')],
+      [row('codex', 'reproducer', 0, 1, 1), row('codex', 'security', 0, 1)]],
+    ['no list', [log('002-hunter', '{')], [row('codex', 'hunter', 0, 0, 0, 1)]],
+    ['one of two damaged', [[saved[0], { ...saved[1], declined: ['reproduce: F1', 'reproduce: F2'] }],
+      log('003-reproducer', declinedLog), log('004-reproducer', '{')], [row('codex', 'reproducer', 0, 2)]],
+    ['a killed hunt', [killed(listed), [at + '/003-reproducer.jsonl', '{'], [at + '/004-skeptic.jsonl', failedLog]], [...once, ended]],
+    ['a killed hunt, no lens declined', [killed(['reproduce: F1']), [at + '/003-reproducer.jsonl', '{']], [row('codex', 'reproducer', 0, 1)]],
+  ]) fixture(({ repo, put }) => {
+    for (const [file, value] of files) put(file, value)
+    const result = report(repo, '--json')
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), expected, name)
+    assert.doesNotMatch(result.stderr, /without its log/)
+  })
+})
+
 await test('requires host success evidence for a schema-valid successful protocol event', () => fixture(({ repo, put }) => {
   const schema = { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] }
   for (const [id, status] of [['hunt-123', 'escalate'], ['hunt-124', 'done']]) {

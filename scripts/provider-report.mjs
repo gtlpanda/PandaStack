@@ -77,6 +77,8 @@ function nativeAssignments(result, leaves) {
 }
 
 const lensOf = label => LENSES.find(name => label === 'hunt: ' + name)
+const listedStep = label => lensOf(label) ?? labelSteps.find(([pattern]) => pattern.test(label))?.[1] ?? 'step'
+const listedDeclines = run => Array.isArray(run?.declined) ? run.declined.filter(label => typeof label === 'string') : []
 const declinedLenses = run => Array.isArray(run?.declined) ? LENSES.filter(lens => run.declined.some(label => lensOf(label) === lens)) : []
 
 // Counts the steps a saved run lists as declined, and returns the lenses among them. Only the native Codex runner records a
@@ -89,7 +91,7 @@ function countDeclined(run, count) {
     if (typeof label !== 'string') { count(provider, 'step', 'unknown'); continue }
     const lens = lensOf(label)
     if (lens) lenses.add(lens)
-    count(provider, lens ?? labelSteps.find(([pattern]) => pattern.test(label))?.[1] ?? 'step', 'declined')
+    count(provider, listedStep(label), 'declined')
   }
   return lenses
 }
@@ -213,10 +215,19 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
     }
   }
   // A log says that a hunter was declined, not which lens it had: the run's own list does, also when it was killed or limited.
-  const lenses = declinedLenses(graph ?? run)
+  const saved = graph?.declined ? graph : run
+  const lenses = declinedLenses(saved)
   const refused = observed.filter(leaf => leaf.protocol === 'declined' && leaf.id.endsWith('-hunter'))
   const unnamed = lenses.filter(lens => !refused.some(leaf => leaf.step === lens))
   for (const leaf of refused) if (!lenses.includes(leaf.step)) leaf.step = unnamed.shift() ?? leaf.step
+
+  // The declines on that list that no log shows: the log is gone, damaged or too long to read.
+  const unlogged = listedDeclines(saved).map(listedStep)
+  const settle = step => {
+    const at = unlogged.findIndex(listed => listed === step || (step === 'hunter' && LENSES.includes(listed)))
+    return at === -1 ? null : unlogged.splice(at, 1)[0]
+  }
+  for (const leaf of observed) if (leaf.protocol === 'declined') settle(leaf.step)
 
   for (const { id, index, row, output, step, logfile, protocol } of observed) {
     let outcome = row?.state === 'failed' ? 'ended' : 'unknown'
@@ -236,7 +247,13 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
     } catch { /* An unreadable or incomplete step stays unknown. */ }
     const alternate = !names.has(id + '.jsonl') && (snapshot.present ? directory + '/status.json'
       : names.has(id + '.jsonl.stderr') ? logfile + '.stderr' : undefined)
-    count('codex', step, outcome, logfile, alternate || undefined)
+    const listed = outcome === 'completed' || ['declined', 'failed'].includes(protocol) ? null : settle(step)
+    count('codex', listed ?? step, listed ? 'declined' : outcome, logfile, alternate || undefined)
+  }
+  for (const step of unlogged) {
+    const path = saved === graph ? directory + '/result.json' : directory
+    count('codex', step, 'declined', path, undefined, !observed.length)
+    if (observer) issue(path, 'declined step without its log')
   }
 }
 
@@ -330,8 +347,8 @@ function nativeMirror(run, native) {
   // A hunt that was killed wrote no head beside its logs: then its start time alone says which run it was.
   const mirror = native.find(record => headOf(record) === run.head && startedWith(record))
     ?? native.find(record => headOf(record) === undefined && startedWith(record))
-  // Of several records of one run, the one that lists the most declined lenses names them.
-  if (mirror && declinedLenses(run).length > declinedLenses(mirror.run).length) mirror.run = run
+  // Of several records of one run, the one that lists the most declined steps names them.
+  if (mirror && listedDeclines(run).length > listedDeclines(mirror.run).length) mirror.run = run
   return mirror
 }
 
@@ -462,12 +479,13 @@ export const readIntake = (common, directory) => readJson(common, dirname(dirnam
 
 export function scanHuntRecords(common, observer) {
   const rows = new Map()
-  const count = (provider, step, outcome, path, alternate) => {
+  // othersUnknown: the hunt's other steps left no record, so this step is no part of a known total.
+  const count = (provider, step, outcome, path, alternate, othersUnknown) => {
     if (!PROVIDERS.includes(provider)) provider = 'unknown'
     const key = provider + '/' + step
     if (!rows.has(key)) rows.set(key, { provider, step, completed: 0, declined: 0, ended: 0, unknown: 0 })
     rows.get(key)[outcome]++
-    if (path) observer?.step?.({ provider, step, outcome, path, ...(alternate && { alternate }) })
+    if (path) observer?.step?.({ provider, step, outcome, path, ...(alternate && { alternate }), ...(othersUnknown && { othersUnknown }) })
   }
   const diagnostics = new Set()
   const issue = (path, reason = 'unknown') => {
@@ -476,7 +494,7 @@ export function scanHuntRecords(common, observer) {
     diagnostics.add(key)
   }
   const ledgerDeclines = (run, path) => countDeclined(run, (provider, step, outcome) => {
-    count(provider, step, outcome, path)
+    count(provider, step, outcome, path, undefined, true)
     if (observer) issue(path, 'listed in the ledger, no step records')
   })
   for (const record of runRecords(common)) {

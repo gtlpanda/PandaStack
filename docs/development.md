@@ -46,7 +46,8 @@ Run `node scripts/pandastack.mjs problems [--repo PATH]... [--json]` to find rep
 papercuts. Issues seen at least three times are ranked within work lost, agent reports, detours, and failed commands.
 File reads in at least 90% of a role's steps with commands are treated as routine. Repeated repo paths sharing the
 same Git common directory count once. A Claude ledger without step logs shows “no step records.” A declined step
-counts once, from its step log or, when no log is left, from the hunt's ledger, which is then listed as a record gap.
+counts once, from its step log or, without a readable log, from the list the hunt saved. When no step log of that hunt
+is left, the total is unknown.
 
 ## How a change reaches `main`
 
