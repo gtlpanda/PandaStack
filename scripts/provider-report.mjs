@@ -1,5 +1,6 @@
+// Read retained hunt records and report step outcomes by provider.
 import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, writeSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { LENSES, PROVIDERS, ledgerProblems } from '../core/skills/findings/findings.mjs'
 import { schemaProblems } from '../graphs/hunt/skills/bughunt/native-runner.mjs'
 import {
@@ -90,7 +91,7 @@ function archivedIdentity(record, common) {
   return directory
 }
 
-function collectRefusals(common, count, issue) {
+function collectRefusals(common, count, issue, observer) {
   const byRun = new Map()
   function record(refusal, file) {
     let directory
@@ -102,7 +103,16 @@ function collectRefusals(common, count, issue) {
     const { id, label } = refusal.leaf
     if (!byRun.has(directory)) byRun.set(directory, new Set())
     const seen = byRun.get(directory)
-    if (!seen.has(id)) count('codex', leafStep(id, label), 'declined')
+    if (!seen.has(id)) {
+      const step = leafStep(id, label)
+      const path = refusal.protocol.path
+      count('codex', step, 'declined', path)
+      if (observer?.protocol) {
+        try {
+          if (readStepProtocol(common, path, step, observer, issue) === 'truncated') issue(path, 'truncated')
+        } catch { observer.issue?.({ path, reason: 'unreadable protocol' }) }
+      }
+    }
     seen.add(id)
   }
 
@@ -123,38 +133,52 @@ function collectRefusals(common, count, issue) {
 
 // Read at most the log limit and one sentinel byte on the same descriptor.
 // A changing or oversized snapshot never supplies a terminal event.
-function readProtocol(common, path) {
+function readProtocol(common, path, eventRead, damaged) {
   const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
   const fd = openSync(nativeArtifactPath(common, path), flags)
   try {
     const before = fstatSync(fd)
-    if (!before.isFile()) return 'unknown'
+    if (!before.isFile()) { damaged?.(); return 'unknown' }
     if (before.size > protocolLimit) return 'truncated'
     const bytes = Buffer.allocUnsafe(before.size + 1)
     let used = 0, n
     while (used < bytes.length && (n = readSync(fd, bytes, used, bytes.length - used, null))) used += n
     const after = fstatSync(fd)
     if (used > protocolLimit || after.size > protocolLimit) return 'truncated'
-    if (used !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs) return 'unknown'
+    if (used !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+      damaged?.()
+      return 'unknown'
+    }
 
     const text = decoder.decode(bytes.subarray(0, used))
     let terminal = 'unknown'
     for (let start = 0, end; start < text.length; start = end + 1) {
       end = text.indexOf('\n', start)
       if (end < 0) end = text.length
+      const line = text.slice(start, end)
       let event
-      try { event = JSON.parse(text.slice(start, end)) } catch { continue }
+      try { event = JSON.parse(line) } catch { if (line.trim()) damaged?.(); continue }
+      if (event === null || typeof event !== 'object' || Array.isArray(event) || typeof event.type !== 'string') damaged?.()
+      else eventRead?.(event)
+      if (terminal === 'declined') continue
       if (event?.type === 'turn.completed') terminal = 'success'
       if (event?.type === 'error' || event?.type === 'turn.failed') {
         const message = event.type === 'error' ? event.message : event.error?.message
         if (typeof message === 'string' && message.startsWith('This content was flagged for possible cybersecurity risk.')) {
-          return 'declined'
+          if (!eventRead) return 'declined'
+          terminal = 'declined'
+          continue
         }
         terminal = 'failed'
       }
     }
     return terminal
   } finally { closeSync(fd) }
+}
+
+function readStepProtocol(common, path, step, observer, issue) {
+  return readProtocol(common, path, observer?.protocol && (event => observer.protocol({ path, step, event })),
+    observer && (() => issue(path, 'damaged protocol')))
 }
 
 function readStatus(common, directory) {
@@ -164,8 +188,9 @@ function readStatus(common, directory) {
   } catch { return { present: true } }
 }
 
-function inspectNative(common, { path: directory, status: snapshot, data: runResult }, declined, count, issue) {
+function inspectNative(common, { path: directory, status: snapshot, data: runResult }, declined, count, issue, observer) {
   const names = new Set(entries(common, directory).map(entry => entry.name))
+  if (observer && names.has('result.json') && !isGraphResult(runResult)) issue(directory + '/result.json')
   const status = snapshot.data
   const leaves = new Map()
   if (status?.version === 1 && status.state === 'blocked'
@@ -211,10 +236,10 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
 
   for (const { id, index, row, output } of observed) {
     const step = leafStep(id, row?.label, assignments[hunterSlot(id)])
+    const logfile = directory + '/' + id + '.jsonl'
     let outcome = row?.state === 'failed' ? 'ended' : 'unknown'
     try {
-      const logfile = directory + '/' + id + '.jsonl'
-      const protocol = readProtocol(common, logfile)
+      const protocol = readStepProtocol(common, logfile, step, observer, issue)
       if (protocol === 'truncated') issue(logfile, 'truncated')
       if (protocol === 'declined' && row?.state === 'blocked') outcome = 'declined'
       if (row?.state !== 'blocked' && protocol === 'failed') outcome = 'ended'
@@ -225,10 +250,12 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
         const schema = readJson(common, directory + '/' + index + '.schema.json')
         if (output && schema?.type === 'object' && schema.required?.length && !schemaProblems(output, schema).length) {
           outcome = 'completed'
-        }
+        } else if (observer) issue(directory + '/' + index + '.result.json', 'invalid step result or schema')
       }
-    } catch { /* An unreadable or incomplete step stays unknown. */ }
-    count('codex', step, outcome)
+    } catch {
+      if (observer && !['pending', 'active'].includes(row?.state)) issue(logfile, 'unreadable protocol')
+    }
+    count('codex', step, outcome, logfile)
   }
 }
 
@@ -238,10 +265,18 @@ function isGraphResult(result) {
     && Array.isArray(result.coverage) && Array.isArray(result.findings) && Array.isArray(result.history)
 }
 
-function inspectLedger({ path, provider, kind, data }, count, issue) {
+function inspectLedger(record, count, issue, observeRun) {
+  const { path, provider, kind, data } = record
+  const notify = usable => {
+    if (!observeRun) return
+    const providers = new Set(Array.isArray(data?.coverage)
+      ? data.coverage.map(entry => entry?.provider).filter(value => PROVIDERS.includes(value)) : [])
+    observeRun({ ...record, provider: provider === 'unknown' && providers.size === 1 ? [...providers][0] : provider, usable })
+  }
   const invalid = () => {
     count(provider, 'ledger', 'unknown')
     issue(path)
+    notify(false)
   }
   let stable
   if (kind === 'workflow-result') {
@@ -254,6 +289,7 @@ function inspectLedger({ path, provider, kind, data }, count, issue) {
     // A failed ledger save can carry coverage from an earlier completed head.
     if (!stable) return invalid()
   }
+  notify(true)
 
   const lenses = data.coverage.map(entry => entry?.lens)
   if (!lenses.length || lenses.some(lens => !LENSES.includes(lens)) || new Set(lenses).size !== lenses.length) {
@@ -420,20 +456,25 @@ function* runRecords(common) {
   }
 }
 
-function buildReport(common) {
+export function scanHuntRecords(common, observer) {
   const rows = new Map()
-  const count = (provider, step, outcome) => {
+  const count = (provider, step, outcome, path) => {
     if (!PROVIDERS.includes(provider)) provider = 'unknown'
     const key = provider + '/' + step
     if (!rows.has(key)) rows.set(key, { provider, step, completed: 0, declined: 0, ended: 0, unknown: 0 })
     rows.get(key)[outcome]++
+    if (path) observer?.step?.({ provider, step, outcome, path })
   }
   const diagnostics = new Set()
-  const issue = (path, reason = 'unknown') => diagnostics.add(reason + ' ' + JSON.stringify(path))
+  const issue = (path, reason = 'unknown') => {
+    const key = reason + ' ' + JSON.stringify(path)
+    if (!diagnostics.has(key)) observer?.issue?.({ path, reason })
+    diagnostics.add(key)
+  }
   // Status is published after its receipt. Observe status first so a newly
   // published blocked leaf can be paired with the receipt from the later scan.
   const records = [...runRecords(common)]
-  const refusals = collectRefusals(common, count, issue)
+  const refusals = collectRefusals(common, count, issue, observer)
   for (const record of records) {
     if (record.position) issue(record.path, record.position)
     if (record.kind === 'unknown') {
@@ -441,12 +482,19 @@ function buildReport(common) {
       count(record.provider, 'run', 'unknown')
       issue(record.path)
     } else if (record.kind.startsWith('native-')) {
-      try { inspectNative(common, record, refusals.get(record.path) ?? new Set(), count, issue) }
+      try {
+        inspectNative(common, record, refusals.get(record.path) ?? new Set(), count, issue, observer)
+        if (observer?.run) {
+          const state = dirname(dirname(record.path))
+          const intake = readJson(common, state + '/intake.json', 16 * MiB)
+          observer.run({ ...record, intake, usable: isGraphResult(record.data) })
+        }
+      }
       catch {
         count(record.provider, 'run', 'unknown')
         issue(record.path)
       }
-    } else inspectLedger(record, count, issue)
+    } else inspectLedger(record, count, issue, observer?.run)
   }
 
   return { rows: [...rows.keys()].sort().map(key => rows.get(key)), diagnostics: [...diagnostics].sort() }
@@ -467,7 +515,7 @@ export function providerReportMain(args) {
   }
 
   let report
-  try { report = buildReport(nativeCommonDirectory(repo)) }
+  try { report = scanHuntRecords(nativeCommonDirectory(repo)) }
   catch {
     console.error('pandastack provider-report: could not read the repository hunt store')
     return 1

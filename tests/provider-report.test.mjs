@@ -118,6 +118,52 @@ await test('prints a readable header with an empty store and rejects invalid opt
   }
 }))
 
+await test('provider-report keeps the exact text, JSON and diagnostics for a mixed fixture', () => fixture(({ repo, put }) => {
+  put(runDir + '/001-advisor.jsonl', '{"type":"turn.failed"}\n')
+  put('bughunt/broken/ledger.json', '{')
+  const text = report(repo)
+  const json = report(repo, '--json')
+  assert.equal(text.status, 0)
+  assert.equal(json.status, 0)
+  assert.equal(text.stdout, 'provider\tstep\tcompleted\tdeclined\tended\tunknown\n' +
+    'codex\tadvisor\t0\t0\t1\t0\nunknown\tledger\t0\t0\t0\t1\n')
+  const expected = [row('codex', 'advisor', 0, 0, 1), row('unknown', 'ledger', 0, 0, 0, 1)]
+  assert.equal(json.stdout, JSON.stringify(expected, null, 2) + '\n')
+  for (const result of [text, json]) assert.equal(result.stderr, 'unknown "bughunt/broken/ledger.json"\n')
+}))
+
+await test('the shared reader supplies native leaves, protocol records, and ledger-only runs', async () => {
+  const { scanHuntRecords } = await import('../scripts/provider-report.mjs')
+  assert.equal(typeof scanHuntRecords, 'function')
+  fixture(({ repo, put }) => {
+    const path = runDir + '/001-advisor.jsonl'
+    put(path, '{"type":"item.completed","item":{"type":"command_execution","exit_code":2}}\n{\n{"type":"turn.failed"}\n')
+    put(runDir + '/002-hunter.jsonl.stderr', '')
+    put(runDir + '/result.json', '{')
+    put('bughunt/claude/run.js', '')
+    put('bughunt/claude/input.json', {})
+    put('bughunt/claude/result.json', {
+      head, status: 'done', coverage: [{ lens: 'logic', status: 'covered' }], findings: [], history: [],
+    })
+    const steps = [], events = [], issues = [], runs = []
+    scanHuntRecords(join(repo, '.git'), {
+      step: row => steps.push(row), protocol: row => events.push(row),
+      issue: row => issues.push(row), run: row => runs.push(row),
+    })
+    assert.deepEqual(steps, [
+      { provider: 'codex', step: 'advisor', outcome: 'ended', path },
+      { provider: 'codex', step: 'hunter', outcome: 'unknown', path: runDir + '/002-hunter.jsonl' },
+    ])
+    assert.deepEqual(events.map(row => [row.step, row.path, row.event.type]), [
+      ['advisor', path, 'item.completed'], ['advisor', path, 'turn.failed'],
+    ])
+    assert.deepEqual(issues.map(row => [row.path, row.reason]), [
+      [runDir + '/result.json', 'unknown'], [path, 'damaged protocol'], [runDir + '/002-hunter.jsonl', 'unreadable protocol'],
+    ])
+    assert.ok(runs.some(row => row.provider === 'claude' && row.kind === 'workflow-result' && row.usable))
+  })
+})
+
 function receiptFor(repo, directory, leaf) {
   return {
     version: 1, kind: 'provider_refusal', retryable: false, repository: join(repo, '.git'),
