@@ -1,6 +1,6 @@
 // Validate and identify reviewed browser journeys from committed enrollment files.
 import { basename } from 'node:path'
-import { canonical, sha } from '../../../core/skills/native-runtime/boundary.mjs'
+import { canonical, json, sha } from '../../../core/skills/native-runtime/boundary.mjs'
 import { safeGit } from '../../hunt/skills/bughunt/git-env.mjs'
 import { validate } from '../../site-qa/optional/site-qa/plan.mjs'
 
@@ -35,6 +35,12 @@ export function parseEnrollment(text) {
     data = JSON.parse(text)
   } catch {
     throw new Error('enrollment must be valid JSON')
+  }
+  try {
+    // The classifier copies the enrollment with these same limits, so refuse here what it could not carry.
+    data = json(data)
+  } catch {
+    throw new Error('enrollment is too deep or too large')
   }
   requireKeys(data, 'enrollment', enrollmentKeys)
   const { testId, fixtureId, journey, report } = data
