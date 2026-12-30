@@ -287,7 +287,10 @@ function gatesInOrder(config, env, home) {
 
 // One registered gate: what the session must carry, or {refused: the reason}. Throws when Codex could not be asked.
 async function checkGate({ gate, codexHome, codexBin, env, gateArgs, signal, timeoutMs }) {
-  if (!statSync(gate, { throwIfNoEntry: false })?.isFile()) return { refused: `the review gate is not installed: no file at ${gate}. Run ./install.sh --codex` }
+  let file
+  try { file = statSync(gate, { throwIfNoEntry: false }) }
+  catch (error) { return { refused: `the review gate at ${gate} cannot be read: ${error.message}. Run ./install.sh --codex` } }
+  if (!file?.isFile()) return { refused: `the review gate is not installed: no file at ${gate}. Run ./install.sh --codex` }
   const carried = `${gateCommand(gate)} || exit 2`
   const listed = await withAppServer(codexHome, call => call('hooks/list', { cwds: [codexHome] }),
     { bin: codexBin, env, signal, timeoutMs, args: gateArgs({ command: carried }) })

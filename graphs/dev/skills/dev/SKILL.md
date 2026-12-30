@@ -128,6 +128,10 @@ call with `node "$ROOT/core/skills/native-runtime/graph-reconcile.mjs" list
 --run-dir <stateDir>/native-runs/<invocationId>`, then `fail`. Only then run
 the same args file again with `invocationId` set to the printed one: the run
 replays every finished leaf with no new call and continues.
+When the host ends that way but its store holds nothing, the command runs the
+same invocation once more by itself, with the whole `timeoutMs` again. Exit 3
+with `UNCERTAIN_NOTHING_HELD` means that ended the same way, or the run was
+stopped: there is nothing to reconcile, and `hint` says what to run.
 
 Usage limits. When a leaf meets the provider's usage limit, the run waits
 for it to reset and then continues by itself: it tries again every 30
