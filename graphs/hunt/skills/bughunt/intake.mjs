@@ -102,7 +102,7 @@ function must(r, what) {
 const commitOf = (repo, ref) => must(git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]), `resolving ${ref}`)
 const hasCommit = (repo, sha) => git(repo, ['cat-file', '-e', `${sha}^{commit}`]).ok
 // Prefer the remote-tracking branch, so the base is what the PR merges into.
-function baseRef(repo, name) {
+export function baseRef(repo, name) {
   if (name.startsWith('origin/')) return name
   return git(repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${name}`]).ok ? `origin/${name}` : name
 }

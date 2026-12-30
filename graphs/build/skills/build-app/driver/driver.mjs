@@ -37,8 +37,7 @@ import {
 import { defaultBase, finalQaPrompt, qaReport, prBody, pushAndOpenPr } from './finish.mjs'
 import { isPrFirstDelivery } from '../../../../hunt/skills/bughunt/gate.mjs'
 import { prepareHunt, readHunt, landHunt, keepAttempt, bughuntPrompt, bughuntLine } from '../../../../hunt/skills/bughunt/land.mjs'
-import { afterUnfinishedHunt, refusedStart } from '../../../../hunt/skills/bughunt/earlier-declines.mjs'
-import { reviewStatus } from '../../../../hunt/skills/bughunt/review-status.mjs'
+import { afterUnfinishedHunt, beforeRepairHunt } from '../../../../hunt/skills/bughunt/earlier-declines.mjs'
 import { parseResetTime, planLimitWait } from '../../../../../core/skills/native-runtime/limits.mjs'
 import { buildEnv, git, run, isOurs, tail } from './proc.mjs'
 import { sessionSettings, sliceArgs, runClaude, runChild, sessionVerdict, probeUntilAvailable, stopSessions, writeJson, readResult, readText, NO_BG_CEILING } from './session.mjs'
@@ -246,12 +245,13 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     }
     let prep, logFile, code, huntCost, huntOut = ''
     // Asked before anything sets the saved review aside. Another provider may have hunted this commit since.
-    const refused = codex ? refusedStart(repo, head0, 'codex', 'fix') : null
-    if (refused) {
-      const review = reviewStatus(repo, head0, { base })
-      if (!review.hunted || review.disposition !== 'pass') return { ended: end(EXIT.brake, 'braked', `the bug hunt was not started: ${refused} Every slice and the final QA stay landed`) }
-      log(`bug hunt: another provider's hunt passed at ${head0.slice(0, 7)}; not repeated`)
-      return { line: `The bug hunt passed at ${head0.slice(0, 7)}, run by another provider after codex declined a step.` }
+    if (codex) {
+      const { passed, refused } = beforeRepairHunt({ repo, head: head0, provider: 'codex', base, log })
+      if (passed) {
+        log(`bug hunt: a finished hunt passed at ${head0.slice(0, 7)} after codex declined a step; not repeated`)
+        return { line: `The bug hunt passed at ${head0.slice(0, 7)}, after codex declined a step there.` }
+      }
+      if (refused) return { ended: end(EXIT.brake, 'braked', `the bug hunt was not started: ${refused} Every slice and the final QA stay landed`) }
     }
     if (codex) {
       // The native CLI prepares the hunt itself (intake and the fix worktree), runs it on Codex, and never lands.

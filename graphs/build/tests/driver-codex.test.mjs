@@ -465,7 +465,7 @@ await test('a hunt step Codex declined is sent once: the build ends open to any 
   writeLedgerOfHunt(file, saveRun(emptyHunt(intake.key), intake, { status: 'done', mode: 'discover', head: intake.target.head, findings: [], coverage }, new Date().toISOString()))
   const passing = readFileSync(file, 'utf8'), r = drive(b, root, { env: { HARNESS_BUILD_BUGHUNT: '1', HARNESS_BUILD_HUNT_CLI: '' } })
   assert.equal(r.code, 0, `${r.out}\n${status(root).message}`)
-  assert.match(driverLog(root), /another provider's hunt passed at [0-9a-f]{7}; not repeated/)
+  assert.match(driverLog(root), /a finished hunt passed at [0-9a-f]{7} after codex declined a step; not repeated/)
   assert.deepEqual([b.callsOf('hunt').length, readFileSync(file, 'utf8') === passing], [1, true])
 })
 

@@ -18,8 +18,9 @@ import { statePath } from "./config.mjs";
 import { runGate, frozenChanges, gitControlChanges, gitControlDigest, reuseLines } from "./gate.mjs";
 import { runNativeHunt, withNativeRepoLock } from "../../../hunt/skills/bughunt/native-runner.mjs";
 import { reviewStatus } from "../../../hunt/skills/bughunt/review-status.mjs";
+import { baseRef } from "../../../hunt/skills/bughunt/intake.mjs";
 import { huntAssignments } from "../../../hunt/skills/bughunt/lens-providers.mjs";
-import { afterUnfinishedHunt, refusedStart } from "../../../hunt/skills/bughunt/earlier-declines.mjs";
+import { afterUnfinishedHunt, beforeRepairHunt } from "../../../hunt/skills/bughunt/earlier-declines.mjs";
 import { buildEnv, git, quote } from "./proc.mjs";
 
 /** Exit code when the bug hunt needs a human: findings left open, or the hunt could not run or land. */
@@ -36,8 +37,7 @@ export function huntEnabled(config, env = process.env) {
 /** Read-only review coverage, independent of feature completion or audit memos. */
 export function huntStatus(config) {
   const base = config.bughuntBase || defaultBase(config.root);
-  const resolved = git(config, ["rev-parse", "--verify", "-q", `${base}^{commit}`]).ok ? base : `origin/${base}`;
-  const status = reviewStatus(config.root, "HEAD", { base: resolved });
+  const status = reviewStatus(config.root, "HEAD", { base: baseRef(config.root, base) });
   return { ...status, dirty: Boolean(git(config, ["status", "--porcelain"]).output.trim()) };
 }
 
@@ -109,17 +109,15 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
     return HUNT_EXIT;
   }
   const base = config.bughuntBase || defaultBase(repo);
-  const resolves = (ref) => git(config, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).ok;
-  if (!resolves(base) && !resolves(`origin/${base}`)) {
+  if (!git(config, ["rev-parse", "--verify", "-q", `${baseRef(repo, base)}^{commit}`]).ok) {
     log(`bug hunt: no base branch ${base} to compare ${target} against; set "bughuntBase" in autobuild.json (the branch a PR would merge into), or "bughunt": false`);
     return HUNT_EXIT;
   }
-  const status = reviewStatus(repo, head0, { base: resolves(base) ? base : `origin/${base}` });
   // Asked before prepareHunt sets the saved review aside. Another provider may have hunted this commit since.
-  const refused = config.backend === "codex" ? refusedStart(repo, head0, "codex", "fix") : null;
+  const { review: status, passed, refused } = beforeRepairHunt({ repo, head: head0, provider: config.backend, base, log });
   const ranHere = previous && Number.isInteger(previous.code) && sameHuntHead(config, previous.head, head0);
   // A memo is not review evidence. Recheck the actual ledger and host gate.
-  if ((ranHere || refused) && status.hunted) {
+  if (passed || (ranHere && status.hunted)) {
     if (status.disposition === "pass") {
       const control = gitControlDigest(config);
       const gate = runGate(config, { baseSha: head0, failFast: true, caller: "hunt-cached" });

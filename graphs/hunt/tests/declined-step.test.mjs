@@ -11,7 +11,8 @@ import { gateDecision } from '../skills/bughunt/gate.mjs'
 import { prepareHunt, readHunt } from '../skills/bughunt/land.mjs'
 import { intake } from '../skills/bughunt/intake.mjs'
 import { awaitingFill } from '../skills/bughunt/lens-providers.mjs'
-import { afterUnfinishedHunt, earlierDeclines } from '../skills/bughunt/earlier-declines.mjs'
+import { huntStatus } from '../../autobuild/tool/lib/bughunt.mjs'
+import { afterUnfinishedHunt, beforeRepairHunt, earlierDeclines } from '../skills/bughunt/earlier-declines.mjs'
 import { reviewStatus } from '../skills/bughunt/review-status.mjs'
 import { emptyLedger, ledgerProblems, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs'
@@ -484,6 +485,45 @@ await test("a refused hunt sets nothing aside: another provider's pass at that c
     assert.equal(r.status, 12, r.stderr); assert.match(r.stdout, /codex already declined impact map .*open to any other provider/); assert.doesNotMatch(r.stdout, NO_RETRY)
     assert.deepEqual([readFileSync(file, 'utf8') === before, names(), status(f).disposition], [true, had, 'pass'], mode)
   }
+}))
+// Another provider's finished hunt at this commit, over the range intake recorded.
+function otherHunt(f, status = 'covered') {
+  const taken = JSON.parse(readFileSync(join(f.prep.stateDir, 'intake.json'), 'utf8'))
+  const coverage = taken.lenses.routed.map(lens => ({ lens, status, areas: 1, note: '' }))
+  writeLedger(join(f.prep.stateDir, 'ledger.json'), saveRun(emptyLedger(f.prep.key), taken, { status: 'done', mode: 'discover', head: taken.target.head, findings: [], coverage }, new Date().toISOString()))
+}
+const before = (f, base = 'main') => {
+  const logs = [], r = beforeRepairHunt({ repo: f.repo, head: f.git('rev-parse', 'HEAD'), provider: 'codex', base, log: line => logs.push(line) })
+  return { passed: r.passed, refused: r.refused, logs: logs.join('\n') }
+}
+for (const [step, mode, stops] of [['hunt: security', 'discover', false], ['reproduce: F1', 'discover', false], ['impact map', 'discover', true], ['repair: F1 #1', 'fix', true]]) {
+  await test(`before a repair hunt, after codex declined ${step}: a finished pass is used, and without one it says why`, withFixture(async f => {
+    if (mode === 'fix') { otherHunt(f); const file = ledgerAt(f, f.prep.key), l = JSON.parse(readFileSync(file, 'utf8')); l.runs.at(-1).declined = [step]; l.runs.at(-1).status = l.status = 'escalate'; put(file, l) }
+    else await hunt(f, { decline: [step], bugs: { logic: [BUG] } })
+    prepare(f, 'other')
+    const none = before(f)
+    assert.deepEqual([none.passed, Boolean(none.refused)], [false, stops])
+    assert.match(none.refused ?? none.logs, /No passing hunt to use at [0-9a-f]{12}: no finished \/bughunt covers/)
+    otherHunt(f, 'not_covered')
+    const gap = before(f)
+    assert.equal(gap.passed, false, 'an uncovered lens is still no pass'); assert.match(gap.refused ?? gap.logs, /the one there is manual_review \(.*not covered/)
+    otherHunt(f)
+    assert.deepEqual(before(f), { passed: true, refused: null, logs: '' })
+    const missing = before(f, 'nowhere')
+    assert.equal(missing.passed, false); assert.match(missing.refused ?? missing.logs, /the base nowhere is not in this clone \(fetch it first\)/)
+    commitCode(f, 'export const add = (a, b) => Number(a) + Number(b) + 0;\n')
+    assert.deepEqual(before(f), { passed: false, refused: null, logs: '' }, 'neither the decline nor the pass is at the next commit')
+  }))
+}
+await test('before a repair hunt with no decline, a finished pass does not stand in for it', withFixture(async f => {
+  otherHunt(f); assert.deepEqual(before(f), { passed: false, refused: null, logs: '' })
+}))
+await test('the base is the one intake takes: origin/main when it exists, a local main behind it or missing changes nothing', withFixture(async f => {
+  await hunt(f, { decline: ['hunt: security'] })
+  f.git('update-ref', 'refs/remotes/origin/main', 'main')
+  prepare(f, 'other'); otherHunt(f)
+  f.git('branch', '-qD', 'main'); assert.deepEqual([before(f).passed, huntStatus({ ...f.config, bughuntBase: 'main' }).disposition], [true, 'pass'], 'missing')
+  f.git('update-ref', 'refs/heads/main', f.git('commit-tree', '-m', 'unrelated', 'HEAD^{tree}')); assert.deepEqual([before(f).passed, huntStatus({ ...f.config, bughuntBase: 'main' }).disposition], [true, 'pass'], 'another commit')
 }))
 console.log('== a lock an older version kept')
 const gone = () => { const { pid } = spawnSync(process.execPath, ['-e', '']); return pid }
