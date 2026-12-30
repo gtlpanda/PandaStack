@@ -36,8 +36,12 @@ Lifecycle, the lock (`driver.pid`, `session.pid` orphan check), the ledger, brak
 
 - A build is pinned to its provider (`backend.json` in the state dir, or "claude" for a ledger with
   progress and no record). A `run` on the other provider exits 6 before any session.
-- A provider refusal is not an escalated attempt (that path re-plans and retries). The run brakes (exit 3),
-  `provider-refusal.json` is written, and every later run refuses to start until a person removes it.
+- A provider refusal is not an escalated attempt (that path re-plans and retries). The declined slice is
+  recorded in the ledger (`declinedBy`) and never sent to that provider again. It and the slices that need it
+  wait, and the others go on; when no other slice can be built the run brakes (exit 3) and names it. It is
+  open to another provider, whose `S<n>: ` commits on the integration branch close it. No `provider-refusal.json`
+  is written; one an older driver left stops nothing, and a slice it records as declined stays so. A declined
+  usage-limit probe also brakes the run (exit 3), but its slice stays pending.
 - Every other Codex failure is the existing escalation, brake or pause path. Nothing starts `claude`.
 
 ## Catalog

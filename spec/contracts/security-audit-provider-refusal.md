@@ -1,7 +1,7 @@
 # Native hunt provider-refusal reliability — proposed first slice
 
 > **Superseded in part (2026-12-29).** The repository freeze is removed. The owner ordered: "Remove that safety rule."
-> No longer in force: section 2 (receipt and admission stop); section 3 (saved status and partial report);
+> Section 2 now says what the code does. No longer in force: section 3 (saved status and partial report);
 > and, in the supplement, "Native status owner and public read-only APIs", "Refusal", "Status", the
 > repository guard in "Explicit evidence limits", and "Explicit existing-evidence adoption". A declined
 > hunt step is now a gap in that one hunt, recorded in its ledger (graphs/hunt/README.md). Still in force:
@@ -34,17 +34,18 @@ Never classify refusal by scanning tool stdout, command output, agent prose, rep
 
 The hunt consumes the typed result before generic usage/transient retry classification. Keep numeric exit12 if needed for compatibility, but expose `kind:provider_refusal`, `retryable:false` and the retained status path through library result, console message and saved status. Exit12 must no longer be the only machine-readable distinction.
 
-## 2. Durable per-repository refusal receipt and admission stop
+## 2. What a declined step stops (rewritten 2026-12-30)
 
-Use one host-owned receipt at the resolved Git common directory, proposed fixed basename `native-hunt-refusal.json`. One source module owns its schema/read/write/guard behavior. It is repository-wide: changing branch, run ID, head, provider choice or state-directory label does not automatically clear it. Do not infer that a new head fixes or authorizes refused work. This conservative guard blocks another hunt, while ordinary independently selected build features are unaffected.
+The first version of this section specified a repository-wide receipt that stopped every later hunt. No code writes, reads or waits for one any more, and one an older version left stops nothing.
 
-The receipt is versioned, bounded (<=64KiB), exact-field validated and host-derived. It records refusal kind/retryablefalse, repository identity, original native run identity, target/base/head, refused leaf role/label and source stream reference+hash, observation time and fixed partial-status path. No mutable status/report hash belongs in the immutable receipt. Source identity fields describe evidence, never model-granted authority. References are fixed host-derived paths confined under the owning Git common directory; no model paths or arbitrary file reads. Receipt admission validates its bounded metadata and reference grammar, not the contents of the full raw log. Publication hashes the terminal stream once; missing/changed evidence later is an evidence limitation, never permission to clear the guard or dispatch. The reader/status view explicitly says when partial publication is pending/unavailable; absence of a report cannot clear refusal.
+**Native hunt.** A declined step is a gap in that one hunt. It is saved in the hunt's ledger (`declined`) before anything else happens; when that ledger cannot take it, it goes into a `ledger-declined-*.json` beside it. After a declined hunter or reproducer the other steps go on. After any other declined step the hunt ends unfinished. Before its first step a hunt reads the saved ledgers and does not send a step they name as declined to that provider again at the same commit. Another provider or another commit is not affected, and no person has to release anything. A lens nobody covered is still not a pass.
 
-Publish refusal promptly on observation, before returning a generic error, starting later graph work or printing a retry suggestion. Use exclusive/atomic host publication and preserve the first refusal evidence; further refusals may be recorded as supplementary status but cannot erase the guard. This guarantees ordinary process-interruption recovery under the existing repository lock, not power-loss or hostile same-user containment. If receipt persistence fails, stop and retain the existing repository admission lock as an unresolved failure so another entry cannot silently redispatch. No cleanup path may release the only remaining durable stop after such failure. A process crash already leaves the existing lock; this slice does not add lock-clearing authority.
+**Security-audit graph (`audit-native.mjs`).** It has no rule of its own for a decline, and no receipt. A declined leaf is a failed leaf like any other (`LEAF_FAILED`, without the reason), and the same provider can be asked again:
 
-Both autobuild hunt and standalone native hunt must inspect the guard before intake/prepare can replace worktrees or artifacts, before a cached pass can be accepted, and before any provider/evidence process is admitted. The direct runNativeHunt library path must enforce the same guard. Missing receipt with a healthy existing lock follows existing semantics; malformed/unreadable receipt fails closed as status corruption requiring inspection, not absence or retry. Concurrent queued leaves check the monotonic refusal stop inside their admission gate. Already running ordinary siblings finish/drain under existing stop/deadline behavior, and their returned artifacts remain recorded; do not launch new dependent/evidence steps after refusal. This is not new process-control containment.
-
-No automatic release or override exists. The receipt reports a required separately reviewed future resolution, not a command to delete it. This proposal never authorizes clearing the actual incident's restrictions. Startup refusal is a non-success with readable path/reason and zero new inference, even after restart or a changed run ID.
+- Reconnaissance, coverage critic, synthesis of new units and consolidation, or a validation or verification round in which every leaf fails: the stage is rejected and planned again, with the same prompts. After the third rejection in a row the command ends with `AUDIT: FAIL` and exit 1. `resume` starts three more attempts.
+- Hunter: its units go to a hunter of the next wave. Units that fail twice are `deferred` in the report, and the run can still end `complete`.
+- One validator or verifier of a round: its candidate or record goes to a new one in the next round.
+- A new audit at the same commit asks for everything again.
 
 ## 3. Honest saved status and partial report
 
