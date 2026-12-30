@@ -59,7 +59,7 @@ A lens the project's `autobuild.json` assigns to Claude before the hunt
 (`"bughuntLensProviders": {"security": "claude"}`) is never hunted on Codex: it is
 recorded as not covered, assigned to Claude, and the CLI prints
 `HUNT: awaiting <lens> on claude ...`. The native runner never launches Claude for
-it; a person runs the fill in Claude Code (section 5).
+it; any session may run the fill in Claude Code (section 5).
 
 Before a manual Claude Workflow hunt, check the git common directory for
 `native-hunt.lock` or the target state's `native.lock`. If present, stop before
@@ -67,14 +67,19 @@ intake or preparation; another provider may own retained work there. Do not
 remove an unknown lock. Autobuild and the native CLI acquire the shared lock
 before preparation for both providers.
 
-In a native discover hunt a declined hunter or reproducer is recorded and the other
-steps finish; any other provider refusal ends the run. Never retry, rephrase or
-reroute the refused work.
-Preserve the receipt. Only the owner may initiate a new full hunt on a backend
-of their choice after resolving every matching incident. Start at intake without
-skips, review the exact head, and stop if scope is unknown. Never restart automatically.
+A step the provider declines is a gap in that one hunt, recorded in the ledger
+(`declined`) and named in the report. It holds nothing else:
 
-Owner resolution grants no coverage. The gate deters cooperating agents only.
+- **Hunter:** its lens is not covered. The CLI says which provider may take it with
+  the fill in section 5; no approval is needed.
+- **Reproducer:** the finding stays confirmed, with no reproduction.
+- **Impact map, skeptic, referee or repair:** the hunt ends unfinished, as for any
+  other failure. A hunt on another provider may start at once.
+
+A declined step is never sent to that provider again at the same commit. Never
+reword it. An uncovered lens or an open finding is still not a pass.
+
+The gate deters cooperating agents only.
 Anyone with ledger write access can fabricate review evidence. Manual save marks
 a run done before recheck and reporting. Replayed saves or concurrent rechecks
 can overwrite corrections. Finish those steps in order before relying on the result.
@@ -252,9 +257,10 @@ are the repairs in `$D/fix`, made by `evidence.mjs`. The report, the
 reproduction tests (under `$D/repro/`), and the fix worktree stay local until
 the human decides what to do with them.
 
-## 5. Fill the lenses assigned to Claude (`--fill`)
+## 5. Fill the lenses left to Claude (`--fill`)
 
-`--fill` hunts only the lenses a Codex hunt left assigned to Claude, at its head
+`--fill` hunts only the lenses a Codex hunt left to Claude, by configuration or because
+Codex declined them, at its head
 and merge-base, in a state dir and ledger of its own; `review-status.mjs` reads
 both ledgers together. Never edit either to fit the other. Fills are discover runs.
 
@@ -273,8 +279,8 @@ both ledgers together. Never edit either to fit the other. Fills are discover ru
    `node "$CONFIG/skills/bughunt/review-status.mjs" status --repo <repo> --head <head> --base <merge-base>`.
 
 `graph-input --fill` records the fill first: a lens never goes to the same provider at
-the same head twice. Never relaunch a fill's `run.js`. On a refusal or any stop:
-report it and stop; a new hunt is the owner's decision under the refusal rule above.
+the same head twice. Never relaunch a fill's `run.js`. When a fill stops, report what
+stays open: a new full hunt covers it, on any provider that has not declined the step there.
 
 ## Error recovery
 
@@ -283,7 +289,7 @@ report it and stop; a new hunt is the owner's decision under the refusal rule ab
 | `INTAKE: FAIL <reason>` | Report the reason and stop. Fix the target (PR number, branch, range or `--base` ref) before running intake again. |
 | `native-hunt.lock` in the git common dir, or `native.lock` in the target state | Another provider owns retained work there: stop before intake, and never remove an unknown lock. |
 | `intake.mjs graph-input` fails because the ledger is unsound | Report it and stop; never overwrite the ledger. |
-| `GRAPH INPUT: FAIL a fill run cannot start: <reason>` | The saved hunt does not admit this fill (another head or merge-base, lenses not all assigned to Claude, a fill already saved or started): stop; never edit a ledger to make it fit. |
+| `GRAPH INPUT: FAIL a fill run cannot start: <reason>` | The saved hunt does not admit this fill (another head or merge-base, lenses not all left to Claude, a fill already saved or started): stop; never edit a ledger to make it fit. |
 | `run-script: FAIL <why>` (no `run-script: wrote` line) | Report the line and stop; nothing was written. |
 | The workflow reports an agent type that is not found | The hunt agents are not installed in this session: tell the human to run `./install.sh` in their PandaStack checkout and restart Claude Code, then stop. |
 | `findings.mjs save` prints no `FINDINGS: SAVED` line | Report its error; print no report from an unsaved ledger. |

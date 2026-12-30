@@ -8,7 +8,6 @@ import nodeTest from 'node:test'
 import { test as workflowTest } from '../../../scripts/workflow-harness.mjs'
 import { emptyLedger, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { reviewStatus } from '../skills/bughunt/review-status.mjs'
-import { publishNativeRefusal } from '../skills/bughunt/native-status.mjs'
 import { gateDecision } from '../skills/bughunt/gate.mjs'
 
 const test = import.meta.main ? nodeTest : workflowTest
@@ -74,11 +73,6 @@ await test('a supplied PR base requires a proven range even for a passing exact-
     assert.deepEqual([unavailable.hunted, unavailable.docsOnly], [false, false])
     assert.match(unavailable.reason, /tree/i)
     assert.match(gate('gh pr merge 7'), /tree/i)
-    const common = join(repo, '.git'), dir = 'bughunt/pr-7/native/fixture'
-    publishNativeRefusal({ common, runDir: join(common, dir), intake: { target: { kind: 'branch', label: 'topic', base, head } },
-      leaf: { id: '001-hunter', role: 'hunter', label: 'fixture' },
-      protocol: { path: dir + '/001-hunter.jsonl', bytes: 1, sha256: 'a'.repeat(64), event: 'turn.failed', line: 1 } })
-    assert.equal(reviewStatus(repo, head, { base }).kind, 'provider_refusal')
   } finally {
     cp.spawnSync = original
     syncBuiltinESMExports()

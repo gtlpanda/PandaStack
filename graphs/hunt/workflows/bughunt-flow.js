@@ -1,7 +1,7 @@
 export const meta = {
   name: 'bughunt-flow',
   description: 'PR bug discovery and repair graph: impact map, specialist hunters chosen by the change, a blind skeptic per finding, a referee for the contested ones, a reproduction test run by evidence.mjs, then (propose, fix) a root-cause repair proven by evidence.mjs and, in fix mode, an independent fix verifier',
-  whenToUse: 'Run by /bughunt after intake.mjs, from a run script that carries {intake, prior} (workflow-state run-script.mjs, seam INJECTED_INPUT). args: {repo, tree, configDir, stateDir (all absolute), mode: "discover" | "propose" | "fix", fixBranch?, approve?: [F<n>], maxHunters?, leadAlone?, provider?, elsewhere?, wholeReview?, only?, priorImpact?, maxFindings?, maxRepros?, maxRepairAttempts?, evidenceTimeoutMs?}',
+  whenToUse: 'Run by /bughunt after intake.mjs, from a run script that carries {intake, prior} (workflow-state run-script.mjs, seam INJECTED_INPUT). args: {repo, tree, configDir, stateDir (all absolute), mode: "discover" | "propose" | "fix", fixBranch?, approve?: [F<n>], maxHunters?, leadAlone?, provider?, elsewhere?, declined?, only?, priorImpact?, maxFindings?, maxRepros?, maxRepairAttempts?, evidenceTimeoutMs?}',
   phases: [
     { title: 'Impact', detail: 'impact-mapper maps callers, contracts, tests, protections, and which lenses apply', model: 'opus' },
     { title: 'Hunt', detail: 'one hunter per routed lens, in parallel; findings merged and deduplicated in code', model: 'opus' },
@@ -69,8 +69,8 @@ const LENS_TOKENS = {
 // Lenses run in this order, and a cap drops from the end.
 const LENS_ORDER = ['logic', 'regression', 'security', 'contract', 'errors', 'concurrency']
 // The lens a provider is most likely to decline. With args.leadAlone (the native Codex runner
-// sets it), its hunter runs alone before the others start, so a decline stops the hunt after
-// one hunter instead of a full parallel batch. Routing and coverage order stay LENS_ORDER.
+// sets it), its hunter runs alone before the others start, so a decline is known after
+// one hunter, before the full parallel batch. Routing and coverage order stay LENS_ORDER.
 const LEAD_LENS = 'security'
 const DEFAULT_MAX_HUNTERS = 6
 const DEFAULT_MAX_FINDINGS = 25
@@ -356,7 +356,6 @@ const LEAD_ALONE = A.leadAlone === true
 //   provider: who runs this graph ('codex' | 'claude'); stamped on every coverage row it hunted.
 //   elsewhere: {lens: provider}: routed lenses this run must not hunt. Each gets a not_covered row naming the
 //     provider it is assigned to; they take no hunter slot. review-status counts them only when a fill covers them.
-//   wholeReview: text: only an unsplit hunt can count, so a routed lens in elsewhere stops the run with this text.
 //   only: [lens]: a fill run, the split hunt's other leg. It hunts exactly these lenses at the same head, with no
 //     impact mapper (priorImpact, the first leg's impact record, gives the hunters its paths) and no earlier
 //     findings: it saves its own ledger, and no leg settles the other's findings.
@@ -382,6 +381,12 @@ function splitProblem() {
   if (ONLY !== null && ONLY.length > MAX_HUNTERS) return `args.only lists ${ONLY.length} lenses, over the ${MAX_HUNTERS}-hunter cap`
   return null
 }
+// declinedReproductions: the findings this provider already declined to reproduce at this commit, or 'all' when it is not
+// known which. Those are never asked for again here: the finding stays confirmed, with no reproduction.
+const DECLINED_REPROS = A.declinedReproductions === 'all' || Array.isArray(A.declinedReproductions) ? A.declinedReproductions : []
+// declined: the step labels the provider declined in this run, a list the native runner adds to as it goes.
+const declinedNow = label => Array.isArray(A.declined) && A.declined.includes(label)
+const reproDeclined = f => DECLINED_REPROS === 'all' || DECLINED_REPROS.some(d => sameFinding(d, f))
 // A coverage row for a lens this run hunted names the provider that hunted it.
 const stamped = row => (PROVIDER ? { ...row, provider: PROVIDER } : row)
 const MAX_FINDINGS = posInt(A.maxFindings, DEFAULT_MAX_FINDINGS)
@@ -698,9 +703,6 @@ const wanted = LENS_ORDER.filter(l => routed.has(l))
 // Routed lenses assigned to another provider: routed, so they count, but never hunted here, and they take no
 // hunter slot, so the cap never drops an assignment. routing.lenses lists only the lenses run here.
 const assigned = Object.fromEntries(wanted.filter(l => ELSEWHERE && ELSEWHERE[l]).map(l => [l, ELSEWHERE[l]]))
-if (typeof A.wholeReview === 'string' && Object.keys(assigned).length) {
-  return finish('escalate', `${Object.entries(assigned).map(([lens, to]) => `${lens} is left to ${to}`).join(', ')}. ${A.wholeReview}`)
-}
 const huntable = wanted.filter(l => !assigned[l])
 const lenses = huntable.slice(0, MAX_HUNTERS)
 const skipped = [
@@ -733,7 +735,8 @@ const lead = LEAD_ALONE && lenses.includes(LEAD_LENS) ? LEAD_LENS : null
 const leadHunt = lead ? await huntLens(lead) : null
 const otherHunts = await parallel(lenses.filter(lens => lens !== lead).map(lens => () => huntLens(lens)))
 const hunts = lenses.map(lens => (lens === lead ? leadHunt : otherHunts.shift()))
-if (hunts.every(h => !h)) {
+// A lens the provider declined is a gap another provider may fill, so a hunt where every hunter was declined still finishes.
+if (hunts.every(h => !h) && !lenses.every(lens => declinedNow(`hunt: ${lens}`))) {
   const error = firstRecordedError('hunt')
   return finish('escalate', error
     ? `hunter failed for every lens (${lenses.join(', ')}): ${error.error}${installHintFor(error.error)}`
@@ -879,14 +882,19 @@ if (contested.length && !overBudget('Referee')) {
 const confirmed = ledger.findings
   .filter(f => !f.stale && f.verification_status === 'confirmed')
   .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || b.confidence - a.confidence)
-const toRepro = REPRO_SKIP_REASON ? [] : confirmed.slice(0, MAX_REPROS)
+const askable = confirmed.filter(f => !reproDeclined(f))
+const toRepro = REPRO_SKIP_REASON ? [] : askable.slice(0, MAX_REPROS)
 if (REPRO_SKIP_REASON) {
   log(`Reproductions were skipped on this host. ${REPRO_SKIP_REASON}. Run the hunt on Linux with working isolation to reproduce findings.`)
   for (const f of confirmed) {
     f.reproduction_artifact = { written: false, skipped: true, reason: REPRO_SKIP_REASON }
     f.test_results = f.test_results.filter(run => run.kind !== 'repro')
   }
-} else if (confirmed.length > toRepro.length) log(`reproducing the ${MAX_REPROS} most severe of ${confirmed.length} confirmed finding(s); the rest keep static evidence only`)
+} else if (askable.length > toRepro.length) log(`reproducing the ${MAX_REPROS} most severe of ${askable.length} confirmed finding(s); the rest keep static evidence only`)
+if (!REPRO_SKIP_REASON) for (const f of confirmed.filter(reproDeclined)) {
+  f.reproduction_artifact = { written: false, declinedBy: PROVIDER, reason: 'provider declined' }
+  log(`${f.finding_id}: ${PROVIDER} already declined to reproduce it at this commit; it is not asked again and stays confirmed`)
+}
 if (toRepro.length && !overBudget('Reproduce')) {
   phase('Reproduce')
   const outcomes = await pipeline(

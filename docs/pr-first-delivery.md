@@ -73,50 +73,29 @@ does not establish full Codex workflow parity.
 
 Failed focused acceptance or commit checks prevent acceptance and retain work.
 Full-check failures in CI block merge while the draft PR remains available for
-review. Read the named failed check rather than treating every stop as a model
-refusal. Check `autobuild status` for the actual live-loop state.
+review. Read the named failed check. Check `autobuild status` for the actual live-loop state.
 
-A trusted provider refusal ends builder/review/probe work with exit15. Native
-hunt refusals return exit12 and persist a repository refusal receipt and bounded
-provisional status/report. In a discover hunt a declined hunter or reproducer is
-recorded and the other steps finish; any other decline stops the hunt. Later
-hunt entry stops without new inference. A
-completed model response is not a reproduced bug or verified fix. Partial report
-failure does not clear the refusal; inspect retained evidence without retrying
-refused work or switching providers. Historical incidents are not automatically
-adopted by installing the new runner. Existing blocked reproductions remain
-blocked and their evidence limitations remain in effect.
+When the provider declines builder, review or probe work, autobuild ends with exit 15
+and does not send that work again by itself. In a hunt, a declined step is a gap in that
+one hunt: [the hunt README](../graphs/hunt/README.md#the-review-gate) says what each one
+means and who may take it. Nothing else waits for it. A completed model response is not
+a reproduced bug or a verified fix.
 
-## Hand off a blocked review
-
-The owner can record a decision in an independent terminal with `node scripts/pandastack.mjs refusal resolve ID --reason "review notes"` after checking `refusal list` and `refusal show ID`. Check the repository and digest before typing the displayed challenge. This deters cooperating agents. Terminal automation and same-user file writes remain possible. A decision grants no review coverage.
-
-Run the read-only status check in the checkout that retained the refusal. The
-receipt lives in the common Git directory and applies across branches and
-worktrees. Other clones do not share that directory. A green CI result or an
-empty status in another clone cannot resolve the original incident.
+## See what a review still needs
 
 ```sh
 node graphs/hunt/skills/bughunt/review-status.mjs status \
   --repo . --head HEAD --base origin/main
 ```
 
-The exit code describes the status query. Read the JSON to determine coverage.
-For a provider refusal, compare `refusedHead` with `head` and record `leafId`,
-`observedAt`, the report state and provisional coverage. Keep the receipt,
-status and report paths local. Use the report only when its state is `current`.
-If metadata is corrupt or missing, preserve the original files and record the gap.
-
-For separate review, list the affected change, subsequent fixes and their
-independent test results by commit. Identify unverified scenarios explicitly.
-The handoff is evidence for a decision about the incident. It grants no
-permission to retry, switch providers, remove the receipt or merge. A blocked
-code change still needs valid review coverage before publication.
+The exit code describes the status query. Read the JSON for the coverage: a lens nobody
+covered and an open finding above LOW both keep the pull request from merging. Any
+session may run the fill a hunt prints, or a new hunt. The ledgers live in the common Git
+directory, so other clones do not see them.
 
 ## Return to full mode
 
 Set `deliveryMode` to `full` and remove any PR-first environment override, or use
 `autobuild run --delivery-mode full` for one run. Restore project config to full
 as well to disable the draft-PR hook exception. Original full gates are retained.
-This does not clear a provider refusal, grant merge permission or complete an
-unfinished review.
+This does not grant merge permission or complete an unfinished review.

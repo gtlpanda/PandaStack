@@ -2,17 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { test as nodeTest } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { test as workflowTest } from '../scripts/workflow-harness.mjs';
 import { emptyLedger, renderReport, saveRun, writeLedger } from '../core/skills/findings/findings.mjs';
 import * as runner from '../graphs/hunt/skills/bughunt/native-runner.mjs';
-import { nativeArtifactReference, publishNativeRefusal } from '../graphs/hunt/skills/bughunt/native-status.mjs';
 
 const test = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url ? nodeTest : workflowTest;
 const flag = 'PANDASTACK_CLEAN_HUNT_TREE';
-const outcome = { kind: 'provider_refusal', retryable: false };
 function snapshot(root) {
   return fs.readdirSync(root, { recursive: true }).sort().map(entry => {
     const path = join(root, entry), stat = fs.lstatSync(path);
@@ -23,7 +21,7 @@ function snapshot(root) {
 function check(name, { prepare = () => {}, value = '1', expected = false, disabled = false, fault = false } = {}) {
   const root = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'gc-producer-'));
   const stateDir = join(root, 'bughunt', 'fixture');
-  const owner = { lock: join(root, 'native-hunt.lock'), retained: false, refusalOutcome: null };
+  const owner = { lock: join(root, 'native-hunt.lock') };
   const ledgerPath = join(stateDir, 'ledger.json'), reportPath = join(stateDir, 'report.md');
   const previousFlag = process.env[flag];
   try {
@@ -39,8 +37,7 @@ function check(name, { prepare = () => {}, value = '1', expected = false, disabl
     fs.writeFileSync(reportPath, report);
     let stopChecks = 0, inspections = 0, injected = 0;
     const logs = [], options = { stateDir, stopped: () => false, log: message => logs.push(message) };
-    const f = { options, owner, result: { code: 0, ledger }, report, ledgerPath, reportPath, write, intake,
-      receipt: join(root, 'native-hunt-refusal.json') };
+    const f = { options, owner, result: { code: 0, ledger }, report, ledgerPath, reportPath, write };
     prepare(f);
     const stopped = options.stopped;
     options.stopped = () => { stopChecks++; return stopped(); };
@@ -113,19 +110,9 @@ await test('cleanup checks exact opt-in and binds eligibility to both completed 
   ]) check(name, { prepare });
 });
 
-await test('cleanup fails closed on stop, retention, refusal, and inspection errors', () => {
+await test('cleanup fails closed on a stop, a missing owner, and inspection errors', () => {
   for (const [name, prepare] of [
     ['stop requested', f => { f.options.stopped = () => true; }], ['owner absent', f => { delete f.owner; }],
-    ['owner retained', f => { f.owner.retained = true; }], ['owner refusal', f => { f.owner.refusalOutcome = outcome; }],
-    ['returned refusal', f => { f.result.outcome = outcome; }], ['invalid receipt', f => fs.writeFileSync(f.receipt, '{')],
-    ['valid receipt', f => {
-      const common = dirname(f.receipt), runDir = join(f.options.stateDir, 'native', 'saved-fixture');
-      const leaf = { id: '001-impact-mapper', role: 'impact-mapper', label: 'impact-map' }, file = join(runDir, `${leaf.id}.jsonl`);
-      fs.mkdirSync(runDir, { recursive: true });
-      fs.writeFileSync(file, '{"type":"turn.failed","error":{"message":"Synthetic fixture"}}\n');
-      publishNativeRefusal({ common, intake: f.intake, runDir, leaf,
-        protocol: { ...nativeArtifactReference(common, file), event: 'turn.failed', line: 1 } });
-    }],
     ['stop check throws', f => { f.options.stopped = () => { throw new Error('fixture stop failure'); }; }],
   ]) check(name, { prepare });
   check('report read denied', { fault: true });
@@ -133,11 +120,11 @@ await test('cleanup fails closed on stop, retention, refusal, and inspection err
 
 await test('native runner checks regular ledger and calls cleanup inside the state lock', () => {
   const source = fs.readFileSync(new URL('../graphs/hunt/skills/bughunt/native-runner.mjs', import.meta.url), 'utf8');
-  assert.ok(/import \{ readHunt \} from '\.\/land\.mjs'/.test(source), 'runner imports the shared completion reader');
+  assert.ok(/import \{ [^}]*\breadHunt \} from '\.\/land\.mjs'/.test(source), 'runner imports the shared completion reader');
   assert.ok(/if \(!lstatSync\(join\(stateDir, 'ledger\.json'\)\)\.isFile\(\)\) return false;\s+.*readHunt\(\{ stateDir, key: returnedLedger\.key, head: returnedLedger\.target\.head \}\)/.test(source),
     'regular ledger check precedes readHunt at the returned key and head');
   assert.match(source, /const published = readHunt\([^\n]+\);[^}]*return isCleanupPublication\(\{ \.\.\.published, returnedLedger, reportMatches \}\);/,
     'runner forwards the shared completion decision without overriding it');
-  assert.ok(/try \{\s+writeFileSync\(join\(lock, 'owner\.json'\)[^\n]*\n\s+const publication = \{\};\s+const result = await runPreparedHunt\(options, publication\);\s+considerNativeHuntCleanup\(options, owner, result, publication\.report\);\s+return result;\s+\} catch \(error\)/.test(source),
+  assert.ok(/try \{\s+writeFileSync\(join\(lock, 'owner\.json'\)[^\n]*\n\s+const publication = \{\};\s+const result = await runPreparedHunt\(options, publication\);\s+considerNativeHuntCleanup\(options, owner, result, publication\.report\);\s+return result;\s+\} finally \{ rmSync\(lock, /.test(source),
     'synchronous cleanup check follows the prepared run and precedes the original return inside the state lock');
 });
