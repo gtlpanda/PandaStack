@@ -19,6 +19,9 @@
 //   node merge-settings.mjs unmerge <ours.json> <theirs.json>
 //     prints theirs without our hooks, and without our statusLine if theirs is
 //     still exactly ours, on stdout; one "removed: <what>" line each on stderr
+//   node merge-settings.mjs runs-gate <event> <settings.json>
+//     prints nothing; exit 0 when a hook of that event (PreToolUse, PostToolUse, ...) runs the review gate for Bash
+//     calls, 4 when none does
 // Exit 3 when theirs is valid JSON but not an object; 1 on any other error
 // (unreadable, not JSON); 2 on bad usage.
 import { readFileSync, realpathSync } from 'node:fs'
@@ -97,6 +100,20 @@ export function unmergeSettings(ours, theirs) {
   return { settings: out, removed }
 }
 
+// Whether a group's matcher takes the Bash tool: none, '' or '*' is every tool, any other is a pattern for the whole name.
+function matchesBash(matcher) {
+  if (matcher === undefined || matcher === '' || matcher === '*') return true
+  if (typeof matcher !== 'string') return false
+  try { return new RegExp(`^(?:${matcher})$`).test('Bash') } catch { return false }
+}
+
+// Whether settings runs the review gate (skills/bughunt/gate.mjs) for Bash calls at event. Any shape it cannot read is a no.
+export function runsGate(settings, event) {
+  const groups = isObject(settings) && isObject(settings.hooks) && Object.hasOwn(settings.hooks, event) ? settings.hooks[event] : null
+  return (Array.isArray(groups) ? groups : []).some(g => isObject(g) && matchesBash(g.matcher) && Array.isArray(g.hooks)
+    && g.hooks.some(h => isObject(h) && h.type === 'command' && typeof h.command === 'string' && h.command.includes('bughunt/gate.mjs')))
+}
+
 // Parsed JSON; a leading UTF-8 byte-order mark (Windows editors) is allowed.
 function readJson(path) {
   try { return JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) } catch (e) { throw new Error(`${path} is not valid JSON: ${e.message}`) }
@@ -106,11 +123,12 @@ function main(argv) {
   const noHooks = argv.includes('--no-hooks')
   const noStatusLine = argv.includes('--no-statusline')
   const [cmd, oursFile, theirsFile, extra] = argv.filter(a => a !== '--no-hooks' && a !== '--no-statusline')
-  if (!['merge', 'unmerge'].includes(cmd) || !oursFile || !theirsFile || extra !== undefined || ((noHooks || noStatusLine) && cmd !== 'merge')) {
-    console.error('usage: merge-settings.mjs merge [--no-hooks] [--no-statusline] <ours.json> <theirs.json> | unmerge <ours.json> <theirs.json>')
+  if (!['merge', 'unmerge', 'runs-gate'].includes(cmd) || !oursFile || !theirsFile || extra !== undefined || ((noHooks || noStatusLine) && cmd !== 'merge')) {
+    console.error('usage: merge-settings.mjs merge [--no-hooks] [--no-statusline] <ours.json> <theirs.json> | unmerge <ours.json> <theirs.json> | runs-gate <event> <settings.json>')
     return 2
   }
   try {
+    if (cmd === 'runs-gate') return runsGate(readJson(theirsFile), oursFile) ? 0 : 4
     const ours = readJson(oursFile)
     const theirs = readJson(theirsFile)
     if (cmd === 'merge') {

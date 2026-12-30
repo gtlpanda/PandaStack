@@ -4,10 +4,10 @@
 // the merge marker writes the record, once, and only when its own read-back shows its merge; a rerun never records.
 // Run by scripts/test-workflow.mjs. Fixture: release-native-fixture.mjs (a real temp repo, a fake gh that logs its calls).
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { fixture, J, MERGE_SHA, MERGED_AT, PR_URL, LOOK, READBACK, readySha } from './release-native-fixture.mjs'
+import { fixture, J, LAST, MERGE_SHA, MERGED_AT, PR_URL, READBACK, readySha } from './release-native-fixture.mjs'
 
 // A policy approval bound to the ready reading now in the state directory.
 const policyApproval = (stateDir, head, read, more = {}) => writeFileSync(join(stateDir, 'approval.json'),
@@ -16,6 +16,9 @@ const policyApproval = (stateDir, head, read, more = {}) => writeFileSync(join(s
 const readback = json => ({ [READBACK]: json, 'pr view 7 --json state': json })
 const mergedAs = (head, more = {}) => J({ state: 'MERGED', url: PR_URL, mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev', ...more })
 const SHA256 = /^[0-9a-f]{64}$/
+// The one merge claim of PR 7 at head in this clone (merge-record.mjs): auto-merge, policy-merge and land each create it
+// immediately before sending a merge; one held already means no merge is sent (S2a hunt r4 F7).
+const autoMarker = (repo, head) => join(realpathSync(join(repo, '.git')), 'pandastack', 'merge-claims', '7', `${head}.json`)
 const ISO = s => typeof s === 'string' && new Date(s).toISOString() === s
 
 await test('policy-merge merges a policy approval at its head, by url, with one fixed gh call, then records it (P7b)', () => fixture(({ head, cli, read, merges, records, stateDir, targets }) => {
@@ -77,7 +80,7 @@ await test('policy-merge acts only on the tuple the approval was made for: any o
   assert.deepEqual([merges(), read('merge-attempt.json')], [[], null])
 }))
 
-await test('policy-merge judges again: unreadable facts (exit 3) or a refusal (exit 2) delete nothing, no marker, no merge (P7b, P7b1c)', () => fixture(({ git, head, cli, approval, merges, read, stateDir, view }) => {
+await test('policy-merge judges again: unreadable facts (exit 3) or a refusal (exit 2) delete nothing, no marker, no merge (P7b, P7b1c)', () => fixture(({ git, head, cli, approval, merges, read, stateDir, view, last }) => {
   for (const [answers, error, exit] of [
     [{ 'pr view 7 --json number': null }, 'POLICY_UNREADABLE', 3],
     [{ api: null }, 'POLICY_UNREADABLE', 3],
@@ -85,7 +88,7 @@ await test('policy-merge judges again: unreadable facts (exit 3) or a refusal (e
     [{ 'pr checks': J([{ name: 'test', bucket: 'fail' }]) }, 'NOT_ELIGIBLE', 2],
     [{ 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }) }, 'NOT_ELIGIBLE', 2],
     [{ 'pr view 7 --json number': view({ mergeStateStatus: 'BEHIND' }) }, 'NOT_ELIGIBLE', 2],
-    [{ 'pr view 7 --json number': view({ baseRefName: 'main' }) }, 'HEAD_MISMATCH', 2],
+    [{ 'pr view 7 --json number': view({ baseRefName: 'main' }), [LAST]: last({ base: 'main' }) }, 'HEAD_MISMATCH', 2],
   ]) {
     policyApproval(stateDir, head, read)
     const r = cli('policy-merge', {}, answers)
@@ -97,9 +100,9 @@ await test('policy-merge judges again: unreadable facts (exit 3) or a refusal (e
   assert.deepEqual([cli('policy-merge', {}).error, merges(), read('merge-attempt.json')], ['POLICY_UNREADABLE', [], null], 'an unfetched base')
 }))
 
-await test('F1: a base changed just before the merge refuses it; a merge read back on another base escalates loudly, no record (P7b1b hunt F1)', () => fixture(({ head, cli, approval, merges, records, read, stateDir, view }) => {
+await test('F1: a base changed just before the merge refuses it; a merge read back on another base escalates loudly, no record (P7b1b hunt F1)', () => fixture(({ head, cli, approval, merges, records, read, stateDir, view, last }) => {
   policyApproval(stateDir, head, read)
-  const retargeted = cli('policy-merge', {}, { [LOOK]: view({ baseRefName: 'main' }) })
+  const retargeted = cli('policy-merge', {}, { [LAST]: last({ base: 'main' }) })
   assert.deepEqual([retargeted.exit, retargeted.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'])
   // Retargeted between the last look and the merge: GitHub merged into main. Nothing is recorded, verify cannot run,
   // and the reason names where the merge landed.
@@ -236,7 +239,7 @@ await test('gh failing while GitHub reports the PR merged at the head, in the sa
   assert.ok(read('ledger.json').warnings.some(w => /^not recorded/.test(w)))
 }))
 
-await test('a read-back that is not this merge escalates with no record: no merge commit, another head, another url (P7b)', () => fixture(({ head, cli, records, read, stateDir }) => {
+await test('a read-back that is not this merge escalates with no record: no merge commit, another head, another url (P7b)', () => fixture(({ repo, head, cli, records, read, stateDir }) => {
   const ready = read('ledger.json')
   for (const [json, why] of [
     [mergedAs(head, { mergeCommit: null }), 'GitHub gave no merge commit'],
@@ -244,6 +247,7 @@ await test('a read-back that is not this merge escalates with no record: no merg
     [mergedAs(head, { url: 'https://github.com/o/r/pull/8' }), 'gh read back another pull request'],
   ]) {
     rmSync(join(stateDir, 'merge-attempt.json'), { force: true })
+    rmSync(autoMarker(repo, head), { force: true }) // the shared head marker too (S2a hunt r3 F3): each row is a first attempt
     writeFileSync(join(stateDir, 'ledger.json'), J(ready))
     policyApproval(stateDir, head, read)
     assert.equal(JSON.parse(cli('policy-merge', {}, readback(json)).stdout).status, 'escalate', why)
@@ -270,7 +274,8 @@ await test('policy-merge merges with --merge when that is the method the policy 
 
 await test('a record that cannot be appended after the merge is reported, never thrown (P7b)', () => fixture(({ repo, head, cli, read, stateDir }) => {
   policyApproval(stateDir, head, read)
-  writeFileSync(join(repo, '.git', 'pandastack'), 'not a directory\n')
+  // The record file cannot be appended (a directory in its place); the shared head marker beside it can be written.
+  mkdirSync(join(repo, '.git', 'pandastack', 'policy-merges.jsonl'), { recursive: true })
   const r = cli('policy-merge', {})
   assert.equal(r.exit, 0, r.error)
   assert.deepEqual(JSON.parse(r.stdout), { status: 'merged', file: 'ledger.json', stateDir, recorded: false })
@@ -291,4 +296,111 @@ await test('policy-merge merges, records and keeps its state in this checkout, w
   assert.equal(r.exit, 0, r.error)
   assert.deepEqual([JSON.parse(r.stdout).status, records().length, read('merge.json').mergeSha], ['merged', 1, MERGE_SHA])
   assert.equal(existsSync(join(other, '.git', 'pandastack')), false, 'nothing written in the other checkout')
+}))
+
+await test('policy-merge reads the base tip again just before the marker: a base that moved is BINDING_CHANGED, nothing merged (S2a hunt r2 F1)', () => fixture(({ head, cli, approval, merges, read, stateDir, last }) => {
+  policyApproval(stateDir, head, read)
+  // The decision run again before the claim (S2a hunt r9 F1) sees dev at a newer commit.
+  const moved = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: LAST, nth: 1, answers: { [LAST]: last({ oid: 'e'.repeat(40) }) } }) })
+  assert.deepEqual([moved.exit, moved.error, merges(), read('merge-attempt.json')], [2, 'BINDING_CHANGED', [], null], J(moved))
+  assert.ok(approval(), 'kept: the next policy-merge judges again on the new base')
+  const unread = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: LAST, nth: 1, answers: { [LAST]: null } }) })
+  assert.deepEqual([unread.exit, unread.error, merges(), read('merge-attempt.json')], [3, 'POLICY_UNREADABLE', [], null], J(unread))
+}))
+
+await test('S2a hunt r3 F3, r4 F7: policy-merge claims the merge claim of the head first; a claim another path holds refuses it, nothing merged', () => fixture(({ repo, head, cli, merges, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  mkdirSync(join(autoMarker(repo, head), '..'), { recursive: true })
+  writeFileSync(autoMarker(repo, head), J({ url: PR_URL, pr: 7, head, base: 'dev', at: new Date().toISOString(), method: 'squash', by: 'auto-merge' }))
+  const held = cli('policy-merge', {})
+  assert.deepEqual([held.exit, held.error], [2, 'MERGE_ALREADY_ATTEMPTED'])
+  assert.deepEqual([merges().length, existsSync(join(stateDir, 'merge-attempt.json'))], [0, false])
+  rmSync(autoMarker(repo, head))
+  assert.equal(cli('policy-merge', {}).exit, 0)
+  assert.equal(merges().length, 1)
+  const claimed = JSON.parse(readFileSync(autoMarker(repo, head), 'utf8'))
+  assert.deepEqual([claimed.url, claimed.pr, claimed.head, claimed.base, claimed.by], [PR_URL, 7, head, 'dev', 'policy-merge'], 'auto-merge now leaves this head to it')
+}))
+
+await test('S2a hunt r3 F3: a shared head marker that cannot be written refuses before any merge (IO_ERROR, exit 3)', () => fixture(({ repo, head, cli, merges, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  writeFileSync(join(repo, '.git', 'pandastack'), 'not a directory\n')
+  const r = cli('policy-merge', {})
+  assert.deepEqual([r.exit, r.error, merges().length, existsSync(join(stateDir, 'merge-attempt.json'))], [3, 'IO_ERROR', 0, false])
+}))
+
+await test('S2a hunt r4 F1, r5 F3: the PR and its base tip are one read, last before the claim: a retarget or a base push during the checks read is BINDING_CHANGED', () => fixture(({ head, cli, approval, merges, read, stateDir, calls, last }) => {
+  // From the moment the second checks read (the one after judging) was answered, GitHub reports the PR on main, or dev
+  // at a newer commit (a push that may carry another policy).
+  for (const [now, why] of [[last({ base: 'main' }), 'retargeted'], [last({ oid: 'e'.repeat(40) }), 'the base moved']]) {
+    policyApproval(stateDir, head, read)
+    const r = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: 'pr checks', nth: 2, answers: { [LAST]: now } }) })
+    assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'], `${why}: ${J(r)}`)
+  }
+  const order = calls().map(c => c.argv.join(' ')).map(l => l.startsWith('pr checks') ? 'checks' : l.startsWith(LAST) ? 'look' : null).filter(Boolean)
+  assert.deepEqual(order.slice(-2), ['checks', 'look'], 'the checks, then the PR with its base tip, last')
+}))
+
+await test('S2a hunt r5 F10: a new ready run or approval during the last reads refuses: the approval and ready reading are read again after them', () => fixture(({ head, cli, merges, read, stateDir }) => {
+  const newer = J({ ...read('ledger.json'), targets: [] })
+  for (const [file, text, why] of [
+    [join(stateDir, 'ledger.json'), newer, 'a new ready reading'],
+    [join(stateDir, 'approval.json'), J({ pr: 7, head, base: 'dev' }), 'a person approval in its place'],
+    [join(stateDir, 'approval.json'), J({ pr: 7, head: 'e'.repeat(40), base: 'dev', by: 'policy', url: PR_URL, readySha: 'x' }), 'another approval'],
+  ]) {
+    const ready = read('ledger.json')
+    policyApproval(stateDir, head, read)
+    const r = cli('policy-merge', {}, {}, { FAKE_GH_WRITE: J({ on: 'pr checks', nth: 2, file, text }) })
+    assert.deepEqual([r.exit, merges(), read('merge-attempt.json')], [2, [], null], `${why}: ${J(r)}`)
+    writeFileSync(join(stateDir, 'ledger.json'), J(ready))
+  }
+}))
+
+await test('S2a hunt r4 F9: a required check that changed after the policy judged is BINDING_CHANGED, nothing merged; another check changing is not', () => fixture(({ head, cli, merges, read, stateDir }) => {
+  const checksBecome = rows => ({ FAKE_GH_FLIP: J({ on: 'pr checks', nth: 1, answers: { 'pr checks': rows } }) })
+  for (const [rows, why] of [
+    [J([{ name: 'test', bucket: 'pending' }]), 'the required check is pending now'],
+    [J([{ name: 'test', bucket: 'fail' }]), 'the required check failed now'],
+    [J([{ name: 'test', bucket: 'pass' }, { name: 'test', bucket: 'fail' }]), 'a second run of the required check failed'],
+    [J([]), 'the required check is gone'],
+  ]) {
+    policyApproval(stateDir, head, read)
+    const r = cli('policy-merge', {}, {}, checksBecome(rows))
+    assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json')], [2, 'BINDING_CHANGED', [], null], `${why}: ${J(r)}`)
+  }
+  policyApproval(stateDir, head, read)
+  const unread = cli('policy-merge', {}, {}, checksBecome(null))
+  assert.deepEqual([unread.exit, unread.error, merges()], [3, 'POLICY_UNREADABLE', []], J(unread))
+  policyApproval(stateDir, head, read)
+  const other = cli('policy-merge', {}, {}, checksBecome(J([{ name: 'test', bucket: 'pass' }, { name: 'lint', bucket: 'pending' }])))
+  assert.deepEqual([other.exit, merges().length], [0, 1], `a check the policy does not require: ${other.error}`)
+}))
+
+await test('S2a hunt r8 F1, r9 F1: a merge queue, a draft, a blocked state or a newly required check after the judgment is BINDING_CHANGED, never a merge', () => fixture(({ head, cli, approval, merges, read, stateDir, view }) => {
+  // Each answer holds from the end of the first decision on: the decision run again before the claim sees it.
+  for (const [answers, why] of [[{ 'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: true } } } }) }, 'a queue'],
+    [{ 'pr view 7 --json number': view({ isDraft: true }) }, 'a draft'], [{ 'pr view 7 --json number': view({ mergeStateStatus: 'BLOCKED' }) }, 'blocked']]) {
+    policyApproval(stateDir, head, read)
+    const r = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: LAST, nth: 1, answers }) })
+    assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'], `${why}: ${J(r)}`)
+  }
+  // Branch protection read again after the judgment requires another check: the verdict rested on the old list.
+  policyApproval(stateDir, head, read)
+  const r = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: 'pr checks', nth: 1, answers: { api: J({ contexts: ['test', 'lint'], checks: [] }) } }) })
+  assert.deepEqual([r.exit, r.error, merges()], [2, 'BINDING_CHANGED', []], J(r))
+}))
+
+await test('S2a hunt r9 F1: the default branch becomes the base after the judgment: the decision, run again, refuses BINDING_CHANGED, never a merge', () => fixture(({ head, cli, approval, merges, read, stateDir }) => {
+  policyApproval(stateDir, head, read)
+  const r = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: LAST, nth: 1, answers: { 'repo view': J({ defaultBranchRef: { name: 'dev' } }) } }) })
+  assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json'), approval()?.by], [2, 'BINDING_CHANGED', [], null, 'policy'], J(r))
+}))
+
+await test('S2a hunt r9 F1: a base that moved and was fetched between the two runs is BINDING_CHANGED: the merge acts only on the first run\'s base tip', () => fixture(({ repo, git, head, base, cli, merges, read, stateDir, last }) => {
+  policyApproval(stateDir, head, read)
+  const newer = git('commit-tree', `${base}^{tree}`, '-p', base, '-m', 'dev moves on')
+  // After the first decision's final read: GitHub reports dev at newer, and origin/dev is fetched to it.
+  const r = cli('policy-merge', {}, {}, { FAKE_GH_FLIP: J({ on: LAST, nth: 1, answers: { [LAST]: last({ oid: newer }) } }),
+    FAKE_GH_WRITE: J({ on: LAST, nth: 1, file: join(repo, '.git', 'refs', 'remotes', 'origin', 'dev'), text: `${newer}\n` }) })
+  assert.deepEqual([r.exit, r.error, merges(), read('merge-attempt.json')], [2, 'BINDING_CHANGED', [], null], J(r))
 }))

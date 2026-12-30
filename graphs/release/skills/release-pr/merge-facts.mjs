@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { safeGit } from '../../../hunt/skills/bughunt/git-env.mjs'
 import { buildPolicy, classifyPath, readRepoPolicy } from '../../../hunt/skills/bughunt/repo-policy.mjs'
 import { readApprovedPlan } from '../../../hunt/skills/bughunt/plan-approval.mjs'
-import { checkoutPrMatches } from '../../../hunt/skills/bughunt/gate.mjs'
+import { checkoutPrMatches, prLocation } from '../../../hunt/skills/bughunt/gate.mjs'
 import { mergesFromBase, reviewStatus } from '../../../hunt/skills/bughunt/review-status.mjs'
 import { isPlainDoc } from '../../../hunt/skills/bughunt/instruction-paths.mjs'
 import { evaluate } from './merge-policy.mjs'
@@ -127,15 +127,16 @@ function ghJson(gh, args) {
   if (!r.ok) throw new Error(`gh ${args.join(' ')} failed: ${r.error}`)
   try { return JSON.parse(r.stdout) } catch { throw new Error(`gh ${args.join(' ')} printed no JSON`) }
 }
-const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,baseRefOid,url'
+// gh refuses the whole list for one field it does not know, so ask only for what is read (gh 2.45.0 has no baseRefOid).
+const PR_FIELDS = 'number,state,isDraft,mergeStateStatus,headRefOid,baseRefName,url,isCrossRepository'
 
 // Branch protection's required checks plus the policy's own list: the policy can only add checks. When
 // GitHub says the branch is not protected (404) or cannot be read on this plan or token (403), the policy list
 // alone. Any other failure (a timeout, a 5xx, output that is not JSON) means the fact is unread: throw.
 // GitHub still enforces its own protection when the merge happens.
-function requiredChecksOf(gh, base, policy) {
+function requiredChecksOf(gh, loc, base, policy) {
   const own = policy ? policy.requiredChecks : []
-  const r = gh(['api', `repos/{owner}/{repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`])
+  const r = gh(['api', '--hostname', loc.authority, `repos/${loc.owner}/${loc.name}/branches/${encodeURIComponent(base)}/protection/required_status_checks`])
   let body = null
   try { body = JSON.parse(r.stdout) } catch { body = null }
   const isObject = body !== null && typeof body === 'object' && !Array.isArray(body)
@@ -162,6 +163,8 @@ function checksOf(gh, pr) {
   try { list = JSON.parse(r.stdout) } catch { list = null }
   if (Array.isArray(list) && list.every(checkRow)) return list.map(c => ({ name: c.name, bucket: c.bucket }))
   if (!r.ok && r.stdout.trim() === '' && NO_CHECKS.test(r.error)) return []
+  // gh 2.45.0's `gh pr checks` has no --json. Its plain output is never judged instead: a person merges, or gh is updated.
+  if (!r.ok && /^unknown flag: --json\b/.test(r.error)) throw new Error(`cannot read the checks of PR ${pr}: this gh is too old (\`gh pr checks\` has no --json): install a newer gh, or a person merges it`)
   const why = Array.isArray(list) ? `a check row has no name or a bucket gh does not define (${BUCKETS.join(', ')})`
     : r.ok ? 'gh printed no JSON list' : r.error || `gh exited ${r.status}`
   throw new Error(`cannot read the checks of PR ${pr}: ${why}`)
@@ -180,12 +183,29 @@ export function huntFact(status) {
     disposition: hunted && typeof status.disposition === 'string' ? status.disposition : null, open,
     ...(!hunted && status?.blocked === true ? { held: why } : {}) }
 }
+// Whether PR pr's base requires a merge queue: GitHub's isMergeQueueEnabled, the field gh pr merge itself reads
+// (gh 2.89.0) to queue a PR instead of merging it. Anything but a boolean throws.
+const QUEUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isMergeQueueEnabled}}}'
+function mergeQueueOf(gh, loc) {
+  const pr = loc.number
+  const r = gh(['api', '--hostname', loc.authority, 'graphql', '-f', `query=${QUEUE_QUERY}`, '-f', `owner=${loc.owner}`, '-f', `name=${loc.name}`, '-F', `number=${pr}`])
+  let enabled
+  try { enabled = r.ok ? JSON.parse(r.stdout)?.data?.repository?.pullRequest?.isMergeQueueEnabled : undefined } catch { enabled = undefined }
+  if (typeof enabled !== 'boolean') throw new Error(`cannot read whether PR ${pr} goes through a merge queue: ${r.ok ? 'GitHub gave no isMergeQueueEnabled' : r.error}`)
+  return enabled
+}
+
+const FINAL_READ = 'query LastLook($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid baseRefName baseRef{target{oid}}}}}'
 
 // { facts, policyResult } for PR number pr of the work tree at repo (absolute, its root). Throws when a fact
 // cannot be read: the base or head not fetched, gh or git failing. Read-only.
 export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   const view = ghJson(gh, ['pr', 'view', String(pr), '--json', PR_FIELDS])
   if (typeof view?.headRefOid !== 'string' || !OID.test(view.headRefOid)) throw new Error('gh pr view gave no 40-hex head commit')
+  // Every gh api read below names the PR's own host and repository, from its url: never gh's default host, which is
+  // not the PR's on an Enterprise checkout (S2a hunt r2 F2).
+  const loc = prLocation(view.url, view.number)
+  if (loc === null || loc.number !== pr) throw new Error(`gh pr view gave no url of PR ${pr}`)
   const defaultBranch = ghJson(gh, ['repo', 'view', '--json', 'defaultBranchRef'])?.defaultBranchRef?.name
   if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('gh repo view gave no default branch')
   const localBase = localBaseOid(repo, view.baseRefName)
@@ -198,14 +218,28 @@ export function collectFacts({ repo, pr, gh = defaultGh(repo) }) {
   const { files, commits } = gitFacts(repo, { baseOid: localBase, headOid: view.headRefOid, policy: classifyWith })
   const inCheckout = typeof view.url === 'string' && checkoutPrMatches(repo, view.url, view.number)
   const facts = {
-    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: view.baseRefOid, inCheckout },
+    pr: { state: view.state, isDraft: view.isDraft, mergeStateStatus: view.mergeStateStatus, headRefOid: view.headRefOid, headRefOidAfter: null, baseRefName: view.baseRefName, baseRefOid: null, inCheckout, isCrossRepository: view.isCrossRepository, isMergeQueueEnabled: mergeQueueOf(gh, loc) },
     localBaseOid: localBase,
     hunt: huntFact(reviewStatus(repo, view.headRefOid, { base: localBase, pr: view.number, isDoc: isPlainDoc, prUrl: inCheckout ? view.url : null })),
-    requiredChecks: requiredChecksOf(gh, view.baseRefName, policy),
+    requiredChecks: requiredChecksOf(gh, loc, view.baseRefName, policy),
     checks: checksOf(gh, view.number),
     files, commits, approvals: planApprovals(repo, commits), deployMergeMethod: deployMergeMethod(repo, localBase),
   }
-  facts.pr.headRefOidAfter = ghJson(gh, ['pr', 'view', String(pr), '--json', 'headRefOid']).headRefOid // last: did the head move meanwhile?
+  // Last, in one read: the PR's head and base with its base's tip on GitHub now (gh pr view's baseRefOid is only the
+  // base at the PR's last push: am-carry r3 F5). The PR's target and the commit its policy was read at are then one
+  // snapshot, and the base rule refuses a tip that is not origin/<base> (r4 F1, r5 F3). A merge runs this whole
+  // function twice and acts only when both runs agree (S2a hunt r9 F1), so this read ends the check.
+  let look
+  try { look = ghJson(gh, ['api', '--hostname', loc.authority, 'graphql', '-f', `query=${FINAL_READ}`, '-f', `owner=${loc.owner}`, '-f', `name=${loc.name}`, '-F', `number=${pr}`])?.data?.repository?.pullRequest
+  } catch (e) { throw new Error(`cannot read the tip of ${view.baseRefName} on GitHub: ${e.message}`) }
+  const tip = look?.baseRef?.target?.oid
+  if (typeof tip !== 'string' || !OID.test(tip)) throw new Error(`cannot read the tip of ${view.baseRefName} on GitHub`)
+  // A PR retargeted while it was read: its policy, origin/<base> and checks were read for the old base, so these facts
+  // are of no single PR. Never take the new name (both bases at one commit would pass the base rule): PR_CHANGED, which
+  // callers treat as another PR.
+  if (look.baseRefName !== view.baseRefName) throw Object.assign(new Error(`the base of PR ${pr} changed from ${view.baseRefName} to ${String(look.baseRefName)} while it was read`), { code: 'PR_CHANGED' })
+  facts.pr.baseRefOid = tip
+  facts.pr.headRefOidAfter = look.headRefOid // did the head move meanwhile? (the head rule)
   // prUrl: the PR's url when it is this checkout's origin repository (the 'repo' rule), else null.
   return { facts, policyResult, prUrl: inCheckout ? view.url : null }
 }

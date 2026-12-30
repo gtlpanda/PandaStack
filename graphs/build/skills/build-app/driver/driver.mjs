@@ -277,6 +277,7 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       if (prep.error === 'intake') return { ended: end(EXIT.brake, 'braked', `the bug hunt's intake failed (${prep.detail}); every slice and the final QA stay landed: run /build-app resume to retry it`) }
       if (prep.error === 'intake-json') return { ended: end(EXIT.brake, 'braked', `the bug hunt's intake wrote no readable intake.json: ${prep.detail}`) }
       if (prep.error === 'worktree') return { ended: end(EXIT.gitState, 'failed', `could not create the bug hunt's fix worktree on ${prep.branch}`) }
+      if (prep.error) return { ended: end(EXIT.brake, 'braked', `the bug hunt could not start (${prep.error}: ${prep.detail}); every slice and the final QA stay landed: fix that, then run /build-app resume to retry it`) }
       rmSync(files.stopFailure, { force: true })
       writeJson(files.guard, { repo, frozen: frozenFiles(ledger), writable: [], writableDirs: [prep.stateDir] })
       logFile = join(logs, `bughunt-${stamp}.jsonl`)

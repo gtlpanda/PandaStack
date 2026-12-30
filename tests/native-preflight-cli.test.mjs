@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSyn
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
 import { test, REPO } from '../scripts/workflow-harness.mjs'
 
 const CLI_FILE = join(REPO, 'core/skills/native-runtime/preflight-cli.mjs')
@@ -261,4 +262,15 @@ await test('runs leave installation and skills roots byte-identical and the CLI 
   })
   const source = readFileSync(CLI_FILE, 'utf8')
   assert.doesNotMatch(source, /node:(?:fs|child_process|net|http|https|dns|tls|dgram)|\bfetch\(|process\.env\.[A-Za-z]/)
+})
+
+await test('run through an installed (symlinked) skill directory, the CLI still runs: bad usage is exit 1 with INVALID_USAGE (S2a hunt r1 F2 family)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'native-preflight-link-'))
+  try {
+    symlinkSync(join(REPO, 'core/skills/native-runtime'), join(root, 'native-runtime'))
+    for (const entry of [CLI_FILE, join(root, 'native-runtime', 'preflight-cli.mjs')]) {
+      const r = spawnSync(process.execPath, [entry, '--bogus'], { encoding: 'utf8' })
+      assert.equal(r.status, 1, `${entry}: ${r.stdout}${r.stderr}`); assert.match(`${r.stdout}${r.stderr}`, /"error":"INVALID_USAGE"/, entry)
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })

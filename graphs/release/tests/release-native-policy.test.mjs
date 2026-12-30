@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { fixture, J, PR_URL, readySha } from './release-native-fixture.mjs'
+import { fixture, J, LAST, PR_URL, readySha } from './release-native-fixture.mjs'
 
 // A policy approval, bound to the PR's url and the ready reading (P7b1c rule 1).
 const policyBound = (head, read) => ({ pr: 7, head, base: 'dev', by: 'policy', url: PR_URL, readySha: readySha(read('ledger.json')) })
@@ -24,9 +24,10 @@ await test('approve with policy:true saves nothing when the policy refuses or ca
   for (const [answers, error, exit] of [
     [{ 'pr checks': J([{ name: 'test', bucket: 'pending' }]) }, 'NOT_ELIGIBLE', 2],
     [{ 'pr view 7 --json number': view({ isDraft: true }) }, 'NOT_ELIGIBLE', 2],
-    // gh answered for another repository (GH_REPO, gh's default repo), or did not say which: never this checkout's PR.
+    // gh answered for another repository (GH_REPO, gh's default repo): never this checkout's PR. A PR gh did not name
+    // has no host to read its facts on (S2a hunt r2 F2).
     [{ 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }) }, 'NOT_ELIGIBLE', 2],
-    [{ 'pr view 7 --json number': view({ url: undefined }) }, 'NOT_ELIGIBLE', 2],
+    [{ 'pr view 7 --json number': view({ url: undefined }) }, 'POLICY_UNREADABLE', 3],
     [{ 'repo view': J({ defaultBranchRef: { name: 'dev' } }) }, 'NOT_ELIGIBLE', 2], // dev is now the production branch
     [{ 'pr view 7 --json number': null }, 'POLICY_UNREADABLE', 3],
     [{ api: null }, 'POLICY_UNREADABLE', 3],
@@ -37,11 +38,11 @@ await test('approve with policy:true saves nothing when the policy refuses or ca
   }
 }))
 
-await test('a policy approval is for the head and base GitHub reports now, as well as the last reading (P7a)', () => fixture(({ head, base, cli, approval }) => {
+await test('a policy approval is for the head and base GitHub reports now, as well as the last reading (P7a)', () => fixture(({ head, base, cli, approval, last }) => {
   // GitHub now reports another head (the base commit, so it is in the clone), or another base.
-  const moved = { 'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: base, baseRefName: 'dev', baseRefOid: base }), 'pr view 7 --json headRefOid': J({ headRefOid: base }) }
+  const moved = { 'pr view 7 --json number': J({ number: 7, url: PR_URL, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: base, baseRefName: 'dev', baseRefOid: base }), [LAST]: last({ head: base }) }
   assert.deepEqual([cli('approve', { head, base: 'dev', policy: true }, moved).error, approval()], ['HEAD_MISMATCH', null])
-  const rebased = { 'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'main', baseRefOid: base }) }
+  const rebased = { 'pr view 7 --json number': J({ number: 7, url: PR_URL, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'main', baseRefOid: base }), [LAST]: last({ base: 'main' }) }
   assert.deepEqual([cli('approve', { head, base: 'dev', policy: true }, rebased).error, approval()], ['HEAD_MISMATCH', null])
   // The ledger's own checks come first, exactly as for a person.
   assert.equal(cli('approve', { head: 'e'.repeat(40), base: 'dev', policy: true }).error, 'HEAD_MISMATCH')
@@ -122,7 +123,7 @@ await test('an approval left from an earlier reading never carries over: replace
   // Claude's session writes { pr, head, base } itself, and an old one, left by an escalated or blocked land, survives a
   // new reading there.
   const host = { installationRoot: root, codexBin: join(root, 'no-codex'), env: {}, timeoutMs: 60000 }
-  const moved = { 'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: base, baseRefName: 'dev', baseRefOid: base }), 'pr view 7 --json headRefOid': J({ headRefOid: base }) }
+  const moved = { 'pr view 7 --json number': J({ number: 7, url: PR_URL, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: base, baseRefName: 'dev', baseRefOid: base }), 'pr view 7 --json headRefOid': J({ headRefOid: base }) }
   for (const held of [{ pr: 7, head, base: 'dev' }, { pr: 7, head, base: 'dev', readySha: 'e'.repeat(64) }]) {
     writeFileSync(join(stateDir, 'approval.json'), J(held))
     const before = calls().length

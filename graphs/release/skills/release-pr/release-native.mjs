@@ -39,7 +39,9 @@ import { runGraphHost } from '../../../../core/skills/native-runtime/graph-host.
 import { createCodexProvider } from '../../../../core/skills/native-runtime/codex-provider.mjs'
 import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
 import { collectFacts, defaultGh } from './merge-facts.mjs'
+import { writeOnce } from '../../../hunt/skills/bughunt/opened-record.mjs'
 import { evaluate } from './merge-policy.mjs'
+import { appendRecord, CLAIMED_BY, mergeBody, mergeClaimFile, MERGED_BY, pandastackDir, pandastackIn } from './merge-record.mjs' // the authoritative record of the merges this code made
 import { gitEnv } from '../../../hunt/skills/bughunt/git-env.mjs'
 
 const WORKFLOW_ID = 'release-flow'
@@ -202,27 +204,28 @@ function newInvocationId(verb) {
   return `rel-${verb}-${stamp}-${randomBytes(4).toString('hex')}`
 }
 
-// The merge marker, created exclusively (O_EXCL) immediately before the merger is dispatched
-// and never removed: the merge is attempted at most once per pull request. Returns false when
-// a marker already exists or cannot be written, which refuses the dispatch.
+// The merge marker, created complete and exclusively (writeOnce, flushed to disk) immediately before the merger is
+// dispatched and never removed: the merge is attempted at most once per pull request. Returns false when a marker
+// already exists or cannot be written, which refuses the dispatch.
 function claimMergeAttempt(dir, record) {
-  let fd
-  try {
-    fd = openSync(join(dir, FILES.attempt), 'wx', 0o600)
-    writeSync(fd, `${JSON.stringify(record)}\n`)
-    fsyncSync(fd)
-    return true
-  } catch { return false } finally {
-    if (fd !== undefined) closeSync(fd)
-  }
+  try { return writeOnce(join(dir, FILES.attempt), `${JSON.stringify(record)}\n`) === 'created' } catch { return false }
 }
 
-// Wraps the Codex provider so the merger leaf is dispatched only if it wins the marker.
+// The head's one merge claim for land, taken before its own marker (S2a hunt r4 F7): held by auto-merge or a
+// policy-merge, no merger runs. git is asked only with rev-parse (cp-08). False when held or not writable.
+function claimLandMerge(top, attempt) {
+  try {
+    const common = gitOut(top, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    return writeOnce(mergeClaimFile(pandastackIn(common), attempt.pr, attempt.head), `${JSON.stringify({ ...attempt, by: CLAIMED_BY.land })}\n`) === 'created'
+  } catch { return false }
+}
+
+// Wraps the Codex provider so the merger leaf is dispatched only if it wins the head's merge claim and the marker.
 // A refused dispatch is a failed leaf the graph turns into an escalation; nothing is spawned.
-function mergeGuardedProvider(inner, dir, attempt) {
+function mergeGuardedProvider(inner, top, dir, attempt) {
   return Object.freeze({
     async runLeaf(request) {
-      if (request?.agentType === MERGER_ROLE && !claimMergeAttempt(dir, attempt)) {
+      if (request?.agentType === MERGER_ROLE && !(claimLandMerge(top, attempt) && claimMergeAttempt(dir, attempt))) {
         return failedCompletion({ selection: request.selection, code: 'MERGE_ALREADY_ATTEMPTED', invocationId: `release:${request.callId}` })
       }
       return inner.runLeaf(request)
@@ -256,7 +259,7 @@ async function runStage(verb, top, dir, args, workflowArgs, attempt) {
     inner = createCodexProvider({ codexBin: args.codexBin, cwd: top, env: args.env, runDir: join(runDir, 'provider') })
   } catch { throw refuse('INVALID_ARGS', 1) }
   ensureDir(join(dir, FILES.runs))
-  const provider = attempt === null ? inner : mergeGuardedProvider(inner, dir, attempt)
+  const provider = attempt === null ? inner : mergeGuardedProvider(inner, top, dir, attempt)
   const outcome = await runHost({ installationRoot: args.installationRoot, workflowId: WORKFLOW_ID, offeringId: OFFERING_ID,
     invocationId, args: { repo: top, pr: args.pr, stage: verb, ...workflowArgs }, runDir, timeoutMs: args.timeoutMs,
     maxConcurrentSubagents: 1, provider })
@@ -287,11 +290,11 @@ function readyReading(dir) {
 // `merge-facts.mjs check` shows it.
 function judge(top, gh, { pr, head, base }) {
   let facts, policyResult, prUrl
-  try { ({ facts, policyResult, prUrl } = collectFacts({ repo: top, pr, gh })) } catch { throw refuse('POLICY_UNREADABLE', 3) }
+  try { ({ facts, policyResult, prUrl } = collectFacts({ repo: top, pr, gh })) } catch (e) { throw e?.code === 'PR_CHANGED' ? refuse('BINDING_CHANGED', 2) : refuse('POLICY_UNREADABLE', 3) }
   if (facts.pr.headRefOid !== head || facts.pr.baseRefName !== base) throw refuse('HEAD_MISMATCH', 2)
   const verdict = evaluate(facts, policyResult)
   if (!verdict.eligible) throw refuse('NOT_ELIGIBLE', 2)
-  return { method: verdict.method, url: prUrl, factsSha256: sha256(JSON.stringify(facts)), checkedAt: new Date().toISOString() }
+  return { method: verdict.method, url: prUrl, factsSha256: sha256(JSON.stringify(facts)), checkedAt: new Date().toISOString(), facts }
 }
 
 // The approval held now, or null when the file holds none that can be read (a policy approve then replaces it).
@@ -348,8 +351,6 @@ async function land(top, dir, args) {
 // ---------------------------------------------------------------- the policy merge
 
 const UNKNOWN_MERGE = 'the merge may or may not have happened: read the pull request before anything else'
-// The merge message body. Its trailers are a label for people and git log, never an authority: the record is.
-const mergeBody = head => `Merged by the PandaStack merge policy at ${head}.\n\nPandaStack-Merged-By: policy/v1\nPandaStack-Policy-Head: ${head}\n`
 // What a policy approval is bound to (rule 1): the PR's url, number, head, base and the ready reading.
 const BOUND = ['url', 'pr', 'head', 'base', 'readySha']
 const PR_URL = /^https:\/\/[A-Za-z0-9.-]+\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)$/
@@ -380,28 +381,39 @@ function readPr(gh, url, fields) {
 }
 
 // The policy's merge (merge-policy P7b, P7b1c). Rule 1: it acts only on the tuple the approval was made for. The
-// approval and the ready reading are read, the policy judges the PR again, both are read again, and GitHub is asked
-// once more by url just before the marker; any difference refuses, and a refusal deletes nothing (land refuses a
-// policy approval, and this verb always judges again). Then the marker is claimed and gh merges that url at that
-// head. GitHub cannot pin the base of a merge: a retarget after the last look is caught only by the read-back.
+// approval and the ready reading are read, the policy judges the PR twice, from GitHub and this clone each time (the
+// second run is the check: nothing the decision reads can be missing from it, S2a hunt r9 F1), and the approval and
+// ready reading are read again; any difference refuses, and a refusal deletes nothing (land refuses a policy approval,
+// and this verb always judges again). Then the head's merge claim and the marker are claimed and gh merges that url at
+// that head. GitHub cannot pin the base of a merge: a retarget after the second run is caught only by the read-back.
 function policyMerge(top, dir, args) {
   const gh = defaultGh(top)
   const attempted = readState(dir, FILES.attempt)
   if (attempted !== null) return rerun(top, dir, gh, attempted, args.pr)
   const { approval, ready } = boundApproval(dir, args.pr)
   const verdict = judge(top, gh, approval)
+  if (verdict.url !== approval.url) throw refuse('BINDING_CHANGED', 2)
+  // The decision run again: another verdict, method, url or base tip is BINDING_CHANGED, and the next policy-merge judges
+  // again (S2a hunt r2 F1, r4 F1, F9, r5 F3, r9 F1). A fact it cannot read is POLICY_UNREADABLE.
+  let second
+  try { second = judge(top, gh, approval) } catch (e) { throw e instanceof Refusal && e.code === 'POLICY_UNREADABLE' ? e : refuse('BINDING_CHANGED', 2) }
+  if (second.url !== verdict.url || second.method !== verdict.method || second.facts.pr.baseRefOid !== verdict.facts.pr.baseRefOid) throw refuse('BINDING_CHANGED', 2)
+  // The approval and the ready reading, read again after the last GitHub read: a ready run or approval written while
+  // GitHub was read supersedes this one (S2a hunt r5 F10). Nothing but the claim comes after this.
   const again = boundApproval(dir, args.pr).approval
-  if (verdict.url !== approval.url || BOUND.some(k => again[k] !== approval[k])) throw refuse('BINDING_CHANGED', 2)
-  const now = readPr(gh, approval.url, 'url,state,headRefOid,baseRefName')
-  if (now === null) throw refuse('POLICY_UNREADABLE', 3)
-  if (now.url !== approval.url || now.state !== 'OPEN' || now.headRefOid !== approval.head || now.baseRefName !== approval.base) {
-    throw refuse('BINDING_CHANGED', 2)
-  }
+  if (BOUND.some(k => again[k] !== approval[k])) throw refuse('BINDING_CHANGED', 2)
   const attempt = { url: approval.url, pr: args.pr, head: approval.head, base: approval.base, readySha: approval.readySha, by: 'policy',
     method: verdict.method, factsSha256: verdict.factsSha256, checkedAt: verdict.checkedAt, at: new Date().toISOString(),
     targets: Array.isArray(ready.targets) ? ready.targets : [] }
-  if (!claimMergeAttempt(dir, attempt)) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
-  const merge = gh(['pr', 'merge', attempt.url, '--match-head-commit', attempt.head, `--${attempt.method}`, '--body', mergeBody(attempt.head)])
+  // The head's one merge claim (merge-record.mjs), claimed first: whichever path holds it (auto-merge, land, this)
+  // sends the merge, and no other path sends a second request for this head (S2a hunt r3 F3, r4 F7).
+  let shared
+  try {
+    shared = writeOnce(mergeClaimFile(pandastackDir(top), args.pr, attempt.head),
+      `${JSON.stringify({ url: attempt.url, pr: attempt.pr, head: attempt.head, base: attempt.base, at: attempt.at, method: attempt.method, by: CLAIMED_BY.policy })}\n`)
+  } catch { throw refuse('IO_ERROR', 3) }
+  if (shared !== 'created' || !claimMergeAttempt(dir, attempt)) throw refuse('MERGE_ALREADY_ATTEMPTED', 2)
+  const merge = gh(['pr', 'merge', attempt.url, '--match-head-commit', attempt.head, `--${attempt.method}`, '--body', mergeBody(attempt.head, MERGED_BY.policy)])
   // gh exits 0 without merging when its own reading finds the PR already merged, with only this warning (gh 2.89.0
   // pkg/cmd/pr/merge/merge.go): then the merge is someone else's.
   return settle(top, dir, gh, attempt, merge.ok && !/was already merged/.test(merge.error))
@@ -472,24 +484,6 @@ function settle(top, dir, gh, attempt, own) {
   }
   writeState(dir, FILES.ledger, ledger)
   return { status: ledger.status, file: FILES.ledger, stateDir: dir, recorded }
-}
-
-// Appends one line to <git-common-dir>/pandastack/policy-merges.jsonl, the authoritative record of the merges this
-// code made (P10 counts these, never trailers). Only the run that claimed the merge marker calls it, once (rule 2).
-// The merge already happened, so a failure returns false, never throws. Honest limit: anyone who can write the git
-// directory can append a forged line.
-function appendRecord(top, line) {
-  let fd
-  try {
-    const dirPath = join(gitOut(top, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'pandastack')
-    ensureDir(dirPath)
-    fd = openSync(join(dirPath, 'policy-merges.jsonl'), 'a', 0o600)
-    writeSync(fd, `${JSON.stringify(line)}\n`)
-    fsyncSync(fd)
-    return true
-  } catch { return false } finally {
-    if (fd !== undefined) try { closeSync(fd) } catch { /* the line is written and synced */ }
-  }
 }
 
 async function verify(top, dir, args) {

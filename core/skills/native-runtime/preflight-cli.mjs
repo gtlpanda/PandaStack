@@ -171,4 +171,7 @@ export async function preflightMain(args, options) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await preflightMain(process.argv.slice(2))
+// Run only as a program. The installed skill directory is a symlink and Node reports this module at its real path, so
+// the path as typed never equals it there: import.meta.main (Node 24.2+) is true either way (S2a hunt r1 F2 family).
+// Older Node keeps the typed-path comparison: this file reads no file system, not even to resolve a link.
+if (import.meta.main ?? (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))) process.exitCode = await preflightMain(process.argv.slice(2))

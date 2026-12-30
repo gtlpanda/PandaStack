@@ -227,6 +227,7 @@ export function ledgerProblems(l) {
     const d = r?.declined
     if (d !== undefined && !isStepList(d)) p.push(`runs[${i}].declined must be a non-empty list of step labels`)
   })
+  if (l.cappedHeads !== undefined && (!Array.isArray(l.cappedHeads) || !l.cappedHeads.every(h => typeof h === 'string'))) p.push('cappedHeads must be a list of commits')
   if (l.fill !== undefined && !(l.fill && typeof l.fill === 'object' && Array.isArray(l.fill.lenses) && l.fill.lenses.length
     && l.fill.lenses.every(x => LENSES.includes(x)) && new Set(l.fill.lenses).size === l.fill.lenses.length && PROVIDERS.includes(l.fill.provider))) {
     p.push(`fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
@@ -367,6 +368,13 @@ export function saveRun(ledger, intake, result, at, started = null) {
       && lenses.every(lens => next.coverage.some(c => c.lens === lens)
         && result.history.some(h => h.node === 'hunt' && h.lens === lens && !h.discarded))
   }
+  // cappedHeads: every head a finished run capped, once each. Never cleared: run rows expire after MAX_RUNS, a later
+  // run at the head may skip the lens that lost findings, and a PR can come back to an earlier head (am-carry r3 F2).
+  // It takes the caps the ledger already holds, rows included, so a capped row is listed before it can expire below
+  // (S2a hunt r2 F7). This run's cap stays in its own row, counted only while that row is done: native-runner.mjs
+  // marks a run escalate until its host checks finish, and an unfinished run leaves no cap (S2a hunt r3 F5).
+  const capped = cappedHeadsOf(ledger)
+  if (capped.length) next.cappedHeads = [...new Set(capped)]
   // A run with a declined step is kept past the cap: it is the lasting record of that decline.
   next.runs = [...(ledger.runs || []), run].filter((r, i, all) => r?.declined || i >= all.length - MAX_RUNS)
   return next
@@ -452,11 +460,36 @@ export function missingEvidence(finding, readAt) {
 export const OPEN = f => !f.stale && f.verification_status !== 'refuted' && f.verification_status !== 'preexisting'
 
 // Whether the findings list saved for head may be short of what the hunt found: a finished run at head dropped findings
-// over its cap. A later run at the same head clears nothing, because it may not hunt the lens that lost them (its
+// over its cap (the ledger's cappedHeads, or a run row). A later run at the same head clears nothing, because it may not hunt the lens that lost them (its
 // routing can be narrower). A run that did not finish saved no findings. A capped marker of any value but false counts.
 export function findingsCapped(ledger, head) {
+  return typeof head === 'string' && cappedHeadsOf(ledger).includes(head)
+}
+
+const finishedCapped = r => r !== null && typeof r === 'object' && r.status === 'done' && r.capped !== undefined && r.capped !== false
+
+// Whether a ledger object says at which heads its hunts were capped: false for a malformed list or runs, or a finished
+// capped run with no head.
+export function capsTold(ledger) {
+  const { cappedHeads = [], runs = [] } = ledger ?? {}
+  return Array.isArray(cappedHeads) && cappedHeads.every(h => typeof h === 'string') && Array.isArray(runs)
+    && !runs.some(r => finishedCapped(r) && typeof r.head !== 'string')
+}
+
+// Every head at which a finished run dropped findings over its cap: the ledger's cappedHeads list, and the heads of its
+// finished capped run rows (a ledger from before the list has only those). The one reader of caps.
+export function cappedHeadsOf(ledger) {
+  const listed = Array.isArray(ledger?.cappedHeads) ? ledger.cappedHeads.filter(h => typeof h === 'string') : []
   const runs = Array.isArray(ledger?.runs) ? ledger.runs : []
-  return runs.some(r => r !== null && typeof r === 'object' && r.status === 'done' && r.head === head && r.capped !== undefined && r.capped !== false)
+  const fromRuns = runs.filter(r => finishedCapped(r) && typeof r.head === 'string').map(r => r.head)
+  return [...new Set([...listed, ...fromRuns])]
+}
+
+// A disposition whose finding list was capped: never a pass, since the dropped findings were never verified. Said once.
+export const CAPPED_BECAUSE = 'findings over the cap were dropped at this head'
+export function withCap(d) {
+  if (d.because.includes(CAPPED_BECAUSE)) return d
+  return { disposition: d.disposition === 'pass' ? 'manual_review' : d.disposition, because: [...d.because, CAPPED_BECAUSE] }
 }
 
 // The lenses a hunt did not fully cover: every coverage row not 'covered', and every lens the hunt routed (run here
@@ -473,7 +506,14 @@ export function uncoveredLenses(ledger) {
 // confirmed or reproduced bug above LOW is still open or acceptance failed; manual_review when a
 // HIGH or CRITICAL one is unsettled, a lens was not fully covered, the provider declined a step, or acceptance has not passed; pass
 // otherwise.
+// The disposition of a hunt, with the cap at its hunted head (target.head) held: a capped hunt is never a pass, in its
+// report, its CLI line or after its fixes land (S2a hunt r1 F8). Caps that cannot be told may be at that head.
 export function disposition(ledger) {
+  const d = uncappedDisposition(ledger)
+  return !capsTold(ledger) || findingsCapped(ledger, ledger?.target?.head) ? withCap(d) : d
+}
+
+function uncappedDisposition(ledger) {
   if (ledger.status && ledger.status !== 'done') return { disposition: 'manual_review', because: [`the last run stopped: ${ledger.reason || ledger.status}`] }
   const open = (ledger.findings || []).filter(OPEN)
   const actionable = open.filter(f => ['confirmed', 'reproduced'].includes(f.verification_status) && f.severity !== 'LOW')

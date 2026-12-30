@@ -19,6 +19,9 @@ export const MERGED_AT = '2026-12-25T22:00:00Z'
 // What policy-merge reads by the PR's url: the last look before the merge, and the read-back after it.
 export const LOOK = `pr view ${PR_URL} --json url`
 export const READBACK = `pr view ${PR_URL} --json state`
+// The final read of the facts (merge-facts.mjs collectFacts): the PR's head and base with its base's tip, in one answer.
+export const LAST = 'api --hostname github.com graphql -f query=query LastLook'
+export const lastLook = ({ url = PR_URL, state = 'OPEN', head, base = 'dev', oid }) => JSON.stringify({ data: { repository: { pullRequest: { url, state, headRefOid: head, baseRefName: base, baseRef: { target: { oid } } } } } })
 // The ready reading an approval is bound to: sha256 of the ready ledger's JSON.
 export const readySha = ledger => createHash('sha256').update(J(ledger)).digest('hex')
 
@@ -47,7 +50,7 @@ export function fixture(work, { method = 'squash' } = {}) {
     mkdirSync(stateDir, { recursive: true })
     const targets = [{ name: 'web', evidence: 'deploy.yml', health: 'https://example.test/health' }]
     writeFileSync(join(stateDir, 'ledger.json'), J({ stage: 'ready', status: 'ready-to-merge', pr: 7, head, base: 'dev', targets }))
-    const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, ...more })
+    const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false, ...more })
     const replies = {
       'pr view 7 --json number': view(),
       'pr view 7 --json headRefOid': J({ headRefOid: head }),
@@ -57,22 +60,33 @@ export function fixture(work, { method = 'squash' } = {}) {
       'pr view 7 --json state': J({ state: 'MERGED', mergeCommit: { oid: MERGE_SHA }, mergedAt: MERGED_AT, headRefOid: head, baseRefName: 'dev' }),
       'pr merge': '',
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
+      [LAST]: lastLook({ head, oid: base }),
+      'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }),
       api: J({ contexts: ['test'], checks: [] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
     }
     // cli(verb, args, answers, env): runs the CLI with a fake gh that knows `answers` on top of the replies, with env
     // added to its environment. An answer is printed with exit 0; null fails; { out, err, status } is printed to stdout
     // and stderr and exits status.
+    let cliCalls = 0
     const cli = (verb, args, answers = {}, env = {}) => {
-      writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\nconst fs = require('node:fs')\nconst all = ${J({ ...replies, ...answers })}\n` +
+      writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node\nconst fs = require('node:fs')\nconst given = ${J({ ...replies, ...answers })}\n` +
         `const argv = process.argv.slice(2), line = argv.join(' ')\n` +
         `fs.appendFileSync(${J(log)}, JSON.stringify({ argv, marker: fs.existsSync(${J(marker)}) }) + '\\n')\n` +
-        // FAKE_GH_WRITE {on, file, text}: a gh call starting with `on` writes text to file first (something else
-        // changing state while gh runs).
-        `const hook = process.env.FAKE_GH_WRITE ? JSON.parse(process.env.FAKE_GH_WRITE) : null\n` +
-        `if (hook && line.startsWith(hook.on)) fs.writeFileSync(hook.file, hook.text)\n` +
+        // FAKE_GH_FLIP {on, nth, answers}: once the nth call starting with `on` was answered, every later call is answered
+        // from `answers` first (GitHub changing between two reads), counted per cli call.
+        `const flip = process.env.FAKE_GH_FLIP ? JSON.parse(process.env.FAKE_GH_FLIP) : null, flipFile = ${J(`${log}.flip.${cliCalls + 1}`)}\n` +
+        `const seen = fs.existsSync(flipFile) ? Number(fs.readFileSync(flipFile, 'utf8')) : 0\n` +
+        `const all = flip !== null && seen >= flip.nth ? { ...given, ...flip.answers } : given\n` +
+        `if (flip !== null && line.startsWith(flip.on)) fs.writeFileSync(flipFile, String(seen + 1))\n` +
+        // FAKE_GH_WRITE {on, file, text, nth?}: a gh call starting with `on` (only the nth such call, when nth is given)
+        // writes text to file first (something else changing state while gh runs).
+        `const hook = process.env.FAKE_GH_WRITE ? JSON.parse(process.env.FAKE_GH_WRITE) : null, hookFile = ${J(`${log}.hook.${cliCalls + 1}`)}\n` +
+        `if (hook && line.startsWith(hook.on)) { const n = (fs.existsSync(hookFile) ? Number(fs.readFileSync(hookFile, 'utf8')) : 0) + 1; fs.writeFileSync(hookFile, String(n)); if (hook.nth === undefined || n === hook.nth) fs.writeFileSync(hook.file, hook.text) }\n` +
         `const key = Object.keys(all).filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0]\nif (key === undefined || all[key] === null) { process.stderr.write('no answer for ' + line); process.exit(1) }\n` +
-        `const a = typeof all[key] === 'string' ? { out: all[key] } : all[key]\n` +
+        // { seq: [...] }: the n-th call with this key gets the n-th answer (the last one after that), counted per cli call.
+        `let a = typeof all[key] === 'string' ? { out: all[key] } : all[key]\n` +
+        `if (Array.isArray(a.seq)) { const f = ${J(`${log}.${++cliCalls}`)} + '.' + Buffer.from(key).toString('hex'); const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0; fs.writeFileSync(f, String(n + 1)); a = a.seq[Math.min(n, a.seq.length - 1)]; a = typeof a === 'string' ? { out: a } : a }\n` +
         `process.stdout.write(a.out || ''); process.stderr.write(a.err || ''); process.exitCode = a.status || 0\n`)
       chmodSync(join(bin, 'gh'), 0o755)
       const file = join(root, 'args.json')
@@ -92,6 +106,6 @@ export function fixture(work, { method = 'squash' } = {}) {
     // Another checkout, with another origin: what an inherited GIT_DIR (a hook's) would point at.
     const other = join(root, 'other')
     mkdirSync(other); spawnSync('git', ['init', '-q', other], { env: ENV }); spawnSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/x/y.git'], { env: ENV })
-    work({ root, other, repo, git, head, base, cli, approval, read, calls, merges, records, stateDir, marker, targets, view })
+    work({ root, other, repo, git, head, base, cli, approval, read, calls, merges, records, stateDir, marker, targets, view, last: more => lastLook({ head, oid: base, ...more }) })
   } finally { rmSync(root, { recursive: true, force: true }) }
 }

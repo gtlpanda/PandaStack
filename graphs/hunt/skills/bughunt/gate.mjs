@@ -10,6 +10,8 @@
 //   gh api .../pulls/N/merge   denied (also GraphQL merges): use gh pr merge
 //   git push to the default    denied: changes reach it through a reviewed PR
 //   branch
+// An allowed simple `gh pr create` leaves an intent; its PostToolUse binds it to the one PR GitHub says that call
+// created (opened-record.mjs). The auto-merge verb needs that binding: the record that an agent, not a person, opened it.
 // A change whose whole diff is documentation needs no hunt. "Covering" is
 // review-status.mjs: the hunted head, plus only docs commits and verified
 // /bughunt repairs after it.
@@ -30,6 +32,7 @@ import { simpleCommands, gitSubcommand } from '../../../build/skills/build-app/d
 import { reviewStatus, commitOf } from './review-status.mjs'
 import { mergeForceProblem, disablesAutoMerge, planApprovalProblem, namesPlanApproval } from './merge-guards.mjs'
 import { gitEnv } from './git-env.mjs'
+import { afterCreate, writeIntent } from './opened-record.mjs'
 
 // A person sets this when they start the agent. Off means off: no check runs, so none can fail and refuse a command.
 const switchedOff = env => env.PANDASTACK_REVIEW_GATE === '0'
@@ -119,10 +122,33 @@ function originIdentity(dir) {
 function selectsDestination(flags, ghRepo, ghHost, target) {
   return flag(flags, '-R', '--repo') !== undefined || ghRepo || ghHost || target?.includes('://')
 }
-function prIdentity(value, number) {
-  const m = /^(https:\/\/[A-Za-z0-9.:-]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(value)
-  return m && (!number || m[2] === String(number)) ? repository(m[1]) : null
+// The one parser of a PR url: { authority, owner, name, number, url } for exactly https://<host>[:<port>]/<owner>/<name>/
+// pull/<n>[/], or null (credentials, a query, another path, a '.' or '..' owner or name, a leading zero, a port of 0
+// or past 65535). Owner and name take what the gate always took ([\w.-]+: a .github repository too). authority is lower case with the default port dropped: the host every gh call about this PR names
+// (--hostname), and the authority the checkout's origin is compared on. number, when given, must be the url's.
+const PR_LOCATION = /^https:\/\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::([1-9]\d{0,4}))?\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,8})\/?$/
+export function prLocation(url, number) {
+  const m = typeof url === 'string' ? PR_LOCATION.exec(url) : null
+  if (m === null || (m[2] !== undefined && Number(m[2]) > 65535) || (number && String(number) !== m[5])) return null
+  if ([m[3], m[4]].some(s => s === '.' || s === '..')) return null
+  const port = m[2] === undefined || m[2] === '443' ? '' : `:${m[2]}`
+  return { authority: m[1].toLowerCase() + port, owner: m[3], name: m[4], number: Number(m[5]), url }
 }
+function prIdentity(value, number) {
+  const loc = prLocation(value, number)
+  return loc && repository(`https://${loc.authority}/${loc.owner}/${loc.name}`)
+}
+// The commit base points at on GitHub now, read from the branch, or null when it cannot be read: gh(args) returns
+// { ok, stdout }, and slug is 'owner/repo' (or gh's '{owner}/{repo}'). Never gh pr view's baseRefOid: that is the base
+// as of the PR's last push, and stays there while the branch moves on (am-carry r3 F5). The gate, merge-facts and the
+// auto-merge verb read the base this one way. host, when given, is the GitHub host the PR lives on: without it gh asks
+// its default host (GH_HOST, else github.com), not the PR's (S2a hunt r1 F9).
+export function liveBaseTip(gh, slug, base, host = null) {
+  const r = gh(['api', ...(host === null ? [] : ['--hostname', host]), `repos/${slug}/branches/${encodeURIComponent(base)}`, '--jq', '.commit.sha'])
+  const out = r.ok && typeof r.stdout === 'string' ? r.stdout : ''
+  return /^[0-9a-f]{40}\n?$/.test(out) ? out.slice(0, 40) : null
+}
+
 export function checkoutPrMatches(dir, url, number) {
   const here = originIdentity(dir)
   return Boolean(here && prIdentity(url, number) === here)
@@ -163,7 +189,8 @@ function prFirstDraft(dir, flags) {
   return draft.length > 0 && draft.every(v => v === true || v === 'true') && isPrFirstDelivery(dir)
 }
 
-function prCreate(dir, args, ghRepo, ghHost) {
+// opened: when given, each PR this command may open is pushed to it ({ dir, branch, heads }), for the hook to record.
+function prCreate(dir, args, ghRepo, ghHost, opened = null) {
   const { flags, repoFlags } = parseFlags(args, [...GH_GLOBAL_VALUE, ...PR_CREATE_VALUE])
   if (flags['--dry-run'] !== undefined || flags['-w'] !== undefined || flags['--web'] !== undefined) return null
   if (repoFlags > 1) return deny('conflicting repository flags cannot be checked.')
@@ -191,6 +218,7 @@ function prCreate(dir, args, ghRepo, ghHost) {
       if (new Set(values).size > 1) return deny('conflicting repository/head/base flags cannot be checked.', 'Use one literal value for each scope.')
     }
     if (!commitOf(dir, base)) return deny(`the base ${base} is not in this clone, so the gate cannot tell what this draft PR contains.`, 'Fetch the base branch first.')
+    opened?.push({ dir, branch, heads: tips })
     return null // Review, full regressions and hunt remain pending at the PR/merge stage.
   }
   const statuses = tips.map(tip => {
@@ -212,6 +240,7 @@ function prCreate(dir, args, ghRepo, ghHost) {
     const where = tips.length > 1 ? ` (${local ? 'the local branch' : `origin/${branch}`})` : ''
     return deny(`no finished /bughunt covers ${branch} at ${tip.slice(0, 12)}${where}, so this PR would open unreviewed.`, `Run \`/bughunt ${branch}\`, fix what it finds, push, then open the PR.`)
   }
+  opened?.push({ dir, branch, heads: tips })
   return null
 }
 
@@ -230,7 +259,8 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   const env = { ...process.env }
   if (ghHost) env.GH_HOST = ghHost; else delete env.GH_HOST
   if (ghRepo) env.GH_REPO = ghRepo; else delete env.GH_REPO
-  const r = spawnSync(ghBin, viewArgs, { cwd: dir, env, encoding: 'utf8', timeout: 10_000 })
+  const gh = args => { const run = spawnSync(ghBin, args, { cwd: dir, env, encoding: 'utf8', timeout: 10_000 }); return { ok: run.status === 0, status: run.status, stdout: run.stdout || '' } }
+  const r = gh(viewArgs)
   let pr = null
   if (r.status === 0) { try { pr = JSON.parse(r.stdout) } catch { pr = null } }
   const pinned = flag(flags, '--match-head-commit')
@@ -245,12 +275,24 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   if (!commitOf(dir, head)) {
     return deny(`${label}'s head ${String(head).slice(0, 12)} is not in this clone.`, `Fetch it (\`git fetch origin pull/${pr ? pr.number : '<n>'}/head\`), then retry.`)
   }
-  const s = reviewStatus(dir, head, { base: `origin/${pr.baseRefName}`, pr: pr.number, prUrl: pr.url })
+  // A hunt carries across a merge of the base only when origin/<base> is the branch's tip on GitHub now: a stale ref
+  // could hold a policy the remote base has since changed. A tip that cannot be read means no carry (am-carry r3 F5).
+  // Read only when a merge after the hunt needs it. baseSha: the base commit the review read, whose policy decides;
+  // origin/<base> is not read again, since a fetch meanwhile would move it.
+  let current = null
+  const carry = baseSha => {
+    const loc = prLocation(pr.url, pr.number)
+    const tip = loc ? liveBaseTip(gh, `${loc.owner}/${loc.name}`, pr.baseRefName, loc.authority) : null
+    current = tip !== null && baseSha === tip
+    return current
+  }
+  const s = reviewStatus(dir, head, { base: `origin/${pr.baseRefName}`, pr: pr.number, prUrl: pr.url, carry })
   if (s.blocked) return `review gate: ${s.reason}`
   if (s.docsOnly) return null
   if (s.baseMissing) return deny(`${s.reason}, so the gate cannot tell what ${label} contains.`, `Fetch it (\`git fetch origin ${pr.baseRefName}\`), then retry.`)
   const hunt = pr ? `/bughunt ${pr.number}` : '/bughunt'
-  if (!s.hunted) return deny(`no finished /bughunt covers ${label} at ${String(head).slice(0, 12)}.`, `Run \`${hunt}\`, fix what it finds, then merge.`)
+  const fetch = current !== false ? '' : ` A hunt carries across a merge of the base only against the current base: \`git fetch origin ${pr.baseRefName}\`, then retry.`
+  if (!s.hunted) return deny(`no finished /bughunt covers ${label} at ${String(head).slice(0, 12)}.`, `Run \`${hunt}\`, fix what it finds, then merge.${fetch}`)
   if (s.disposition !== 'pass') {
     return deny(`the /bughunt of ${label} (at ${s.head.slice(0, 12)}) is ${s.disposition}${s.because.length ? `: ${s.because.join(', ')}` : ''}.`, `Fix those (\`${hunt} --fix\` repairs reproduced bugs), re-run the hunt, then merge; a manual_review result needs a person.`)
   }
@@ -341,7 +383,7 @@ function positionalIndex(args, valueFlags, n) {
 const GATED_TEXT = /\b(gh|hub)\b[\s\S]*\b(pr|api|pull-request|merge|alias)\b|\bpush\b/
 
 // The deny reason for a Bash command line run in cwd, or null to allow.
-export function gateDecision(command, cwd, { env = process.env } = {}) {
+export function gateDecision(command, cwd, { env = process.env, opened = null } = {}) {
   if (switchedOff(env)) return null
   const text = String(command || '')
   const ghBin = env.PANDASTACK_GATE_GH || 'gh'
@@ -371,7 +413,7 @@ export function gateDecision(command, cwd, { env = process.env } = {}) {
       const verb = v >= 0 ? args[v] : null
       // gh takes -R anywhere: every argument but the group and verb words.
       const own = args.filter((_, i) => i !== g && i !== v)
-      if (group === 'pr' && (verb === 'create' || verb === 'new')) reason = dir ? prCreate(dir, own, ghRepo, ghHost) : unknownDir
+      if (group === 'pr' && (verb === 'create' || verb === 'new')) reason = dir ? prCreate(dir, own, ghRepo, ghHost, opened) : unknownDir
       else if (group === 'pr' && verb === 'merge') reason = dir ? prMerge(dir, own, ghBin, ghRepo, ghHost) : unknownDir
       else if (group === 'api') reason = ghApi(args.filter((_, i) => i !== g))
       else if (group === 'alias' && (verb === 'set' || verb === 'import')) {
@@ -406,8 +448,11 @@ function answer(raw) {
   try { input = JSON.parse(raw) } catch { return '' }
   if (!input || input.tool_name !== 'Bash' || !input.tool_input || typeof input.tool_input.command !== 'string') return ''
   let reason
-  try { reason = gateDecision(input.tool_input.command, input.cwd || process.cwd()) } catch (e) { reason = deny(`could not check this command: ${e.message}.`) }
-  return reason ? denied(reason) : ''
+  const opened = []
+  try { reason = gateDecision(input.tool_input.command, input.cwd || process.cwd(), { opened }) } catch (e) { reason = deny(`could not check this command: ${e.message}.`) }
+  if (reason) return denied(reason)
+  writeIntent(input, opened, originIdentity) // the allow path only
+  return ''
 }
 
 // The same answer from a process of its own, which can be stopped: a blocked read, here or in git, cannot be timed out from
@@ -441,8 +486,14 @@ function endWithHook(hook) {
 function main() {
   const raw = readFileSync(0, 'utf8')
   if (switchedOff(process.env)) return
-  let command = ''
-  try { command = String(JSON.parse(raw)?.tool_input?.command ?? '') } catch { /* answer() allows what is not a command */ }
+  let input = null
+  try { input = JSON.parse(raw) } catch { /* answer() allows what is not a command */ }
+  // After the call: bind or retire its intent. Prints nothing, so it can never deny. Every other event is gated.
+  if (input?.hook_event_name === 'PostToolUse' || input?.hook_event_name === 'PostToolUseFailure') {
+    if (input.tool_name === 'Bash') afterCreate(input, process.env.PANDASTACK_GATE_GH || 'gh')
+    return
+  }
+  const command = typeof input?.tool_input?.command === 'string' ? input.tool_input.command : '' // answer() allows what is not text
   const checking = process.argv[2] === '--check'
   if (checking) endWithHook(Number(process.argv[3]))
   process.stdout.write(checking || !mayBeGated(command) ? answer(raw) : decideWithin(raw))

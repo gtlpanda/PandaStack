@@ -451,6 +451,9 @@ await test('release and gate recognize the same rewritten PR without extending i
   save();
   const facts = prUrl => collectFacts({ repo: f.repo, pr: 7, gh: args => {
     const view = { number: 7, headRefOid: head, baseRefName: 'main', baseRefOid: mergeBase, url: prUrl };
+    // The final read of the facts (head and base with the base's tip), and the merge-queue read.
+    if (args[0] === 'api' && args[3] === 'graphql' && args[5].includes('LastLook')) return { ok: true, stdout: JSON.stringify({ data: { repository: { pullRequest: { headRefOid: head, baseRefName: 'main', baseRef: { target: { oid: mergeBase } } } } } }) };
+    if (args[0] === 'api' && args[3] === 'graphql') return { ok: true, stdout: JSON.stringify({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }) };
     const reply = args[0] === 'repo' ? { defaultBranchRef: { name: 'main' } } : args[0] === 'api' ? {} : args[1] === 'checks' ? [] : view;
     return { ok: true, stdout: JSON.stringify(reply) };
   } }).facts.hunt;

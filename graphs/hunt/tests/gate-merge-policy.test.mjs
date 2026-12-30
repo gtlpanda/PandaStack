@@ -72,17 +72,17 @@ await test('a trailer is not an authority: every merge gets the same answer with
 })
 
 // P7b: the policy merge writes the trailer, as a label, in exactly one line of release-native.mjs; nothing else names it.
-await test('no code outside the tests reads a PandaStack-Merged-By trailer; one line writes it (P6c, P7b)', () => {
+await test('no code outside the tests reads a PandaStack-Merged-By trailer; one line writes it (P6c, P7b, automerge-switch S2a)', () => {
   const root = fileURLToPath(new URL('../../../', import.meta.url))
   const files = spawnSync('git', ['ls-files', '-z', '--', '*.mjs', '*.js'], { cwd: root, env: ENV, encoding: 'utf8' }).stdout.split('\0').filter(Boolean)
   assert.ok(files.length > 100, `git ls-files listed ${files.length} files`)
   const naming = f => readFileSync(join(root, f), 'utf8').split('\n').filter(line => /merged-by/i.test(line) && !/^\s*\/\//.test(line))
-  const WRITER = 'graphs/release/skills/release-pr/release-native.mjs'
+  const WRITER = 'graphs/release/skills/release-pr/merge-record.mjs' // shared by /release-pr's policy-merge and the auto-merge verb
   const readers = files.filter(f => !/(^|\/)tests?\//.test(f) && !/\.test\.mjs$/.test(f) && f !== WRITER).filter(f => naming(f).length > 0)
   assert.deepEqual(readers, [])
   const written = naming(WRITER)
   assert.equal(written.length, 1, written.join('\n'))
-  assert.match(written[0], /^const mergeBody = head => `[^`]*\\n\\nPandaStack-Merged-By: policy\/v1\\nPandaStack-Policy-Head: \$\{head\}\\n`$/)
+  assert.match(written[0], /^  return `[^`]*\\n\\nPandaStack-Merged-By: \$\{by\}\\nPandaStack-Policy-Head: \$\{head\}\\n`$/)
 })
 
 await test('--admin and --auto are denied on every merge (P6)', () => prFixture(({ head, decide }) => {

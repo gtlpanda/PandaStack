@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, writeSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { LENSES, PROVIDERS, ledgerProblems } from '../core/skills/findings/findings.mjs'
+import { isDeepStrictEqual } from 'node:util'
+import { LENSES, PROVIDERS, emptyLedger, ledgerProblems } from '../core/skills/findings/findings.mjs'
 import { schemaProblems } from '../graphs/hunt/skills/bughunt/native-runner.mjs'
 import {
   inspectRefusalInventoryAtCommon, nativeArtifactPath, nativeCommonDirectory, readNativeArtifact,
@@ -312,6 +313,13 @@ function nativeMirror(run, native) {
   })
 }
 
+// The ledger that only carries an earlier hunt's capped heads to the next one (land.mjs archiveLedger): it records no run.
+// Only that exact shape: a ledger with no runs for any other reason stays an unknown outcome.
+function carriesCapsOnly(data) {
+  return ledgerProblems(data).length === 0 && data.cappedHeads?.length > 0
+    && isDeepStrictEqual(data, { ...emptyLedger(data.key), cappedHeads: data.cappedHeads })
+}
+
 function addLedgerRecords(common, directory, filenames, workflow, native) {
   const records = []
   const represented = new Set()
@@ -323,6 +331,7 @@ function addLedgerRecords(common, directory, filenames, workflow, native) {
   for (const name of ledgerFiles) {
     const path = directory + '/' + name
     const data = readJson(common, path, 16 * MiB)
+    if (carriesCapsOnly(data)) continue
     const run = lastRun(data)
     const key = runKey(run)
     const provider = workflow ? 'claude' : 'unknown'

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { gitEnv } from '../../hunt/skills/bughunt/git-env.mjs'
+import { unknownPrField } from './gh-fields.mjs'
 import { buildPolicy } from '../../hunt/skills/bughunt/repo-policy.mjs'
 import { nativeCommonDirectory } from '../../hunt/skills/bughunt/native-status.mjs'
 import { requestApproval, approvePlan } from '../../hunt/skills/bughunt/plan-approval.mjs'
@@ -120,27 +121,34 @@ function prFixture(work, { docs = true, requiredChecks = null, change = null } =
     // change: one commit's files, or a list of them, one commit each; head is the last.
     const shas = [].concat(change ?? (docs ? { 'docs/guide.md': 'g\n' } : { 'src/a.js': 'a\n' })).map(files => commit(files))
     const head = shas[shas.length - 1]
+    // The final read of collectFacts: the PR's head and base with its base's tip on GitHub now.
+    const final = ({ oid = base, at = head, name = 'dev' }) => J({ data: { repository: { pullRequest: { headRefOid: at, baseRefName: name, baseRef: { target: { oid } } } } } })
     const replies = {
-      'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL }),
+      'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false }),
       'repo view': J({ defaultBranchRef: { name: 'main' } }),
+      [TIP]: final({}), // before api: the longest key is matched first
+      'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }), // isMergeQueueEnabled, before api too
       api: J({ contexts: ['test'], checks: [{ context: 'test' }] }),
       'pr checks': J([{ name: 'test', bucket: 'pass' }]),
-      'pr view 7 --json headRefOid': J({ headRefOid: head }),
     }
     const ghWith = answers => {
       const all = { ...replies, ...answers }
       return args => {
-        const line = args.join(' '), key = Object.keys(all).find(k => line.startsWith(k))
+        const unknown = unknownPrField(args)
+        if (unknown) return { ok: false, status: 1, stdout: '', error: unknown }
+        const line = args.join(' '), key = Object.keys(all).filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0]
         const a = key === undefined ? { fail: `unexpected gh ${line}` } : all[key]
+        if (typeof a === 'function') return a(args)
         return typeof a === 'string' ? { ok: true, status: 0, stdout: a, error: '' } : a.fail ? { ok: false, status: 1, stdout: '', error: a.fail } : { ok: a.status === 0, ...a, stdout: a.out }
       }
     }
     const check = (answers = {}) => { let printed = '', said = ''; const code = checkMain(['check', '--repo', repo, '--pr', '7'], { gh: ghWith(answers), out: s => { printed += s }, err: s => { said += s } }); return { code, said, verdict: printed ? JSON.parse(printed) : null } }
-    work({ repo, git, head, base, check, shas })
+    work({ repo, git, head, base, check, shas, final })
   })
 }
 const J = JSON.stringify
 const PR_URL = 'https://github.com/o/r/pull/7'
+const TIP = 'api --hostname github.com graphql -f query=query LastLook' // the final read: the PR's head and base, its base's tip
 const rules = v => v.reasons.map(r => r.rule)
 
 await test('a docs-only PR into a non-production base, green and unmoved, is eligible: exit 0 with the facts (P5b)', () => prFixture(({ head, base, check }) => {
@@ -150,16 +158,18 @@ await test('a docs-only PR into a non-production base, green and unmoved, is eli
   assert.equal(verdict.facts.pr.headRefOidAfter, head); assert.equal(verdict.facts.localBaseOid, base)
   assert.equal(verdict.facts.deployMergeMethod, 'squash'); assert.equal(verdict.facts.hunt.docsOnly, true)
 }))
-await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)', () => prFixture(({ head, base, check }) => {
-  const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, ...more })
+await test('each GitHub fact that is not right fails its own rule: exit 3 (P5b)', () => prFixture(({ head, base, check, final }) => {
+  const view = more => J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: head, baseRefName: 'dev', baseRefOid: base, url: PR_URL, isCrossRepository: false, ...more })
   for (const [want, answers] of [
-    [['head'], { 'pr view 7 --json headRefOid': J({ headRefOid: 'e'.repeat(40) }) }],
-    // P7b: gh answered for another repository (GH_REPO, gh's default repo), for another PR, or did not say which.
+    [['repo'], { 'pr view 7 --json number': view({ isCrossRepository: true }) }],
+    [['repo'], { 'api --hostname github.com graphql': J({ data: { repository: { pullRequest: { isMergeQueueEnabled: true } } } }) }],
+    [['facts'], { 'pr view 7 --json number': view({ isCrossRepository: undefined }) }],
+    [['head'], { [TIP]: final({ at: 'e'.repeat(40) }) }],
+    // P7b: gh answered for another repository (GH_REPO, gh's default repo). Its facts are read on that repository (S2a
+    // hunt r2 F2), and the repo rule refuses it. A url of another PR, or none, is a fact not read (below).
     [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/fork/pull/7' }) }],
-    [['repo'], { 'pr view 7 --json number': view({ url: 'https://github.com/o/r/pull/8' }) }],
-    [['repo'], { 'pr view 7 --json number': view({ url: undefined }) }],
     [['state'], { 'pr view 7 --json number': view({ mergeStateStatus: 'BLOCKED' }) }],
-    [['base'], { 'pr view 7 --json number': view({ baseRefOid: 'e'.repeat(40) }) }],
+    [['base'], { [TIP]: final({ oid: 'e'.repeat(40) }) }],
     [['base'], { 'repo view': J({ defaultBranchRef: { name: 'dev' } }) }],
     [['checks'], { api: { status: 1, out: J({ message: 'Branch not protected', status: '404' }) } }],
     [['checks'], { 'pr checks': { status: 8, out: J([{ name: 'test', bucket: 'pending' }]) } }],
@@ -199,12 +209,29 @@ await test('a code PR with no hunt and no plan fails hunt and trace (P5b)', () =
 }, { docs: false }))
 await test('a fact that cannot be read is exit 1 with the reason, never a verdict (P5b)', () => prFixture(({ git, check }) => {
   for (const [answers, why] of [[{ 'pr view 7 --json number': { fail: 'HTTP 401' } }, /HTTP 401/], [{ 'repo view': J({}) }, /default branch/],
-    [{ 'pr view 7 --json number': J({ number: 7, headRefOid: 'f'.repeat(40), baseRefName: 'dev' }) }, /not in this clone/]]) {
+    [{ 'pr view 7 --json number': J({ number: 7, headRefOid: 'f'.repeat(40), baseRefName: 'dev', url: PR_URL }) }, /not in this clone/],
+    // No url, or another PR's: no host or repository to read its facts on (S2a hunt r2 F2).
+    ...[{ url: 'https://github.com/o/r/pull/8' }, {}, { url: 'https://github.com:0/o/r/pull/7' }].map(more => [{ 'pr view 7 --json number': J({ number: 7, state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: 'f'.repeat(40), baseRefName: 'dev', isCrossRepository: false, ...more }) }, /gh pr view gave no url of PR 7/])]) {
     const { code, verdict, said } = check(answers)
     assert.equal(code, 1, said); assert.equal(verdict, null); assert.match(said, why)
   }
   git('update-ref', '-d', 'refs/remotes/origin/dev')
   const gone = check(); assert.equal(gone.code, 1); assert.match(gone.said, /origin\/dev is not fetched/)
+}))
+await test('the base is the branch tip on GitHub now, never gh pr view\'s baseRefOid (am-carry r3 F5 family)', () => prFixture(({ git, base, check, final }) => {
+  // dev is not strict, so a PR whose base moved on is still CLEAN, and gh pr view names the base at its last push.
+  const newer = git('commit-tree', `${base}^{tree}`, '-p', base, '-m', 'dev moves on')
+  const stale = check({ [TIP]: final({ oid: newer }) })
+  assert.equal(stale.code, 3, stale.said); assert.deepEqual(rules(stale.verdict), ['base'], J(stale.verdict.reasons))
+  assert.equal(stale.verdict.facts.pr.baseRefOid, newer, 'the fact is the live tip')
+  assert.equal(stale.verdict.facts.localBaseOid, base, 'the policy was read at the stale local base, and the base rule refuses it')
+  git('update-ref', 'refs/remotes/origin/dev', newer)
+  const fetched = check({ [TIP]: final({ oid: newer }) })
+  assert.equal(fetched.code, 0, fetched.said); assert.equal(fetched.verdict.facts.localBaseOid, newer)
+  for (const [answer, why] of [[{ fail: 'HTTP 404' }, 'the read failed'], ['', 'no output'], [final({ oid: 'main' }), 'not a commit'], [final({ oid: null }), 'no tip'], [final({ oid: newer.toUpperCase() }), 'not lower-case hex']]) {
+    const { code, verdict, said } = check({ [TIP]: answer })
+    assert.equal(code, 1, `${why}: ${said}`); assert.equal(verdict, null); assert.match(said, /tip of dev on GitHub/, why)
+  }
 }))
 await test('the hunt fact maps reviewStatus: the target counts, an unhunted head is null (P5b)', () => {
   assert.deepEqual(huntFact({ hunted: true, docsOnly: false, head: 'a'.repeat(40), target: 'b'.repeat(40), disposition: 'pass', open: ['F1'] }), { hunted: true, docsOnly: false, head: 'b'.repeat(40), disposition: 'pass', open: ['F1'] })
@@ -329,4 +356,28 @@ await test("the facts are this checkout's, whatever GIT_* the caller inherited (
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v
     rmSync(other, { recursive: true, force: true })
   }
+}))
+
+await test('the merge-queue query sends the owner and name as strings and the number as an integer: a repository named 2026 reads (S2a hunt r3 F4)', () => prFixture(({ check }) => {
+  // gh api -F turns a value that looks like a number into a JSON number; -f always sends a string.
+  const pair = (args, flag, value) => args.some((a, i) => a === flag && args[i + 1] === value)
+  const typed = args => pair(args, '-f', 'owner=o') && pair(args, '-f', 'name=r') && pair(args, '-F', 'number=7')
+    ? { ok: true, status: 0, stdout: J({ data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }), error: '' }
+    : { ok: false, status: 1, stdout: '', error: `owner or name sent as -F: ${args.join(' ')}` }
+  assert.equal(check({ 'api --hostname github.com graphql': typed }).verdict.facts.pr.isMergeQueueEnabled, false)
+}, { docs: true }))
+
+await test('whether the base requires a merge queue is read as gh pr merge reads it; an answer that is not a boolean is unreadable (S2a hunt r1 F10)', () => prFixture(({ check }) => {
+  assert.equal(check().verdict.facts.pr.isMergeQueueEnabled, false)
+  for (const answer of [{ fail: 'HTTP 502' }, { status: 0, out: 'not json' }, J({ data: null }), J({ data: { repository: { pullRequest: { isMergeQueueEnabled: 'false' } } } }),
+    J({ data: { repository: { pullRequest: {} } } }), J({ errors: [{ message: 'Could not resolve' }] })]) {
+    const r = check({ 'api --hostname github.com graphql': answer })
+    assert.equal(r.code, 1, J(answer)); assert.match(r.said, /cannot read whether PR 7 goes through a merge queue/, J(answer))
+  }
+}, { docs: true }))
+
+await test('a gh whose pr checks has no --json (2.45.0) is a fact not read, and the error says it needs a newer gh', () => prFixture(({ check }) => {
+  const old = check({ 'pr checks': { status: 1, out: '', error: 'unknown flag: --json\n\nUsage:  gh pr checks [<number> | <url> | <branch>] [flags]' } })
+  assert.deepEqual([old.code, old.verdict], [1, null])
+  assert.match(old.said, /cannot read the checks of PR 7: this gh is too old .*install a newer gh, or a person merges it\n$/)
 }))

@@ -14,7 +14,8 @@ import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
-import { declinedSteps, readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
+import { writeOnce } from './opened-record.mjs'
+import { declinedSteps, readLedger, disposition, emptyLedger, writeLedger, cappedHeadsOf, capsTold } from '../../../../core/skills/findings/findings.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -29,8 +30,40 @@ const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 //   {skip: reason}                          nothing to review
 //   {error: 'intake', detail}               intake failed (its last line)
 //   {error: 'intake-json', detail}          intake wrote no readable intake.json
+//   {error: 'ledger', detail}               the earlier hunt's ledger could not be set aside; it is where it was
 //   {error: 'worktree', branch}             git refused the fix worktree
 //   {stateDir, key, branch, fixDir, head}   ready for the session
+// Sets an earlier hunt's ledger aside as ledger-<stamp>.json. The heads it capped go into a new ledger: a head whose
+// findings were capped stays capped for every later hunt (am-carry r3 F2).
+export function archiveLedger(stateDir, stamp, key) {
+  const file = join(stateDir, 'ledger.json')
+  if (!existsSync(file)) return
+  // One read decides, and its bytes are what is archived (S2a hunt r6 F7): a second read that fails or sees other
+  // content never decides. A ledger that cannot be read, or whose caps cannot be told, may hold the only copy of its
+  // caps: stop, leaving it where the next hunt reads it (S2a hunt r3 F8).
+  let text
+  try { text = readFileSync(file, 'utf8') } catch (e) { throw new Error(`cannot read ${file} (${e.code || e.message}): its capped heads must be read before a new hunt`) }
+  const cappedHeads = capsOf(text)
+  if (cappedHeads === null) throw new Error(`${file}'s capped heads cannot be told: check it, then move it aside before a new hunt`)
+  // A free name: an earlier ledger set aside under this stamp may hold the only record of a decline (#210).
+  const archive = archivePath(stateDir, stamp)
+  if (!cappedHeads.length) { renameSync(file, archive); return }
+  // The caps stay in ledger.json at every step: the old ledger is written aside, then replaced in one rename by the
+  // cap-only one. A write that fails throws with ledger.json as it was (S2a hunt r2 F8), and leaves no part of an archive:
+  // every review reads ledger-*.json, and a damaged one holds every branch.
+  if (writeOnce(archive, text) !== 'created') throw new Error(`${archive} was just made by another hunt: retry`)
+  writeLedger(file, { ...emptyLedger(key), cappedHeads })
+}
+
+// The heads a ledger's text says were capped (the list and legacy capped rows, S2a hunt r1 F7), even from an unsound
+// ledger; null when that cannot be told: not JSON, not an object, or capsTold says so.
+function capsOf(text) {
+  let l
+  try { l = JSON.parse(text) } catch { return null }
+  if (l === null || typeof l !== 'object' || Array.isArray(l)) return null
+  return capsTold(l) ? cappedHeadsOf(l) : null
+}
+
 export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
   const intake = run(process.execPath, [INTAKE, repo, '--branch', target, '--base', base], { cwd: repo })
   const last = intake.out.trim().split('\n').pop() || ''
@@ -55,7 +88,8 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
     }
     git(repo, ['branch', '-q', '-D', branch])
   }
-  if (existsSync(join(stateDir, 'ledger.json'))) renameSync(join(stateDir, 'ledger.json'), archivePath(stateDir, stamp))
+  // Returned, never thrown: a caller that runs unattended must end with a status that names the file to check.
+  try { archiveLedger(stateDir, stamp, key) } catch (e) { return { error: 'ledger', detail: e.message } }
   if (!git(repo, [...SAFE, 'worktree', 'add', '-q', '-b', branch, fixDir, head]).ok) return { error: 'worktree', branch }
   return { stateDir, key, branch, fixDir, head }
 }
