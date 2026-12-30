@@ -82,7 +82,7 @@ export function sandboxEnv(base = process.env) {
   if (typeof env.PATH === 'string') env.PATH = absolutePathEntries(env.PATH)
   return Object.assign(env, { CI: 'true', NO_COLOR: '1' })
 }
-// For a run that can use the repo's installed packages. pnpm may install before it runs a script, which would write into
+// For a run of one test, which gets the repo's .pnpm. pnpm may install before it runs a script, which would write into
 // those packages through the links.
 const packagesEnv = () => ({ ...sandboxEnv(), pnpm_config_verify_deps_before_run: 'false' })
 
@@ -348,7 +348,10 @@ function linkSuiteDeps(repo, dir) {
     const entries = installedEntries(from)
     if (!entries) continue
     if (existsSync(to)) throw new Error(`suite dependency directory already exists: ${pkg}/node_modules`)
-    linkPackages(entries, from, to)
+    // Without .pnpm and the package manager's records: a suite may run an install, which would change packages in .pnpm
+    // through their links. Without them the install makes its own.
+    mkdirSync(to)
+    for (const { name } of entries) if (name === '.bin' || !name.startsWith('.')) symlinkSync(join(from, name), join(to, name))
   }
 }
 
@@ -753,7 +756,7 @@ function runSuite(dir, workDir, name, timeoutMs) {
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds)
   mkdirSync(verifyRoot,{mode:0o700})
   const fd=openSync(outFile,'wx',0o600),started=Date.now();let r
-  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...packagesEnv(),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd)}
+  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...sandboxEnv(),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd)}
   const lines=readFileSync(outFile,'utf8').trimEnd().split('\n'),last=lines.at(-1)||''
   const failing=lines.map(l=>l.match(/^  \[(\d+)\] (.+)$/)).filter(m=>m&&m[1]!=='0').map(m=>m[2])
   const timedOut=Boolean(r.error?.code==='ETIMEDOUT'||((r.signal==='SIGKILL'||r.status===137||r.status===124)&&Date.now()-started>=seconds*1000-100))
