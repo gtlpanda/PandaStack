@@ -11,7 +11,9 @@ const context = new AsyncLocalStorage()
 export const currentRunId = () => context.getStore() ?? null
 const warn = () => { try { process.stderr.write('PandaStack: run tracking unavailable; execution continues.\n') } catch {} }
 function git(repo, ...args) {
-  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, maxBuffer: 8192 })
+  // repositoryAbsent compares Git's own words, so Git must not translate them.
+  const env = { ...process.env, LC_ALL: 'C' }
+  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, maxBuffer: 8192, env })
 }
 function gitPath(repo, ...args) {
   const output = git(repo, ...args)
@@ -24,22 +26,34 @@ function revision(repo) {
   try { return git(repo, 'rev-parse', '--verify', 'HEAD').trim() } catch { return null }
 }
 
+function parentsOf(directory) {
+  const parent = dirname(directory)
+  return parent === directory ? [] : [parent, ...parentsOf(parent)]
+}
+
 function repositoryAbsent(directory, error) {
-  // Only the complete ordinary absence diagnostic permits fallback. Other
+  const parents = parentsOf(directory)
+  // Only a complete ordinary absence diagnostic permits fallback. Other
   // failures may contain these words in a filename or additional diagnostics.
-  if (error.status !== 128 || String(error.stderr) !==
-    'fatal: not a git repository (or any of the parent directories): .git\n') return false
+  // Git has two: it looked up to the root, or it stopped at the edge of a
+  // mounted file system and names the parent directory outside it.
+  const absence = [
+    'fatal: not a git repository (or any of the parent directories): .git\n',
+    ...parents.map(parent => `fatal: not a git repository (or any parent up to mount point ${parent})\n` +
+      'Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n'),
+  ]
+  if (error.status !== 128 || !absence.includes(String(error.stderr))) return false
   // Failed controlled discovery cannot prove absence. Successful discovery is
   // still authoritative, and the caller's environment is never changed.
   if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES',
     'GIT_DISCOVERY_ACROSS_FILESYSTEM'].some(key => process.env[key] !== undefined)) return false
-  for (let ancestor = directory; ; ancestor = dirname(ancestor)) {
+  for (const ancestor of [directory, ...parents]) {
     try { lstatSync(join(ancestor, '.git')); return false }
     catch (failure) { if (failure.code !== 'ENOENT') throw failure }
-    // lstat notices broken symlinks too; only absent entries all the way to
-    // the filesystem root allow the canonical supplied-directory fallback.
-    if (dirname(ancestor) === ancestor) return true
   }
+  // lstat notices broken symlinks too; only absent entries all the way to
+  // the filesystem root allow the canonical supplied-directory fallback.
+  return true
 }
 
 function placementRoot(directory) {
