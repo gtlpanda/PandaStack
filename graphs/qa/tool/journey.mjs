@@ -37,10 +37,10 @@ export function parseEnrollment(text) {
     throw new Error('enrollment must be valid JSON')
   }
   try {
-    // The classifier copies the enrollment with these same limits, so refuse here what it could not carry.
-    data = json(data)
+    // Only a check: the classifier copies the enrollment with these limits, so refuse here what it could not carry.
+    json(data)
   } catch {
-    throw new Error('enrollment is too deep or too large')
+    throw new Error('enrollment is too deep, too large or holds an unsupported value (such as a number out of range)')
   }
   requireKeys(data, 'enrollment', enrollmentKeys)
   const { testId, fixtureId, journey, report } = data

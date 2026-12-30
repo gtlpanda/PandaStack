@@ -5762,5 +5762,5 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 The enrollment reader accepted a `report` nested more than 63 levels, and the observation classifier then refused
 the same enrollment as `invalid-expected`, so a passing capture read `inconclusive` with nothing pointing at the
 cause. `parseEnrollment` now runs the classifier's own copy (`json` in `core/skills/native-runtime/boundary.mjs`)
-and refuses such a file when it is read. Tests: the deepest accepted report classifies `passed`; one level more, or
+as a check, and refuses such a file when it is read. Tests: the deepest accepted report classifies `passed`; one level more, or
 over 1 MiB, is refused by the reader. Found by the bug hunt of the observation record (F3).
