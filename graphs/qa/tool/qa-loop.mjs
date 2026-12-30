@@ -521,10 +521,13 @@ const hostCode = r => r.error === undefined && r.signal === null ? hostErrorCode
 
 // Whether a host that ended CHECKPOINT_UNCERTAIN left nothing held: a save still open at its deadline can finish
 // while the host closes its store, and only the store knows. A missing or unreadable store counts as held.
-function uncertainWithNothingHeld(r, runDir) {
-  if (r.status !== 3 || hostCode(r) !== 'CHECKPOINT_UNCERTAIN') return false
+// /dev's driver (dev-native.mjs) imports it, so both decide alike. It lives here because this file must run beside
+// qa-ledger.mjs alone and so imports nothing from core/.
+export function nothingHeld(runDir) {
   try { return lstatOrUndefined(join(runDir, 'checkpoints')) !== undefined && heldBy(runDir) === null } catch { return false }
 }
+
+const uncertainWithNothingHeld = (r, runDir) => r.status === 3 && hostCode(r) === 'CHECKPOINT_UNCERTAIN' && nothingHeld(runDir)
 
 // Runs the host. When it ends uncertain with nothing held, no person has anything to settle: the same invocation runs
 // once more (its saved calls replay with no provider call). A second such end is refused with this iteration's own

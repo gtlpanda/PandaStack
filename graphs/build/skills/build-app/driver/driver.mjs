@@ -44,7 +44,7 @@ import { sessionSettings, sliceArgs, runClaude, runChild, sessionVerdict, probeU
 import { sliceChecks, devReport, outcomeOf, TEST_FILE } from './checks.mjs'
 import {
   INSTALL_ROOT, QA_LOOP_CLI, HUNT_CLI, codexRunConfig, slicePrompt, sliceRules, runSliceSession, runProbeSession, codexVerdict, tokenUsage,
-  controlDigest, controlChanges, hostCommit, restoreFrozenTests, writeQaArgs, readQaReport, readQaError, huntArgs, huntStateDir, huntPrep,
+  controlDigest, controlChanges, hostCommit, restoreFrozenTests, writeQaArgs, qaLoopTimeoutMs, readQaReport, readQaError, huntArgs, huntStateDir, huntPrep,
 } from './codex-session.mjs'
 import { readCodexResult } from '../../../../autobuild/tool/lib/codex.mjs'
 import { detectHostProvider } from '../../../../../core/skills/native-runtime/host-provider.mjs'
@@ -354,9 +354,9 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     if (codex) {
       // The native QA loop (graphs/qa/tool/qa-loop.mjs) never commits: the driver commits what it touched.
       const argsFile = join(state, 'final-qa-args.json')
-      writeQaArgs(argsFile, { repo, base, codexBin: cfg.bin, timeoutMs: cfg.sessionTimeoutMs })
+      const { timeoutMs: hostTimeoutMs } = writeQaArgs(argsFile, { repo, base, codexBin: cfg.bin, timeoutMs: cfg.sessionTimeoutMs })
       const control = controlDigest(codexCfg)
-      code = await runChild({ bin: process.execPath, repo, logFile, timeoutMs: cfg.sessionTimeoutMs, pidFile: files.session, args: [cfg.qaLoopCli, '--args-file', argsFile], env: buildEnv() })
+      code = await runChild({ bin: process.execPath, repo, logFile, timeoutMs: qaLoopTimeoutMs(hostTimeoutMs, cfg.sessionTimeoutMs), pidFile: files.session, args: [cfg.qaLoopCli, '--args-file', argsFile], env: buildEnv() })
       qaCost = 'tokens not metered by the QA loop'
       // Before the host commit or any setAside: either would run a planted hook or config.
       const tampered = controlChanges(codexCfg, control)
