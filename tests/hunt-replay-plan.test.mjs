@@ -169,7 +169,7 @@ await test('skips every hunt with a decline in its records, by either provider, 
     }
   }))
 
-await test('skips what an earlier replay left held, and stops on a hold it cannot read', () => withHunt(({ root, repo, base, first, second, plan, item }) => {
+await test('skips what an earlier replay left held, and names a hold it cannot read', () => withHunt(({ root, repo, base, first, second, plan, item }) => {
   const { branchKey } = plan([item()]).items[0], elsewhere = 'a'.repeat(40)
   const holds = join(root, 'state', 'holds')
   mkdirSync(holds, { recursive: true })
@@ -185,10 +185,28 @@ await test('skips what an earlier replay left held, and stops on a hold it canno
     hold({ branchKey: 'x', head, status: 'declined' })
     assert.equal(plan([item()]).items[0].skip, null)
   }
-  for (const bad of [{ head: elsewhere, status: 'fine' }, { head: 'x', status: 'declined' }, { status: 'declined' }]) {
-    hold({ branchKey: 'x', ...bad })
-    assert.throws(() => plan([item()]), /Invalid replay refusal history: .*one\.json/)
+  // A commit of a repository with longer or shorter names is another repository's. One that Git cannot place is held.
+  hold({ branchKey: 'x', head: 'a'.repeat(first.length === 40 ? 64 : 40), status: 'declined' })
+  assert.equal(plan([item()]).items[0].skip, null)
+  hold({ branchKey: 'x', head: gitRead(repo, ['rev-parse', 'HEAD^{tree}']), status: 'pending' })
+  assert.match(plan([item()]).items[0].skip, /^Git cannot tell whether .*one\.json holds this commit$/)
+  // A damaged hold: what is left of it, or its name, says what it holds.
+  const damaged = (name, text, skip, stray = []) => {
+    rmSync(holds, { recursive: true })
+    mkdirSync(holds)
+    writeFileSync(join(holds, name), text)
+    const { items, strayHolds } = plan([item()])
+    assert.deepEqual([items[0].skip, strayHolds], [skip && `held by ${join(holds, name)}, which cannot be read`, stray], `${name} ${text}`)
   }
+  for (const text of ['', '{"branchKey":', 'null', '7', '{"status":"fine"}']) {
+    damaged(`${branchKey}-${elsewhere}.json`, text, true)
+    damaged(`x-${first}.json`, text, true)
+    damaged(`x-${elsewhere}.json`, text, null)
+    damaged('one.json', text, null, [join(holds, 'one.json')])
+  }
+  damaged('one.json', JSON.stringify({ branchKey, status: 'fine' }), true)
+  damaged('one.json', JSON.stringify({ head: first }), true)
+  damaged('one.json', JSON.stringify({ branchKey: 'x', head: elsewhere, status: 'constructor' }), null)
 }))
 
 await test('writes nothing, reports uncommitted versions, and keeps output outside every source', () => withHunt(({ root, repo, plan, item }) => {

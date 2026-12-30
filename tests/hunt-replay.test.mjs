@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { reconcile } from '../core/skills/findings/findings.mjs'
 import { isolation } from '../graphs/hunt/skills/bughunt/evidence.mjs'
 import { EXIT, replayReport } from '../scripts/evals/hunt-replay.mjs'
 import { gitRead } from '../scripts/evals/hunt-replay-plan.mjs'
@@ -105,6 +106,11 @@ await test('prints the plan and sends nothing without --run', withFixture(async 
     /^Nothing was sent/m]) assert.match(output, expected)
   assert.equal(output.includes('cannot run reproductions'), !CAN_CHECK)
   assert.deepEqual([f.calls(), existsSync(f.out), existsSync(join(f.root, 'state'))], [[], false, false])
+  const stray = join(f.root, 'state/holds/stray.json')
+  mkdirSync(dirname(stray), { recursive: true })
+  writeFileSync(stray, '')
+  const again = await f.start({}).ended
+  assert.ok(again.status === 0 && again.output.includes(`note: ${stray} cannot be read`), again.output)
 }))
 
 await test('replays each finding with both versions and reports the difference', withFixture(async f => {
@@ -125,7 +131,7 @@ await test('replays each finding with both versions and reports the difference',
   assert.deepEqual([steps, answer.pairs, answer.decision, arms.old], [4, CAN_CHECK ? 2 : 0, 'inconclusive',
     { provider: 'codex', model: 'test-model', effort: 'high' }])
   assert.match(output, /old: .*210 tokens, opened the target file\n {2}new: .*110 tokens, did not open the target file/)
-  assert.deepEqual([existsSync(join(f.out, 'work')), f.held()], [false, []])
+  assert.deepEqual([existsSync(join(f.root, 'state/lock')), f.held()], [false, []])
   assert.deepEqual(readdirSync(join(f.out, '1-old')).sort(), ['evidence', 'hunt.log', 'ledger.json', 'report.md', 'repro', 'step.jsonl', 'step.stderr'])
   assert.deepEqual(sourceState(f), before)
 }))
@@ -178,10 +184,35 @@ await test('a decline another hunt records during the replay stops the step', wi
   assert.match(output, /new: not finished \(.*recorded decline in hunt history\)/)
 }))
 
-await test('a change to tests only is replayed through the lens that hunts it', withFixture(async f => {
+for (const [kind, file] of [['tests', 'tests/index.test.mjs'], ['documents', 'agents/checker.md']]) {
+  await test(`a finding on a change to ${kind} only reaches the reproducer`, withFixture(async f => {
+    const { output } = await f.run()
+    assert.deepEqual([f.calls().length, f.result().results[0].new.finished], [2, true], output)
+  }, () => ({}), { [file]: '// changed\n' }))
+}
+
+await test('the step gets the saved reason, not a later recheck that failed', withFixture(async f => {
+  const file = join(f.repo, '.git/bughunt', KEY, 'ledger.json'), saved = JSON.parse(readFileSync(file, 'utf8'))
+  Object.assign(saved.findings[0], { verification_status: 'reproduced', reproduction_artifact: { written: true, verdict: 'REPRODUCED', reason: 'fails' } })
+  const { ledger } = reconcile(saved, { F1: { verdict: 'ERROR', reason: 'the test timed out', runs: [] } })
+  assert.match(ledger.findings[0].history.at(-1).why, /timed out/)
+  writeFileSync(file, JSON.stringify(ledger))
   const { output } = await f.run()
-  assert.deepEqual([f.calls().length, f.result().results[0].new.finished], [2, true], output)
-}, () => ({}), { 'tests/index.test.mjs': '// changed\n' }))
+  assert.deepEqual(f.calls().map(({ prompt }) => [prompt.includes('SAVED REASON'), prompt.includes('timed out')]), [[true, false], [true, false]], output)
+}))
+
+await test('the host runs no code that a Codex step could have changed, wherever --out and the holds are', withFixture(async f => {
+  const temporary = join(f.root, 'temporary')
+  mkdirSync(temporary)
+  for (const state of [join(f.root, 'state'), join(temporary, 'state')]) {
+    const { output } = await f.run({ out: join(temporary, 'out') },
+      { script: ['rewrite', 'rewrite'], environment: { TMPDIR: temporary, PANDASTACK_HUNT_REPLAY_STATE: state } })
+    assert.ok(readFileSync(join(f.root, 'evidence-path'), 'utf8').startsWith(join(state, 'lock/work/')), output)
+    assert.deepEqual([existsSync(join(f.root, 'ran-on-host')), existsSync(join(temporary, 'out/result.json'))], [false, true], output)
+    rmSync(join(temporary, 'out'), { recursive: true })
+  }
+  assert.equal(f.calls().length, 4)
+}))
 
 await test('a finished step without a test is an unsettled result, not a failure', withFixture(async f => {
   await f.run({}, { script: ['unwritten'] })
@@ -223,7 +254,7 @@ await test('a version that would send another model stops the run before any ste
   const { status, output } = await f.run()
   assert.deepEqual([status, f.calls()], [3, []], output)
   assert.match(output, /The new version does not send model test-model with effort high/)
-  assert.deepEqual([existsSync(join(f.out, 'work')), f.held()], [false, []])
+  assert.deepEqual([existsSync(join(f.root, 'state/lock')), f.held()], [false, []])
 }, dir => {
   const file = 'graphs/hunt/skills/bughunt/native-runner.mjs'
   return { [file]: readFileSync(join(dir, file), 'utf8').replace(': config.subagentModel;', ": 'fixed-model';") }
@@ -241,14 +272,25 @@ await test('a version that changes the model only when it sends is stopped at th
 await test('a stop signal ends the running step, removes the copies and holds the item', withFixture(async f => {
   const { child, ended } = f.start({ run: true }, { script: ['hang'] })
   while (!f.calls().length && child.exitCode === null) await new Promise(resolve => setTimeout(resolve, 20))
-  assert.equal(existsSync(join(f.out, 'work')), true)
+  assert.equal(existsSync(join(f.root, 'state/lock/work/old')), true)
   assert.equal(JSON.parse(readFileSync(join(f.root, 'state/holds', f.held()[0]), 'utf8')).status, 'pending')
   child.kill('SIGTERM')
   const { status, output } = await ended
   assert.equal(status, 143, output)
   assert.throws(() => process.kill(f.calls()[0].pid, 0), { code: 'ESRCH' })
-  assert.deepEqual([f.calls().length, existsSync(join(f.out, 'work')), f.held().length, f.result().stoppedBy], [1, false, 1, 'SIGTERM'])
+  assert.deepEqual([f.calls().length, existsSync(join(f.root, 'state/lock')), f.held().length, f.result().stoppedBy], [1, false, 1, 'SIGTERM'])
   assert.equal(existsSync(join(f.out, '1-old', 'step.jsonl')), true)
+}))
+
+await test('a stop signal while a version is being copied prevents its step', withFixture(async f => {
+  // The replay waits for this git, so the signal arrives while it can run nothing else.
+  const bin = join(f.root, 'bin'), real = process.env.PATH.split(delimiter).map(dir => join(dir, 'git')).find(path => existsSync(path))
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *" clone "*"/work/arm") kill -TERM "$PPID" ;; esac\nexec '${real}' "$@"\n`, { mode: 0o700 })
+  const { status, output } = await f.run({}, { findings: ['F1', 'F2'], script: ['hang'], environment: { PATH: [bin, process.env.PATH].join(delimiter) } })
+  const { steps, stoppedBy, results } = f.result()
+  assert.deepEqual([status, stoppedBy, steps, f.calls().length, f.held().length], [143, 'SIGTERM', 0, 0, 0], output)
+  assert.deepEqual([results[0].old.skipped, results[0].new.skipped, results[1].skip], ['stopped', 'stopped', 'stopped'])
 }))
 
 await test('a replay killed during a step never sends that item again', withFixture(async f => {
@@ -274,8 +316,13 @@ await test('sends a named endpoint its own address and refuses an unknown provid
     writeFileSync(bin, '#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)))\n', { mode: 0o700 })
     const provider = replayProvider(settings, { env: { AUTOBUILD_CODEX_BIN: bin }, config })
     assert.match(provider.label, /^codex@local:[0-9a-f]{12} \(http:\/\/127\.0\.0\.1:9\), model m, effort high$/)
-    const { log } = await provider.send(['exec', '-'], { cwd: root, env: process.env, logFile: join(root, 'log'), timeoutMs: 10_000 })
-    const sent = JSON.parse(readFileSync(log, 'utf8'))
+    const send = async cwd => {
+      const { log } = await provider.send(['exec', '-'], { cwd, env: process.env, logFile: join(root, 'log'), timeoutMs: 10_000 })
+      return JSON.parse(readFileSync(log, 'utf8'))
+    }
+    const sent = await send(root)
+    // A step keeps the temporary folders unless its own folder is in one, and never gets the user's extra ones.
+    assert.deepEqual([sent, await send('/')].map(args => args.filter(arg => arg.startsWith('sandbox_workspace_write.')).length), [3, 1])
     assert.deepEqual([sent[0], sent.at(-1), sent.includes('model_providers.pandastack-local.base_url="http://127.0.0.1:9"')], ['exec', '-', true])
     for (const name of ['another', 'toString', 'Codex']) {
       assert.throws(() => replayProvider({ ...settings, provider: name }, { config }), new RegExp(`Unknown provider ${name}. Use codex, claude, local`))
@@ -319,8 +366,12 @@ await test('reads only a clean answer as finished, and whatever it cannot tell a
 
 await test('a file counts as opened only at a path boundary', () => {
   for (const command of ["sed -n '1,9p' skills/bughunt/evidence.mjs", 'cat "evidence.mjs"', 'Read /a/evidence.mjs', 'x=$(cat evidence.mjs)',
-    'cat evidence.mjs|head', 'node a/evidence.mjs; ls', 'wc <evidence.mjs']) assert.equal(opensFile(command, 'evidence.mjs'), true, command)
-  for (const command of ['cat my-evidence.mjs', 'cat evidence.mjs.bak', 'cat evidenceXmjs', 'cat evidence.mjs/x', 'ls', '']) {
+    'cat evidence.mjs|head', 'node a/evidence.mjs; ls', 'wc <evidence.mjs',
+    String.raw`bash -lc "sed -n '1,9p' \"skills/evidence.mjs\""`, String.raw`bash -lc "bash -c \"cat \\\"evidence.mjs\\\"\""`,
+    `bash -lc "cat 'skills/evidence.mjs'"`, String.raw`bash -lc 'cat '\''evidence.mjs'\'''`]) assert.equal(opensFile(command, 'evidence.mjs'), true, command)
+  for (const command of ['cat my-evidence.mjs', 'cat evidence.mjs.bak', 'cat evidenceXmjs', 'cat evidence.mjs/x', 'ls', '',
+    String.raw`bash -lc "cat \"my-evidence.mjs\""`, String.raw`bash -lc "cat \"evidence.mjs.bak\""`, String.raw`cat evidence.mjs\ copy`,
+    String.raw`cat my\ evidence.mjs`]) {
     assert.equal(opensFile(command, 'evidence.mjs'), false, command)
   }
   assert.equal(opensFile('cat other/evidence.mjs', 'bughunt/evidence.mjs'), false)

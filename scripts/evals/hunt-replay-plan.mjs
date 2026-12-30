@@ -18,6 +18,7 @@ const NAME = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/
 // The latest ledger of a hunt (or one set aside, or a fill's), or the saved result of one of its earlier runs.
 const HUNT = /^([a-z0-9][a-z0-9._-]*)\/(?:(?:fills\/[a-zA-Z0-9_-]+\/)?ledger(?:-[a-zA-Z0-9._-]+)?|(native\/[a-zA-Z0-9_-]+\/result))\.json$/
 const REACHED_REPRODUCTION = ['confirmed', 'reproduced', 'preexisting', 'not_reproduced']
+const HELD = new Map([['declined', 'declined replay in history'], ['pending', 'unconfirmed replay in history']])
 const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
 export function replayArgs(args) {
@@ -134,26 +135,33 @@ export function declinedHistory({ root, common }, key, { mergeBase, head }) {
   } catch { return 'uncertain refusal history' }
 }
 
+// Every hold: {branchKey, head, status, file}. What a damaged one no longer says is taken from its name. A file with
+// neither a branch nor a commit holds nothing, and the plan names it.
 export function replayHolds(state) {
   let files
   try { files = readdirSync(join(state, 'holds')) }
   catch (error) { if (error.code === 'ENOENT') return []; throw error }
-  return files.filter(file => file.endsWith('.json')).map(file => {
-    const path = join(state, 'holds', file)
+  return files.filter(name => name.endsWith('.json')).map(name => {
+    const file = join(state, 'holds', name)
     let row = null
-    try { row = JSON.parse(readRegularFile(path)) } catch { /* refused below */ }
-    if (!SHA.test(row?.head) || typeof row.branchKey !== 'string' ||
-        !['pending', 'declined'].includes(row.status)) throw new Error(`Invalid replay refusal history: ${path}`)
-    return row
+    try { row = JSON.parse(readRegularFile(file)) } catch { /* known by its name */ }
+    const [, branchKey, head] = /^(.+)-([a-f0-9]{40}|[a-f0-9]{64})\.json$/.exec(name) ?? []
+    return { branchKey: typeof row?.branchKey === 'string' ? row.branchKey : branchKey, head: SHA.test(row?.head) ? row.head : head,
+      status: row?.status, file }
   })
 }
 
 export function replayHold(item, holds) {
   const { repo: { root }, target } = item
-  // A commit this repository does not have (status 1) belongs to another one.
-  const stacked = head => safeGit(root, ['cat-file', '-e', head]).status !== 1 && changes(root, target, head)
-  const row = holds.find(({ head, branchKey }) => branchKey === item.branchKey || stacked(head))
-  return row ? (row.status === 'declined' ? 'declined replay in history' : 'unconfirmed replay in history') : null
+  // A commit this repository does not have (status 1), or whose name has another length, belongs to another one.
+  const stacked = head => head.length === target.head.length && safeGit(root, ['cat-file', '-e', head]).status !== 1 &&
+    changes(root, target, head)
+  for (const { branchKey, head, status, file } of holds) {
+    try { if (branchKey !== item.branchKey && !(head && stacked(head))) continue }
+    catch { return `Git cannot tell whether ${file} holds this commit` }
+    return HELD.get(status) ?? `held by ${file}, which cannot be read`
+  }
+  return null
 }
 
 function readJson(path) {
@@ -210,5 +218,5 @@ export function planReplay(options, rows, stateDir) {
   for (const item of items) item.skip ??= replayHold(item, holds)
   const steps = 2 * items.filter(item => !item.skip).length
   if (steps > options.maxSteps) throw new Error(`${steps} model steps exceeds the limit of ${options.maxSteps}`)
-  return { items, steps, versions, out: outsideSources(options.out, sources), state, options }
+  return { items, steps, versions, strayHolds: holds.filter(({ branchKey, head }) => !branchKey && !head).map(({ file }) => file), out: outsideSources(options.out, sources), state, options }
 }

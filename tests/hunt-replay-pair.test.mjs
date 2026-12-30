@@ -1,8 +1,9 @@
 // Exercise the one-version-at-a-time replay gate, its saved holds, the private copies and stop cleanup.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync,
+  symlinkSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -15,7 +16,9 @@ const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import
 const test = direct ? nodeTest : workflowTest
 const INTAKE = fileURLToPath(new URL('../graphs/hunt/skills/bughunt/intake.mjs', import.meta.url))
 const done = { finished: true, answered: true }
-const REPO = fileURLToPath(new URL('..', import.meta.url))
+const REPO = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-pair-repo-')))
+gitRead(REPO, ['init', '-q'])
+process.on('exit', () => rmSync(REPO, { recursive: true, force: true }))
 // The commits do not exist, so no item is stacked on another.
 const item = (branch, finding = 'F1') => ({ branchKey: `a${branch}`, target: { head: `${branch}`.repeat(40) }, repo: { root: REPO },
   hunt: `h${branch}`, findingId: finding })
@@ -35,6 +38,7 @@ async function replay(root, items, answer = () => done, { out = 'out', maxSteps 
   const plan = { items, out: join(root, out), state: join(root, 'state'), options: { maxSteps } }
   return { ...await runReplayPairs(plan, run, prepare), sent, plan }
 }
+const holdOf = branch => `a${branch}-${`${branch}`.repeat(40)}.json`
 const held = root => readdirSync(join(root, 'state', 'holds'))
 
 await test('starts one version at a time, swaps which goes first, and releases finished items', withFolder(async root => {
@@ -87,7 +91,7 @@ await test('an unknown answer holds the item, a known failure does not', withFol
   assert.deepEqual(sent, ['h0-F1-old', 'h1-F1-new', 'h2-F1-old', 'h2-F1-new'])
   assert.deepEqual([results[0].old.error, results[0].new.skipped], ['lost the log', 'the other version did not finish'])
   assert.equal(results[3].skip, 'unconfirmed replay in history')
-  assert.deepEqual(held(root), ['a0.json'])
+  assert.deepEqual(held(root), [holdOf(0)])
   const again = await replay(root, [item(0), item(1)], undefined, { out: 'second' })
   assert.deepEqual([again.results[0].skip, again.results[1].skip], ['unconfirmed replay in history', null])
 }))
@@ -112,13 +116,14 @@ await test('prepares once, only for work that will run, and one replay runs at a
   await replay(root, [{ ...item(0), skip: 'held' }], undefined, { prepare })
   assert.equal(prepared, 0)
   const { plan } = await replay(root, [item(0), item(1)], undefined, { prepare, out: 'second' })
-  assert.deepEqual([prepared, existsSync(join(plan.out, 'work'))], [1, false])
+  assert.deepEqual([prepared, readdirSync(plan.out).sort()], [1, ['1-new', '1-old', '2-new', '2-old', 'pairs.json']])
   await replay(root, [item(0)], async () => {
     await assert.rejects(replay(root, [item(1)], undefined, { out: 'fourth' }), /Another replay is running/)
     return done
   }, { out: 'third' })
   await assert.rejects(replay(root, [item(0)], undefined, { out: 'fifth', prepare: () => { throw new Error('no copy') } }), /no copy/)
-  assert.deepEqual([existsSync(join(root, 'fifth', 'work')), existsSync(join(root, 'state', 'lock'))], [false, false])
+  assert.equal(existsSync(join(root, 'state', 'lock')), false)
+  await assert.rejects(replay(root, [item(0)], () => assert.fail('sent'), { out: 'third' }), /^Error: EEXIST/)
 }))
 
 await test('a stop signal removes the copies, keeps the logs, and holds only the step it interrupted', withFolder(async root => {
@@ -132,11 +137,11 @@ await test('a stop signal removes the copies, keeps the logs, and holds only the
       return {}
     }, { out: signal })
     assert.deepEqual([outcome.signal, outcome.sent.length, outcome.results[1].skip], [signal, 1, 'stopped'])
-    assert.equal(existsSync(join(outcome.plan.out, 'work')), false)
+    assert.equal(existsSync(join(outcome.plan.state, 'lock')), false)
     assert.equal(readFileSync(join(outcome.plan.out, '1-old', 'step.log'), 'utf8'), 'kept')
     assert.equal(process.listenerCount(signal), listeners)
   }
-  assert.deepEqual(held(root), ['a0.json', 'a1.json', 'a2.json'])
+  assert.deepEqual(held(root), [0, 1, 2].map(holdOf))
   const between = await replay(root, [item(5)], () => { process.emit('SIGINT'); return done }, { out: 'between' })
   assert.deepEqual([between.sent, between.results[0].new.skipped, held(root).length], [['h5-F1-old'], 'stopped', 3])
 }))
@@ -159,12 +164,53 @@ await test('a real stop signal ends a replay process with its copies removed', w
       return { finished: true }
     })
     console.log(signal)`
-  for (const [name, script, holds] of [['during', during, ['a0.json']], ['end', atTheEnd, []]]) {
+  for (const [name, script, holds] of [['during', during, [holdOf(0)]], ['end', atTheEnd, []]]) {
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000 })
     assert.equal(child.stdout, 'SIGTERM\n', child.stderr)
-    assert.equal(existsSync(join(root, name, 'work')), false)
+    assert.equal(existsSync(join(root, `state-${name}`, 'lock')), false)
     assert.deepEqual(readdirSync(join(root, `state-${name}`, 'holds')), holds)
   }
+}))
+
+await test('nothing is in --out while a step can run, and logs that cannot be put there are kept', withFolder(async root => {
+  const { plan } = await replay(root, [item(0)], (_row, _side, { workspace, logs }) => {
+    assert.equal(existsSync(join(root, 'out')), false)
+    for (const path of [workspace, logs]) assert.ok(path.startsWith(join(root, 'state', 'lock')))
+    return done
+  })
+  assert.equal(existsSync(join(plan.out, '1-old')), true)
+  // What a step could do to a later write of the host.
+  const planted = replay(root, [item(1)], () => { symlinkSync(join(root, 'elsewhere'), join(root, 'planted')); return done }, { out: 'planted' })
+  const kept = /^Cannot write .*planted: .* The logs are in (.+)$/.exec(await planted.catch(error => error.message))[1]
+  assert.deepEqual([existsSync(join(kept, 'pairs.json')), existsSync(join(root, 'elsewhere')), existsSync(join(root, 'state', 'lock'))], [true, false, false])
+}))
+
+await test('a hold that cannot be saved sends nothing and leaves nothing behind', withFolder(async root => {
+  // With a file size limit of 0 a file can be made but not filled, as on a full disk.
+  const pair = new URL('../scripts/evals/hunt-replay-pair.mjs', import.meta.url)
+  const plan = { items: [item(0)], out: join(root, 'full'), state: join(root, 'state'), options: { maxSteps: 2 } }
+  const script = `import { runReplayPairs } from ${JSON.stringify(pair.href)}
+    const run = (item, side, { admit }) => { try { admit(); console.log('admitted') } catch (error) { console.log(error.code) } return {} }
+    try { await runReplayPairs(${JSON.stringify(plan)}, run) } catch {}`
+  const child = spawnSync('sh', ['-c', 'ulimit -f 0 && exec "$@"', 'sh', process.execPath, '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000 })
+  assert.deepEqual([child.stdout, held(root)], ['EFBIG\n', []], child.stderr)
+  assert.equal((await replay(root, [item(0)])).sent.length, 2)
+}))
+
+// A folder on another disk than the temporary folder, or undefined on a machine without one.
+const OTHER_DISK = ['/dev/shm', '/tmp', homedir()].find(dir => {
+  try { accessSync(dir, constants.W_OK | constants.X_OK); return statSync(dir).dev !== statSync(tmpdir()).dev } catch { return false }
+})
+await test('copies to another disk, where files cannot be linked', { skip: OTHER_DISK ? false : 'this machine has one disk' }, withFolder(async root => {
+  const repo = join(root, 'source'), out = mkdtempSync(join(OTHER_DISK, 'hunt-pair-'))
+  try {
+    gitRead(root, ['init', '-q', repo])
+    gitRead(repo, ['-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', 'commit', '-qm', 'one', '--allow-empty'])
+    const revision = gitRead(repo, ['rev-parse', 'HEAD']), source = { root: repo, common: join(repo, '.git'), revision }
+    copyVersion(source, join(out, 'version'))
+    copyHunted(source, { head: revision, mergeBase: revision }, join(out, 'hunted'))
+    for (const copy of ['version', 'hunted']) assert.equal(gitRead(join(out, copy), ['rev-parse', 'HEAD']), revision)
+  } finally { rmSync(out, { recursive: true, force: true }) }
 }))
 
 await test('private copies serve a real intake and leave the source as it was', withFolder(async root => {

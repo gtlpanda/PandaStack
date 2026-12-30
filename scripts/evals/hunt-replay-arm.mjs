@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { isolation } from '../../graphs/hunt/skills/bughunt/evidence.mjs'
 import { runNativeProcess } from '../../graphs/hunt/skills/bughunt/native-runner.mjs'
 import { copyHunted, copyVersion, REPLAY_BASE, REPLAY_BRANCH } from './hunt-replay-copy.mjs'
+import { letSignalsIn } from './hunt-replay-pair.mjs'
 import { declinedHistory, SIDES } from './hunt-replay-plan.mjs'
 import { opensFile } from './hunt-replay-providers.mjs'
 
@@ -57,7 +58,8 @@ const blank = schema => schema.type === 'object'
 // The saved finding as its hunter would report it, and the skeptic's saved reason for confirming it.
 function scriptedAnswer(role, lens, schema, { finding }, { dir, reportingLens }) {
   const answer = blank(schema)
-  if (role === 'impact-mapper') return answer
+  // Intake routes no lens for a change to documents only: the impact map did.
+  if (role === 'impact-mapper') return { ...answer, lenses: [{ ...blank(schema.properties.lenses.items), lens: reportingLens, relevant: true }] }
   if (role === 'hunter') {
     const fields = Object.keys(schema.properties.findings.items.properties)
     const report = { ...Object.fromEntries(fields.map(key => [key, finding[key]])), confidence: 90 }
@@ -67,7 +69,9 @@ function scriptedAnswer(role, lens, schema, { finding }, { dir, reportingLens })
       findings: lens === reportingLens ? [report] : [] }
   }
   if (role === 'skeptic') {
-    const confirmed = [...(finding.history ?? [])].reverse().find(({ to }) => to === 'confirmed')?.why ?? 'as the claim states'
+    // A later recheck that failed also ends in `confirmed`, but gives no reason for the bug.
+    const confirmed = [...(finding.history ?? [])].reverse()
+      .find(({ to, why }) => to === 'confirmed' && !why.startsWith('evidence recheck: '))?.why ?? 'as the claim states'
     return { ...answer, verdict: 'confirmed', introduced_by_change: 'yes', severity: finding.severity,
       execution_path: confirmed.replace(/^skeptic: /, '') }
   }
@@ -80,9 +84,9 @@ function prepareHunted(version, item, workspace) {
     '--branch', REPLAY_BRANCH, '--base', REPLAY_BASE], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
   if (!/^INTAKE: OK/m.test(stdout ?? '')) throw new Error(`Hunt intake failed: ${(stdout || stderr || '').trim()}`)
   const stateDir = dirname(stdout.split('\n')[0])
-  // Logic hunts every code change. A change to tests only is hunted by another lens.
+  // Logic hunts every code change. A change to tests only is hunted by another lens. The step is not told which one.
   const { routed } = JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8')).lenses
-  return { stateDir, reportingLens: routed.includes('logic') ? 'logic' : routed[0] }
+  return { stateDir, reportingLens: routed.includes('logic') ? 'logic' : routed[0] ?? 'logic' }
 }
 
 /** The `run` of runReplayPairs: one version of one item, through `provider`. */
@@ -105,6 +109,7 @@ export async function replayArm(item, side, { version, settings, provider, targe
     // Read again: another hunt may have been declined since the plan was made.
     const declined = declinedHistory(item.repo, item.key, item.target)
     if (declined) throw new Error(declined)
+    await letSignalsIn()
     admit()
     const sent = await provider.send(argv, options)
     answer = provider.read(sent)

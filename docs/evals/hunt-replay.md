@@ -29,12 +29,18 @@ This prints the plan and sends nothing. **`--run` starts real, paid model steps.
 - **Limit:** `--max-steps` (default 40) counts both versions together and is checked before anything starts.
 - **Same settings:** each version has its own provider, model and effort. If they differ, or a version would send
   something else, nothing is sent.
-- **Sources are only read.** Work happens in private copies, removed at the end and on a stop signal. Logs stay in
-  `--out`. The exception is installed `node_modules`: they are shared with the source, as in a normal hunt, so a test
+- **Same inputs:** the step gets the saved finding and the skeptic's or referee's saved reason. A finding on a change to
+  documents only is replayed as if the impact map had asked for its hunter, as it did then.
+- **Sources are only read.** Work happens in private copies, removed at the end and on a stop signal. The exception is installed `node_modules`: they are shared with the source, as in a normal hunt, so a test
   tool that writes a cache there writes in the source's folder.
 
-A hold is one file in `~/.local/state/pandastack/hunt-replay/holds`. One marked `pending` means the answer was lost,
-for example because the replay was killed. A person decides whether to remove it.
+- **The host runs nothing a step could change.** The copies and logs are in a private folder beside the holds, wherever
+  `--out` is, and are put in `--out` only after the last step. Codex steps get no extra writable folders from your Codex
+  settings. They lose the temporary folders too if you moved the holds into one.
+
+A hold is one file in `~/.local/state/pandastack/hunt-replay/holds`, named after its branch and commit. One marked
+`pending` means the answer was lost, for example because the replay was killed. A person decides whether to remove it.
+A hold that cannot be read still holds what its name says, and the plan names the file.
 
 ## The answer
 

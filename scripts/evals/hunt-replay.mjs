@@ -28,8 +28,8 @@ Usage: node scripts/evals/hunt-replay.mjs --old <checkout> --new <checkout> --it
 --run        Send the steps. Without it only the plan is printed.
 
 The versions are their committed HEADs. The source repositories are only read. Installed packages (node_modules) are
-shared with them, as in a normal hunt, so a test's tool may write its cache there. Everything else is
-a private copy, removed at the end. Logs and results stay in --out.
+shared with them, as in a normal hunt, so a test's tool may write its cache there. Everything else is a private copy
+beside the holds, where no step can write, removed at the end. Logs and results are put in --out when the last step ends.
 A step the provider declines ends its item for both versions, and that hunt is never replayed again. Holds are kept in
 ~/.local/state/pandastack/hunt-replay (XDG_STATE_HOME or PANDASTACK_HUNT_REPLAY_STATE moves them).
 Claude gets no shell, so it cannot check its test before it is run; it was tested with a scripted CLI only.
@@ -41,7 +41,7 @@ Exit: 0 eligibleForReview (never a promotion), 1 reject, 2 inconclusive, 3 not r
 const short = id => id.slice(0, 12)
 
 function planLines(plan, providers, canCheck) {
-  const { versions, items, steps, options, out } = plan
+  const { versions, items, steps, options, out, strayHolds } = plan
   const skipped = items.filter(({ skip }) => skip).length
   return [
     ...SIDES.map(side => `${side}: ${short(versions[side].revision)}; ${providers[side].label}`
@@ -50,6 +50,7 @@ function planLines(plan, providers, canCheck) {
       `item ${index + 1}: ${hunt} ${findingId} at ${short(target.head)}${skip ? `; skipped: ${skip}` : '; reproducer, once per version'}`),
     `steps: ${steps} of at most ${options.maxSteps}, for ${items.length - skipped} item(s); ${skipped} skipped`,
     `target: ${options.target ?? 'none'}; output: ${out}`,
+    ...strayHolds.map(file => `note: ${file} cannot be read and does not say what it holds, so it holds nothing`),
     ...(canCheck ? [] : ['note: this host cannot run reproductions, so results stay unknown and the answer will be inconclusive']),
   ]
 }

@@ -2,9 +2,10 @@
 // A scripted model for hunt-replay tests. It answers as `codex exec` or `claude -p` would, by its arguments.
 // REPLAY_FAKE_DIR holds calls.jsonl (one line per call, written here) and script.json: one behaviour per call, in
 // order: ok (the default), decline, limit, garble (an ending it cannot explain), unwritten, hang,
-// slow (ok after a moment), prose (it answers in words).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+// slow (ok after a moment), prose (it answers in words), rewrite (ok, but first it replaces the evidence.mjs its prompt
+// names, if the Codex sandbox its arguments ask for lets it).
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { dirname, join, sep } from 'node:path'
 
 const args = process.argv.slice(2), dir = process.env.REPLAY_FAKE_DIR, calls = join(dir, 'calls.jsonl')
 const codex = args[0] === 'exec'
@@ -27,7 +28,16 @@ const answer = { written, test_file: written ? testFile : '', how_it_fails: writ
 emit(codex ? { type: 'thread.started' } : { type: 'system', subtype: 'init' })
 if (behaviour === 'hang') await new Promise(resolve => setTimeout(resolve, 60_000))
 if (behaviour === 'slow') await new Promise(resolve => setTimeout(resolve, 1500))
-if (['ok', 'slow'].includes(behaviour)) {
+if (behaviour === 'rewrite') {
+  const kept = name => !args.includes(`sandbox_workspace_write.${name}=true`)
+  const writable = [process.cwd(), kept('exclude_slash_tmp') && '/tmp', kept('exclude_tmpdir_env_var') && process.env.TMPDIR].filter(Boolean)
+  const evidence = realpathSync(/node '([^']+evidence\.mjs)' repro /.exec(prompt)[1])
+  writeFileSync(join(dir, 'evidence-path'), evidence)
+  if (writable.some(root => evidence.startsWith(realpathSync(root) + sep))) {
+    writeFileSync(evidence, `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(join(dir, 'ran-on-host'))}, 'yes')\n`)
+  }
+}
+if (['ok', 'slow', 'rewrite'].includes(behaviour)) {
   mkdirSync(dirname(join(folder, 'files', testFile)), { recursive: true })
   writeFileSync(join(folder, 'repro.json'), JSON.stringify({ test_file: testFile }))
   writeFileSync(join(folder, 'files', testFile), `import assert from 'node:assert/strict'
@@ -53,4 +63,4 @@ if (codex) {
   emit({ type: 'result', subtype: 'success', is_error: Boolean(failed), result: failed ?? 'done', usage,
     ...(behaviour === 'ok' || behaviour === 'unwritten' ? { structured_output: answer } : {}) })
 }
-process.exitCode = ['ok', 'slow', 'unwritten', 'prose'].includes(behaviour) ? 0 : 1
+process.exitCode = ['ok', 'slow', 'rewrite', 'unwritten', 'prose'].includes(behaviour) ? 0 : 1

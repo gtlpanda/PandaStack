@@ -17,10 +17,11 @@ function git(dir, ...args) {
   return result.stdout
 }
 
-// The whole history, because hunt intake looks for the merge-base. On one disk git links the unchanging object files
-// instead of copying them, so a copy costs almost nothing until files are checked out.
+// The whole history, because hunt intake looks for the merge-base. Git links the unchanging object files where it can,
+// so a copy costs almost nothing until files are checked out, and copies them from another disk. With --local it would
+// fail there instead.
 function clone(common, dir) {
-  git(dirname(dir), 'clone', '--quiet', '--local', '--no-checkout', '--no-tags', '--template=', '--', common, dir)
+  git(dirname(dir), 'clone', '--quiet', '--no-checkout', '--no-tags', '--template=', '--', common, dir)
   git(dir, 'remote', 'remove', 'origin')
 }
 

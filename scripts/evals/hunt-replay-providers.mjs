@@ -1,8 +1,8 @@
 // How a replayed step reaches a model, and how its answer is read. One entry per command-line tool; a named endpoint
 // from agent-config.json uses the Codex entry. The hunt runner always sees the Codex event log it expects.
-import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { claudeExecArgs } from '../../core/skills/native-runtime/claude-exec.mjs'
 import { readClaudeResult } from '../../core/skills/native-runtime/claude-result.mjs'
 import { codexEndpoint } from '../../core/skills/native-runtime/codex-endpoints.mjs'
@@ -49,10 +49,19 @@ function judge({ declined, success, result, log, exit }) {
   return { outcome: 'unknown' }
 }
 
+// Codex lets a step write in its own folder, in the temporary folders and in those the user's config adds. The host later
+// runs the version's code from beside the step's folder, so the added ones are dropped, and the temporary ones too when
+// the step's folder is in one (only when the user's state folder is).
+function sandboxArgs({ cwd, env }) {
+  const set = value => ['-c', `sandbox_workspace_write.${value}`]
+  const temporary = ['/tmp', env.TMPDIR].some(dir => dir && existsSync(dir) && realpathSync(cwd).startsWith(realpathSync(dir) + sep))
+  return [...set('writable_roots=[]'), ...(temporary ? [...set('exclude_slash_tmp=true'), ...set('exclude_tmpdir_env_var=true')] : [])]
+}
+
 const codex = {
   bin: env => env.AUTOBUILD_CODEX_BIN || 'codex',
   async send(bin, argv, options, { endpoint }) {
-    const args = endpoint ? [...argv.slice(0, -1), ...endpointProviderArgs(endpoint), ...argv.slice(-1)] : argv
+    const args = [...argv.slice(0, -1), ...sandboxArgs(options), ...(endpoint ? endpointProviderArgs(endpoint) : []), ...argv.slice(-1)]
     return { exit: await runNativeProcess(bin, args, options), log: options.logFile, output: after(argv, '--output-last-message') }
   },
   read({ exit, log, output }) {
@@ -128,8 +137,11 @@ export function replayProvider(settings, { env = process.env, config = readAgent
     read: sent => tool.read(sent) }
 }
 
-/** Whether a command names a file whose path ends in `suffix`, at a path boundary: not `my-<suffix>` or `<suffix>.bak`. */
+/**
+ * Whether a command names a file whose path ends in `suffix`, at a path boundary: not `my-<suffix>` or `<suffix>.bak`.
+ * A quote inside a quoted command has a backslash before it. A space with one is part of a file's name.
+ */
 export function opensFile(command, suffix) {
   const name = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`(?:^|[\\s'"\`=:(/<])${name}(?=$|[\\s'"\`:;|&)>])`).test(command)
+  return new RegExp(`(?:^|(?<!\\\\)\\s|['"\`=:(/<])${name}(?=$|[\\s:;|&)>]|\\\\*['"\`])`).test(command)
 }
