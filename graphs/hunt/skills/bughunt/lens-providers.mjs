@@ -3,7 +3,7 @@
 // those and saves a ledger of its own. review-status reads the two together.
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, writeSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative } from 'node:path'
-import { LENSES, PROVIDERS, declinedBy, takerOf } from '../../../../core/skills/findings/findings.mjs'
+import { LENSES, PROVIDERS, declinedBy, readLedger, takerOf } from '../../../../core/skills/findings/findings.mjs'
 
 // A commit id: SHA-1 (40 hex) or SHA-256 (64 hex) repositories.
 const HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
@@ -96,9 +96,15 @@ const SKILL_DIRS = {
 }
 export const huntInstalled = (provider, env = process.env) => existsSync(join(SKILL_DIRS[provider](env), 'bughunt', 'SKILL.md'))
 
+const sameLenses = (a, b) => a.length === b.length && a.every(lens => b.includes(lens))
+// The lenses a saved fill hunted, or null when its ledger cannot say; review-status then gives the reason.
+function hunted(path, key) {
+  try { return readLedger(path, key).fill?.lenses ?? null } catch { return null }
+}
+
 // One line per provider that may take lenses a finished hunt left open (takerOf): the fill to run (all of them at once,
-// from this checkout, at this merge-base), or that its fill is saved, or that one already started there and is never
-// offered again. Any session may run it. A declined lens is open to any other provider, so one is named only when
+// from this checkout, at this merge-base), or that its fill is saved, or that the saved one hunted other lenses (so it
+// does not count for these), or that one already started there and is never offered again. Any session may run it. A declined lens is open to any other provider, so one is named only when
 // `installed` says it is there; a lens assigned by configuration names its provider. `started` lists fills recorded as
 // started, as {head, provider, lenses}.
 export function awaitingFill(ledger, stateDir, started = [], installed = huntInstalled) {
@@ -109,6 +115,9 @@ export function awaitingFill(ledger, stateDir, started = [], installed = huntIns
   return [...byProvider].map(([to, rows]) => {
     const lenses = rows.map(c => c.lens), assigned = rows.some(c => c.assignedTo)
     const saved = fillLedgerPath(stateDir, head, to)
+    const filled = existsSync(saved) ? hunted(saved, ledger.key) : null
+    if (filled && !sameLenses(filled, lenses)) return `HUNT: ${lenses.join(',')} stay not covered: the fill on ${to} at this head `
+      + `(${relative(stateDir, saved)}) hunted ${filled.join(',')}, and there is one fill per head; a new full hunt can cover them`
     if (existsSync(saved)) return `HUNT: ${lenses.join(',')} on ${to}: its fill is saved (${relative(stateDir, saved)}); review-status reads it with this hunt`
     const gone = lenses.filter(lens => started.some(s => s.head === head && s.provider === to && s.lenses.includes(lens)))
     if (gone.length) return `HUNT: ${gone.join(',')} already started on ${to} by a fill at this head and is not offered again; `

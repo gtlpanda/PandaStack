@@ -55,6 +55,19 @@ try {
     assert.deepEqual(awaitingFill(LEDGER(), state), [`HUNT: security on claude: its fill is saved (fills/${HEAD}-claude/ledger.json); review-status reads it with this hunt`])
     rmSync(join(state, 'fills'), { recursive: true })
   })
+  await test('a saved fill counts only for exactly the lenses it hunted, in any order', () => {
+    const save = lenses => writeLedger(fillLedgerPath(state, HEAD, 'claude'), { ...emptyLedger('pr-7'), status: 'escalate', fill: { lenses, provider: 'claude' } })
+    const line = (...open) => awaitingFill(LEDGER({ coverage: [row('logic'), ...open.map(lens => assigned(lens))] }), state)[0]
+    try {
+      save(['security'])
+      assert.equal(line('errors', 'security'), `HUNT: errors,security stay not covered: the fill on claude at this head (fills/${HEAD}-claude/ledger.json) hunted security, and there is one fill per head; a new full hunt can cover them`)
+      assert.match(line('errors'), /^HUNT: errors stay not covered: .* hunted security,/)
+      assert.match(line('security'), /its fill is saved/)
+      save(['security', 'errors'])
+      assert.match(line('errors', 'security'), /its fill is saved/)
+      assert.match(line('security'), /^HUNT: security stay not covered: .* hunted security,errors,/)
+    } finally { rmSync(join(state, 'fills'), { recursive: true, force: true }) }
+  })
   await test('a fill already started on that provider at this head is never offered again, for any of its lenses', () => {
     const ledger = LEDGER({ coverage: [row('logic'), assigned('security'), assigned('errors')] })
     assert.deepEqual(awaitingFill(ledger, state, [{ head: HEAD, provider: 'claude', lenses: ['security'] }]),
