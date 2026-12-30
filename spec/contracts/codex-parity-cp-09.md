@@ -1,5 +1,9 @@
 # CP-09: autobuild and bughunt on the shared Codex launcher (regression matrix first)
 
+> **Superseded in part (2026-12-29).** The owner ordered: "Remove that safety rule."
+> No longer in force: where the shared wait is described, that /build-app records `provider-refusal.json`
+> when its availability probe is declined. The wait still ends at once, and that run still ends with exit 3.
+
 Part of the Codex parity completion matrix (spec/codex-parity-completion-matrix.md, batch CP-09,
 offerings autobuild and bughunt). The matrix calls CP-09 a parity regression matrix ("retain working
 native entrypoints and same graph/gates; full matrix of stage failure, capability limits and no Claude
