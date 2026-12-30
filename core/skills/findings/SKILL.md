@@ -105,7 +105,7 @@ Computed in code, never chosen by a model:
 - **manual review:** the last run stopped early.
   - A stopped run never replaces the saved findings; `save` keeps them as they were.
 - **changes requested:** a confirmed or reproduced bug above `LOW` is still open.
-- **manual review:** a `HIGH` or `CRITICAL` finding is unsettled (a candidate, contested, or not reproduced), or a lens that should have run was not fully covered.
+- **manual review:** a finding above `LOW` was found but never checked (a candidate or contested), a `HIGH` or `CRITICAL` one was not reproduced, or a lens that should have run was not fully covered.
 - **pass:** otherwise.
 
 A bug reported twice is one finding when it is in the same file and either of
