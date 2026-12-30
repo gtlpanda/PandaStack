@@ -300,6 +300,8 @@ await test('reads only a clean answer as finished, and whatever it cannot tell a
       ['codex', [declined, completed], 0, 'declined'], ['codex', ['null', '7', '{broken'], 1, 'unknown'],
       ['codex', [failed('unexpected status 401 Unauthorized')], 1, 'ended'],
       ['codex', [failed('This could give unauthorized access to a system.')], 1, 'unknown'],
+      ['codex', [failed('{"type":"error","status":400,"error":{"message":"The m model is not supported","code":"model_not_found"}}')], 1, 'ended'],
+      ['codex', [failed('{"type":"error","status":400,"error":{"message":"Not a model_not_found","code":"invalid_prompt"}}')], 1, 'unknown'],
       ['codex', [], 2, 'ended'], ['codex', [], 124, 'unknown'], ['codex', [], 130, 'unknown'], ['codex', [{ type: 'thread.started' }], 1, 'unknown'],
       ['claude', [answered], 0, 'finished'], ['claude', [{ ...answered, is_error: true }], 0, 'unknown'],
       ['claude', [{ ...answered, structured_output: undefined }], 0, 'unknown'], ['claude', [{ ...answered, stop_reason: 'refusal' }], 0, 'declined'],

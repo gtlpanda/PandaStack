@@ -27,6 +27,9 @@ function events(file) {
   })
 }
 
+// Codex's own code for a model name the account cannot use. Every step would end this way.
+const NO_MODEL = /"code":"model_not_found"/
+
 function isAnswer(file) {
   try { return typeof JSON.parse(readFileSync(file, 'utf8'))?.written === 'boolean' } catch { return false }
 }
@@ -39,6 +42,7 @@ function judge({ declined, success, result, log, exit }) {
   // The result event only: stderr can hold unrelated messages, and a decline must never read as a login problem.
   const { kind, message } = classifyOutcome({ result: errorResult(result) })
   if (ENDS_RUN.includes(kind) && (kind !== 'auth' || LOGIN.test(message))) return { outcome: 'ended', reason: `${kind}: ${message}` }
+  if (NO_MODEL.test(errorResult(result)?.result)) return { outcome: 'ended', reason: 'the provider does not offer this model' }
   if (!readFileSync(log, 'utf8').trim() && !STOPPED_OR_TIMED_OUT.includes(exit)) {
     return { outcome: 'ended', reason: `the provider's command did not start (exit ${exit}); see the saved step log` }
   }
