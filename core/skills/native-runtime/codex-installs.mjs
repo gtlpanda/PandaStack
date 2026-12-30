@@ -112,3 +112,15 @@ export function checkCodexLaunch(bin, pathString, base) {
   const assessment = assessInstalls(findInstalls(bin, pathString, base));
   return { ok: assessment.newer === null, message: assessment.message };
 }
+
+const codexInstallChecks = Object.freeze({
+  checkLaunch: checkCodexLaunch,
+  describe(bin, path, repo) {
+    const installs = findInstalls(bin, path, repo)
+    return installs.length ? assessInstalls(installs).message : null
+  }
+})
+
+export function installChecks(layout) {
+  if (layout === 'codex-cli') return codexInstallChecks
+}

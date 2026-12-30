@@ -103,6 +103,7 @@ await test('names that this file system opens as one file count as one name', ()
   const box = mkdtempSync(join(tmpdir(), 'agent-fold-')), files = new Map()
   try {
     let shared = 0
+    let opened = 0
     const names = ['ss', 'SS', 'fi', 'ffi', 'st', 'i\u0307', 'e\u0301', 'E\u0301', 'a\u0323\u0302', '\u1ea1\u0302', '\u1ead']
     for (let code = 0x21; code <= 0x1ffff; code++) {
       if (code === 0x2f || (code >= 0xac00 && code <= 0xdfff)) continue
@@ -111,13 +112,20 @@ await test('names that this file system opens as one file count as one name', ()
     }
     for (const name of names) {
       const path = join(box, 'q' + name + 'q')
-      closeSync(openSync(path, 'a'))
+      let fd
+      try { fd = openSync(path, 'a') } catch (error) {
+        // Some filesystems reject Unicode spellings that Node can represent.
+        if (error.code === 'EILSEQ') continue
+        throw error
+      }
+      closeSync(fd)
+      opened++
       const file = statSync(path, { bigint: true }).ino, first = files.get(file)
       if (first === undefined) { files.set(file, name); continue }
       shared++
       assert.equal(fold('q' + name + 'q'), fold('q' + first + 'q'), JSON.stringify([first, name]))
     }
-    assert.ok(names.length > 3000)
+    assert.ok(opened > 3000, `opened ${opened} of ${names.length} candidate names`)
     if (existsSync(join(box, 'QSSQ'))) assert.ok(shared > 1000 || process.platform !== 'darwin', String(shared))
   } finally { rmSync(box, { recursive: true, force: true }) }
   for (const other of ['agents', 'rule', 'rules2', 'r\u00fcles']) assert.notEqual(fold('rules'), fold(other))
