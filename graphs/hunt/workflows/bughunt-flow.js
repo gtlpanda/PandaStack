@@ -791,6 +791,7 @@ async function huntLenses(list, promptOf) {
   const otherHunts = await parallel(list.filter(lens => lens !== lead).map(lens => () => huntLens(lens)))
   return list.map(lens => (lens === lead ? leadHunt : otherHunts.shift()))
 }
+const beforeHunt = budget && budget.total ? budget.remaining() : null
 const hunts = await huntLenses(lenses, huntPrompt)
 // A lens the provider declined is a gap another provider may fill, so a hunt where every hunter was declined still finishes.
 if (hunts.every(h => !h) && !lenses.every(lens => declinedNow(`hunt: ${lens}`))) {
@@ -808,12 +809,23 @@ const unreadAreas = lens => {
   const h = hunts[lenses.indexOf(lens)]
   return h && h.lens_token === LENS_TOKENS[lens] ? openAreas(h.coverage).filter(c => oneLine(c.area)) : []
 }
+// With a token budget, the follow-ups may use at most half of what is left above the reserve; the other half stays for
+// Verify and the stages after it. A step cannot be capped here, so each is taken to cost what a first hunter did on
+// average, and none starts when that is over the half, or when the first hunters' cost is not known.
+function followUpsFit(count) {
+  if (beforeHunt === null) return true
+  const left = budget.remaining()
+  const each = (beforeHunt - left) / hunts.filter(Boolean).length
+  if (each > 0 && each * count <= (left - BUDGET_RESERVE) / 2) return true
+  log(`no follow-up: ${count} more hunter(s) at about ${Math.round(each)} tokens each do not fit in half of what is left above the reserve (${left} left)`)
+  return false
+}
 const toFollowUp = FOLLOW_UP ? lenses.filter(lens => unreadAreas(lens).length) : []
 // A hunter that returned nothing, and was not declined, may have met a limit: nothing more is sent on top of that.
 const unanswered = lenses.filter((lens, i) => !hunts[i] && !declinedNow(`hunt: ${lens}`))
 if (toFollowUp.length && unanswered.length) {
   log(`no follow-up for ${toFollowUp.join(', ')}: the hunter returned nothing for ${unanswered.join(', ')}`)
-} else if (toFollowUp.length && !overBudget('Follow-up')) {
+} else if (toFollowUp.length && !overBudget('Follow-up') && followUpsFit(toFollowUp.length)) {
   log(`follow-up for the areas left unread: ${toFollowUp.map(lens => `${lens} (${unreadAreas(lens).length})`).join(', ')}`)
   const answers = await huntLenses(toFollowUp, lens => followUpPrompt(lens, hunts[lenses.indexOf(lens)], unreadAreas(lens)))
   toFollowUp.forEach((lens, i) => {

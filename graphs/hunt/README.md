@@ -422,7 +422,8 @@ a hunter returns nothing → its lens is not_covered, and the disposition become
     its parent. One that does not hold goes back to `rejected`.
 - **The disposition is computed** (`findings.mjs disposition`), never chosen by a model.
   - **changes requested:** an open confirmed or reproduced bug above LOW.
-  - **manual review:** an unsettled HIGH or CRITICAL finding, a lens not fully covered, or a run that stopped early. A stopped run never replaces the saved findings.
+  - **manual review:** a finding above LOW that was never checked (for example because the token budget ran out), a HIGH or CRITICAL one that could not be reproduced, a lens not fully covered, or a run that stopped early. A stopped run never replaces the saved findings.
+    `/bughunt` again at the same commit checks what was left unchecked. What a fill left unchecked stays until the next commit.
   - A hunter that lists no areas examined and no findings counts as partial coverage.
   - An area a hunter read with no bug found, but that only a run could settle (a test, a fixture, CI), is
     `needs_run` with its question. It counts as covered, and the report lists each question under its lens
@@ -615,7 +616,8 @@ second time.
 - **Token budget.** With a token budget set (a `+500k` directive), no costly
   stage (verify, referee, reproduce, repair) starts once less than 40,000 tokens
   remain. The run then finishes with what it has, the reason says where it
-  stopped, and the run records `budget_stop`.
+  stopped, and the run records `budget_stop`. Follow-ups start only when, at the
+  first hunters' average cost, they fit in half of what is left above that.
 - **Each run in the ledger records:**
   - its head, status, and reason;
   - the ids added;

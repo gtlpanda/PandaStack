@@ -483,8 +483,8 @@ const openTo = row => row?.assignedTo ? ` (assigned to ${row.assignedTo})` : dec
 // The PR's disposition, computed from findings and acceptance verdicts, never chosen by a model:
 // manual_review when the last run did not finish; changes_requested when a
 // confirmed or reproduced bug above LOW is still open or acceptance failed; manual_review when a
-// HIGH or CRITICAL one is unsettled, a lens was not fully covered (declined or not), or acceptance has not passed; pass
-// otherwise.
+// one above LOW was found but never checked, a HIGH or CRITICAL one could not be reproduced, a lens was not fully
+// covered (declined or not), or acceptance has not passed; pass otherwise.
 export function disposition(ledger) {
   if (ledger.status && ledger.status !== 'done') return { disposition: 'manual_review', because: [`the last run stopped: ${ledger.reason || ledger.status}`] }
   const open = (ledger.findings || []).filter(OPEN)
@@ -492,11 +492,14 @@ export function disposition(ledger) {
   const acceptance = ledger.acceptance || []
   const failed = acceptance.filter(a => a.verdict === 'FAIL')
   if (actionable.length || failed.length) return { disposition: 'changes_requested', because: [...actionable.map(f => f.finding_id), ...failed.map(a => `${a.id} acceptance test fails at the head`)] }
-  const unsettled = open.filter(f => BLOCKING.includes(f.severity) && ['candidate', 'contested', 'not_reproduced'].includes(f.verification_status))
+  // candidate: no skeptic was asked. contested: the skeptic did not settle it and no referee answered.
+  const unchecked = open.filter(f => ['candidate', 'contested'].includes(f.verification_status) && f.severity !== 'LOW')
+  const unsettled = open.filter(f => BLOCKING.includes(f.severity) && f.verification_status === 'not_reproduced')
   const uncovered = uncoveredLenses(ledger)
   const pending = acceptance.filter(a => a.verdict !== 'PASS')
-  if (unsettled.length || uncovered.length || pending.length) {
+  if (unchecked.length || unsettled.length || uncovered.length || pending.length) {
     return { disposition: 'manual_review', because: [
+      ...unchecked.map(f => `${f.finding_id} found but never checked`),
       ...unsettled.map(f => f.finding_id),
       ...uncovered.map(c => `${c && c.lens} ${c && c.status === 'partial' ? 'partly covered' : 'not covered'}${openTo(c)}${c && c.missing ? ' (no coverage row)' : ''}`),
       ...pending.map(a => `${a.id} acceptance not run: ${a.verdict === 'ERROR' ? a.reason || 'no reason was recorded' : 'no run was recorded'}`),

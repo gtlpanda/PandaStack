@@ -17,8 +17,10 @@ const BUG = (extra = {}) => ({ file_path: 'src/a.mjs', line_range: [1, 2], bug_c
   description: 'd', failure_scenario: { trigger: 't', path: 'p', observable: 'o' }, expected_behavior: 'e', actual_behavior: 'a', evidence: [{ file: 'src/a.mjs', line: 1, quote: 'q' }], ...extra })
 const answer = (coverage, findings = [], extra = {}) => lens => ({ lens_token: TOKENS[lens], coverage, findings, ...extra })
 
+const SKEPTICS = Array.from({ length: 4 }, () => ({ verdict: 'refuted', refute_confidence: 90, reason: 'r', execution_path: '', introduced_by_change: 'yes', severity: 'LOW', duplicate_of: '' }))
+
 // steps: {lens: [first answer, follow-up answer]}, each null or lens => answer. A step that is not scripted fails the test.
-async function hunt(steps, args = {}, options = {}) {
+async function hunt(steps, args = {}, { skeptic = SKEPTICS, referee = [], ...options } = {}) {
   const at = {}, target = { head: 'c'.repeat(40), mergeBase: 'd'.repeat(40), label: 'test', title: 'test' }
   const intake = { target, files: [{ path: 'src/a.mjs', status: 'M', added: 1, deleted: 1 }], signals: {}, untrusted: {}, acceptance: { file: FLIPS }, lenses: { routed: Object.keys(steps), reasons: {} } }
   const hunter = Array.from({ length: 12 }, () => (prompt, opts) => {
@@ -26,9 +28,8 @@ async function hunt(steps, args = {}, options = {}) {
     assert.ok(n < steps[lens].length, `step ${n + 1} of the ${lens} lens was not expected`)
     return steps[lens][n] && steps[lens][n](lens)
   })
-  const skeptic = Array.from({ length: 4 }, () => ({ verdict: 'refuted', refute_confidence: 90, reason: 'r', execution_path: '', introduced_by_change: 'yes', severity: 'LOW', duplicate_of: '' }))
   const impact = { summary: '', changes: [], callers: [], contracts: [], tests: [], protections: [], lenses: [] }
-  const { result, calls, logs } = await run(fn, { 'impact-mapper': [impact], hunter, skeptic },
+  const { result, calls, logs } = await run(fn, { 'impact-mapper': [impact], hunter, skeptic, advisor: referee },
     { repo: '/r', tree: '/t', configDir: '/c', stateDir: '/s', mode: 'discover', ...huntGraphInput(intake, [], () => ({ pidns: true })), ...args }, { allowLeftover: true, ...options })
   const hunters = calls.filter(c => c.agentType === 'hunter')
   return { result, calls, logs, hunters, sent: hunters.map(c => c.label.replace('hunt: ', '')), row: lens => result.coverage.find(c => c.lens === lens) }
@@ -130,6 +131,52 @@ await test('no follow-up without the host\'s switch, past the token budget, or f
   assert.deepEqual([spent.sent, spent.result.budgetStop], [['logic'], 'Follow-up'])
   const split = await hunt({ logic: [answer(LEFT), answer(READ)], security: [] }, { provider: 'codex', elsewhere: { security: 'claude' } })
   assert.deepEqual([split.sent, split.row('security').assignedTo], [['logic', 'logic'], 'claude'])
+})
+
+await test('with a token budget, the follow-ups leave enough to verify what the first hunters found', async () => {
+  // Tokens left before the hunt, the cost of a first hunter and of a follow-up, and whether the follow-ups start.
+  for (const [left, first, second, lenses, starts] of [
+    [270_000, 120_000, 120_000, ['logic'], false],   // the follow-up would take what Verify needs
+    [205_000, 55_000, 55_000, ['logic'], true],      // exactly half of the 110,000 above the reserve
+    [205_001, 55_001, 55_001, ['logic'], false],
+    [260_000, 55_000, 55_000, ['logic', 'regression'], false],   // one would fit, two do not
+    [370_000, 55_000, 55_000, ['logic', 'regression'], true],
+    [150_000, 0, 120_000, ['logic'], false],         // the first hunter's cost is not known
+  ]) {
+    const shown = JSON.stringify([left, first, lenses])
+    let now = left
+    const step = (cost, reply) => lens => { now -= cost; return reply(lens) }
+    const { result, calls, sent } = await hunt(Object.fromEntries(lenses.map((lens, i) => [lens,
+      [step(first, answer(LEFT, i ? [] : [BUG({ severity: 'MEDIUM' })])), step(second, answer(READ))]])), {},
+    { budget: { total: 500_000, spent: () => 500_000 - now, remaining: () => now } })
+    assert.deepEqual(sent, starts ? [...lenses, ...lenses] : lenses, shown)
+    assert.equal(calls.filter(c => c.agentType === 'skeptic').length, 1, shown)
+    assert.deepEqual([result.findings[0].verification_status, result.budgetStop], ['refuted', undefined], shown)
+  }
+  // A declined hunter cost next to nothing, so it does not make the others look cheaper.
+  let now = 260_000
+  const costly = lens => { now -= 60_000; return answer(LEFT)(lens) }
+  const { sent } = await hunt({ logic: [costly], security: [null] }, { declined: ['hunt: security'] },
+    { budget: { total: 500_000, spent: () => 500_000 - now, remaining: () => now - 50_000 } })
+  assert.deepEqual(sent, ['logic', 'security'])
+})
+
+await test('a finding above LOW whose check the token budget cut off is never a pass, and a new hunt checks it', async () => {
+  const cut = left => ({ budget: { total: 500_000, spent: () => 500_000 - left(), remaining: left } })
+  const medium = answer([area('src/a.mjs', 'finding')], [BUG({ severity: 'MEDIUM' })])
+  const before = await hunt({ logic: [medium] }, {}, cut(() => 1))
+  assert.deepEqual([before.result.budgetStop, before.result.findings[0].verification_status, verdict(before.result)], ['Verify', 'candidate', 'manual_review'])
+  // The skeptic was not sure (it answers, and the budget ends before the referee).
+  let left = 100_000
+  const unsure = () => { left = 1; return { verdict: 'refuted', refute_confidence: 10, reason: 'r', execution_path: '', introduced_by_change: 'yes', severity: 'MEDIUM', duplicate_of: '' } }
+  const between = await hunt({ logic: [medium] }, {}, { ...cut(() => left), skeptic: [unsure] })
+  assert.deepEqual([between.result.budgetStop, between.result.findings[0].verification_status, verdict(between.result)], ['Referee', 'contested', 'manual_review'])
+  // A new hunt at that commit settles both, also when it does not find them again.
+  const referee = [{ verdicts: [{ finding_id: 'F1', real: false, severity: 'MEDIUM', introduced_by_change: true, reason: 'a guard' }] }]
+  for (const { result: { findings } } of [before, between]) {
+    const { result } = await hunt({ logic: [answer([area('src/a.mjs')])] }, { prior: findings }, { referee })
+    assert.deepEqual([result.findings.map(f => f.verification_status), verdict(result)], [['refuted'], 'pass'])
+  }
 })
 
 await test('a hunter that returned nothing stops every follow-up, unless the provider declined it', async () => {
