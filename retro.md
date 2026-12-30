@@ -5798,3 +5798,8 @@ over 1 MiB, is refused by the reader. Found by the bug hunt of the observation r
 - **Trap:** removing a guard also removes what its tests protected by accident. Two audits found four such assertions; they are back.
 - **Limit:** a decline known only from a receipt written before 2026-12-26 is no longer known.
 - **Size:** 64 files, +1521 / -4081. Workflow tests 3383, acceptance 1057.
+
+## Review gate lookup: an entry that cannot be read no longer ends the search
+
+- `/dev` on Codex looks for a trusted review gate among the registered ones. A missing older entry was skipped, but one behind a symlink loop or in an unreadable directory threw and hid the trusted gate after it. It now counts as refused, with its path and reason, and the search goes on. It failed closed before and still does when no gate is trusted.
+- Tests: `tests/codex-worker-gate-unreadable.test.mjs` (2).
