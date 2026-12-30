@@ -30,8 +30,8 @@ function events(file) {
   })
 }
 
-// Codex's own code for a model name the account cannot use. Every step would end this way.
-const NO_MODEL = /"code":"model_not_found"/
+// How Codex (a code) and Claude (a sentence) say that the account cannot use this model. Every step would end this way.
+const NO_MODEL = /"code":"model_not_found"|^There's an issue with the selected model \(/
 
 // The hunt runner's own check. A turn can complete with prose or with half an answer, either of which may be a decline.
 const inAskedForm = (value, schema) => schemaProblems(value, schema).length ? null : value
