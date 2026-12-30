@@ -111,9 +111,17 @@ function countDeclined(run, count) {
   return lenses
 }
 
+// How many of these bytes are finished lines. A whole event without its line break counts as one.
+function finishedLength(bytes) {
+  const lastLine = bytes.lastIndexOf(10) + 1
+  try { JSON.parse(decoder.decode(bytes.subarray(lastLine))) } catch { return lastLine }
+  return bytes.length
+}
+
 // Read at most the log limit and one sentinel byte on the same descriptor.
-// A changing or oversized snapshot never supplies a terminal event.
-function readProtocol(common, path, eventRead, damaged) {
+// A changing or oversized snapshot never supplies a terminal event. While its hunt may still run (`open`), a log that got
+// longer, or whose last line is not finished, is not damaged: its step is writing it.
+function readProtocol(common, path, eventRead, damaged, open) {
   const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
   const fd = openSync(nativeArtifactPath(common, path), flags)
   try {
@@ -129,11 +137,11 @@ function readProtocol(common, path, eventRead, damaged) {
     const after = fstatSync(fd)
     if (used > protocolLimit || after.size > protocolLimit) return 'truncated'
     if (used !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
-      damaged?.()
+      if (!(open && after.size > before.size)) damaged?.()
       return 'unknown'
     }
 
-    const text = decoder.decode(bytes.subarray(0, used))
+    const text = decoder.decode(bytes.subarray(0, open ? finishedLength(bytes.subarray(0, used)) : used))
     let terminal = 'unknown'
     for (let start = 0, end; start < text.length; start = end + 1) {
       end = text.indexOf('\n', start)
@@ -162,9 +170,9 @@ function readProtocol(common, path, eventRead, damaged) {
   } finally { closeSync(fd) }
 }
 
-function readStepProtocol(common, path, observer, issue) {
+function readStepProtocol(common, path, observer, issue, open) {
   return readProtocol(common, path, observer?.protocol && (event => observer.protocol({ path, event })),
-    observer && (() => issue(path, 'damaged protocol')))
+    observer && (() => issue(path, 'damaged protocol')), open)
 }
 
 function readStatus(common, directory) {
@@ -225,7 +233,7 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
   for (const leaf of observed) {
     leaf.step = leafStep(leaf.id, leaf.row?.label, assignments[hunterSlot(leaf.id)])
     leaf.logfile = directory + '/' + leaf.id + '.jsonl'
-    try { leaf.protocol = readStepProtocol(common, leaf.logfile, observer, issue) }
+    try { leaf.protocol = readStepProtocol(common, leaf.logfile, observer, issue, state !== 'ended') }
     catch { // It stays unknown.
       if (observer && !['pending', 'active'].includes(leaf.row?.state)) issue(leaf.logfile, 'unreadable protocol')
     }
