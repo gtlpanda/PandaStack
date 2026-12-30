@@ -45,7 +45,8 @@ async function fixture(check, grant = 4) {
       provider: { async runLeaf(req) { calls.push(req); return envelope(req, await answer(req)) } },
       resolveLeaf: ({ workflowId }) => ({ selection: { provider: 'codex', model: 'inert', effort: 'high' },
         profile: workflowId === 'security-audit-flow' ? 'audit-source-only' : 'source-review' }),
-      maxConcurrentSubagents: 2, deadlineMs: Date.now() + 5000 })
+      // No case here is about the deadline. The first one makes 82 fsyncs; on a slow disk 5 seconds were not enough.
+      maxConcurrentSubagents: 2, deadlineMs: Date.now() + 60000 })
     runtimes.push(r); return r
   }
   try { await check({ runDir, journal, port, ports, fresh, runtime, calls, rows: () => readAuditJournal(runDir) }) }

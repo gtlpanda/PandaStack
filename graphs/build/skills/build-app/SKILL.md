@@ -206,7 +206,7 @@ message says why it stopped. `graphs/build/README.md` has the graph.
 
 | Exit | Fix |
 |---|---|
-| `3` and the message names a slice as declined | Every other slice that could land has landed. Report the slice as open, with the provider that declined it. `resume` never sends it there again, and `unblock` refuses it. |
+| `3` and the message names a slice as declined | Every other slice that could land has landed. Report the slice as open, with the provider that declined it. `resume` never sends it there again, and `unblock` refuses it. Once another provider's whole slice is merged into the integration branch as `S<n>: ` commits (not also on the base branch), the next run records it as landed, without the driver's checks, and builds the slices that need it. |
 | `3` any other brake, or a final QA or bug hunt that did not pass | Show the status message, then `/build-app resume` (section 5); landed slices and the final QA are kept. |
 | `6` preflight | Fix the first preflight failure the message names (section 2, step 1), then `start` again. |
 | `7` the API stayed overloaded | Wait for the outage to clear, then `/build-app resume`. |
