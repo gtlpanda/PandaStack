@@ -300,7 +300,7 @@ await test('recheck never trusts a claimed run without a written reproduction: i
 console.log('== evidence: units and usage')
 await test('sandboxEnv strips credentials and Claude sign-in, keeps PATH and HOME, sets CI', () => {
   const env = sandboxEnv({ PATH: '/bin', HOME: '/h', LANG: 'C', GOPATH: '/g', GH_TOKEN: 'x', NPM_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', SSH_AUTH_SOCK: 's', STRIPE_SECRET: 'x', SLACK_BOT_TOKEN: 'x', DATABASE_URL: 'x', REDIS_URL: 'x', SLACK_WEBHOOK_URL: 'x', TWILIO_AUTH: 'x', EDITOR: 'vi' })
-  assert.deepEqual(Object.keys(env).sort(), ['CI', 'GOPATH', 'HOME', 'LANG', 'NO_COLOR', 'PATH', 'pnpm_config_verify_deps_before_run'], 'an allowlist: anything not named is dropped')
+  assert.deepEqual(Object.keys(env).sort(), ['CI', 'GOPATH', 'HOME', 'LANG', 'NO_COLOR', 'PATH'], 'an allowlist: anything not named is dropped')
 })
 await test('testFileProblems and runnerFor', () => {
   assert.deepEqual(testFileProblems('tests/a.test.js'), [])

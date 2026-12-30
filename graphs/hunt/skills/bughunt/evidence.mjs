@@ -80,9 +80,11 @@ export function sandboxEnv(base = process.env) {
   const env = {}
   for (const [key, value] of Object.entries(base)) if (ENV_ALLOW.test(key) && !SECRET.test(key)) env[key] = value
   if (typeof env.PATH === 'string') env.PATH = absolutePathEntries(env.PATH)
-  // pnpm may install before it runs a script, which writes into the repo's installed packages through the links.
-  return Object.assign(env, { CI: 'true', NO_COLOR: '1', pnpm_config_verify_deps_before_run: 'false' })
+  return Object.assign(env, { CI: 'true', NO_COLOR: '1' })
 }
+// For a run that can use the repo's installed packages. pnpm may install before it runs a script, which would write into
+// those packages through the links.
+const packagesEnv = () => ({ ...sandboxEnv(), pnpm_config_verify_deps_before_run: 'false' })
 
 // What this machine can isolate, probed once. Measured on WSL2 (2026-11-06):
 // - unshare -rnpf --kill-child gives a fresh PID namespace, so every process a
@@ -395,7 +397,7 @@ function captureRun(dir, runner, workDir, name, timeoutMs, marker) {
   const started = Date.now()
   let r
   try {
-    r = spawnSync(argv[0], argv.slice(1), { cwd: runner.cwd, env: sandboxEnv(), stdio: ['ignore', fd, fd], timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs, killSignal: 'SIGKILL' })
+    r = spawnSync(argv[0], argv.slice(1), { cwd: runner.cwd, env: packagesEnv(), stdio: ['ignore', fd, fd], timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs, killSignal: 'SIGKILL' })
   } finally {
     closeSync(fd)
   }
@@ -748,7 +750,7 @@ function runSuite(dir, workDir, name, timeoutMs) {
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds)
   mkdirSync(verifyRoot,{mode:0o700})
   const fd=openSync(outFile,'wx',0o600),started=Date.now();let r
-  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...sandboxEnv(),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd)}
+  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...packagesEnv(),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd)}
   const lines=readFileSync(outFile,'utf8').trimEnd().split('\n'),last=lines.at(-1)||''
   const failing=lines.map(l=>l.match(/^  \[(\d+)\] (.+)$/)).filter(m=>m&&m[1]!=='0').map(m=>m[2])
   const timedOut=Boolean(r.error?.code==='ETIMEDOUT'||((r.signal==='SIGKILL'||r.status===137||r.status===124)&&Date.now()-started>=seconds*1000-100))
