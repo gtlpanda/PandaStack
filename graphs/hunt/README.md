@@ -530,11 +530,22 @@ ledger.
   - **Output:** written to a file, not a pipe.
   - **Measured on WSL2:** killing only the runner left a `node --test` child
     spinning forever, and a detached grandchild survived. Without the
-    namespace, loopback was unreachable. Where `unshare` is missing, it falls
-    back to the process group and says so in the evidence.
-  - **What is not isolated:** the test can still read and write files your user
-    can, including the installed packages it links to. Run `/bughunt` only on
-    changes you are willing to execute locally.
+    namespace, loopback was unreachable. Where these namespaces are missing
+    (macOS, or Linux without user namespaces), nothing is run and the verdict
+    is ERROR.
+  - **Files:** a run can write only in its own export, its evidence folder, and
+    a private temporary folder. Everything else is read-only to it. The folders
+    that programs share (such as `/dev/shm`, `~/.local/state` and the one with
+    the sockets of Docker and systemd) are private. They hold nothing but the
+    tools and packages the run needs from them, read-only. The run gets
+    terminals and System V queues of its own. Where the mounts cannot be made,
+    the run goes on without this limit: its record has `files: "not limited"`
+    and the reason, the output has a line that starts with `FILES: not limited`,
+    and the hunt report says so too.
+  - **What is not isolated:** the test can still read every file your user can,
+    and reach a service whose socket lies anywhere else, such as in your home
+    folder. Tools that must write in your home folder fail. Run `/bughunt`
+    only on changes you are willing to execute locally.
   - **Tool probes never run the change's code.** "Is pytest installed?" is
     asked from an empty temp directory, with `python3 -I`, the sandbox
     environment, and a time limit. A probe inside the export once imported a

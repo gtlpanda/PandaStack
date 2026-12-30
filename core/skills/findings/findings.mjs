@@ -563,6 +563,8 @@ export function renderReport(ledger, evidence = {}) {
   }
   L.push(`Disposition: **${d.disposition.replace('_', ' ')}**${d.because.length ? ` (${d.because.join(', ')})` : ''}.`)
   if (ledger.reproductionSkipReason) L.push(`Reproductions were skipped on this host. ${ledger.reproductionSkipReason}. Run the hunt on Linux with working isolation to reproduce findings.`)
+  const open = Object.values(evidence).filter(e => e.head === t.head).flatMap(e => e.runs).find(run => run?.files === 'not limited')
+  if (open) L.push(`Files were not limited: the code of the hunt's tests could write wherever your user can (${open.files_problem}).`)
   if (ledger.status && ledger.status !== 'done') L.push(`The last run stopped early: ${ledger.reason || ledger.status}.`)
   const declined = declinedSteps(ledger)
   if (declined.length) L.push(`Declined by the provider: ${declined.join(', ')}.`)

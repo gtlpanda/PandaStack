@@ -14,8 +14,9 @@
 // list, never as shell text. Each arm runs in a fresh export of its commit
 // (a private index and checkout-index, so the repo itself is never touched,
 // and no export attribute applies), with only an allowlist
-// of the environment, a timeout, and, where unshare works, no network and its
-// own PID namespace (see isolation()).
+// of the environment, a timeout, no network and its own PID namespace (see
+// isolation()). It can write only in its own folders and a private temporary
+// folder, or its record says that it could write anywhere (see limitFiles()).
 // It writes <state dir>/evidence/F<n>.json and prints lines ending with
 //   EVIDENCE: REPRODUCED|PREEXISTING|NOT_REPRODUCED|ERROR F<n>
 // recheck re-runs every reproduction and committed fix the ledger relies on and
@@ -45,6 +46,7 @@ import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
 import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
 import { readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
+import { CHECK_FILES, PRIVATE_FILES, privateFilesArgs } from './private-files.mjs'
 import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
 export const VERDICTS = ['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'ERROR']
@@ -95,8 +97,11 @@ const packagesEnv = () => ({ ...sandboxEnv(), pnpm_config_verify_deps_before_run
 // Without the namespace, killing only the runner left a node --test child
 // spinning forever, and a detached grandchild survived the run.
 let probed = null
-const namespaceArgv = (argv, seconds) => ['unshare', '-cnpf', '--keep-caps', '--kill-child', '--mount-proc', 'sh', '-c',
-  'ip link set lo up || exit 125; exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all timeout -s KILL "$@"', 'sh', String(seconds), ...argv]
+// `files`: the `args` of limitFiles, or null for a run that can write wherever the user can. A limited run also gets its
+// own System V queues and shared memory (-i), and no hold on the user's terminal (setsid).
+const namespaceArgv = (argv, seconds, files = null) => ['unshare', files ? '-cnpfi' : '-cnpf', '--keep-caps', '--kill-child', '--mount-proc', 'sh', '-c',
+  (files ? PRIVATE_FILES : '') + 'ip link set lo up || exit 125; exec ' + (files ? 'setsid ' : '') + 'setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all timeout -s KILL "$@"',
+  'sh', ...(files ?? []), String(seconds), ...argv]
 export function isolation() {
   if (probed) return probed
   let supported = false
@@ -108,12 +113,24 @@ export function isolation() {
   probed = {pidns:supported,network:supported,loopback:supported,timeout:supported}
   return probed
 }
-export function wrapIsolation(argv, timeoutMs) {
+// The mounts that let a run write only in its `own` folders and a private temporary folder: { args }, or { problem } when
+// this machine cannot make them. They are tried once with a program that looks at the result, so a run is never thought
+// to be limited when it is not. `repo` is what the run reads its packages from.
+export function limitFiles(own, repo) {
+  if (!isolation().pidns) return { args: null, problem: 'this machine has no user namespaces' }
+  const files = privateFilesArgs(own, [repo, join(repo, 'node_modules')])
+  if (!files) return { args: null, problem: 'no shared folder is free for the bookkeeping' }
+  const argv = namespaceArgv([process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open: files.open })], 10, files.args)
+  const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: sandboxEnv() })
+  if (tried.status === 0) return { args: files.args }
+  return { args: null, problem: String(tried.stderr || '').trim().split('\n').pop() || tried.error?.message || `the trial ended with exit ${tried.status}` }
+}
+export function wrapIsolation(argv, timeoutMs, files = null) {
   if (!Array.isArray(argv) || !argv.length || argv.some(a=>typeof a!=='string'||a.includes('\0')) || !Number.isInteger(timeoutMs) || timeoutMs<=0) throw new Error('Invalid isolated invocation')
   if (!isolation().pidns) throw Object.assign(new Error('Required non-root execution isolation is unavailable'),{code:'ISOLATION_UNAVAILABLE'})
-  return namespaceArgv(argv, Math.max(1,Math.ceil(timeoutMs/1000)))
+  return namespaceArgv(argv, Math.max(1,Math.ceil(timeoutMs/1000)), files)
 }
-function wrap(argv, seconds) { return wrapIsolation(argv, seconds*1000) }
+function wrap(argv, seconds, files) { return wrapIsolation(argv, seconds*1000, files) }
 
 export const markerFor = id => `BUGHUNT-${id}`
 
@@ -385,16 +402,22 @@ function runArmIn(dir, repo, source, arm, testFile, testText, workDir, timeoutMs
   linkDeps(repo, dir, packageDirOf(testFile, dir))
   const runner = runnerFor(testFile, dir)
   if (runner.error) return fail(runner.error)
-  return { arm, sha, ...captureRun(dir, runner, workDir, arm, timeoutMs, marker) }
+  return { arm, sha, ...captureRun(repo, dir, runner, workDir, arm, timeoutMs, marker) }
 }
 
+// What a run could write, for its record. `notLimited` gives the line for the report when a run was not limited.
+const filesFields = files => files.args ? { files: 'export-only' } : { files: 'not limited', files_problem: files.problem }
+const notLimited = runs => runs.filter(run => run?.files === 'not limited').slice(0, 1)
+  .map(run => `FILES: not limited. The code of this run could write wherever your user can (${run.files_problem}).`)
+
 // Reproduction and acceptance commands share the same isolated capture path.
-function captureRun(dir, runner, workDir, name, timeoutMs, marker) {
+function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
   // Output goes to a file, not a pipe: a child that keeps the pipe open can
   // never hold the run past its own end.
   const capture=armCapture(workDir,name),outFile=capture.path
-  const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--',...runner.argv],seconds)
+  const files = limitFiles([dir, capture.dir], repo)
+  const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--',...runner.argv],seconds,files.args)
   const fd = openSync(outFile, 'wx',0o600)
   const started = Date.now()
   let r
@@ -413,6 +436,7 @@ function captureRun(dir, runner, workDir, name, timeoutMs, marker) {
   return {
     command: runner.argv.map(a => a.replace(dir + '/', '')),
     network: i.network ? `blocked${i.loopback ? ', loopback up' : ''}` : 'not blocked', processes: i.pidns ? 'own PID namespace' : i.timeout ? 'process group' : 'runner only',
+    ...filesFields(files),
     exit: r.status, timedOut, marker: out.includes(marker),
     error: captured.error ? captured.error : r.error && !timedOut ? r.error.message : notRun ? `the runner could not start (exit ${r.status})` : null,
     tail: out.trimEnd().split('\n').slice(-TAIL_LINES).join('\n'),
@@ -466,7 +490,7 @@ export function acceptanceArgv(command, testFile) {
 
 // Only merge-base configuration supplies runner words. The head supplies the
 // exact committed test bytes, never a new reproduction or a working-tree file.
-function recheckAcceptance(stateDir, intake, entry, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+function recheckAcceptance(stateDir, intake, entry, { timeoutMs = DEFAULT_TIMEOUT_MS }, ran) {
   const flips = intake.acceptance?.flips
   if (!Array.isArray(flips) || !flips.some(f => f?.id === entry.id && f.test === entry.test)) {
     return ['ERROR', 'the intake at this head does not list this flip']
@@ -495,7 +519,8 @@ function recheckAcceptance(stateDir, intake, entry, { timeoutMs = DEFAULT_TIMEOU
         return acceptanceVerdictOf({ error: `the acceptance test is missing or not a regular file at the head: ${entry.test}` })
       }
       linkDeps(intake.repo, dir, packageDirOf(entry.test, dir))
-      const run = captureRun(dir, { argv: command.argv, cwd: dir }, join(stateDir, 'work', 'acceptance'), 'acceptance', timeoutMs)
+      const run = captureRun(intake.repo, dir, { argv: command.argv, cwd: dir }, join(stateDir, 'work', 'acceptance'), 'acceptance', timeoutMs)
+      ran.push(run)
       // captureResult leaves a missing receipt's error empty for kill statuses.
       // Unless the deadline actually elapsed, that still proves no completion.
       if (!run.log.complete && !run.timedOut && !run.error) run.error = 'Evidence capture did not complete'
@@ -541,8 +566,8 @@ export function repro(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const lines = []
   const intake = readIntake(stateDir)
   const done = (verdict, reason, extra = {}) => {
-    lines.push(`EVIDENCE ${id}: ${reason}`, `EVIDENCE: ${verdict} ${id}`)
     const runs = extra.runs || []
+    lines.push(...notLimited(runs), `EVIDENCE ${id}: ${reason}`, `EVIDENCE: ${verdict} ${id}`)
     writeEvidence(stateDir, id, 'repro', runs, { head: intake.target.head, verdict, reason, test_file: extra.test_file || null })
     return { id, verdict, reason, runs, lines }
   }
@@ -569,7 +594,7 @@ export function repro(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const work = join(stateDir, 'work', id)
   try {
     const head = runArm(intake.repo, { sha: intake.target.head }, 'head', testFile, text, work, timeoutMs, marker)
-    lines.push(`EVIDENCE ${id} runner: ${(head.command || []).join(' ') || 'none'} (network ${head.network || 'n/a'}; ${head.processes || 'n/a'})`)
+    lines.push(`EVIDENCE ${id} runner: ${(head.command || []).join(' ') || 'none'} (network ${head.network || 'n/a'}; ${head.processes || 'n/a'}; files ${head.files || 'n/a'})`)
     lines.push(`EVIDENCE ${id} head ${intake.target.head.slice(0, 7)}: ${head.timedOut ? 'timed out' : head.error ? `error: ${head.error}` : `exit ${head.exit}`}${head.marker ? `, ${marker} seen` : ''}`)
     const needBase = !head.error && !head.timedOut && head.exit !== 0 && head.marker
     const base = needBase ? runArm(intake.repo, { sha: intake.target.mergeBase }, 'merge-base', testFile, text, work, timeoutMs, marker) : null
@@ -587,8 +612,10 @@ export function repro(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
 // match, writing it after each finding so a cut-off recheck keeps what it
 // proved. A status that claims a run (reproduced, preexisting, not_reproduced)
 // with no written reproduction behind it at this head is an ERROR, which takes
-// the finding back to confirmed. Returns {checked, corrected, lines}.
+// the finding back to confirmed. Returns {checked, corrected, lines, files}, where
+// files is the line for the report when a run was not limited, else empty.
 export function recheck(stateDir, opts = {}) {
+  const ran = []
   const intake = readIntake(stateDir)
   const ledgerFile = join(stateDir, 'ledger.json')
   let ledger = readLedger(ledgerFile, intake.key)
@@ -606,6 +633,7 @@ export function recheck(stateDir, opts = {}) {
     } else {
       try { r = repro(stateDir, f.finding_id, opts) } catch (e) { r = { verdict: 'ERROR', reason: `the recheck failed: ${e.message}`, runs: [] } }
     }
+    ran.push(...r.runs)
     checked += 1
     lines.push(`RECHECK ${f.finding_id}: ${r.verdict} (the ledger said ${f.verification_status})`)
     // test_results carry every run on file for this finding: the reproduction, and any fix runs.
@@ -619,7 +647,7 @@ export function recheck(stateDir, opts = {}) {
   for (const f of ledger.findings) {
     const sha = f.fix_artifact && f.fix_artifact.commit
     if (f.stale || !sha || !['verified', 'proposed'].includes(f.fix_status)) continue
-    const r = recheckFix(stateDir, intake, f.finding_id, sha, f.fix_artifact.branch, opts)
+    const r = recheckFix(stateDir, intake, f.finding_id, sha, f.fix_artifact.branch, opts, ran)
     checked += 1
     lines.push(`RECHECK ${f.finding_id} fix ${sha.slice(0, 7)}: ${r.verdict} (${r.reason})`)
     const out = reconcileFix(ledger, { [f.finding_id]: r })
@@ -628,14 +656,14 @@ export function recheck(stateDir, opts = {}) {
     corrected.push(...out.corrected)
   }
   for (const entry of ledger.acceptance || []) {
-    const [verdict, reason] = recheckAcceptance(stateDir, intake, entry, opts)
+    const [verdict, reason] = recheckAcceptance(stateDir, intake, entry, opts, ran)
     Object.assign(entry, { verdict, reason })
     writeLedger(ledgerFile, ledger)
     lines.push(`RECHECK ACCEPTANCE ${entry.id}: ${verdict} (${reason})`)
   }
   for (const c of corrected) lines.push(`RECHECK ${c.finding_id}: corrected ${c.from} -> ${c.to}`)
   lines.push(corrected.length ? `RECHECK: CORRECTED ${corrected.length}` : 'RECHECK: PASS')
-  return { checked, corrected: corrected.length, lines }
+  return { checked, corrected: corrected.length, lines, files: notLimited(ran) }
 }
 
 // ---------- repair ----------
@@ -746,10 +774,11 @@ function reproFor(stateDir, id) {
 
 // The repo's own suite (the verify skill) in `dir`, sandboxed. Returns
 // {pass, failing: [step], timedOut, tail}.
-function runSuite(dir, workDir, name, timeoutMs) {
+function runSuite(repo, dir, workDir, name, timeoutMs) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
   const capture=armCapture(workDir,name),outFile=capture.path,verifyRoot=join(capture.dir,'verify')
-  const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds)
+  const files=limitFiles([dir,capture.dir],repo)
+  const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds,files.args)
   mkdirSync(verifyRoot,{mode:0o700})
   const fd=openSync(outFile,'wx',0o600),started=Date.now();let r
   try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...packagesEnv(),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd)}
@@ -765,7 +794,7 @@ function runSuite(dir, workDir, name, timeoutMs) {
     // A timed-out verifier may not have emitted its final manifest. Captured bytes remain useful.
     // Missing nested logs cannot produce a successful fix; baseline failure classification still uses the retained suite transcript.
   }catch{error='Verification evidence manifest or capture is invalid'}
-  return {exit:r.status,pass:!timedOut&&!error&&r.status===0&&last==='VERIFY: PASS',failing,timedOut,error,log,verification,tail:lines.slice(-TAIL_LINES).join('\n')}
+  return {...filesFields(files),exit:r.status,pass:!timedOut&&!error&&r.status===0&&last==='VERIFY: PASS',failing,timedOut,error,log,verification,tail:lines.slice(-TAIL_LINES).join('\n')}
 }
 
 // Prints `<KIND> F<n>: <reason>` then `<KIND>: <verdict> F<n>[ <extra>]`.
@@ -791,7 +820,7 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
   const time = clock(budgetMs)
   const out = (verdict, reason, fields = {}, runs = []) => {
     writeEvidence(stateDir, id, 'fix', runs, { verdict, reason, ...fields })
-    return { verdict, reason, lines: report('FIX', id, verdict, reason) }
+    return { verdict, reason, lines: [...notLimited(runs), ...report('FIX', id, verdict, reason)] }
   }
   const wt = fixWorktree(stateDir, intake)
   if (wt.error) return out('ERROR', wt.error)
@@ -851,8 +880,8 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
     if (suiteTime() < 30_000) return out('BLOCKED', 'no time is left in this check for the suite; the suite must fit in what the 9-minute check leaves', { tree }, runs)
     const fixedExport=createSuiteExport({repo:intake.repo,tree});suiteExports.push(fixedExport)
     linkSuiteDeps(intake.repo,fixedExport.directory)
-    const withFix=runSuite(fixedExport.directory,work,'suite-fixed',suiteTime())
-    runs.push({ arm: 'suite with the repair', sha: tree, exit: withFix.exit, timedOut: withFix.timedOut, marker: false, error: withFix.error, failing: withFix.failing, tail: withFix.tail,log:withFix.log,verification:withFix.verification })
+    const withFix=runSuite(intake.repo,fixedExport.directory,work,'suite-fixed',suiteTime())
+    runs.push({ arm: 'suite with the repair', sha: tree, files: withFix.files, files_problem: withFix.files_problem, exit: withFix.exit, timedOut: withFix.timedOut, marker: false, error: withFix.error, failing: withFix.failing, tail: withFix.tail,log:withFix.log,verification:withFix.verification })
     if (withFix.error) return out('ERROR',withFix.error,{tree},runs)
     if (withFix.pass&&!withFix.verification) return out('ERROR','Missing verification evidence manifest',{tree},runs)
     if (withFix.pass) return out('PASS', `${repro ? 'the reproduction passes with the repair and fails without it; ' : 'no reproduction proved this finding (the human approved it); '}the suite passes`, { tree, files }, runs)
@@ -860,8 +889,8 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
     if (suiteTime() < 30_000) return out('BLOCKED', 'the suite fails with the repair, and no time is left to see whether it failed without it', { tree }, runs)
     const baseExport=createSuiteExport({repo:intake.repo,tree:wt.head});suiteExports.push(baseExport)
     linkSuiteDeps(intake.repo,baseExport.directory)
-    const base=runSuite(baseExport.directory,work,'suite-base',suiteTime())
-    runs.push({ arm: 'suite without the repair', sha: wt.head, exit: base.exit, timedOut: base.timedOut, marker: false, error: base.error, failing: base.failing, tail: base.tail,log:base.log,verification:base.verification })
+    const base=runSuite(intake.repo,baseExport.directory,work,'suite-base',suiteTime())
+    runs.push({ arm: 'suite without the repair', sha: wt.head, files: base.files, files_problem: base.files_problem, exit: base.exit, timedOut: base.timedOut, marker: false, error: base.error, failing: base.failing, tail: base.tail,log:base.log,verification:base.verification })
     if(base.timedOut)return out('BLOCKED','the baseline suite without the repair timed out; comparison is incomplete',{tree},runs)
     if(base.error)return out('ERROR',base.error,{tree},runs)
     const worse = withFix.failing.filter(step => !base.failing.includes(step))
@@ -883,7 +912,7 @@ export function adversarial(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, budg
   const time = clock(budgetMs)
   const out = (verdict, reason, runs = []) => {
     writeEvidence(stateDir, id, 'adversarial', runs, { verdict, reason })
-    return { verdict, reason, lines: report('ADVERSARIAL', id, verdict, reason) }
+    return { verdict, reason, lines: [...notLimited(runs), ...report('ADVERSARIAL', id, verdict, reason)] }
   }
   const wt = fixWorktree(stateDir, intake)
   if (wt.error) return out('ERROR', wt.error)
@@ -979,7 +1008,7 @@ export function revert(stateDir, id) {
 // A committed repair, re-proven from its commit: the commit is still on a
 // branch the run kept (the fix worktree's HEAD, or `branch`), the reproduction
 // passes at it and fails at its parent. Returns {verdict: PASS|FAIL, reason}.
-function recheckFix(stateDir, intake, id, sha, branch, opts) {
+function recheckFix(stateDir, intake, id, sha, branch, opts, ran) {
   if (!git(intake.repo, ['cat-file', '-e', `${sha}^{commit}`]).ok) return { verdict: 'FAIL', reason: `the fix commit ${sha.slice(0, 7)} no longer exists` }
   const wt = fixWorktree(stateDir, intake)
   const onWorktree = !wt.error && git(intake.repo, ['merge-base', '--is-ancestor', sha, wt.head]).ok
@@ -994,8 +1023,10 @@ function recheckFix(stateDir, intake, id, sha, branch, opts) {
   try {
     const marker = markerFor(id)
     const fixed = runArm(intake.repo, { sha }, 'fixed', repro.testFile, repro.text, work, opts.timeoutMs || DEFAULT_TIMEOUT_MS, marker)
+    ran.push(fixed)
     if (fixed.error || fixed.timedOut || fixed.exit !== 0) return { verdict: 'FAIL', reason: `at the fix commit the reproduction does not pass (${fixed.error || (fixed.timedOut ? 'timed out' : `exit ${fixed.exit}`)})` }
     const without = runArm(intake.repo, { sha: parent }, 'without', repro.testFile, repro.text, work, opts.timeoutMs || DEFAULT_TIMEOUT_MS, marker)
+    ran.push(without)
     if (without.error || without.timedOut || without.exit === 0 || !without.marker) return { verdict: 'FAIL', reason: 'at the fix commit\'s parent the reproduction does not fail with its marker' }
     return { verdict: 'PASS', reason: 'the reproduction passes at the fix commit and fails at its parent' }
   } catch (e) {
@@ -1027,7 +1058,8 @@ function main(argv) {
       return 0
     }
     if (cmd === 'recheck' && stateDir && id === undefined) {
-      for (const l of recheck(stateDir, opts).lines) console.log(l)
+      const { lines, files } = recheck(stateDir, opts)
+      for (const l of [...files, ...lines]) console.log(l)
       return 0
     }
   } catch (e) {
