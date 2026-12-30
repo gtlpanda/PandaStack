@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test, NO_LINUX_STORES } from '../../../scripts/workflow-harness.mjs'
 import { meta } from './audit-fixtures.mjs'
 import { fakeAudit, reportOf } from './native-fake-audit.mjs'
+import { openAuditJournal } from '../skills/security-audit/dispatch-journal.mjs'
 
 const linux = { skip: NO_LINUX_STORES }
 async function interrupted(name, rules, status) {
@@ -43,4 +44,20 @@ await test('a report that cannot be written is a failure, not a finished run; th
   assert.match(blocked.lines.at(-1), /^AUDIT: FAIL the report helper refused; run /)
   rmdirSync(join(dir, 'REPORT.md'))
   assert.equal((await f.resume(dir)).code, 0)
+})
+
+await test('a run whose next step is the report but that has not ended goes through its journal: while another process holds the run, no report is written', linux, async () => {
+  const f = fakeAudit('ir-held', { decline: '^synth-recon$', interrupt: '^synth-recon$' })
+  const { code, dir } = await f.run()
+  assert.deepEqual([code, meta(dir).run_status, existsSync(join(dir, 'REPORT.md'))], [3, 'in_progress', false])
+  const other = openAuditJournal({ runDir: dir, invocationLimit: 60 })
+  try {
+    const held = await f.resume(dir)
+    assert.equal(held.code, 1)
+    assert.match(held.lines.at(-1), /OWNER_BUSY/)
+    assert.equal(existsSync(join(dir, 'REPORT.md')), false)
+  } finally { other.close() }
+  const resumed = await f.resume(dir)
+  assert.deepEqual([resumed.code, resumed.sent], [5, []], resumed.lines.join('\n'))
+  assert.match(reportOf(dir), /INCOMPLETE\*\* \(`provider_declined`\)/)
 })
