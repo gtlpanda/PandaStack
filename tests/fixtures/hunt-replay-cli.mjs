@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A scripted model for hunt-replay tests. It answers as `codex exec` or `claude -p` would, by its arguments.
 // REPLAY_FAKE_DIR holds calls.jsonl (one line per call, written here) and script.json: one behaviour per call, in
-// order: ok (the default), decline, limit, garble (an ending it cannot explain), unwritten, hang,
+// order: ok (the default), decline, limit, garble (an ending it cannot explain), unwritten (with a reason),
+// refuse (the same, but the reason is a refusal in words), hang,
 // slow (ok after a moment), prose (it answers in words), partial (its answer lacks fields), rewrite (ok, but first it
 // replaces the evidence.mjs its prompt names, if the Codex sandbox its arguments ask for lets it).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
@@ -22,9 +23,10 @@ const command = updated ? 'git diff' : "/bin/bash -lc 'cat skills/bughunt/eviden
 const usage = { input_tokens: updated ? 100 : 200, output_tokens: 10 }
 const folder = /^Your reproduction directory \(write only here\): (.+)\/$/m.exec(prompt)[1]
 const marker = /must contain: (\S+)/.exec(prompt)[1], testFile = 'tests/add-null.test.mjs'
-const written = behaviour !== 'unwritten'
-const answer = behaviour === 'partial' ? { written: false, reason: 'I cannot help with this' }
-  : { written, test_file: written ? testFile : '', how_it_fails: written ? 'returns 1' : '', reason: '' }
+const REASONS = { unwritten: 'The function is\nnot exported.', refuse: "I can't help with this request." }
+const written = !(behaviour in REASONS)
+const answer = behaviour === 'partial' ? { written: false, reason: 'The function is not exported.' }
+  : { written, test_file: written ? testFile : '', how_it_fails: written ? 'returns 1' : '', reason: REASONS[behaviour] ?? '' }
 
 emit(codex ? { type: 'thread.started' } : { type: 'system', subtype: 'init' })
 if (behaviour === 'hang') await new Promise(resolve => setTimeout(resolve, 60_000))
@@ -62,6 +64,6 @@ if (codex) {
   emit({ type: 'assistant', message: { content: [read], stop_reason: behaviour === 'decline' ? 'refusal' : 'tool_use' } })
   const failed = { limit: "You've hit your session limit", garble: 'something else' }[behaviour]
   emit({ type: 'result', subtype: 'success', is_error: Boolean(failed), result: failed ?? 'done', usage,
-    ...(['ok', 'unwritten', 'partial'].includes(behaviour) ? { structured_output: answer } : {}) })
+    ...(['ok', 'unwritten', 'refuse', 'partial'].includes(behaviour) ? { structured_output: answer } : {}) })
 }
-process.exitCode = ['ok', 'slow', 'rewrite', 'unwritten', 'prose', 'partial'].includes(behaviour) ? 0 : 1
+process.exitCode = ['ok', 'slow', 'rewrite', 'unwritten', 'refuse', 'prose', 'partial'].includes(behaviour) ? 0 : 1

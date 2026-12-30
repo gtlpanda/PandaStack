@@ -131,7 +131,7 @@ export async function replayArm(item, side, { version, settings, provider, targe
     const suffix = target?.startsWith('opened:') ? target.slice('opened:'.length) : null
     return { finished: answer?.outcome === 'finished' && code === 0, answered: ['finished', 'ended'].includes(answer?.outcome),
       endRun: mismatch ?? answer?.reason, settled: isolation().pidns ? SETTLED.includes(verdict) : null, verdict,
-      commands: answer?.commands.length ?? null, tokens: answer?.tokens ?? null,
+      commands: answer?.commands.length ?? null, tokens: answer?.tokens ?? null, unwritten: answer?.unwritten ?? null,
       opened: answer && suffix ? answer.commands.some(command => opensFile(command, suffix)) : null,
       ...(code === 0 ? {} : { error: failure ?? ledger?.reason ?? lines.at(-1) }) }
   } finally {

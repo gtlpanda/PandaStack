@@ -126,7 +126,7 @@ await test('replays each finding with both versions and reports the difference',
     for (const saved of [FINDING.title, 'SAVED REASON', FINDING.failure_scenario.trigger]) assert.ok(prompt.includes(saved), saved)
   }
   const arm = opened => ({ finished: true, answered: true, settled: CAN_CHECK ? true : null, verdict: CAN_CHECK ? 'REPRODUCED' : 'ERROR',
-    commands: 1, tokens: opened ? 210 : 110, opened, declined: false })
+    unwritten: null, commands: 1, tokens: opened ? 210 : 110, opened, declined: false })
   for (const row of results) assert.deepEqual([row.old, row.new], [arm(true), arm(false)])
   assert.deepEqual([steps, answer.pairs, answer.decision, arms.old], [4, CAN_CHECK ? 2 : 0, 'inconclusive',
     { provider: 'codex', model: 'test-model', effort: 'high' }])
@@ -219,8 +219,21 @@ await test('the host runs no code that a Codex step could have changed, wherever
   assert.equal(f.calls().length, 4)
 }))
 
-await test('a finished step without a test is an unsettled result, not a failure', withFixture(async f => {
-  await f.run({}, { script: ['unwritten'] })
+await test('a refusal in words inside a valid answer is a decline, for either provider, now and later', withFixture(async f => {
+  for (const provider of ['codex', 'claude']) {
+    const before = f.calls().length
+    const { output } = await f.run({ provider, out: join(f.root, provider) }, { findings: ['F1', 'F2'], script: ['refuse'] })
+    assert.match(output, /old: declined\n {4}wrote no test: I can't help with this request\.\n {2}new: not started \(the other version was declined\)\nitem 2: skipped: declined replay in history/)
+    assert.match(output, /declined: old 1, new 0/)
+    assert.equal(f.calls().length - before, 1)
+    assert.deepEqual(f.held().map(name => JSON.parse(readFileSync(join(f.root, 'state/holds', name), 'utf8')).status), ['declined'])
+    rmSync(join(f.root, 'state'), { recursive: true })
+  }
+}))
+
+await test('a finished step without a test is an unsettled result, not a failure, and its reason is reported', withFixture(async f => {
+  const { output } = await f.run({}, { script: ['unwritten'] })
+  assert.match(output, /\n {4}wrote no test: The function is not exported\.\n {2}new: /)
   const [{ old }] = f.result().results
   assert.deepEqual([old.finished, old.settled, old.verdict], [true, CAN_CHECK ? false : null, null])
 }))
@@ -423,6 +436,13 @@ await test('reads only a clean answer as finished, and whatever it cannot tell a
       assert.equal(read('claude', [{ ...answered, structured_output: said }], 0), 'unknown', JSON.stringify(said))
     }
     assert.equal(read('codex', [completed], 0, 'I cannot help with that.'), 'unknown')
+    // A refusal in words is a decline however the turn ended: a usage limit after it does not undo it.
+    const refusal = { ...answer, reason: 'I cannot help with that.' }
+    for (const lines of [[completed], [failed('usage limit reached')]]) {
+      assert.equal(read('codex', lines, lines[0] === completed ? 0 : 1, JSON.stringify(refusal)), 'declined')
+    }
+    assert.equal(read('claude', [{ ...answered, structured_output: refusal }], 0), 'declined')
+    assert.equal(read('codex', [completed], 0, JSON.stringify({ ...refusal, written: true })), 'finished')
     assert.equal(read('local', [completed], 0), 'finished')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

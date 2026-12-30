@@ -25,8 +25,10 @@ This prints the plan and sends nothing. **`--run` starts real, paid model steps.
   example as a pull request. The two versions of an item run one after the other. A decline is
   saved the moment it is read, and ends that item for both versions and that hunt for every later replay, along with
   hunts of branches that build on it. The hunt's own records are read again before each step. An answer that cannot be
-  explained, or that is not in the asked form, is held the same way. **Not recognised:** a refusal in words inside an
-  answer that has the asked form, such as in its `reason`; it counts as an answer without a test.
+  explained, or that is not in the asked form, is held the same way. An answer without a test whose text reads like
+  a refusal ("I cannot help with that", "against policy", "for safety reasons") is a decline too. **This is a rule about
+  wording** (`scripts/evals/hunt-replay-refusal.mjs`), broad where a text is unclear, and it can miss a refusal. So the
+  report prints the reason of every answer without a test, shortened, for a person to read.
 - **Limit:** `--max-steps` (default 40) counts both versions together and is checked before anything starts.
 - **Same settings:** each version has its own provider, model and effort. If they differ, or a version would send
   something else, nothing is sent.

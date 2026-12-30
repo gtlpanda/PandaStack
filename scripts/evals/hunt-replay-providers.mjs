@@ -11,6 +11,7 @@ import { readCodexResult } from '../../core/skills/native-runtime/codex-result.m
 import { classifyOutcome, errorResult } from '../../core/skills/native-runtime/limits.mjs'
 import { runNativeProcess, schemaProblems } from '../../graphs/hunt/skills/bughunt/native-runner.mjs'
 import { readAgentConfig } from '../agent-config.mjs'
+import { refusesInWords, unwrittenReason } from './hunt-replay-refusal.mjs'
 
 // Endings that are known not to be a decline and that every later step would meet too.
 const ENDS_RUN = ['usage_limit', 'billing', 'auth', 'transient']
@@ -77,8 +78,10 @@ const codex = {
   },
   read({ exit, log, output, schema }) {
     const result = readCodexResult(log)
-    const success = result?.subtype === 'success' && inAskedForm(readAnswer(output), schema)
-    return { ...judge({ declined: Boolean(result?.providerRefusal), success, result, log, exit }),
+    const answer = readAnswer(output)
+    const success = result?.subtype === 'success' && inAskedForm(answer, schema)
+    const declined = Boolean(result?.providerRefusal) || refusesInWords(answer)
+    return { ...judge({ declined, success, result, log, exit }), unwritten: unwrittenReason(answer),
       tokens: total(result?.usage, ['input_tokens', 'output_tokens']),
       commands: events(log).filter(({ type, item }) => type === 'item.completed' && item?.type === 'command_execution')
         .map(({ item }) => String(item.command)) }
@@ -119,11 +122,12 @@ const claude = {
   },
   read({ exit, log, schema }) {
     const result = readClaudeResult(log), seen = events(log)
-    const declined = result?.stop_reason === 'refusal' || seen.some(({ message, subtype }) =>
+    const answer = result?.structured_output
+    const declined = result?.stop_reason === 'refusal' || refusesInWords(answer) || seen.some(({ message, subtype }) =>
       message?.stop_reason === 'refusal' || /^model_refusal/.test(subtype))
     const otherModel = seen.some(({ subtype }) => subtype === 'model_fallback')
-    const success = result?.subtype === 'success' && !result.is_error && inAskedForm(result.structured_output, schema) && !otherModel
-    return { ...judge({ declined, success, result, log, exit }), tokens: total(result?.usage, CLAUDE_USAGE),
+    const success = result?.subtype === 'success' && !result.is_error && inAskedForm(answer, schema) && !otherModel
+    return { ...judge({ declined, success, result, log, exit }), unwritten: unwrittenReason(answer), tokens: total(result?.usage, CLAUDE_USAGE),
       commands: seen.filter(({ type }) => type === 'assistant').flatMap(({ message }) => message?.content ?? [])
         .filter(({ type }) => type === 'tool_use').map(claudeCommand) }
   },

@@ -29,7 +29,9 @@ Usage: node scripts/evals/hunt-replay.mjs --old <checkout> --new <checkout> --it
 The versions are their committed HEADs. The source repositories are only read. Installed packages (node_modules) are
 shared with them, as in a normal hunt, so a test's tool may write its cache there. Everything else is a private copy
 beside the holds, where no step can write, removed at the end. Logs and results are put in --out when the last step ends.
-A step the provider declines ends its item for both versions, and that hunt is never replayed again. Holds are kept in
+A step the provider declines ends its item for both versions, and that hunt is never replayed again. So does an answer
+without a test that reads like a refusal. That is a rule about wording and can miss one, so the report lists the reason
+of every answer without a test. Holds are kept in
 ~/.local/state/pandastack/hunt-replay (XDG_STATE_HOME or PANDASTACK_HUNT_REPLAY_STATE moves them).
 Claude gets no shell, so it cannot check its test before it is run; it was tested with a scripted CLI only.
 Reproductions run only on Linux with namespaces. Elsewhere, macOS included, the step still runs and its tokens and opened
@@ -72,7 +74,8 @@ export function replayReport({ results, steps }, target) {
   const { decision, pairs, wins, losses, targetPairs, improvements, regressions, p } = answer
   const lines = [
     ...results.flatMap((row, index) => row.skip ? [`item ${index + 1}: skipped: ${row.skip}`]
-      : [`item ${index + 1}: ${row.hunt} ${row.finding}, ${row.first} first`, ...SIDES.map(side => `  ${side}: ${armText(row[side])}`)]),
+      : [`item ${index + 1}: ${row.hunt} ${row.finding}, ${row.first} first`, ...SIDES.flatMap(side => [`  ${side}: ${armText(row[side])}`,
+        ...(row[side].unwritten ? [`    wrote no test: ${row[side].unwritten}`] : [])])]),
     `steps sent: ${steps}`,
     `declined: old ${declined.old}, new ${declined.new} (not part of the answer)`,
     `settled: new wins ${wins}, loses ${losses}, over ${pairs} complete pair(s)`,
