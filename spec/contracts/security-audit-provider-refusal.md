@@ -1,5 +1,12 @@
 # Native hunt provider-refusal reliability — proposed first slice
 
+> **Superseded in part (2026-12-29).** The repository freeze is removed. The owner ordered: "Remove that safety rule."
+> No longer in force: section 2 (receipt and admission stop); section 3 (saved status and partial report);
+> and, in the supplement, "Native status owner and public read-only APIs", "Refusal", "Status", the
+> repository guard in "Explicit evidence limits", and "Explicit existing-evidence adoption". A declined
+> hunt step is now a gap in that one hunt, recorded in its ledger (graphs/hunt/README.md). Still in force:
+> section 1 (typed protocol refusal) and "Shared protocol and loop stop" (exit 15, no automatic retry).
+
 Status: UNSELECTED / UNFROZEN / NOT IMPLEMENTATION AUTHORITY. Root owns selection, acceptance, gates, commits and promotion. This handoff changes no candidate, pinned runner or audit state. Ordinary independent build features may continue under their own selection; blocked hunt work may not.
 
 ## Existing evidence and exact limitation

@@ -21,10 +21,10 @@ KEEP hunt bytes=unknown "/project/.git/bughunt/topic/tree" uncertain registratio
 
 - `KEEP` covers active work, unknown state and items outside the preview scope. Kits, native runs, linked worktrees and clones always stay. Look for `locked`, `prunable`, `size-missing` or `missing` for a vanished checkout, and `registration-missing` for an unregistered hunt. An incomplete listing can produce `registration-unknown`, `lock-unknown` and `prune-unknown`.
 - `WOULD_REMOVE` is a preview for a finished hunt's checkout on Linux or macOS. No files are removed. All of these must hold, and the checkout is proven twice:
-  - The saved hunt is done at this commit with no declined step. A hunt run from Claude Code may have no `report.md`.
+  - The saved hunt is done at this commit. A hunt run from Claude Code may have no `report.md`.
   - The checkout is registered, detached and unlocked, and its contents equal the commit exactly, with no ignored or untracked files.
   - A local branch or remote-tracking ref still holds the commit, so the checkout can be made again. The commit need not be merged.
-  - The repository has no hunt lock, refusal receipt or recorded decline.
+  - The repository has no hunt lock.
   - No commit was made inside the checkout.
   - The hunt's records and the checkout's Git metadata have not changed for 24 hours (`recent-hunt`), and no visible process is working inside the checkout (`process-active`).
 - `REMOVED` appears only with `--apply` (see below).
@@ -39,13 +39,12 @@ Allocated bytes count each inode once within an item, including the link itself 
 
 - Selecting a primary checkout created with `git init --separate-git-dir` can report `checkout-mismatch` and omit repository inventory. The default clone path can report `root-unavailable` when the home directory permits traversal but denies listing, even if the path is supplied explicitly.
 - A hunt stays at `KEEP` when its intake owner is itself a hunt tree or when the selected linked checkout is backed by a bare repository.
-- One refusal or decline keeps every hunt in that repository.
 
 ## Remove finished checkouts
 
 `--apply` removes the hunt checkouts a preview would offer, and nothing else. For each one it takes the repository's hunt lock. While holding it, it repeats the checkout, 24-hour and working-process checks and lists the checkout once more. Then it runs plain `git worktree remove`, never `--force`. It prints `REMOVED` only after the folder and its registration are gone.
 
-The ledger, report, evidence, reproductions, fixes, refusal records and the hunted commit stay. A later hunt makes the checkout again. There is no automatic clean-up: run it when you want the space.
+The ledger, report, evidence, reproductions, fixes and the hunted commit stay. A later hunt makes the checkout again. There is no automatic clean-up: run it when you want the space.
 
 It stops at the first failure: that hunt shows `removal-failed`, later ones `stopped-after-failure`, and the exit code is 2. Look at the named checkout before running it again, because it can be partly removed. If the command is killed, `native-hunt.lock` can stay in the Git folder and block hunts. Check that no hunt is running before you remove it.
 

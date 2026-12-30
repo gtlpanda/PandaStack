@@ -28,7 +28,7 @@ await test('the hook refuses in time when a ledger is a named pipe, live or arch
     mkdirSync(join(repo, '.git/bughunt/k'), { recursive: true }); pipe(join(repo, '.git/bughunt/k', name))
     const r = spawnSync(process.execPath, [HOOK], { input: input(repo, 'gh pr create --base main'), encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' })
     assert.deepEqual([r.status, r.signal], [0, null], name)
-    assert.match(r.stdout, /"permissionDecision":"deny".*A person decides/, name)
+    assert.match(r.stdout, /"permissionDecision":"deny".*no finished/, name)
   })
 })
 await test('a check that does not finish, crashes or cannot start is refused, and one that finishes keeps its answer', () => withRepo(repo => {

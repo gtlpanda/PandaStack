@@ -10,8 +10,6 @@ import { fileURLToPath } from 'node:url'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { safeGit } from '../skills/bughunt/git-env.mjs'
 import { chooseAssignments, OWNER_FILE } from '../skills/bughunt/lens-providers.mjs'
-import { publishNativeRefusal } from '../skills/bughunt/native-status.mjs'
-import { resolveIncident } from './owner-terminal.mjs'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'bughunt', 'native-cli.mjs')
 const SECURITY = '{"lensProviders":{"security":"claude"}}'
@@ -101,7 +99,7 @@ await test('the file is opened once: one that replaces it after the checks is ne
 
 console.log('== lens default: the Codex CLI')
 const cli = async (ownerText, autobuild, fn) => withHome(ownerText, ({ home, file }) => {
-  const repo = temp('owner-cli-') // the name owner-terminal.mjs accepts
+  const repo = temp('owner-cli-')
   const git = (...argv) => assert.equal(spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'core.hooksPath=/dev/null', ...argv]).status, 0)
   try {
     git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'base'); git('switch', '-qc', 'feat')
@@ -132,12 +130,9 @@ await test("a project's env.vars cannot point the hunt at another owner file", a
     })
   } finally { rmSync(other, { recursive: true, force: true }) }
 })
-await test('setting the owner file after a decline does not hand the declined lens over: the hunt still stops', () => cli(SECURITY, null, ({ run, repo, intakeRan }) => {
+await test('a receipt an older version left does not stop the hunt', () => cli(SECURITY, null, ({ run, repo }) => {
   writeFileSync(join(repo, '.git', 'native-hunt-refusal.json'), '{}')
-  const r = run()
-  assert.equal(r.status, 12)
-  assert.match(r.stderr, /^HUNT_REFUSAL_STOP: /m)
-  assert.equal(intakeRan(), false)
+  assert.match(run().stdout, /^Native hunt: discover/m)
 }))
 await test("a hunt started in a subdirectory reads the repository's own setting", () => cli('not json', { bughuntLensProviders: {} }, ({ run, repo }) => {
   const sub = join(repo, 'packages', 'one')
@@ -189,29 +184,3 @@ await test('the non-checkout fixture falls back from a Git directory', () => wit
     assert.ok(isOutsideGit(fallback))
   } finally { rmSync(fallback, { recursive: true, force: true }) }
 }, nonCheckoutHome))
-await test("after the owner's decision on a decline, a hunt that would leave a needed lens out stops before any model runs", async () => {
-  const decided = repo => {
-    const head = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), common = join(repo, '.git')
-    publishNativeRefusal({ common, runDir: join(common, 'bughunt/feat/native/run'), intake: { target: { kind: 'branch', label: 'feat', base: 'main', head } },
-      leaf: { role: 'hunter', id: '001-hunter', label: 'hunt: security' },
-      protocol: { path: 'bughunt/feat/native/run/001-hunter.jsonl', sha256: 'b'.repeat(64), bytes: 1, event: 'error', line: 1 } })
-    const [{ digest }] = JSON.parse(spawnSync(process.execPath, [join(dirname(CLI), '../../../../scripts/pandastack.mjs'), 'refusal', 'list', '--repo', repo], { encoding: 'utf8' }).stdout)
-    resolveIncident(repo, digest, 'Reviewed by the owner')
-    return head
-  }
-  for (const [owner, own] of [['{"lensProviders":{"logic":"claude"}}', null], [null, { bughuntLensProviders: { logic: 'claude' } }]]) {
-    await cli(owner, own, ({ run, repo }) => {
-      const head = decided(repo), r = run()
-      assert.equal(r.status, 12, r.stdout + r.stderr)
-      assert.match(r.stderr, /^logic is left to claude\. .*only a full review by one provider counts/m)
-      assert.ok(r.stderr.includes(`Next step: from this checkout at ${head}, run the full hunt in Claude Code: /bughunt --base main\n`), r.stderr)
-      assert.doesNotMatch(r.stdout, /^Native hunt:/m)
-    })
-  }
-  // The last one leaves out a lens this change does not need: Codex still runs every lens it does need.
-  for (const [owner, own] of [[null, null], [SECURITY, { bughuntLensProviders: {} }], [SECURITY, null]]) await cli(owner, own, ({ run, repo }) => {
-    decided(repo)
-    const r = run()
-    assert.match(r.stdout, /^Native hunt: discover/m, r.stderr)
-  })
-})
