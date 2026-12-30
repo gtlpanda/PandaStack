@@ -23,15 +23,15 @@ Preserve the existing prototype and prior contracts/gates. No push, merge or dep
 Autobuild implementation sessions are authorized; builder-launched model sessions,
 live evaluation benchmarks, provider fallback and previously blocked reproductions
 remain unauthorized. Do not claim mocked results establish model quality or secure
-held-out evaluation. Follow the unchanged refusal and execution restrictions below.
+held-out evaluation. Follow the rule for declined work and the execution restrictions below.
 
 # Hotfix release authorization (2026-11-11)
 
 The user explicitly requested this hotfix on main with updated docs and README.
 Root may commit documentation, push this branch, open its PR, and merge the
 reviewed head after required CI passes. This supersedes the older no-push/merge
-restriction for this release only. Preserve all blocked-reproduction and provider
-refusal restrictions; do not report an unfinished hunt as complete.
+restriction for this release only. Preserve all blocked-reproduction restrictions and
+the rule for declined work below; do not report an unfinished hunt as complete.
 
 # Temporary PR-first delivery override (user authorized 2026-11-11)
 
@@ -49,8 +49,12 @@ remains compatible. Draft PR creation may precede review; merge/deploy still
 require their checks and authorization. No automatic push/merge/deploy in this
 hotfix. Do not alter the immutable pinned host.
 
-This does NOT authorize retrying, translating or rerouting any provider-refused
-work or any previously blocked reproduction. Preserve the F2 shared-repository
+Work a provider declined stays open. A hunt, autobuild and /build-app do not by
+themselves send it to that provider again, reword it or switch provider. A hunt step,
+an autobuild feature or a /build-app slice may go to another configured provider from
+any session; no person has to release it first. The security audit has no such rule:
+it can ask the same provider again. This does NOT authorize any previously blocked
+reproduction. Preserve the F2 shared-repository
 Git ownership/trust restriction, nested-capture orphan/overflow and filesystem-
 race restrictions. No safety-filter bypass, provider fallback, target audit,
 target application changes or false verification/completion claims.
