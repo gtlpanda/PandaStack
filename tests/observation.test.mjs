@@ -119,7 +119,10 @@ await test('classifies a complete capture with the exact fixture ID read from th
   }
   try {
     git('init', '-q', '--template=', '--object-format=sha1')
-    writeFileSync(join(repo, path), JSON.stringify({ testId, fixtureId, journey }))
+    // The deepest report the reader accepts must still classify.
+    let report = {}
+    for (let level = 1; level < 63; level++) report = { detail: report }
+    writeFileSync(join(repo, path), JSON.stringify({ testId, fixtureId, journey, report }))
     git('add', '--', path)
     git('-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', '-c', 'commit.gpgsign=false',
       'commit', '-qm', 'Enroll note journey')

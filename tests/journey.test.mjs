@@ -88,6 +88,17 @@ test('identifiers and report follow the enrollment schema', () => {
   for (const invalid of [null, [], 'report', 1]) assert.throws(() => parse({ ...enrollment, report: invalid }), /report/)
 })
 
+test('an enrollment nested deeper than an observation can carry is refused when it is read', () => {
+  const nested = levels => { let report = {}; for (let i = 1; i < levels; i++) report = { detail: report }; return report }
+  // The enrollment object is itself one of the 64 levels the classifier's copy allows.
+  assert.deepEqual(parse({ ...enrollment, report: nested(63) }).report, nested(63))
+  assert.throws(() => parse({ ...enrollment, report: nested(64) }), /too deep, too large/)
+  assert.throws(() => parse({ ...enrollment, report: { note: 'x'.repeat(1024 * 1024) } }), /too deep, too large/)
+  const withCount = count => JSON.stringify({ ...enrollment, report: { count: 0 } }).replace('"count":0', `"count":${count}`)
+  assert.throws(() => parseEnrollment(withCount('1e309')), /number out of range/)
+  assert.ok(Object.is(parseEnrollment(withCount('-0')).report.count, -0), 'a check never changes the value')
+})
+
 test('malformed enrollment, journey and steps produce named errors', () => {
   for (const text of ['null', '1', '[]', '""', '', '{', undefined, Buffer.from(JSON.stringify(enrollment))]) {
     assert.throws(() => parseEnrollment(text), /enrollment/)
