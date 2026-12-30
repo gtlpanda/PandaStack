@@ -5757,6 +5757,14 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
 - **Who it reaches:** `install.sh` links this file as `~/.claude/CLAUDE.md`, so the defaults change for every install.
 - **Size:** 182 to 174 lines. No code changed, so no tests were added.
 
+## QA enrollments: one depth limit for the reader and the classifier
+
+The enrollment reader accepted a `report` nested more than 63 levels, and the observation classifier then refused
+the same enrollment as `invalid-expected`, so a passing capture read `inconclusive` with nothing pointing at the
+cause. `parseEnrollment` now runs the classifier's own copy (`json` in `core/skills/native-runtime/boundary.mjs`)
+as a check, and refuses such a file when it is read. Tests: the deepest accepted report classifies `passed`; one level more, or
+over 1 MiB, is refused by the reader. Found by the bug hunt of the observation record (F3).
+
 ## A step a provider declines no longer freezes the branch (2026-12-29)
 
 - **What:** when a provider declined one hunt step, the whole branch was held (no gate pass, no intake, no new hunt, no clean-up) until a
