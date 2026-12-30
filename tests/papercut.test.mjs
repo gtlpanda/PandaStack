@@ -286,6 +286,22 @@ await test('regroups old reports on specific failure markers without merging nea
   })
   assert.equal(withPath('"/tmp/run-a/input file"'), withPath('relative/run-b/input'))
   assert.notEqual(withPath('/tmp/run-a/input'), withPath('/tmp/run-b/input', '--slow'))
+  const rejected = tried => signature({ ...GOOD, tool: 'example', tried: tried + ' --bad', actual: 'unknown flag: --bad' })
+  for (const [one, other] of [
+    ['gh pr view 123', 'gh pr view 456'], ['/home/a/x.sh', '/home/b/x.sh'], ['git show 1a2b3c4d', 'git show 9f8e7d6c5'],
+    ['example run job-12', 'example run job-7'], ['example scan --limit=5', 'example scan --limit=50'],
+    ['example scan "run 1"', 'example scan "run 2"'], ['node tool.mjs scan 1', 'node tool.mjs scan 2'],
+    ['git -C repo1 status', 'git -C repo2 status'], ['cd app1 && gh pr view', 'cd app2 && gh pr view'],
+    ['cd app1; gh pr view', 'cd app2; gh pr view'], ['example 12 name1', 'example 13 name2'],
+    ['example scan file1', 'example scan file2'], ['HOST=h1 example scan', 'HOST=h2 example scan'],
+  ]) assert.equal(rejected(one), rejected(other), one)
+  for (const [one, other] of [
+    ['node tool.mjs scan1', 'node tool.mjs scan2'], ['/opt/a/example scan1', '/opt/a/example scan2'],
+    ['npx -y example scan1', 'npx -y example scan2'], ['MODE=1 example scan1', 'MODE=1 example scan2'],
+    ['cd app && example scan1', 'cd app && example scan2'], ['example --region=r1 scan1', 'example --region=r1 scan2'],
+    ['example -C dir1 scan1', 'example -C dir1 scan2'],
+    ['example scan 1', 'example export 1'], ['example scan -a', 'example scan -A'], ['example scan 1', 'example scan'],
+  ]) assert.notEqual(rejected(one), rejected(other), one)
   assert.equal(signature({ tool: 'example', tried: null, actual: '' }), signature({ tool: 'example', tried: '', actual: null }))
 })
 
