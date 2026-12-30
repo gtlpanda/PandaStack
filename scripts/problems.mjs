@@ -6,7 +6,19 @@ import { commandContext, commandFacts } from './problem-commands.mjs'
 import { scanHuntRecords } from './provider-report.mjs'
 
 const usage = 'Usage: pandastack problems [--repo PATH]... [--json]'
-const help = 'Reads saved hunt records and local papercuts. An empty rg or grep exit 1 is a normal search result.'
+const help = 'Reads saved hunt records and local papercuts. An empty rg or grep exit 1 is a normal search result.\n' +
+  'Git exit 1 can also be a result for grep, show-ref, diff with --quiet or --exit-code, and merge-base --is-ancestor.'
+const ROUTINE_READ_SHARE = 0.9
+const groups = [
+  ['Work lost', ['step-outcome', 'reproduction-error']],
+  ['Reported by agents', ['papercut']],
+  ['Detours', ['harness-read']],
+  ['Failed commands', ['command-failure']],
+]
+const totalUnit = {
+  'step-outcome': 'steps', 'reproduction-error': 'reproductions', papercut: 'reports',
+  'harness-read': 'steps with commands', 'command-failure': 'commands with known outcomes',
+}
 const safe = value => printable(scrub(String(value)
   .replace(/(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/g, '')
   .replace(/\p{Cf}/gu, '').replace(/[\u2028\u2029]/g, '?')))
@@ -143,21 +155,29 @@ function papercuts(diagnostic) {
   }
 }
 
-function textReport({ ranked, tooFewToTell, diagnostics }) {
+function textReport({ ranked, tooFewToTell, diagnostics, routineReads }) {
   const line = row => {
     const { path, line, text } = row.example
     const locator = line ? path + ':' + line : path
     const unknown = row.unknown === null ? ' (unreadable reports, tool unknown)'
       : row.unknown ? ' (' + row.unknown + ' more unknown)' : ''
-    return `${row.count}/${row.total ?? 'unknown'}${unknown}  ${row.provider} / ${row.step}  ${row.name}` +
+    return `${row.name} in ${row.count} of ${row.total ?? 'unknown'} ${totalUnit[row.kind]}${unknown}` +
+      ` — ${row.provider} / ${row.step}` +
       `\n  ${locator}${text ? '  ' + text : ''}`
   }
+  const sections = groups.flatMap(([title, kinds]) => {
+    const rows = ranked.filter(row => kinds.includes(row.kind))
+    return rows.length ? ['', title, ...rows.map(line)] : []
+  })
   const gaps = diagnostics.map(gap => {
     const provider = gap.provider ? gap.provider + ' / ' : ''
     const count = gap.count ? ' (' + gap.count + '/' + gap.total + ')' : ''
     return `  ${provider}${gap.message}${count} — ${gap.path}`
   })
-  return ['Repeated problems', ...ranked.map(line), '', 'Too few to tell', ...tooFewToTell.map(line),
+  const threshold = ROUTINE_READ_SHARE * 100
+  const routine = `${routineReads} routine file-read group${routineReads === 1 ? '' : 's'} omitted ` +
+    `at ${threshold}% or more of a role's steps with commands`
+  return ['Repeated problems', ...sections, '', routine, '', 'Too few to tell', ...tooFewToTell.map(line),
     ...(gaps.length ? ['', 'Record gaps', ...gaps] : [])].join('\n')
 }
 
@@ -192,9 +212,13 @@ export function problemsMain(args) {
   const rows = [...counts.rows(), ...papercuts(diagnostic)]
   const byName = (a, b) => order(a.name, b.name) || order(a.provider, b.provider) || order(a.step, b.step) ||
     order(a.subject, b.subject)
+  const byCount = (a, b) => b.count - a.count || b.count / b.total - a.count / a.total || byName(a, b)
+  const repeated = rows.filter(r => r.count >= 3)
+  const routine = row => row.kind === 'harness-read' && row.count / row.total >= ROUTINE_READ_SHARE
+  const ranked = groups.flatMap(([, kinds]) => repeated.filter(r => kinds.includes(r.kind) && !routine(r)).sort(byCount))
   const report = {
-    ranked: rows.filter(r => r.count >= 3)
-      .sort((a, b) => b.count - a.count || b.count / b.total - a.count / a.total || byName(a, b)),
+    ranked,
+    routineReads: repeated.length - ranked.length,
     tooFewToTell: rows.filter(r => r.count < 3).sort(byName),
     diagnostics: [...diagnostics.values()].sort((a, b) => order(a.path, b.path) || order(a.message, b.message)),
   }

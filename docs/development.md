@@ -43,9 +43,9 @@ and all graphs, and `validate.sh` and `install.sh` both refuse duplicates.
 | Status line | `core/bin/statusline.sh` | `~/.claude/bin/statusline.sh` | none |
 
 Run `node scripts/pandastack.mjs problems [--repo PATH]... [--json]` to find repeated problems in saved hunts and
-papercuts. It ranks issues seen at least three times and gives the observed count, total, and one example record.
-Repeated repo paths sharing the same Git common directory count once. A Claude ledger without step logs shows
-“no step records.” File-read counts cover recognizable file operands in saved commands.
+papercuts. Issues seen at least three times are ranked within work lost, agent reports, detours, and failed commands.
+File reads in at least 90% of a role's steps with commands are treated as routine. Repeated repo paths sharing the
+same Git common directory count once. A Claude ledger without step logs shows “no step records.”
 
 ## How a change reaches `main`
 

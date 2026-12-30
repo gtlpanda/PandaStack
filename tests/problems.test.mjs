@@ -45,7 +45,21 @@ await test('tests/problems.test.mjs — counts opportunities and gaps without ch
       { node: 'run', kind: 'repro', finding: 'F1', verdict: 'ERROR' },
       { node: 'run', kind: 'repro', finding: 'F2', verdict: 'REPRODUCED' },
     ] }
-    put(join(run, 'result.json'), outcome)
+    put(join(run, 'result.json'), { ...outcome, history: [...outcome.history,
+      { node: 'run', kind: 'repro', finding: 'F3', verdict: 'ERROR' },
+      { node: 'run', kind: 'repro', finding: 'F4', verdict: 'ERROR' },
+    ] })
+    const rates = join(state, 'native/hunt-124')
+    const routine = join(installed, 'graphs/check/skills/sample/routine.md')
+    const close = join(installed, 'graphs/check/skills/sample/close.md')
+    for (const file of [routine, close]) put(file, '')
+    for (let i = 1; i <= 100; i++) {
+      const reads = [event('start', 'pwd', 0)]
+      if (i <= 90) reads.push(event('routine', 'cat ' + routine, 0))
+      if (i <= 89) reads.push(event('close', 'cat ' + close, 0))
+      put(join(rates, String(i).padStart(3, '0') + '-repairer.jsonl'),
+        reads.map(row => JSON.stringify(row)).join('\n') + '\n{"type":"turn.failed"}\n')
+    }
     const unexpected = join(repo, 'unexpected-write')
     for (let i = 1; i <= 5; i++) {
       const read = i <= 3 ? 'sed -n 1p ../../native/hunt-123/config/skills/sample/reader.mjs' : 'cat ' + target
@@ -77,15 +91,21 @@ await test('tests/problems.test.mjs — counts opportunities and gaps without ch
     const result = call(...args, '--json')
     assert.equal(result.status, 0, result.stderr)
     assert.doesNotMatch(result.stdout, /PRIVATE_|TestSecret12345|\\u001b/)
-    const { ranked, tooFewToTell, diagnostics } = JSON.parse(result.stdout)
-    assert.deepEqual(ranked.map(r => r.count), [5, 3, 3, 3])
-    const file = ranked.find(row => row.kind === 'harness-read')
+    const { ranked, tooFewToTell, diagnostics, routineReads } = JSON.parse(result.stdout)
+    assert.deepEqual(ranked.map(r => [r.kind, r.count]), [
+      ['step-outcome', 100], ['step-outcome', 5], ['reproduction-error', 3], ['papercut', 3],
+      ['harness-read', 89], ['harness-read', 3], ['command-failure', 3],
+    ])
+    assert.equal(routineReads, 1)
+    assert.equal(ranked.some(row => row.name.includes('routine.md')), false)
+    assert.equal(ranked.find(row => row.name.includes('close.md')).total, 100)
+    const file = ranked.find(row => row.subject === name)
     assert.deepEqual([file.count, file.total, file.provider, file.step, file.subject], [3, 5, 'codex', 'advisor', name])
     const command = ranked.find(row => row.kind === 'command-failure')
     assert.deepEqual([command.count, command.total, command.unknown], [3, 30, 5])
     assert.match(command.name, /cat/)
-    const reproductionErrors = tooFewToTell.filter(r => r.kind === 'reproduction-error')
-    assert.deepEqual(reproductionErrors.map(r => [r.count, r.total]), [[1, 2], [1, 2]])
+    const reproductionErrors = [...ranked, ...tooFewToTell].filter(r => r.kind === 'reproduction-error')
+    assert.deepEqual(reproductionErrors.map(r => [r.count, r.total]), [[3, 4], [1, 2]])
     assert.ok(reproductionErrors.every(r => existsSync(r.example.path)))
     const papercut = ranked.find(row => row.kind === 'papercut')
     assert.deepEqual([papercut.count, papercut.total, papercut.providers], [3, 3, ['claude', 'codex']])
@@ -99,7 +119,10 @@ await test('tests/problems.test.mjs — counts opportunities and gaps without ch
     assert.equal(readFileSync(store, 'utf8'), bytes)
     assert.equal(statSync(store).mode & 0o777, 0o644)
     assert.equal(existsSync(unexpected), false)
-    assert.match(call(...args).stdout, /Too few to tell/)
+    const text = call(...args).stdout
+    assert.match(text, /Work lost\nStep ended in 100 of 100 steps[^\n]*\n  \//)
+    assert.match(text, /Work lost[\s\S]*Reported by agents[\s\S]*Detours[\s\S]*Failed commands[\s\S]*Too few to tell/)
+    assert.match(text, /1 routine file-read group omitted.*90%/)
     assert.match(call('--help').stdout, /grep.*exit 1/)
     assert.equal(call('--repo').status, 1)
     assert.equal(call('--json', '--json').status, 1)

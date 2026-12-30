@@ -10,6 +10,29 @@ const plainPath = value => typeof value === 'string' && value.length > 0 && !/[\
 const below = (root, path) => root === '/' || path.startsWith(root + '/')
 const physical = path => { try { return realpathSync(path) } catch { return null } }
 const isFile = path => { try { return statSync(path).isFile() } catch { return false } }
+const toolWord = /^[a-zA-Z0-9_][\w.-]{0,47}$/
+const gitOptionValue = /^--(?:config-env|git-dir|work-tree|namespace|super-prefix)$/
+const gitOption = /^--(?:no-pager|paginate|no-replace-objects|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|no-optional-locks|bare)$/
+
+function gitCommand(words) {
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i], option = word.split('=', 1)[0]
+    if (toolWord.test(word)) return { subcommand: word, args: words.slice(i + 1) }
+    if (word === '-C' || word === '-c' || gitOptionValue.test(word)) i++
+    else if (!gitOption.test(word) && !(word.includes('=') && gitOptionValue.test(option))) return null
+  }
+  return null
+}
+
+function gitExitIsAnswer(git, output) {
+  if (!git) return false
+  const { subcommand, args } = git
+  const separator = args.indexOf('--')
+  const flags = separator === -1 ? args : args.slice(0, separator)
+  if (subcommand === 'grep' || subcommand === 'show-ref') return output === false
+  if (subcommand === 'diff') return flags.includes('--quiet') || flags.includes('--exit-code')
+  return subcommand === 'merge-base' && flags.includes('--is-ancestor')
+}
 
 export function commandContext(common, directory, intake) {
   const state = resolve(common, directory, '../..')
@@ -79,12 +102,14 @@ function pandaFile(cwd, operand, context) {
 export function commandFacts({ command, exit, output }, context) {
   let commands = []
   let uncertain = false
+  let compound = false
   if (typeof command === 'string' && command.length <= 32768) {
     try {
       const words = shellWords(command)
       const zsh = /(?:^|\/)zsh$/.test(words[0]) && /^-[a-z]*c[a-z]*$/i.test(words[1]) && words.length === 3
       const script = zsh ? words[2] : command
       const tokens = zsh ? shellWords(script) : words
+      compound = tokens.some(word => ['&&', '||', ';', '|', '&', '\n'].includes(word))
       // An OR branch may be skipped. The shared tokenizer also discards a leading
       // parent traversal in relative cd, so it cannot anchor those operands.
       uncertain = tokens.includes('||') || tokens.some((word, i) => word === 'cd' &&
@@ -93,11 +118,14 @@ export function commandFacts({ command, exit, output }, context) {
         .filter(({ words }) => !(words.length === 2 && shell.test(words[0]) && /^-[a-z]*c[a-z]*$/i.test(words[1])))
     } catch { /* Unparsed shell text supplies no file or command name. */ }
   }
-  const last = basename(commands.at(-1)?.words[0] ?? '')
-  const tool = /^[a-zA-Z0-9_][\w.-]{0,47}$/.test(last) ? last : 'command'
-  const noMatch = search.has(tool) && exit === 1 && output === false
-  const failed = !Number.isInteger(exit) || exit < 0 || (search.has(tool) && exit === 1 && output === null)
-    ? null : exit !== 0 && !noMatch
+  const words = commands.at(-1)?.words ?? []
+  const last = basename(words[0] ?? '')
+  const git = last === 'git' ? gitCommand(words) : null
+  const tool = git ? 'git ' + git.subcommand : toolWord.test(last) ? last : 'command'
+  const noMatch = search.has(last) && output === false
+  const answer = exit === 1 && (noMatch || (!compound && commands.length === 1 && gitExitIsAnswer(git, output)))
+  const failed = !Number.isInteger(exit) || exit < 0 || (search.has(last) && exit === 1 && output === null)
+    ? null : exit !== 0 && !answer
   const files = new Set()
   if (failed === false && context && !uncertain) {
     for (const { cwd, words: [bin, ...args] } of commands) {

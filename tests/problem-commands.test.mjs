@@ -37,3 +37,25 @@ await test('tests/problem-commands.test.mjs — only explicit reads of a differe
     for (const exit of [null, '0', [], -1]) assert.equal(facts('cat sample', exit).failed, null)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+await test('tests/problem-commands.test.mjs — names Git subcommands and preserves unclassified exits', () => {
+  const check = (command, exit, output, tool, failed) => {
+    const facts = commandFacts({ command, exit, output })
+    assert.deepEqual([facts.tool, facts.failed], [tool, failed], command)
+  }
+  for (const subcommand of ['grep -n example', 'diff --quiet', 'diff --exit-code',
+    'merge-base --is-ancestor HEAD main', 'show-ref --verify refs/heads/example']) {
+    check('git ' + subcommand, 1, false, 'git ' + subcommand.split(' ')[0], false)
+  }
+  check("/bin/bash -lc 'git -C /example -c core.pager=cat --no-pager show HEAD'", 128, true, 'git show', true)
+  check("/bin/zsh -lc 'git --git-dir=/example diff --exit-code'", 1, true, 'git diff', false)
+  check('git diff --exit-code', 1, true, 'git diff', false)
+  check('git diff HEAD', 1, false, 'git diff', true)
+  check('git diff -- --quiet', 1, false, 'git diff', true)
+  check('git merge-base --is-ancestor HEAD main', 128, true, 'git merge-base', true)
+  check('git merge-base HEAD main', 1, false, 'git merge-base', true)
+  check('git grep example', 1, true, 'git grep', true)
+  check('git show-ref', 1, null, 'git show-ref', true)
+  check('false && git diff --quiet', 1, false, 'git diff', true)
+  check('git --unknown-option diff --quiet', 1, false, 'git', true)
+})
