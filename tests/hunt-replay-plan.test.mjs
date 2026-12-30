@@ -1,88 +1,225 @@
-// Exercise historical replay admission and paired scoring with synthetic records.
+// Exercise replay planning (options, limits, decline history) and paired scoring with synthetic records.
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
-import { safeGit } from '../graphs/hunt/skills/bughunt/git-env.mjs'
-import { planReplay, replayArgs } from '../scripts/evals/hunt-replay-plan.mjs'
+import { test as nodeTest } from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { DECLINED_NOTE } from '../core/skills/findings/findings.mjs'
+import { gitRead, planReplay, replayArgs, replayStateDir } from '../scripts/evals/hunt-replay-plan.mjs'
 import { replayDecision } from '../scripts/evals/hunt-replay-decision.mjs'
+import { test as workflowTest } from '../scripts/workflow-harness.mjs'
 
-const args = ['--old', '.', '--new', '.', '--items', 'items.json', '--out', 'result',
-  '--provider', 'codex', '--model', 'test-model', '--effort', 'high']
+const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
+const test = direct ? nodeTest : workflowTest
+const PATHS = ['--old', '.', '--new', '.', '--items', 'items.json', '--out', 'result']
+const ARGS = [...PATHS, '--provider', 'codex', '--model', 'test-model', '--effort', 'high']
+const KEY = 'branch-example'
 
-test('validates the plan options before acting', () => {
-  assert.equal(replayArgs(args).run, false)
-  assert.equal(replayArgs(args).maxSteps, 40)
-  assert.equal(replayArgs([...args, '--run', '--target', 'opened:lib/read.js']).run, true)
-  for (const bad of [null, 2, '', [], {}]) assert.throws(() => replayArgs(bad), /options|required/)
-  assert.throws(() => replayArgs([...args, '--target', 'declines']), /declines is not a supported target/)
-  assert.throws(() => replayArgs([...args, '--effort', 'low']), /duplicate --effort/)
-  assert.throws(() => replayArgs([...args, '--max-steps', '1.5']), /positive integer/)
+const findingAt = (head, number, extra = {}) => ({ finding_id: `F${number}`, file_path: 'index.js', line_range: [1, 1],
+  bug_category: 'logic', severity: 'MEDIUM', confidence: 90, title: 'Count missing', description: 'A sum is empty',
+  failure_scenario: { trigger: 'Add one', path: 'sum', observable: 'The result is zero' }, expected_behavior: 'One',
+  actual_behavior: 'Zero', evidence: [{ file: 'index.js', line: 1, quote: 'The count starts at zero' }],
+  verification_status: 'reproduced', fix_status: 'none', head, history: [], test_results: [], ...extra })
+
+// A repository with commits base, first, second (each on the one before) and a finished hunt of second.
+function withHunt(fn) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-plan-')))
+  try {
+    const repo = join(root, 'repo'), hunts = join(repo, '.git', 'bughunt')
+    mkdirSync(repo)
+    gitRead(repo, ['init', '-q'])
+    const commit = name => {
+      gitRead(repo, ['-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', 'commit', '--allow-empty', '-qm', name])
+      return gitRead(repo, ['rev-parse', 'HEAD'])
+    }
+    const base = commit('base'), first = commit('first'), second = commit('second')
+    const save = (file, value) => {
+      mkdirSync(join(hunts, file, '..'), { recursive: true })
+      writeFileSync(join(hunts, file), JSON.stringify(value))
+    }
+    const ledger = { version: 1, key: KEY, target: { kind: 'branch', label: 'example', head: second, mergeBase: base },
+      findings: Array.from({ length: 21 }, (_, index) => findingAt(second, index + 1)),
+      coverage: [], status: 'done', runs: [{ head: second, status: 'done' }] }
+    save(`${KEY}/ledger.json`, ledger)
+    const options = { ...replayArgs(ARGS), old: repo, new: repo, out: join(root, 'result') }
+    const item = (finding = 'F1', hunt = `${KEY}/ledger.json`) => ({ repo, hunt, finding })
+    const plan = (rows, changes = {}) => planReplay({ ...options, ...changes }, rows, join(root, 'state'))
+    return fn({ root, repo, hunts, base, first, second, ledger, save, item, plan, commit })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+await test('reads the options and refuses malformed ones', () => {
+  const options = replayArgs(ARGS)
+  assert.deepEqual([options.run, options.maxSteps, options.target], [false, 40, null])
+  assert.equal(replayArgs([...ARGS, '--run', '--target', 'opened:lib/read.js']).run, true)
+  for (const bad of [null, 2, '', {}, [null], [3], ['run']]) assert.throws(() => replayArgs(bad), /Expected replay options/)
+  assert.throws(() => replayArgs([]), /Missing required options: --old, --new, --items, --out/)
+  assert.throws(() => replayArgs([...ARGS, '--limit', '3']), /unknown option --limit/)
+  assert.throws(() => replayArgs([...ARGS, '--target', '--run']), /--target needs a value/)
+  assert.throws(() => replayArgs([...ARGS, '--effort', 'low']), /duplicate --effort/)
+  for (const bad of ['declines', 'opened:', 'opened:a b', 'settled']) {
+    assert.throws(() => replayArgs([...ARGS, '--target', bad]), /is not a supported target/)
+  }
+  for (const bad of ['1.5', '0', '-1', 'many']) assert.throws(() => replayArgs([...ARGS, '--max-steps', bad]), /positive integer/)
 })
 
-test('checks actual branch history, duplicate work and the two-arm limit', t => {
-  const repo = mkdtempSync(join(tmpdir(), 'hunt-plan-'))
-  t.after(() => rmSync(repo, { recursive: true, force: true }))
-  const git = (...argv) => {
-    const result = safeGit(repo, argv)
-    assert.equal(result.ok, true, result.error)
-    return result.stdout.trim()
+await test('keeps provider, model and effort per version and refuses a difference', () => {
+  const same = { provider: 'codex', model: 'test-model', effort: 'high' }
+  assert.deepEqual(replayArgs(ARGS).arms, { old: same, new: same })
+  const each = ['--old-provider', 'other', '--new-provider', 'other', '--old-model', 'm', '--new-model', 'm', '--effort', 'low']
+  assert.deepEqual(replayArgs([...PATHS, ...each]).arms.new, { provider: 'other', model: 'm', effort: 'low' })
+  for (const key of ['provider', 'model', 'effort']) {
+    assert.throws(() => replayArgs([...ARGS, `--new-${key}`, 'another']), new RegExp(`same ${key}: old has .*, new has another`))
   }
-  git('init', '-q')
-  git('-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', 'commit', '--allow-empty', '-qm', 'base')
-  const mergeBase = git('rev-parse', 'HEAD')
-  git('-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', 'commit', '--allow-empty', '-qm', 'head')
-  const head = git('rev-parse', 'HEAD')
-  const key = 'branch-example'
-  const dir = join(repo, '.git', 'bughunt', key)
-  mkdirSync(dir, { recursive: true })
-  const ledger = { version: 1, key, target: { kind: 'branch', label: 'example', head, mergeBase },
-    findings: Array.from({ length: 21 }, (_, index) => ({
-      finding_id: 'F' + (index + 1), file_path: 'index.js', line_range: [1, 1], bug_category: 'logic', severity: 'MEDIUM',
-      confidence: 90, title: 'Count missing', description: 'A sum is empty', failure_scenario: { trigger: 'Add one', path: 'sum', observable: 'The result is zero' },
-      expected_behavior: 'One', actual_behavior: 'Zero', evidence: [{ file: 'index.js', line: 1, quote: 'The count starts at zero' }],
-      verification_status: 'reproduced', fix_status: 'none', head, history: [], test_results: []
-    })),
-    coverage: [], status: 'done', runs: [{ head, status: 'done' }] }
-  const save = (file, value) => writeFileSync(join(dir, file), JSON.stringify(value))
-  save('ledger.json', ledger)
-  const items = ledger.findings.map(f => ({ repo, hunt: key + '/ledger.json', finding: f.finding_id }))
-  const opts = { ...replayArgs(args), old: repo, new: repo, out: join(repo, '..', 'tested-result') }
-  assert.equal(planReplay(opts, items.slice(0, 20)).steps, 40)
-  assert.throws(() => planReplay(opts, items), /42 model steps exceeds the limit of 40/)
-  assert.throws(() => planReplay(opts, [items[0], items[0]]), /duplicate finding/)
-  for (const bad of [null, 1, '', {}, [null], [{ ...items[0], finding: [] }]]) {
-    assert.throws(() => planReplay(opts, bad), /items|finding/)
-  }
-  save('ledger-earlier.json', { ...ledger, runs: [{ head: mergeBase, declined: ['reproduce: F21'] }] })
-  let plan = planReplay(opts, items)
-  assert.equal(plan.steps, 0)
-  assert.match(plan.items[0].skip, /recorded decline/)
-  rmSync(join(dir, 'ledger-earlier.json'))
-  save('ledger-earlier.json', null)
-  plan = planReplay(opts, items.slice(0, 1))
-  assert.match(plan.items[0].skip, /uncertain refusal history/)
+  assert.throws(() => replayArgs([...PATHS, '--provider', 'codex', '--effort', 'high', '--old-model', 'm']),
+    /new version needs a valid --model/)
+  assert.throws(() => replayArgs([...PATHS, '--provider', 'codex', '--effort', 'high', '--model', 'a b']), /valid --model/)
 })
 
-test('scores only finished, non-declined pairs using an exact sign test', () => {
-  const arm = (settled, opened) => ({ finished: true, declined: false, settled, opened, tokens: 5 })
-  const pairs = Array.from({ length: 15 }, (_, i) => ({ old: arm(true, i < 7), new: arm(true, false) }))
-  const result = replayDecision(pairs, 'opened:evidence.mjs')
-  assert.equal(result.decision, 'eligibleForReview')
-  assert.equal(result.p, 0.015625)
-  assert.equal(replayDecision(pairs.slice(0, 14), 'opened:evidence.mjs').decision, 'inconclusive')
-  assert.equal(replayDecision(pairs, null).decision, 'inconclusive')
-  pairs[0].new.settled = false
-  assert.equal(replayDecision(pairs, 'opened:evidence.mjs').decision, 'reject')
-  pairs[0].new.declined = true
-  const held = replayDecision(pairs, 'opened:evidence.mjs')
-  assert.equal(held.decision, 'inconclusive')
-  assert.equal(held.losses, 0)
-  pairs[0].new.declined = false
-  pairs[0].new.settled = true
-  pairs[1].old.opened = false
-  pairs[2].old.opened = false
-  assert.equal(replayDecision(pairs, 'opened:evidence.mjs').p, 0.0625)
-  assert.equal(replayDecision(pairs, 'opened:evidence.mjs').decision, 'inconclusive')
+await test('keeps holds in one place for the user, whatever the output folder is', () => {
+  assert.equal(replayStateDir({ XDG_STATE_HOME: '/state' }), '/state/pandastack/hunt-replay')
+  assert.equal(replayStateDir({ PANDASTACK_HUNT_REPLAY_STATE: '/own' }), '/own')
+  assert.match(replayStateDir({ XDG_STATE_HOME: 'relative' }), /\.local\/state\/pandastack\/hunt-replay$/)
+})
+
+await test('limits steps over both versions and refuses malformed or repeated items', () => withHunt(({ plan, item, ledger }) => {
+  const all = ledger.findings.map(({ finding_id }) => item(finding_id))
+  assert.equal(plan(all.slice(0, 20)).steps, 40)
+  assert.throws(() => plan(all), /42 model steps exceeds the limit of 40/)
+  assert.throws(() => plan(all.slice(0, 2), { maxSteps: 3 }), /4 model steps exceeds the limit of 3/)
+  assert.throws(() => plan([item(), item()]), /duplicate finding/)
+  for (const bad of [null, 1, '', {}, []]) assert.throws(() => plan(bad), /nonempty array/)
+  for (const bad of [null, 1, { ...item(), finding: [] }, { ...item(), repo: 3 }, item('F0'), item('F1', '../ledger.json'),
+    item('F1', `${KEY}/../x/ledger.json`), item('F1', `${KEY}/native/result.json`)]) {
+    assert.throws(() => plan([bad]), /item 1 needs a repo, a saved hunt and a finding ID/)
+  }
+}))
+
+await test('accepts only confirmed findings of a finished hunt at its own commit', () => withHunt(({ plan, item, ledger, save, first, second }) => {
+  const refused = /must name a confirmed finding of a finished hunt/
+  assert.throws(() => plan([item('F99')]), refused)
+  for (const change of [{ head: first }, { stale: true }, { verification_status: 'refuted' }, { verification_status: 'candidate' }]) {
+    save(`${KEY}/ledger.json`, { ...ledger, findings: [findingAt(second, 1, change)] })
+    assert.throws(() => plan([item()]), refused, JSON.stringify(change))
+  }
+  for (const change of [{ status: 'escalate' }, { runs: [{ head: second, status: 'escalate' }] }, { runs: [{ head: first, status: 'done' }] }]) {
+    save(`${KEY}/ledger.json`, { ...ledger, ...change })
+    assert.throws(() => plan([item()]), refused, JSON.stringify(change))
+  }
+}))
+
+await test('an earlier run of the hunt can be replayed at the commit it hunted', () => withHunt(({ plan, item, save, base, first }) => {
+  const run = { status: 'done', head: first, mergeBase: base, findings: [findingAt(first, 1)] }
+  const hunt = `${KEY}/native/hunt-1/result.json`
+  save(hunt, run)
+  const [planned] = plan([item('F1', hunt)]).items
+  assert.deepEqual([planned.skip, planned.target.head, planned.target.mergeBase], [null, first, base])
+  save(hunt, { ...run, status: 'escalate' })
+  assert.throws(() => plan([item('F1', hunt)]), /finished hunt/)
+  for (const change of [{ head: 'main' }, { mergeBase: 'main' }]) {
+    save(hunt, { ...run, ...change })
+    assert.throws(() => plan([item('F1', hunt)]), /no valid commits/)
+  }
+}))
+
+await test('skips every hunt with a decline in its records, resolved, archived, on a finding or unreadable', () =>
+  withHunt(({ plan, item, ledger, save, hunts, repo, base, first, second, commit }) => {
+    const skipOf = () => plan([item()]).items[0].skip
+    const other = declined => ({ ...ledger, key: 'other', findings: [], runs: [declined] })
+    assert.equal(skipOf(), null)
+    const cases = [
+      ['an archived run of the same branch', `${KEY}/ledger-earlier.json`, { ...ledger, runs: [{ head: base, declined: ['reproduce: F21'] }] }],
+      ['a fill of the same branch', `${KEY}/fills/x-claude/ledger.json`, { ...ledger, runs: [{ head: base, declined: ['hunt: errors'] }] }],
+      ['another branch at the same commit', 'other/ledger.json', other({ head: second, declined: ['hunt: errors'] })],
+      ['another branch at a commit under this one', 'other/ledger.json', other({ head: first, declined: ['hunt: errors'] })],
+    ]
+    for (const [name, file, value] of cases) {
+      save(file, value)
+      assert.equal(skipOf(), 'recorded decline in hunt history', name)
+      assert.equal(plan([item()]).steps, 0, name)
+      rmSync(join(hunts, file))
+    }
+    save('other/ledger.json', other({ head: base, declined: ['hunt: errors'] }))
+    assert.equal(skipOf(), null, 'a decline already in the base is not part of this change')
+    save('other/ledger.json', other({ head: commit('later'), declined: ['hunt: errors'] }))
+    assert.equal(skipOf(), null, 'a decline on later work is not part of this change')
+    save('other/ledger.json', { ...other({ head: commit('elsewhere'), declined: ['hunt: errors'] }),
+      target: { ...ledger.target, kind: 'pr', pr: 7 } })
+    save(`${KEY}/ledger.json`, { ...ledger, target: { ...ledger.target, kind: 'pr', label: 'PR #7: title', pr: 7 } })
+    assert.equal(skipOf(), 'recorded decline in hunt history', 'the same pull request')
+    save('other/ledger.json', { ...other({ head: second, status: 'done' }) })
+    assert.equal(skipOf(), null, 'a pull request with no decline')
+    save('other/ledger.json', { ...other({ head: base, declined: ['hunt: errors'] }), target: { kind: 'pr' } })
+    assert.equal(skipOf(), 'uncertain refusal history', 'a decline on a pull request it does not name')
+    save('other/ledger.json', null)
+    assert.equal(skipOf(), 'uncertain refusal history', 'an unreadable ledger')
+    rmSync(join(hunts, 'other'), { recursive: true })
+    writeFileSync(join(repo, '.git', 'native-hunt-refusal.json'), '{}')
+    assert.equal(skipOf(), 'uncertain refusal history', 'an unreadable receipt')
+    rmSync(join(repo, '.git', 'native-hunt-refusal.json'))
+    save(`${KEY}/ledger.json`, { ...ledger, findings: [ledger.findings[0],
+      findingAt(second, 2, { reproduction_artifact: { written: false, reason: DECLINED_NOTE } })] })
+    assert.equal(skipOf(), 'recorded decline on a finding')
+  }))
+
+await test('skips what an earlier replay left held, and stops on a hold it cannot read', () => withHunt(({ root, plan, item }) => {
+  const { branchKey, headKey } = plan([item()]).items[0]
+  const holds = join(root, 'state', 'holds')
+  mkdirSync(holds, { recursive: true })
+  const hold = value => writeFileSync(join(holds, 'one.json'), JSON.stringify(value))
+  hold({ branchKey, headKey: 'x', status: 'declined' })
+  assert.equal(plan([item('F2')]).items[0].skip, 'declined replay in history')
+  hold({ branchKey: 'x', headKey, status: 'pending' })
+  assert.equal(plan([item('F2')]).items[0].skip, 'unconfirmed replay in history')
+  hold({ branchKey: 'x', headKey: 'x', status: 'declined' })
+  assert.equal(plan([item()]).items[0].skip, null)
+  hold({ branchKey: 'x', headKey: 'x', status: 'fine' })
+  assert.throws(() => plan([item()]), /Invalid replay refusal history: .*one\.json/)
+}))
+
+await test('writes nothing, reports uncommitted versions, and keeps output outside every source', () => withHunt(({ root, repo, plan, item }) => {
+  const before = readdirSync(join(repo, '.git')).sort()
+  assert.equal(plan([item()]).versions.new.dirty, false)
+  writeFileSync(join(repo, 'extra.txt'), 'x')
+  assert.equal(plan([item()]).versions.new.dirty, true)
+  symlinkSync(repo, join(root, 'link'))
+  for (const out of [join(repo, 'out'), join(repo, '.git', 'a', 'b'), join(root, 'link', 'out')]) {
+    assert.throws(() => plan([item()], { out }), /outside the source repositories/)
+  }
+  assert.deepEqual(readdirSync(join(repo, '.git')).sort(), before)
+  assert.deepEqual([existsSync(join(root, 'result')), existsSync(join(root, 'state'))], [false, false])
+}))
+
+const arm = (settled, opened, tokens = 5) => ({ finished: true, declined: false, settled, opened, tokens })
+const pairsOf = (count, old, next) => Array.from({ length: count }, (_, i) => ({ old: old(i), new: next(i) }))
+
+await test('scores a target with an exact two-sided sign test', () => {
+  const decide = (oldOnly, newOnly) => replayDecision(pairsOf(20, i => arm(true, i < oldOnly),
+    i => arm(true, i >= oldOnly && i < oldOnly + newOnly)), 'opened:evidence.mjs')
+  assert.deepEqual([decide(7, 0).p, decide(7, 0).decision], [0.015625, 'eligibleForReview'])
+  assert.deepEqual([decide(6, 0).p, decide(6, 0).decision], [0.03125, 'eligibleForReview'])
+  assert.deepEqual([decide(5, 0).p, decide(5, 0).decision], [0.0625, 'inconclusive'])
+  assert.deepEqual([decide(8, 1).p, decide(8, 1).decision], [0.0390625, 'eligibleForReview'])
+  assert.deepEqual([decide(1, 8).p, decide(1, 8).decision], [0.0390625, 'inconclusive'])
+  assert.deepEqual([decide(3, 3).p, decide(0, 0).p], [1, 1])
+  const cheaper = pairsOf(15, () => arm(true, false, 9), () => arm(true, false, 4))
+  assert.equal(replayDecision(cheaper, 'tokens').decision, 'eligibleForReview')
+  assert.equal(replayDecision(cheaper, null).decision, 'inconclusive')
+  cheaper[0].new.tokens = null
+  assert.equal(replayDecision(cheaper, 'tokens').decision, 'inconclusive')
+})
+
+await test('counts only pairs where both versions finished, neither was declined and both were checked', () => {
+  const pairs = pairsOf(15, () => arm(true, true), () => arm(true, false))
+  const decide = change => replayDecision([{ old: { ...pairs[0].old }, new: { ...pairs[0].new, ...change } }, ...pairs.slice(1)],
+    'opened:evidence.mjs')
+  assert.equal(decide({}).decision, 'eligibleForReview')
+  for (const change of [{ declined: true }, { finished: false }, { settled: null }]) {
+    const result = decide(change)
+    assert.deepEqual([result.decision, result.pairs, result.losses], ['inconclusive', 14, 0], JSON.stringify(change))
+  }
+  assert.deepEqual([decide({ settled: false }).decision, decide({ settled: false }).losses], ['reject', 1])
+  const even = pairs.map((pair, i) => i === 0 ? { ...pair, new: arm(false, false) } : i === 1 ? { ...pair, old: arm(false, true) } : pair)
+  assert.equal(replayDecision(even, 'opened:evidence.mjs').decision, 'eligibleForReview')
 })

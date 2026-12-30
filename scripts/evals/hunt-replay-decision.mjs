@@ -1,9 +1,12 @@
-// Decide whether a matched hunt replay is ready for review.
+// Decide a paired hunt replay. Pairs count only when both versions finished, neither was declined, and this host could
+// check both reproductions. A target is lower-is-better, judged by an exact two-sided sign test on the pairs that differ.
 const MIN_PAIRS = 15
+// p < 1/20, in whole numbers so that the comparison is exact.
 const ALPHA_RECIPROCAL = 20n
 
 export function replayDecision(pairs, target) {
-  const usable = pairs.filter(({ old, new: next }) => old?.finished && next?.finished && !old.declined && !next.declined)
+  const counts = arm => arm?.finished && !arm.declined && typeof arm.settled === 'boolean'
+  const usable = pairs.filter(({ old, new: next }) => counts(old) && counts(next))
   const wins = usable.filter(({ old, new: next }) => !old.settled && next.settled).length
   const losses = usable.filter(({ old, new: next }) => old.settled && !next.settled).length
   const measure = target === 'tokens' ? 'tokens' : 'opened'
