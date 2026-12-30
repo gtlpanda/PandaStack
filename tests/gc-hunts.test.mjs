@@ -118,15 +118,13 @@ await test('a checkout path that lsof would print escaped keeps the hunt', () =>
   f.hunt('one');
   await withFolders(lsof(`p${process.pid}\nfcwd\nn/\n`), async () => assert.equal((await f.gc({ platform: 'darwin' })).rows.one, 'KEEP process-visibility'));
 }, {}, 'dépôt'));
-await test('locks, declines and refusals anywhere in the repository keep every hunt', () => fixture(async f => {
+await test('a lock anywhere in the repository keeps every hunt; a declined step or an old receipt keeps none', () => fixture(async f => {
   f.hunt('one'); const two = f.hunt('two');
-  for (const [path, reason] of [[join(f.common, 'native-hunt.lock'), 'hunt-lock'], [join(two.state, 'native.lock'), 'hunt-lock'],
-    [join(f.common, 'native-hunt-refusal.json'), 'refusal-retained']]) {
+  for (const [path, reason] of [[join(f.common, 'native-hunt.lock'), 'hunt-lock'], [join(two.state, 'native.lock'), 'hunt-lock']]) {
     put(path, 'held'); assert.equal((await f.gc()).rows.one, 'KEEP ' + reason, path); fs.rmSync(path);
   }
-  assert.deepEqual((await f.gc()).rows, { one: ready, two: ready });
-  f.hunt('declined', { declined: ['hunt: security'] });
-  assert.deepEqual((await f.gc()).rows, { one: 'KEEP refusal-retained', two: 'KEEP refusal-retained', declined: 'KEEP incomplete-or-mismatched-publication' });
+  f.hunt('declined', { declined: ['hunt: security'] }); put(join(f.common, 'native-hunt-refusal.json'), 'held');
+  assert.deepEqual((await f.gc()).rows, { one: ready, two: ready, declined: ready });
 }));
 await test('an unreadable clone is reported without holding back hunts, an unreadable worktree is not ignored', () => fixture(async f => {
   f.hunt('one'); fs.mkdirSync(join(f.clones, 'other/.git'), { recursive: true }); cp.execFileSync('mkfifo', [join(f.clones, 'other/pipe')]);
@@ -216,7 +214,6 @@ await test('apply keeps a hunt that changes, wakes up or is locked before the lo
     for (const path of [lock, join(h.state, 'native.lock')]) {
       fs.mkdirSync(path); assert.equal((await f.gc({}, '--apply')).rows.one, 'KEEP hunt-lock'); assert.ok(fs.existsSync(path)); fs.rmdirSync(path);
     }
-    put(join(f.common, 'native-hunt-refusal.json'), 'held'); assert.equal((await f.gc({}, '--apply')).rows.one, 'KEEP refusal-retained');
     assert.deepEqual(calls, []);
   });
 }));
@@ -283,10 +280,8 @@ await test('the review status of a hunted commit is the same once its checkout i
   assert.equal((await f.gc({}, '--apply')).rows.topic, removed); assert.ok(!fs.existsSync(h.tree));
   assert.deepEqual(status(), before);
 }));
-await test('apply names the reason when a lock or refusal appears just before it takes the lock', () => fixture(async f => {
-  const h = f.hunt('one'), refusal = join(f.common, 'native-hunt-refusal.json'), { mkdirSync } = fs;
-  const inspectHuntQuiet = () => { put(refusal, 'held'); return { status: 'IDLE' }; };
-  assert.equal((await f.gc({ inspectHuntQuiet }, '--apply')).rows.one, 'KEEP refusal-retained'); fs.rmSync(refusal);
+await test('apply names the lock when one appears just before it takes its own', () => fixture(async f => {
+  const h = f.hunt('one'), { mkdirSync } = fs;
   fs.mkdirSync = (path, ...rest) => { if (String(path).endsWith('native-hunt.lock')) mkdirSync(path); return mkdirSync(path, ...rest); };
   syncBuiltinESMExports();
   try { assert.equal((await f.gc({}, '--apply')).rows.one, 'KEEP hunt-lock'); }

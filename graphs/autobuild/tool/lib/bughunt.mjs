@@ -19,16 +19,11 @@ import { runGate, frozenChanges, gitControlChanges, gitControlDigest, reuseLines
 import { runNativeHunt, withNativeRepoLock } from "../../../hunt/skills/bughunt/native-runner.mjs";
 import { reviewStatus } from "../../../hunt/skills/bughunt/review-status.mjs";
 import { huntAssignments } from "../../../hunt/skills/bughunt/lens-providers.mjs";
+import { afterUnfinishedHunt, refusedStart } from "../../../hunt/skills/bughunt/earlier-declines.mjs";
 import { buildEnv, git, quote } from "./proc.mjs";
 
 /** Exit code when the bug hunt needs a human: findings left open, or the hunt could not run or land. */
 export const HUNT_EXIT = 12;
-
-export function refusalLog(outcome) {
-  const location = outcome.refusalSha256 ? `receipt=${outcome.refusalFile}`
-    : `status=${outcome.statusFile}; report=${outcome.reportFile}`;
-  return `bug hunt: provider_refusal/nonretryable; Provider declined this work; automatic retry is blocked. ${location}. Separately selected ordinary builds/static review remain independent work.`;
-}
 
 const HUNT_HOOKS = path.resolve(import.meta.dirname, "..", "..", "..", "build", "skills", "build-app", "driver", "hooks");
 const CLI = path.resolve(import.meta.dirname, "cli.mjs");
@@ -90,9 +85,9 @@ function readJson(file) {
 export async function runBughunt(config, options) {
   try {
     // Acquire before intake/prepare can reset analysis or repair worktrees.
-    return await withNativeRepoLock(config.root, lockToken => runBughuntLocked(config, { ...options, lockToken }));
+    return await withNativeRepoLock(config.root, lockToken => runBughuntLocked(config, { ...options, lockToken }), options.log);
   } catch (error) {
-    if (!["HUNT_LOCKED", "NATIVE_HUNT_REFUSED", "REFUSAL_STATE_INVALID"].includes(error.code)) throw error;
+    if (error.code !== "HUNT_LOCKED") throw error;
     options.log(`bug hunt: ${error.message}`);
     return HUNT_EXIT;
   }
@@ -120,33 +115,30 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
     return HUNT_EXIT;
   }
   const status = reviewStatus(repo, head0, { base: resolves(base) ? base : `origin/${base}` });
-  if (status.blocked && status.retryable === false) {
-    log(`bug hunt: ${status.reason}`);
-    return HUNT_EXIT;
-  }
+  // Asked before prepareHunt sets the saved review aside. Another provider may have hunted this commit since.
+  const refused = config.backend === "codex" ? refusedStart(repo, head0, "codex", "fix") : null;
+  const ranHere = previous && Number.isInteger(previous.code) && sameHuntHead(config, previous.head, head0);
   // A memo is not review evidence. Recheck the actual ledger and host gate.
-  if (previous && Number.isInteger(previous.code) && sameHuntHead(config, previous.head, head0)) {
-    if (status.hunted) {
-      if (previous.code !== 0) {
-        log(`bug hunt: already ran at ${head0.slice(0, 8)} (${previous.disposition ?? "skipped"}); not repeated`);
-        return previous.code;
+  if ((ranHere || refused) && status.hunted) {
+    if (status.disposition === "pass") {
+      const control = gitControlDigest(config);
+      const gate = runGate(config, { baseSha: head0, failFast: true, caller: "hunt-cached" });
+      for (const line of reuseLines(gate)) log(`bug hunt: host gate: ${line}`);
+      if (git(config, ["rev-parse", "HEAD"]).output.trim() !== head0 || gitControlChanges(config, control).length) return 4;
+      if (!gate.ok || git(config, ["status", "--porcelain"]).output.trim()) {
+        log(`bug hunt: cached review, host gate: FAIL\n${gate.steps.filter(s => !s.ok).map(s => `${s.name}: ${s.tail}`).join("\n")}`);
+        return HUNT_EXIT;
       }
-      if (status.disposition === "pass") {
-        const control = gitControlDigest(config);
-        const gate = runGate(config, { baseSha: head0, failFast: true, caller: "hunt-cached" });
-        for (const line of reuseLines(gate)) log(`bug hunt: host gate: ${line}`);
-        if (git(config, ["rev-parse", "HEAD"]).output.trim() !== head0 || gitControlChanges(config, control).length) return 4;
-        if (!gate.ok || git(config, ["status", "--porcelain"]).output.trim()) {
-          log(`bug hunt: cached review, host gate: FAIL\n${gate.steps.filter(s => !s.ok).map(s => `${s.name}: ${s.tail}`).join("\n")}`);
-          return HUNT_EXIT;
-        }
-        log(`bug hunt: already ran at ${head0.slice(0, 8)} (pass); cached ledger and full host gate: PASS`);
-        return 0;
-      }
+      log(`bug hunt: already ran at ${head0.slice(0, 8)} (pass); cached ledger and full host gate: PASS`);
+      return 0;
+    }
+    if (ranHere && previous.code !== 0) {
+      log(`bug hunt: already ran at ${head0.slice(0, 8)} (${previous.disposition ?? "skipped"}); not repeated`);
+      return previous.code;
     }
   }
-  if (status.kind === "resolved_with_limitation") {
-    log("bug hunt: a resolved incident requires owner initiation. No automatic restart.");
+  if (refused) {
+    log(`bug hunt: ${refused}`);
     return HUNT_EXIT;
   }
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
@@ -180,9 +172,8 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
     if (note) log(`bug hunt: ${note}`);
   } catch (error) { log(`bug hunt: ${error.message}; this repair hunt ignores it and runs every lens on ${config.backend}`); }
   const control = gitControlDigest(config);
-  let nativeResult;
   const code = config.backend === "codex"
-    ? (nativeResult = await runNativeHunt({ repo, tree: path.join(prep.stateDir, "tree"), configDir: CONFIG_DIR,
+    ? (await runNativeHunt({ repo, tree: path.join(prep.stateDir, "tree"), configDir: CONFIG_DIR,
         stateDir: prep.stateDir, mode: "fix", fixBranch: prep.branch, config, log, runId, stopped, lockToken })).code
     : await runClaude({
         bin: config.claudeBin, repo, logFile,
@@ -196,14 +187,6 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
     log(keep(`bug hunt: GIT CONTROL FILES CHANGED (hooks, config or info under .git) — stopping for a human:\n${tampered.join("\n")}`));
     return 4;
   }
-  if (nativeResult?.refusalCode === "REFUSAL_STATE_INVALID") {
-    log("bug hunt: invalid refusal state. Preserve retained evidence for inspection. Do not retry.");
-    return HUNT_EXIT;
-  }
-  if (nativeResult?.outcome?.kind === 'provider_refusal') {
-    log(refusalLog(nativeResult.outcome));
-    return HUNT_EXIT;
-  }
   if (stopped()) {
     log(keep("bug hunt: stopped by request"));
     return 130;
@@ -213,7 +196,7 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
   if (!finished || (config.backend === "codex" && code !== 0)) {
     const verdict = sessionVerdict(logFile, stopFailure);
     const byKind = { usage_limit: 8, billing: 9, auth: 10 };
-    log(keep(`bug hunt: did not finish (exit ${code}${lastRun ? `; its last run: ${lastRun.status}${lastRun.reason ? `: ${lastRun.reason}` : ""}` : "; it saved no run"}${verdict.message ? `, ${verdict.message}` : ""}); rerun \`autobuild run\` to retry it`));
+    log(keep(`bug hunt: did not finish (exit ${code}${lastRun ? `; its last run: ${lastRun.status}${lastRun.reason ? `: ${lastRun.reason}` : ""}` : "; it saved no run"}${verdict.message ? `, ${verdict.message}` : ""}); ${afterUnfinishedHunt(repo, prep.head, config.backend, "rerun `autobuild run` to retry it")}`));
     return config.backend === "codex" && [8, 9, 10, 130].includes(code) ? code : byKind[verdict.kind] ?? HUNT_EXIT;
   }
 

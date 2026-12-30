@@ -36,8 +36,9 @@ import {
 } from '../../../../../core/skills/backlog/backlog.mjs'
 import { defaultBase, finalQaPrompt, qaReport, prBody, pushAndOpenPr } from './finish.mjs'
 import { isPrFirstDelivery } from '../../../../hunt/skills/bughunt/gate.mjs'
-import { automationBlock } from '../../../../hunt/skills/bughunt/review-status.mjs'
 import { prepareHunt, readHunt, landHunt, keepAttempt, bughuntPrompt, bughuntLine } from '../../../../hunt/skills/bughunt/land.mjs'
+import { afterUnfinishedHunt, refusedStart } from '../../../../hunt/skills/bughunt/earlier-declines.mjs'
+import { reviewStatus } from '../../../../hunt/skills/bughunt/review-status.mjs'
 import { parseResetTime, planLimitWait } from '../../../../../core/skills/native-runtime/limits.mjs'
 import { buildEnv, git, run, isOurs, tail } from './proc.mjs'
 import { sessionSettings, sliceArgs, runClaude, runChild, sessionVerdict, probeUntilAvailable, stopSessions, writeJson, readResult, readText, NO_BG_CEILING } from './session.mjs'
@@ -237,8 +238,6 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
     // A hunt already landed at this head (a resume after a failed push) is not repeated.
     const head0 = git(repo, ['rev-parse', integration]).stdout.trim()
-    const stop = automationBlock(repo, head0)
-    if (stop) return { ended: end(EXIT.brake, 'braked', `Refusal evidence requires inspection. ${stop.reason}`) }
     let previous = null
     try { previous = JSON.parse(readFileSync(files.hunt, 'utf8')) } catch { previous = null }
     if (previous && previous.head === head0 && typeof previous.line === 'string') {
@@ -246,6 +245,14 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       return { line: previous.line }
     }
     let prep, logFile, code, huntCost, huntOut = ''
+    // Asked before anything sets the saved review aside. Another provider may have hunted this commit since.
+    const refused = codex ? refusedStart(repo, head0, 'codex', 'fix') : null
+    if (refused) {
+      const review = reviewStatus(repo, head0, { base })
+      if (!review.hunted || review.disposition !== 'pass') return { ended: end(EXIT.brake, 'braked', `the bug hunt was not started: ${refused} Every slice and the final QA stay landed`) }
+      log(`bug hunt: another provider's hunt passed at ${head0.slice(0, 7)}; not repeated`)
+      return { line: `The bug hunt passed at ${head0.slice(0, 7)}, run by another provider after codex declined a step.` }
+    }
     if (codex) {
       // The native CLI prepares the hunt itself (intake and the fix worktree), runs it on Codex, and never lands.
       logFile = join(logs, `bughunt-${stamp}.log`)
@@ -255,8 +262,6 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       huntCost = 'tokens not metered by the native hunt'
       try { huntOut = readFileSync(logFile, 'utf8') } catch { huntOut = '' }
       const huntErr = readText(`${logFile}.stderr`)
-      const denial = /^HUNT_REFUSAL_STOP: (.+)$/m.exec(huntErr)
-      if (denial) return { ended: end(stopping ? EXIT.stopped : EXIT.brake, stopping ? 'stopped' : 'braked', denial[1]) }
       const stateDir = huntStateDir(huntOut)
       if (!stateDir) {
         const skip = /hunt preparation: (.*nothing to review.*)/.exec(huntErr)
@@ -294,11 +299,11 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     if (stopping) return { ended: end(EXIT.stopped, 'stopped', keep(`stopped by request during the bug hunt (${huntCost}); every slice and the final QA stay landed`)) }
     const { ledger: hl, lastRun, finished } = readHunt({ stateDir, key, head })
     if (!finished) {
-      const verdict = codex ? { kind: 'normal', message: /provider_refusal/.test(`${huntOut}${readText(`${logFile}.stderr`)}`) ? 'the provider declined this work; automatic retry is blocked' : '' } : sessionVerdict(logFile, files.stopFailure)
+      const verdict = codex ? { kind: 'normal', message: '' } : sessionVerdict(logFile, files.stopFailure)
       // The native hunt exits with the driver's own codes for a usage limit (8), billing (9) and auth (10).
       const byKind = { billing: EXIT.billing, auth: EXIT.auth, usage_limit: EXIT.limitTooFar, transient: EXIT.apiDown }
       const exitCode = codex && [EXIT.limitTooFar, EXIT.billing, EXIT.auth].includes(code) ? code : byKind[verdict.kind] || EXIT.brake
-      return { ended: end(exitCode, exitCode === EXIT.brake ? 'braked' : 'paused', keep(`the bug hunt did not finish (exit ${code}, ${huntCost}${lastRun ? `; its last run: ${lastRun.status}${lastRun.reason ? `: ${lastRun.reason}` : ''}` : '; it saved no run'}${verdict.message ? `, ${verdict.message}` : ''}); every slice and the final QA stay landed: run /build-app resume to retry it`)) }
+      return { ended: end(exitCode, exitCode === EXIT.brake ? 'braked' : 'paused', keep(`the bug hunt did not finish (exit ${code}, ${huntCost}${lastRun ? `; its last run: ${lastRun.status}${lastRun.reason ? `: ${lastRun.reason}` : ''}` : '; it saved no run'}${verdict.message ? `, ${verdict.message}` : ''}); every slice and the final QA stay landed: ${afterUnfinishedHunt(repo, head, codex ? 'codex' : 'claude', 'run /build-app resume to retry it')}`)) }
     }
     const landed = await landHunt({ repo, integration, prep, frozen: frozenFiles(ledger), verifyCommand: cfg.verifyCommand, ledger: hl, stopped: () => stopping })
     if (landed.stopped) return { ended: end(EXIT.stopped, 'stopped', keep(`stopped by request during the bug hunt's checks (${huntCost}); every slice and the final QA stay landed`)) }

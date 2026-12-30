@@ -64,9 +64,7 @@ the runner-model leaf. Its timeout and token accounting differ from Claude's
 USD/turn caps. See the [autobuild reference](../autobuild/tool/README.md).
 
 **Leaving a lens to the other provider.** By default a Codex hunt runs every
-lens itself. If Codex declines one, that lens is reported as "not reviewed
-(provider declined)", the hunt exits 12, and a person decides; it is never handed
-to another provider afterwards. To leave a lens to Claude before any hunt starts,
+lens itself. To leave a lens to Claude before any hunt starts,
 set `bughuntLensProviders` in a repository's `autobuild.json`, or, for every
 repository on your machine that does not set it, `~/.config/pandastack/hunt.json`:
 
@@ -78,8 +76,6 @@ repository on your machine that does not set it, `~/.config/pandastack/hunt.json
   hunt cannot pass until you run the `/bughunt --fill` command it prints in Claude Code.
 - The repository's setting wins; `{}` there runs every lens on Codex.
 - The file must say exactly that and nothing more, in at most 4096 bytes. Anything else stops the hunt before it starts.
-- After the owner's decision on a declined hunt, only a full review by one provider counts. A Codex hunt
-  that would leave out a lens the change needs then stops before any hunter runs and prints the full `/bughunt` to run in Claude Code at that commit.
 - `propose` and `fix` hunts, autobuild's included, ignore both settings.
 
 ## The review gate
@@ -96,30 +92,24 @@ repository on your machine that does not set it, `~/.config/pandastack/hunt.json
 | `hub pull-request`, `hub merge`, a `gh alias` for `pr create`, `pr merge`, or `api` | never |
 | `git push` to the remote's default branch in any spelling (`HEAD:main`, `heads/main`, `refs/heads/*`, a matching `:` push), `--all`, `--mirror` | never; push a branch and open a PR |
 
-**Provider refusals.** For code changes, a retained native refusal takes
-precedence over a cached pass. The gate reports the stop without requesting
-another hunt. See [the review handoff](../../docs/pr-first-delivery.md#hand-off-a-blocked-review)
-for the read-only status command and the distinction between the current and
-refused commits.
+**A step the provider declines** is a gap in that one hunt, not a state of the branch.
+The ledger's `declined` list and the report name it, and the other steps count.
 
-In a native discover hunt, a declined hunter or reproducer is recorded as "not
-reviewed (provider declined)" and the other steps still finish, with their
-findings in the ledger and report. The run's `declined` list in the ledger names
-every declined step, finished or not. The declined request is never sent again,
-the hunt exits 12, its disposition is never `pass`, and the head stays blocked
-until a person decides. A run with a declined step never covers a commit and
-admits no fill. The decline is saved in the ledger before the hunt goes on, which
-also ends any earlier pass there, so a missing receipt changes nothing: the PR
-gates, intake, a new hunt and tree cleanup all stop, and the reason names the
-declined steps and the ledger. Ledgers set aside by a later hunt, fills and
-damaged ledgers count too, and so does a decline that a shallow or partial clone
-cannot place. To clear it, a person resolves the receipt for that head; if the
-receipt is lost, they put it back or move that ledger out of the Git directory.
-`node scripts/pandastack.mjs refusal list` also shows each decline with no receipt
-(`receipt_missing`: commit, steps, ledger) and each record that cannot be read
-(`record_unreadable`), and the reason points at it. It does not look for the receipt.
-A declined impact map, skeptic or referee, any decline in a repair hunt, or a
-receipt that cannot be saved stops the hunt.
+| Declined step | What it means |
+|---|---|
+| hunter | Its lens is "not covered", so the hunt is no pass. The CLI prints the `/bughunt --fill` command for another installed provider, or says the lens is open to any other. Any session may run it. |
+| reproducer | The finding is confirmed with no reproduction, and counts like any other confirmed finding. |
+| impact map, skeptic, referee | The hunt ends unfinished. A hunt on another provider may start at once; autobuild and `/build-app` accept its pass at that commit. |
+| repair, fix verification | The repair hunt ends unfinished. Only another repair hunt on that provider is held back. |
+
+Before it prepares anything, a Codex hunt reads the saved ledgers once, so that a step
+Codex declined is not sent to it again at the same commit. A decline the ledger cannot
+take is kept beside it, in `ledger-declined-*.json`. If a ledger cannot be read, the hunt
+says a past decline may not be known and goes on; its own unreadable ledger is set aside
+as `ledger-unreadable-*.json`. Receipts (`native-hunt-refusal-*.json`) that older versions
+left are ignored and may be deleted, so a decline recorded only in one is not known.
+A `native-hunt.lock` an older version kept after a decline is cleared when its recorded
+process is gone, and kept otherwise.
 
 **What "covers" means.** A ledger whose latest run finished at head H covers
 commit X when two things hold:

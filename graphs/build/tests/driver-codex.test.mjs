@@ -18,6 +18,7 @@ import { test } from '../../../scripts/workflow-harness.mjs'
 import { REPORT_SCHEMA, INSTALL_ROOT, huntArgs, huntPrep, huntStateDir, readQaReport, readQaError, tokenUsage, codexVerdict, hostCommit, sliceRules, leafEnv } from '../skills/build-app/driver/codex-session.mjs'
 import { settingsFromEnv } from '../skills/build-app/driver/driver.mjs'
 import { emptyLedger, recordOutcome, unblock, writeLedger } from '../../../core/skills/backlog/backlog.mjs'
+import { emptyLedger as emptyHunt, saveRun, writeLedger as writeLedgerOfHunt } from '../../../core/skills/findings/findings.mjs'
 import { trackSession, stopSessions, probeUntilAvailable } from '../skills/build-app/driver/session.mjs'
 import { expectedCodexRow } from '../../../tests/codex-expected-state.mjs'
 
@@ -438,15 +439,34 @@ await test('a hunt that saves no finished run brakes; a hunt with nothing to rev
   assert.match(driverLog(merged), /bug hunt skipped: .*nothing to review/)
 })
 
-await test('an incomplete refusal inventory stops the build without retry advice', () => {
+await test('a hunt step Codex declined is sent once: the build ends open to any other provider, with no advice to retry it; an old receipt changes nothing', () => {
   const b = box({ S1: good('S1'), S2: good('S2') })
+  // Every prompt that is no slice and no probe is a step of the real hunt CLI.
+  const script = JSON.parse(readFileSync(join(b.fake, 'script.json'), 'utf8'))
+  script.roles.push({ role: 'hunt', prefix: '' })
+  script.replies.hunt = { refuse: true }
+  writeFileSync(join(b.fake, 'script.json'), JSON.stringify(script))
   const root = repo()
   writeFileSync(join(root, '.git', 'native-hunt-refusal-' + '0'.repeat(64) + '.json'), '{}')
-  const r = drive(b, root, { env: { HARNESS_BUILD_BUGHUNT: '1', HARNESS_BUILD_HUNT_CLI: '', FAKE_QA_STEP: '{}' } })
-  assert.equal(r.code, 3, r.out)
-  assert.equal(b.callsOf(null).length, 0)
-  assert.match(status(root).message, /refusal.*inspect/i)
-  assert.doesNotMatch(status(root).message, /resume|to retry/i)
+  for (const attempt of ['first', 'second']) {
+    const r = drive(b, root, { env: { HARNESS_BUILD_BUGHUNT: '1', HARNESS_BUILD_HUNT_CLI: '' } })
+    assert.equal(r.code, 3, `${attempt}: ${r.out}`)
+    assert.equal(b.callsOf('hunt').length, 1, `${attempt}: the declined step was sent once`)
+    assert.match(status(root).message, /codex already declined impact map .*open to any other provider/, attempt)
+    assert.doesNotMatch(status(root).message, /retry|reword|rephrase/i, attempt)
+  }
+  assert.equal(gitOut(root, 'log', '-1', '--format=%s', INT), 'S2: slice 2', 'every slice stays landed')
+  // Another provider hunts that commit and passes: the build goes on to its end, and that review is still there.
+  const hunts = join(root, '.git', 'bughunt'), [state] = readdirSync(hunts).map(name => join(hunts, name)).filter(dir => existsSync(join(dir, 'intake.json')))
+  const intake = JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')), file = join(state, 'ledger.json')
+  const coverage = intake.lenses.routed.map(lens => ({ lens, status: 'covered', areas: 1, note: '' }))
+  const declined = readFileSync(file, 'utf8')
+  writeFileSync(join(state, 'ledger-codex.json'), declined)
+  writeLedgerOfHunt(file, saveRun(emptyHunt(intake.key), intake, { status: 'done', mode: 'discover', head: intake.target.head, findings: [], coverage }, new Date().toISOString()))
+  const passing = readFileSync(file, 'utf8'), r = drive(b, root, { env: { HARNESS_BUILD_BUGHUNT: '1', HARNESS_BUILD_HUNT_CLI: '' } })
+  assert.equal(r.code, 0, `${r.out}\n${status(root).message}`)
+  assert.match(driverLog(root), /another provider's hunt passed at [0-9a-f]{7}; not repeated/)
+  assert.deepEqual([b.callsOf('hunt').length, readFileSync(file, 'utf8') === passing], [1, true])
 })
 
 await test('the real hunt CLI accepts the driver\'s arguments (--backend codex --mode fix) and drives the fake codex; with no scripted leaves the run brakes, never falls back', () => {
@@ -456,7 +476,7 @@ await test('the real hunt CLI accepts the driver\'s arguments (--backend codex -
   assert.equal(r.code, 3, `${r.out}\n${status(root).message}`)
   const huntLog = readFileSync(join(stateDir(root), 'logs', readdirLog(root, /^bughunt-.*\.log$/)), 'utf8')
   assert.match(huntLog, /^Native hunt: fix; lenses=.*; state=/m, 'the real CLI parsed the arguments and ran')
-  assert.match(status(root).message, /the bug hunt did not finish/)
+  assert.match(status(root).message, /the bug hunt did not finish .*run \/build-app resume to retry it/)
   assert.ok(b.callsOf(null).length > 0, 'the real CLI launched the fake codex given by --codex-bin')
 })
 

@@ -1,0 +1,71 @@
+// earlier-declines.mjs - the steps a provider already declined at one commit, read from the ledgers its hunts saved.
+// Asked before a hunt prepares anything and by the native runner before its first step, so that a declined step is never sent to that provider again at the
+// same commit. It is no state of the branch: another provider and another commit are not affected.
+import { readdirSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { LENSES, readRegularFile } from '../../../../core/skills/findings/findings.mjs'
+import { nativeCommonDirectory } from './native-status.mjs'
+
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+// Every hunt's ledgers: live, set aside by prepareHunt (ledger-<stamp>.json), and those of its fills.
+// A folder that cannot be listed is passed to `skipped`, and the others are still read.
+function ledgerFiles(common, skipped) {
+  const list = path => {
+    try { return readdirSync(path).sort() }
+    catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') skipped(relative(common, path)); return [] }
+  }
+  const ledgersIn = dir => list(join(common, dir)).filter(name => /^ledger(?:-.+)?\.json$/.test(name)).map(name => `${dir}/${name}`)
+  return list(join(common, 'bughunt')).map(key => `bughunt/${key}`)
+    .flatMap(dir => [...ledgersIn(dir), ...list(join(common, dir, 'fills')).flatMap(fill => ledgersIn(`${dir}/fills/${fill}`))])
+}
+
+// {lenses, reproductions, stops, repairs, unreadable}. reproductions is the declined findings, or 'all' when a run ended
+// before it saved the finding it was declined on. stops are steps a hunt cannot go on without; repairs are steps of a
+// repair hunt only. unreadable names what may hide a decline: the caller says so and goes on.
+export function earlierDeclines(common, head, provider) {
+  const lenses = new Set(), findings = [], stops = new Set(), repairs = new Set(), unreadable = new Set()
+  let unknownFinding = false
+  const note = (label, run, ledger, file) => {
+    const text = typeof label === 'string' ? label : ''
+    const lens = LENSES.find(name => text === `hunt: ${name}`), id = /^reproduce: (F[1-9][0-9]*)$/.exec(text)?.[1]
+    if (lens) return lenses.add(lens)
+    if (id) {
+      const found = run.status === 'done' && Array.isArray(ledger.findings) ? ledger.findings.find(f => f?.finding_id === id) : null
+      return found ? findings.push(found) : (unknownFinding = true)
+    }
+    if (/^(impact map$|skeptic: |referee: )/.test(text)) return stops.add(text)
+    if (/^(repair|verify fix): /.test(text)) return repairs.add(text)
+    return unreadable.add(file)
+  }
+  for (const file of ledgerFiles(common, path => unreadable.add(path))) {
+    let ledger
+    try { ledger = JSON.parse(readRegularFile(join(common, file))) } catch { ledger = null }
+    if (!Array.isArray(ledger?.runs)) { unreadable.add(file); continue }
+    for (const run of ledger.runs) {
+      if (!isRecord(run) || (run.declined !== undefined && typeof run.head !== 'string')) { unreadable.add(file); continue }
+      // Only the native Codex runner records a decline, so a run that names no provider ran there.
+      if (run.declined === undefined || run.head !== head || (run.fill?.provider ?? 'codex') !== provider) continue
+      if (!Array.isArray(run.declined)) { unreadable.add(file); continue }
+      for (const label of run.declined) note(label, run, ledger, file)
+    }
+  }
+  return { lenses: [...lenses], reproductions: unknownFinding ? 'all' : findings, stops: [...stops], repairs: [...repairs], unreadable: [...unreadable] }
+}
+
+// Why a hunt is not started on `provider` at this commit, and who may take it; null when it may start. A declined lens or
+// reproduction is only a gap, so it stops no hunt; a declined repair stops only another repair hunt.
+export function declinedStart(earlier, mode, head, provider) {
+  const steps = [...earlier.stops, ...(mode === 'discover' ? [] : earlier.repairs)]
+  return steps.length ? `${provider} already declined ${steps.join(', ')} at ${head.slice(0, 12)}, so a hunt is not started on it again there. `
+    + 'It is open to any other provider, whose hunt may start at once.' : null
+}
+
+// The same answer for a caller that has not prepared anything yet: preparing a hunt sets the saved review aside.
+export const refusedStart = (repo, head, provider, mode) =>
+  declinedStart(earlierDeclines(nativeCommonDirectory(repo), head, provider), mode, head, provider)
+
+// What to do after a repair hunt that did not finish: `again` (how to start it once more), unless `provider` declined a
+// step that hunt cannot go on without.
+export const afterUnfinishedHunt = (repo, head, provider, again) =>
+  refusedStart(repo, head, provider, 'fix') ?? again
