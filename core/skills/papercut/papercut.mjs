@@ -256,36 +256,14 @@ function groupTool(fields) {
     ? tool.replace(/^shell/i, 'bash') : tool
 }
 
-// One word of a command as the key of a rejected option holds it: without the paths, numbers and ids that vary.
+// One word of a command as the key of a rejected option holds it: without the paths, numbers and ids that vary. Which
+// word is a subcommand cannot be told for every program, so scan1 and scan2 are one group, as they are elsewhere.
 function optionWord(word) {
   const prefix = /^-{1,2}[\w-]+=/.exec(word)?.[0] ?? ''
   const value = word.slice(prefix.length).replace(/^(['"])(.*)\1$/, '$2')
   if (value.includes('/') && !value.startsWith('-')) return prefix + '<path>'
   const folded = normalize(value)
   return folded === value.toLowerCase() ? word : prefix + folded
-}
-
-// Words whose program is the next one.
-const launcher = /^(?:\S*\/)?(?:env|sudo|npx|bunx|uvx|node|python3?|bash|sh)$/
-const endsCommand = word => /^(?:&&|\|\|?)$|;$/.test(word)
-
-// Where the subcommand is in the command that has the rejected option, or -1: the first word after the program that is
-// no option and no value of one, if it is a bare name.
-function subcommandIndex(words, rejected) {
-  let program = false
-  for (let i = words.slice(0, rejected).findLastIndex(endsCommand) + 1; i < words.length && !endsCommand(words[i]); i++) {
-    const word = words[i]
-    if (word.startsWith('-')) continue
-    if (!program) program = !/^\w+=/.test(word) && !launcher.test(word)
-    else if (!/^-[^=]*$/.test(words[i - 1])) return /^[a-z][\w-]*$/i.test(word) && !normalize(word).includes('<hex>') ? i : -1
-  }
-  return -1
-}
-
-// The command shape. Only its subcommand keeps its digits: scan1 is not scan2.
-function commandShape(words, rejected) {
-  const subcommand = subcommandIndex(words, rejected)
-  return words.map((word, i) => i === subcommand ? word : optionWord(word)).join(' ')
 }
 
 function failureKey(fields) {
@@ -296,8 +274,9 @@ function failureKey(fields) {
   if (markers.size === 1) {
     const [flag] = markers
     const words = command.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []
-    const rejected = words.findIndex(word => word === flag || word.startsWith(flag + '='))
-    if (rejected >= 0) return ['unsupported option', tool, commandShape(words, rejected), flag]
+    if (words.some(word => word === flag || word.startsWith(flag + '='))) {
+      return ['unsupported option', tool, words.map(optionWord).join(' '), flag]
+    }
   }
   const hook = /^bash profile \(([\w.-]+) ([\w.-]+) hook\)$/i.exec(tool)
   if (hook && command.split(/\s+/)[0] === hook[2] &&

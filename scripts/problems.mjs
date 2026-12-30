@@ -6,7 +6,7 @@ import { commandContext, commandFacts } from './problem-commands.mjs'
 import { readIntake, scanHuntRecords, writeReport } from './provider-report.mjs'
 
 const usage = 'Usage: pandastack problems [--repo PATH]... [--json]'
-const help = 'Reads saved hunt records and local papercuts. An empty rg or grep exit 1 is a normal search result.\n' +
+const help = 'Reads saved hunt records and local papercuts. An rg or grep exit 1 is a normal search result.\n' +
   'Git exit 1 can also be a result for grep, show-ref, diff with --quiet or --exit-code, and merge-base --is-ancestor.\n' +
   'A failed command that cannot be read with certainty gets no name. One line under "Record gaps" counts these.'
 const ROUTINE_READ_SHARE = 0.9
@@ -58,7 +58,12 @@ function reproductionRows(record, unassigned) {
   if (!record.usable) return []
   const data = record.graph?.data ?? record.data
   if (record.graph || record.kind === 'workflow-result' || record.kind.startsWith('native-')) {
-    return data.history.filter(entry => entry?.node === 'run' && entry.kind === 'repro').map(entry => entry.verdict)
+    const runs = data.history.filter(entry => entry?.node === 'run' && entry.kind === 'repro')
+    // A run that ended without a verdict is not in the history. Only its finding says that a test was written.
+    const lost = data.findings.filter(finding => finding?.head === data.head && finding.stale !== true &&
+      finding.reproduction_artifact?.written === true && finding.reproduction_artifact.verdict == null &&
+      !runs.some(run => run.finding === finding.finding_id))
+    return [...runs, ...lost.map(() => ({ verdict: null }))].map(entry => entry.verdict)
   }
   // A ledger with one run can attribute its findings. A later snapshot can carry them forward.
   const attempts = data.findings.filter(finding => finding.head === data.target.head && finding.stale !== true)

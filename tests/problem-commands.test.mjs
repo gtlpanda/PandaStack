@@ -48,8 +48,9 @@ await test('tests/problem-commands.test.mjs — only explicit reads of a differe
     ]) assert.equal(facts(command).files.size, 0, command)
     assert.equal(facts('cat "' + path + '"', 0, false, { ...context, review: [root] }).files.size, 0)
     assert.equal(facts('rg nothing sample', 1, false).failed, false)
-    assert.equal(facts('grep nothing sample', 1, true).failed, true)
-    assert.equal(facts('grep nothing sample', 1, null).failed, null)
+    // Exit 1 of a search is its answer, whatever it printed. An error exits 2.
+    for (const output of [true, false, null]) assert.equal(facts('grep -c nothing sample', 1, output).failed, false)
+    assert.equal(facts('grep nothing missing', 2, true).failed, true)
     for (const exit of [null, '0', [], -1]) assert.equal(facts('cat sample', exit).failed, null)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

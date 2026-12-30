@@ -337,7 +337,7 @@ function listRecords(common, path, problems) {
 function huntState(common, state, started) {
   try { if (!entries(common, state).some(entry => entry.name === 'native.lock')) return 'ended' } catch { return 'unclear' }
   const owner = readJson(common, state + '/native.lock/owner.json')
-  const locked = Date.parse(owner?.at)
+  const locked = typeof owner?.at === 'string' ? Date.parse(owner.at) : NaN
   if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0 || !Number.isFinite(locked)) return 'unclear'
   if (started < locked) return 'ended' // The lock belongs to a later hunt.
   if (processGone(owner.pid)) return 'ended'

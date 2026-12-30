@@ -27,10 +27,13 @@ function gitCommand(words) {
   return null
 }
 
+// Options that make exit 1 an answer. A Map: the subcommand is a word of a saved command, and could be `constructor`.
+const gitAsks = new Map([['diff', ['--quiet', '--exit-code']], ['merge-base', ['--is-ancestor']]])
+
 // Whether exit 1 is an answer: true, false, or null when an argument the shell fills in could make it one.
 function gitExitIsAnswer({ subcommand, args }, output) {
   if (subcommand === 'grep' || subcommand === 'show-ref') return output === false
-  const asks = { diff: ['--quiet', '--exit-code'], 'merge-base': ['--is-ancestor'] }[subcommand]
+  const asks = gitAsks.get(subcommand)
   if (!asks) return false
   const separator = args.findIndex(({ text }) => text === '--')
   const flags = separator === -1 ? args : args.slice(0, separator)
@@ -128,8 +131,8 @@ function commandName(command, output) {
   if (!program) return { tool: 'shell command', answers: false }
   // Exit 1 can also come from the shell, when it could not open a file and did not start the program.
   const certain = answers => answers && command.opensFile ? null : answers
-  // Without its output, an empty search cannot be told from a failed one.
-  if (search.has(program)) return { tool: program, answers: output === null ? null : certain(!output) }
+  // A search exits 1 only when it found nothing, whatever it printed: `grep -c` prints 0. An error exits 2.
+  if (search.has(program)) return { tool: program, answers: certain(true) }
   if (program !== 'git') return { tool: program, answers: false }
   const git = gitCommand(words)
   return git && { tool: 'git ' + git.subcommand, answers: certain(gitExitIsAnswer(git, output)) }
