@@ -49,7 +49,20 @@ function hunterSlot(id) {
 }
 
 function nativeAssignments(result, leaves) {
-  const lenses = result?.routing?.lenses
+  const routed = result?.routing?.lenses
+  const first = firstAssignments(result, leaves, routed)
+  if (!first.length) return first
+  return [...first, ...followUps(result).map(entry => entry.lens)]
+}
+
+// The follow-ups of a run in the order they started: after every first hunter, security first.
+function followUps(result) {
+  const all = result.history.filter(entry => entry?.node === 'follow-up' && LENSES.includes(entry.lens))
+  return [...all.filter(entry => entry.lens === 'security'), ...all.filter(entry => entry.lens !== 'security')]
+}
+
+// The lens of each hunter in the first batch.
+function firstAssignments(result, leaves, lenses) {
   if (!Array.isArray(lenses) || lenses.some(lens => !LENSES.includes(lens)) || new Set(lenses).size !== lenses.length) return []
   if (lenses.indexOf('security') <= 0) return lenses
 
@@ -229,14 +242,17 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
   }
   for (const leaf of observed) if (leaf.protocol === 'declined') settle(leaf.step)
 
+  // A hunt can finish although the host took no answer from a follow-up, so its log alone does not say it completed.
+  const refusedAnswer = id =>
+    followUps(graph ?? { history: [] })[hunterSlot(id) - (graph?.routing?.lenses?.length ?? 0)]?.answered === false
   for (const { id, index, row, output, step, logfile, protocol } of observed) {
-    let outcome = row?.state === 'failed' ? 'ended' : 'unknown'
+    let outcome = row?.state === 'failed' || refusedAnswer(id) ? 'ended' : 'unknown'
     try {
       if (protocol === 'truncated') issue(logfile, 'truncated')
       if (protocol === 'declined') outcome = 'declined'
       if (protocol === 'failed') outcome = 'ended'
       // The protocol event alone does not prove that the worker exited zero.
-      const hostAccepted = row ? row.state === 'completed' : hostSucceeded || (id === '001-impact-mapper' && mapperAccepted)
+      const hostAccepted = row ? row.state === 'completed' : (hostSucceeded && !refusedAnswer(id)) || (id === '001-impact-mapper' && mapperAccepted)
       const tokenAccepted = !id.endsWith('-hunter') || (lensTokens[step] && output?.lens_token === lensTokens[step])
       if (protocol === 'success' && hostAccepted && tokenAccepted) {
         const schema = readJson(common, directory + '/' + index + '.schema.json')
