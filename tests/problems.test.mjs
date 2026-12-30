@@ -137,3 +137,24 @@ await test('tests/problems.test.mjs — counts opportunities and gaps without ch
     assert.equal(call('--json', '--json').status, 1)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+await test('tests/problems.test.mjs — a history larger than the heap is still counted', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'problems-large-')))
+  try {
+    const init = spawnSync('git', ['init', '-q', '--template=', root], { encoding: 'utf8' })
+    assert.equal(init.status, 0, init.stderr)
+    const run = join(root, '.git/bughunt/sample/native/hunt-123'), files = 6, each = 500
+    put(join(run, '../../intake.json'), { repo: root })
+    for (let i = 1; i <= files; i++) {
+      const lines = Array.from({ length: each }, (_, n) => JSON.stringify(event(`c${n}`, `node ${i}-${n}-${'x'.repeat(20_000)}`, 3)))
+      put(join(run, `00${i}-skeptic.jsonl`), lines.join('\n') + '\n')
+    }
+    const result = spawnSync(process.execPath, ['--max-old-space-size=48', cli, 'problems', '--repo', root, '--json'],
+      { encoding: 'utf8', env: { ...process.env, HOME: root, XDG_STATE_HOME: join(root, 'state') } })
+    assert.equal(result.status, 0, result.stderr.slice(-300))
+    const row = JSON.parse(result.stdout).ranked.find(entry => entry.kind === 'command-failure')
+    assert.deepEqual([row.name, row.count, row.total], ['node exited 3', files * each, files * each])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

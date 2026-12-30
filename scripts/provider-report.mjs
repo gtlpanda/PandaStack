@@ -484,6 +484,9 @@ function* runRecords(common) {
   }
 }
 
+// The saved intake of the hunt that a native run directory belongs to, or null.
+export const readIntake = (common, directory) => readJson(common, dirname(dirname(directory)) + '/intake.json', 16 * MiB)
+
 export function scanHuntRecords(common, observer) {
   const rows = new Map()
   const count = (provider, step, outcome, path, alternate) => {
@@ -513,11 +516,7 @@ export function scanHuntRecords(common, observer) {
       try {
         if (observer && record.unreadableLedger) issue(record.unreadableLedger)
         inspectNative(common, record, refusals.get(record.path) ?? new Set(), count, issue, observer)
-        if (observer?.run) {
-          const state = dirname(dirname(record.path))
-          const intake = readJson(common, state + '/intake.json', 16 * MiB)
-          observer.run({ ...record, intake, usable: isGraphResult(record.data) })
-        }
+        observer?.run?.({ ...record, usable: isGraphResult(record.data) })
       }
       catch {
         count(record.provider, 'run', 'unknown')

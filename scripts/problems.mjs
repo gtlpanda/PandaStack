@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { AGENTS, printable, readReports, scrub, summarize } from '../core/skills/papercut/papercut.mjs'
 import { nativeCommonDirectory } from '../graphs/hunt/skills/bughunt/native-status.mjs'
 import { commandContext, commandFacts } from './problem-commands.mjs'
-import { scanHuntRecords } from './provider-report.mjs'
+import { readIntake, scanHuntRecords } from './provider-report.mjs'
 
 const usage = 'Usage: pandastack problems [--repo PATH]... [--json]'
 const help = 'Reads saved hunt records and local papercuts. An empty rg or grep exit 1 is a normal search result.\n' +
@@ -68,13 +68,16 @@ function reproductionRows(record, unassigned) {
 }
 
 function huntProblems(common, tally, diagnostic) {
-  const steps = [], commands = new Map(), runs = new Map(), contexts = new Map()
+  const steps = [], commands = new Map(), contexts = new Map()
   const note = (path, message, extra) => diagnostic(join(common, path), message, extra)
+  const contextOf = directory => {
+    if (!contexts.has(directory)) contexts.set(directory, commandContext(common, directory, readIntake(common, directory)))
+    return contexts.get(directory)
+  }
   scanHuntRecords(common, {
     step: row => steps.push(row),
     run: row => {
       const native = row.kind.startsWith('native-')
-      if (native) runs.set(row.path, row.intake)
       if (row.provider === 'claude') note(row.path, 'no step records', { provider: row.provider })
       const path = native ? row.path + '/result.json' : row.graph?.path ?? row.path
       for (const verdict of reproductionRows(row, () => note(path, 'reproduction run unknown'))) {
@@ -95,11 +98,10 @@ function huntProblems(common, tally, diagnostic) {
       if (!commands.has(path)) commands.set(path, new Map())
       const leaf = commands.get(path)
       if (event.type === 'item.started' && leaf.has(item.id)) return
-      leaf.set(item.id, {
-        command: item.command,
-        exit: event.type === 'item.completed' ? item.exit_code : null,
-        output: typeof item.aggregated_output === 'string' ? item.aggregated_output.length > 0 : null,
-      })
+      // Keep only the facts: the command text of a long history does not fit in memory.
+      const exit = event.type === 'item.completed' ? item.exit_code : null
+      const output = typeof item.aggregated_output === 'string' ? item.aggregated_output.length > 0 : null
+      leaf.set(item.id, { exit, ...commandFacts({ command: item.command, exit, output }, contextOf(dirname(path))) })
     },
   })
   for (const { provider, step, outcome, path, alternate } of steps) {
@@ -108,15 +110,12 @@ function huntProblems(common, tally, diagnostic) {
     tally.count('step-outcome', provider, step, true, alternate ? join(common, alternate) : location, hits)
     const leaf = commands.get(path)
     if (!leaf?.size) continue
-    const directory = dirname(path)
-    if (!contexts.has(directory)) contexts.set(directory, commandContext(common, directory, runs.get(directory)))
     const files = new Set()
     let hasUnknown = false
-    for (const cmd of leaf.values()) {
-      const { tool, failed, files: reads } = commandFacts(cmd, contexts.get(directory))
+    for (const { tool, exit, failed, files: reads } of leaf.values()) {
       hasUnknown ||= failed === null
       for (const read of reads) files.add(read)
-      const failure = failed ? [{ name: safe(tool) + ' exited ' + cmd.exit }] : []
+      const failure = failed ? [{ name: safe(tool) + ' exited ' + exit }] : []
       tally.count('command-failure', provider, step, failed !== null, location, failure)
     }
     if (hasUnknown) note(path, 'command outcome unknown', { provider, step })

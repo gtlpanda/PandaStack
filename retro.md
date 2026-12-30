@@ -5756,3 +5756,15 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   tests are required for behavior changes.
 - **Who it reaches:** `install.sh` links this file as `~/.claude/CLAUDE.md`, so the defaults change for every install.
 - **Size:** 182 to 174 lines. No code changed, so no tests were added.
+
+## `pandastack problems`: what keeps going wrong, from the records already kept
+
+- **What:** a read-only command that reads saved hunt logs, ledgers and papercuts and prints repeated problems with their totals, in order of
+  cost: work lost, reported by agents, detours into PandaStack's own files, failed commands. Fewer than three is "too few to tell".
+- **Why:** papercuts were filed one by one and never grouped, and declined steps showed up nowhere. First piece of a loop that finds a
+  repeated problem, changes one thing and compares before and after.
+- **Not a problem, so not ranked:** a file that at least 90% of a role's steps read, an empty search, and git's exit 1 when it is an answer.
+- **Caught by the bug hunt:** a carried-forward finding counted again in every later run, a skipped command counted as a read, option
+  failures split by input path, a graph emitted twice, records that moved during the scan, and the whole command history held in memory.
+- **Limits:** paths built at run time are not recognised, and Claude hunts keep no step logs, which it says.
+- **Tests:** `tests/problems.test.mjs`, `tests/problem-commands.test.mjs`, plus cases in the provider-report and papercut suites.
