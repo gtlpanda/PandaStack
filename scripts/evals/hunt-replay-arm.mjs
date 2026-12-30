@@ -1,0 +1,128 @@
+// Replay one saved finding with one PandaStack version. That version's own hunt runs, with every step before the
+// reproducer answered from the saved record, so only the reproducer reaches a model.
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { isolation } from '../../graphs/hunt/skills/bughunt/evidence.mjs'
+import { runNativeProcess } from '../../graphs/hunt/skills/bughunt/native-runner.mjs'
+import { copyHunted, copyVersion, REPLAY_BASE, REPLAY_BRANCH } from './hunt-replay-copy.mjs'
+import { SIDES } from './hunt-replay-plan.mjs'
+import { opensFile } from './hunt-replay-providers.mjs'
+
+const HUNT = 'graphs/hunt/skills/bughunt'
+// Never a real program: a model step that escapes the seam below fails instead of being sent.
+const MODEL_STEP = 'hunt-replay-model-step'
+const SETTLED = ['REPRODUCED', 'PREEXISTING']
+const KEPT = ['repro', 'evidence', 'ledger.json', 'report.md']
+const after = (argv, flag) => argv[argv.indexOf(flag) + 1]
+
+// The settings a version would really send, read from its own arguments.
+function checkSettings(argv, { model, effort }, side) {
+  const wanted = `model_reasoning_effort=${JSON.stringify(effort)}`
+  if (!argv.includes('--model') || after(argv, '--model') !== model || !argv.includes(wanted)) {
+    throw new Error(`The ${side} version does not send model ${model} with effort ${effort}; nothing more is sent`)
+  }
+}
+
+function huntConfig(defaults, root, { model, effort }) {
+  return { ...structuredClone(defaults), root, backend: 'codex', codexBin: MODEL_STEP, maxConcurrentSubagents: 1,
+    model, subagentModel: model, probeModel: model, codex: { ...defaults.codex, reasoningEffort: effort } }
+}
+
+/** Copies and loads both versions, and refuses before any step when either would not use the planned settings. */
+export async function loadVersions({ versions, options }, work) {
+  const loaded = {}
+  for (const side of SIDES) {
+    const dir = join(work, side)
+    copyVersion(versions[side], dir)
+    const load = path => import(pathToFileURL(join(dir, path)).href)
+    const { runNativeHunt, nativeLeafArgs } = await load(`${HUNT}/native-runner.mjs`)
+    const { DEFAULTS } = await load('graphs/autobuild/tool/lib/config.mjs')
+    if (![runNativeHunt, nativeLeafArgs].every(fn => typeof fn === 'function')) {
+      throw new Error(`The ${side} version has no native hunt runner to replay`)
+    }
+    const settings = options.arms[side]
+    checkSettings(nativeLeafArgs(huntConfig(DEFAULTS, dir, settings), { agentType: 'reproducer', label: 'reproduce: F1' },
+      { schema: 'schema', output: 'output' }), settings, side)
+    const lens = readFileSync(join(dir, 'core/skills/bug-lenses/lenses/logic.md'), 'utf8')
+    loaded[side] = { dir, runNativeHunt, defaults: DEFAULTS, lensToken: /^lens-token: (\S+)$/m.exec(lens)?.[1] }
+  }
+  return loaded
+}
+
+const blank = schema => schema.type === 'object'
+  ? Object.fromEntries(Object.entries(schema.properties).map(([key, value]) => [key, blank(value)]))
+  : schema.type === 'array' ? [] : schema.enum ? schema.enum[0] : { string: '', boolean: false }[schema.type] ?? 0
+
+// The saved finding as its hunter would report it, and the skeptic's saved reason for confirming it.
+function scriptedAnswer(role, label, schema, { finding }, lensToken) {
+  const answer = blank(schema)
+  if (role === 'impact-mapper') return answer
+  if (role === 'hunter') {
+    const fields = Object.keys(schema.properties.findings.items.properties)
+    const report = { ...Object.fromEntries(fields.map(key => [key, finding[key]])), confidence: 90 }
+    // Only the lens every hunt runs reports it, so there is one finding and one step.
+    return { ...answer, lens_token: lensToken, coverage: [{ area: 'replay', status: 'clean', note: 'scripted' }],
+      findings: label === 'hunt: logic' ? [report] : [] }
+  }
+  if (role === 'skeptic') {
+    const confirmed = [...(finding.history ?? [])].reverse().find(({ to }) => to === 'confirmed')?.why ?? 'as the claim states'
+    return { ...answer, verdict: 'confirmed', introduced_by_change: 'yes', severity: finding.severity,
+      execution_path: confirmed.replace(/^skeptic: /, '') }
+  }
+  throw new Error(`A replay has no saved answer for ${role}`)
+}
+
+function prepareHunted(version, item, workspace) {
+  copyHunted(item.repo, item.target, workspace)
+  const { stdout, stderr } = spawnSync(process.execPath, [join(version.dir, HUNT, 'intake.mjs'), workspace,
+    '--branch', REPLAY_BRANCH, '--base', REPLAY_BASE], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
+  if (!/^INTAKE: OK/m.test(stdout ?? '')) throw new Error(`Hunt intake failed: ${(stdout || stderr || '').trim()}`)
+  return dirname(stdout.split('\n')[0])
+}
+
+/** The `run` of runReplayPairs: one version of one item, through `provider`. */
+export async function replayArm(item, side, { version, settings, provider, target, workspace, logs, stopped, admit, decline }) {
+  const lines = []
+  let answer = null, stateDir
+  const processRunner = async (bin, argv, options) => {
+    if (bin !== MODEL_STEP) return runNativeProcess(bin, argv, options)
+    const role = options.env.PANDASTACK_HUNT_ROLE
+    if (role !== 'reproducer') {
+      const schema = JSON.parse(readFileSync(after(argv, '--output-schema'), 'utf8'))
+      const scripted = scriptedAnswer(role, options.env.PANDASTACK_HUNT_LABEL, schema, item, version.lensToken)
+      writeFileSync(after(argv, '--output-last-message'), JSON.stringify(scripted))
+      writeFileSync(options.logFile, `${JSON.stringify({ type: 'turn.completed', usage: {} })}\n`)
+      writeFileSync(`${options.logFile}.stderr`, '')
+      return 0
+    }
+    checkSettings(argv, settings, side)
+    admit()
+    const sent = await provider.send(argv, options)
+    answer = provider.read(sent)
+    if (answer.outcome === 'declined') decline()
+    copyFileSync(sent.log, join(logs, 'step.jsonl'))
+    copyFileSync(`${sent.log}.stderr`, join(logs, 'step.stderr'))
+    return sent.exit
+  }
+  try {
+    stateDir = prepareHunted(version, item, workspace)
+    const { code, ledger } = await version.runNativeHunt({ repo: workspace, tree: join(stateDir, 'tree'), stateDir, mode: 'discover',
+      config: huntConfig(version.defaults, workspace, settings), stopped, processRunner, log: line => lines.push(line),
+      // Ask for the test on every host. Where it cannot be run, evidence.mjs still refuses and the result is unknown.
+      isolationProbe: () => ({ pidns: true }) })
+    const verdict = ledger?.findings?.[0]?.reproduction_artifact?.verdict ?? null
+    const suffix = target?.startsWith('opened:') ? target.slice('opened:'.length) : null
+    return { finished: answer?.outcome === 'finished' && code === 0, answered: ['finished', 'ended'].includes(answer?.outcome),
+      endRun: answer?.reason, settled: isolation().pidns ? SETTLED.includes(verdict) : null, verdict,
+      commands: answer?.commands.length ?? null, tokens: answer?.tokens ?? null,
+      opened: answer && suffix ? answer.commands.some(command => opensFile(command, suffix)) : null,
+      ...(code === 0 ? {} : { error: ledger?.reason ?? lines.at(-1) }) }
+  } finally {
+    writeFileSync(join(logs, 'hunt.log'), lines.map(line => `${line}\n`).join(''))
+    for (const name of stateDir ? KEPT : []) {
+      if (existsSync(join(stateDir, name))) cpSync(join(stateDir, name), join(logs, name), { recursive: true, verbatimSymlinks: true })
+    }
+  }
+}

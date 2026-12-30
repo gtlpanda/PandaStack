@@ -1,0 +1,279 @@
+// Run the replay command end to end with scripted model CLIs: what is sent, what is recorded, and what is never sent.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, dirname, join } from 'node:path'
+import { test as nodeTest } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { isolation } from '../graphs/hunt/skills/bughunt/evidence.mjs'
+import { EXIT, replayReport } from '../scripts/evals/hunt-replay.mjs'
+import { gitRead } from '../scripts/evals/hunt-replay-plan.mjs'
+import { opensFile, replayProvider } from '../scripts/evals/hunt-replay-providers.mjs'
+import { test as workflowTest } from '../scripts/workflow-harness.mjs'
+
+const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
+const test = direct ? nodeTest : workflowTest
+const REPO = fileURLToPath(new URL('..', import.meta.url))
+const COMMAND = join(REPO, 'scripts/evals/hunt-replay.mjs'), CLI = join(REPO, 'tests/fixtures/hunt-replay-cli.mjs')
+const VERSION_FILES = ['agent-config.json', 'core', 'graphs/hunt', 'graphs/autobuild/tool/lib', 'graphs/build/skills/build-app', 'scripts']
+const CAN_CHECK = isolation().pidns, KEY = 'feature-test'
+const FINDING = { file_path: 'index.mjs', line_range: [1, 1], bug_category: 'logic', severity: 'HIGH', confidence: 79,
+  title: 'add turns null into zero', description: 'Number(null) is 0.', failure_scenario: { trigger: 'add(null, 1)', path: 'Number(a)', observable: 'returns 1' },
+  expected_behavior: 'reject null', actual_behavior: 'returns 1', evidence: [{ file: 'index.mjs', line: 1, quote: 'Number(a)' }],
+  verification_status: 'confirmed', fix_status: 'none', test_results: [],
+  history: [{ field: 'verification_status', from: 'candidate', to: 'confirmed', why: 'skeptic: SAVED REASON' }] }
+
+function repository(dir, files) {
+  const commit = (changed, message) => {
+    for (const [file, text] of Object.entries(changed)) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true })
+      writeFileSync(join(dir, file), text)
+    }
+    gitRead(dir, ['add', '.'])
+    gitRead(dir, ['-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', 'commit', '-qm', message])
+    return gitRead(dir, ['rev-parse', 'HEAD'])
+  }
+  mkdirSync(dir, { recursive: true })
+  gitRead(dir, ['init', '-q'])
+  return { commit, first: commit(files, 'first') }
+}
+
+// Two versions of this checkout whose reproducer instructions differ, and one finished hunt with findings F1 and F2.
+function fixture(changeNew = () => ({})) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-')))
+  const versionRepo = (name, change) => {
+    const dir = join(root, name)
+    for (const path of VERSION_FILES) cpSync(join(REPO, path), join(dir, path), { recursive: true })
+    repository(dir, change(dir))
+  }
+  versionRepo('old', () => ({}))
+  const instructions = 'graphs/hunt/agents/reproducer.md'
+  versionRepo('new', dir => ({ [instructions]: `${readFileSync(join(dir, instructions), 'utf8')}\nUPDATED RULES\n`, ...changeNew(dir) }))
+  const repo = join(root, 'hunted')
+  const { commit, first: mergeBase } = repository(repo, { '.gitignore': 'node_modules\n', 'package.json': '{}',
+    'index.mjs': "export const add = (a, b) => { if (a === null) throw new TypeError('null'); return a + b }\n" })
+  const head = commit({ 'index.mjs': 'export const add = (a, b) => Number(a) + Number(b)\n' }, 'second')
+  const installed = join(repo, 'node_modules/installed-package'), hunts = join(repo, '.git/bughunt', KEY)
+  mkdirSync(installed, { recursive: true })
+  writeFileSync(join(installed, 'package.json'), '{"type": "module", "exports": "./index.js"}')
+  writeFileSync(join(installed, 'index.js'), 'export default TypeError\n')
+  mkdirSync(hunts, { recursive: true })
+  const findings = ['F1', 'F2'].map(finding_id => ({ ...FINDING, finding_id, head }))
+  writeFileSync(join(hunts, 'ledger.json'), JSON.stringify({ version: 1, key: KEY, target: { kind: 'branch', label: 'test', head, mergeBase },
+    findings, coverage: [], status: 'done', runs: [{ head, status: 'done' }] }))
+  const itemsFile = join(root, 'items.json')
+  const env = { ...process.env, REPLAY_FAKE_DIR: root, PANDASTACK_HUNT_REPLAY_STATE: join(root, 'state'),
+    AUTOBUILD_CODEX_BIN: CLI, AUTOBUILD_CLAUDE_BIN: CLI }
+  return {
+    root, repo, env, out: join(root, 'out'),
+    calls: () => existsSync(join(root, 'calls.jsonl'))
+      ? readFileSync(join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
+    held: () => existsSync(join(root, 'state/holds')) ? readdirSync(join(root, 'state/holds')) : [],
+    // Starts the command for these findings; `script` is what the model does, call by call.
+    start(options = {}, { findings: chosen = ['F1'], script = [], environment = {} } = {}) {
+      writeFileSync(itemsFile, JSON.stringify(chosen.map(finding => ({ repo, hunt: `${KEY}/ledger.json`, finding }))))
+      writeFileSync(join(root, 'script.json'), JSON.stringify([...this.calls().map(() => 'ok'), ...script]))
+      const given = { old: join(root, 'old'), new: join(root, 'new'), items: itemsFile, out: join(root, 'out'),
+        provider: 'codex', model: 'test-model', effort: 'high', ...options }
+      const args = Object.entries(given).flatMap(([key, value]) => value === true ? [`--${key}`] : [`--${key}`, value])
+      const child = spawn(process.execPath, [COMMAND, ...args], { env: { ...env, ...environment }, stdio: ['ignore', 'pipe', 'pipe'] })
+      let output = ''
+      for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data })
+      return { child, ended: new Promise(resolve => child.on('close', status => resolve({ status, output }))) }
+    },
+    run(options, more) { return this.start({ run: true, ...options }, more).ended },
+    result: (out = 'out') => JSON.parse(readFileSync(join(root, out, 'result.json'), 'utf8')),
+  }
+}
+const withFixture = (fn, change) => async () => {
+  const f = fixture(change)
+  try { await fn(f) } finally { rmSync(f.root, { recursive: true, force: true }) }
+}
+const sourceState = ({ repo }) => [readdirSync(join(repo, '.git')).sort().join(), gitRead(repo, ['show-ref']), gitRead(repo, ['count-objects']),
+  readFileSync(join(repo, '.git/index')).toString('hex'), readdirSync(join(repo, '.git/bughunt', KEY)).join()]
+
+await test('prints the plan and sends nothing without --run', withFixture(async f => {
+  writeFileSync(join(f.root, 'new', 'note.txt'), 'uncommitted')
+  const { status, output } = await f.start({}, { findings: ['F1', 'F2'] }).ended
+  assert.equal(status, 0, output)
+  for (const expected of [/^old: [0-9a-f]{12}; codex, model test-model, effort high$/m, /^new: .*its uncommitted changes are not used$/m,
+    /^item 2: feature-test\/ledger\.json F2 at [0-9a-f]{12}; reproducer, once per version$/m, /^steps: 4 of at most 40, for 2 item\(s\); 0 skipped$/m,
+    /^Nothing was sent/m]) assert.match(output, expected)
+  assert.equal(output.includes('cannot run reproductions'), !CAN_CHECK)
+  assert.deepEqual([f.calls(), existsSync(f.out), existsSync(join(f.root, 'state'))], [[], false, false])
+}))
+
+await test('replays each finding with both versions and reports the difference', withFixture(async f => {
+  const before = sourceState(f)
+  const { status, output } = await f.run({ target: 'opened:bughunt/evidence.mjs' }, { findings: ['F1', 'F2'] })
+  assert.equal(status, EXIT.inconclusive, output)
+  const calls = f.calls(), { results, answer, steps, arms } = f.result()
+  assert.deepEqual(calls.map(({ prompt }) => prompt.includes('UPDATED RULES')), [false, true, true, false])
+  for (const { args, prompt } of calls) {
+    assert.deepEqual([args[args.indexOf('--model') + 1], args.includes('model_reasoning_effort="high"')], ['test-model', true])
+    for (const saved of [FINDING.title, 'SAVED REASON', FINDING.failure_scenario.trigger]) assert.ok(prompt.includes(saved), saved)
+  }
+  const arm = opened => ({ finished: true, answered: true, settled: CAN_CHECK ? true : null, verdict: CAN_CHECK ? 'REPRODUCED' : 'ERROR',
+    commands: 1, tokens: opened ? 210 : 110, opened, declined: false })
+  for (const row of results) assert.deepEqual([row.old, row.new], [arm(true), arm(false)])
+  assert.deepEqual([steps, answer.pairs, answer.decision, arms.old], [4, CAN_CHECK ? 2 : 0, 'inconclusive',
+    { provider: 'codex', model: 'test-model', effort: 'high' }])
+  assert.match(output, /old: .*210 tokens, opened the target file\n {2}new: .*110 tokens, did not open the target file/)
+  assert.deepEqual([existsSync(join(f.out, 'work')), f.held()], [false, []])
+  assert.deepEqual(readdirSync(join(f.out, '1-old')).sort(), ['evidence', 'hunt.log', 'ledger.json', 'report.md', 'repro', 'step.jsonl', 'step.stderr'])
+  assert.deepEqual(sourceState(f), before)
+}))
+
+await test('a decline by either provider reaches no other version, now or later', withFixture(async f => {
+  const { status, output } = await f.run({}, { findings: ['F1', 'F2'], script: ['decline'] })
+  assert.equal(status, EXIT.inconclusive, output)
+  assert.equal(f.calls().length, 1)
+  assert.match(output, /old: declined\n {2}new: not started \(the other version was declined\)\nitem 2: skipped: declined replay in history/)
+  assert.match(output, /declined: old 1, new 0 \(not part of the answer\)/)
+  const again = await f.run({ out: join(f.root, 'again'), provider: 'claude' }, { findings: ['F1', 'F2'] })
+  assert.deepEqual([f.calls().length, again.output.match(/skipped: declined replay in history/g).length], [1, 4])
+  rmSync(join(f.root, 'state'), { recursive: true })
+  await f.run({ out: join(f.root, 'claude'), provider: 'claude' }, { script: ['ok', 'decline'] })
+  const [{ old, new: next }] = f.result('claude').results
+  assert.deepEqual([f.calls().length, old.finished, next.declined, f.held().length], [3, true, true, 1])
+}))
+
+await test('an ending it cannot explain is held, a usage limit or a missing CLI is not', withFixture(async f => {
+  for (const provider of ['codex', 'claude']) {
+    const before = f.calls().length
+    const { output } = await f.run({ provider, out: join(f.root, provider) }, { findings: ['F1', 'F2'], script: ['garble'] })
+    assert.match(output, /new: not started \(the other version did not finish\)\nitem 2: skipped: unconfirmed replay in history/)
+    assert.deepEqual([f.calls().length - before, f.held().length], [1, 1])
+    rmSync(join(f.root, 'state'), { recursive: true })
+    const limited = await f.run({ provider, out: join(f.root, `${provider}-limit`) }, { findings: ['F1', 'F2'], script: ['limit'] })
+    assert.match(limited.output, /item 2: skipped: usage_limit: /)
+    assert.deepEqual([f.calls().length - before, f.held()], [2, []])
+  }
+  const missing = await f.run({ out: join(f.root, 'missing') }, { environment: { AUTOBUILD_CODEX_BIN: join(f.root, 'no-such-cli') } })
+  assert.match(missing.output, /the provider's command did not start \(exit 127\)/)
+  assert.deepEqual(f.held(), [])
+}))
+
+await test('a finished step without a test is an unsettled result, not a failure', withFixture(async f => {
+  await f.run({}, { script: ['unwritten'] })
+  const [{ old }] = f.result().results
+  assert.deepEqual([old.finished, old.settled, old.verdict], [true, CAN_CHECK ? false : null, null])
+}))
+
+await test('a host that cannot run reproductions, such as macOS, measures the step and leaves the result unknown', withFixture(async f => {
+  const bin = join(f.root, 'bin'), folders = process.env.PATH.split(delimiter)
+  mkdirSync(bin)
+  symlinkSync(process.execPath, join(bin, 'node'))
+  for (const tool of ['git', 'env', 'sh', 'bash']) symlinkSync(join(folders.find(dir => existsSync(join(dir, tool))), tool), join(bin, tool))
+  const { status, output } = await f.run({ target: 'tokens' }, { environment: { PATH: bin } })
+  assert.match(output, /^note: this host cannot run reproductions, so results stay unknown and the answer will be inconclusive$/m)
+  const { answer, results: [{ old, new: next }] } = f.result()
+  assert.deepEqual([status, answer.pairs], [EXIT.inconclusive, 0])
+  assert.deepEqual([old.finished, old.settled, old.tokens, next.settled, next.tokens], [true, null, 210, null, 110])
+}))
+
+await test('runs Claude with the same prompt and settings, able to write only in its reproduction folder', withFixture(async f => {
+  const { output } = await f.run({ provider: 'claude', effort: 'xhigh', target: 'opened:evidence.mjs' })
+  const calls = f.calls(), [{ old, new: next }] = f.result().results
+  assert.equal(calls.length, 2, output)
+  const [{ args, prompt, provider }] = calls, value = flag => args[args.indexOf(flag) + 1]
+  assert.deepEqual([value('--model'), value('--effort'), value('--permission-mode'), value('--setting-sources'), provider],
+    ['test-model', 'xhigh', 'dontAsk', '', 'claude'])
+  assert.deepEqual(JSON.parse(value('--json-schema')).required, ['written', 'test_file', 'how_it_fails', 'reason'])
+  assert.ok(prompt.includes('SAVED REASON') && args.includes('--strict-mcp-config'))
+  const folder = /^Your reproduction directory \(write only here\): (.+)\/$/m.exec(prompt)[1]
+  assert.deepEqual(args.filter(arg => /^(Edit|Write)\b/.test(arg)), [`Edit(/${folder}/**)`, `Write(/${folder}/**)`])
+  assert.deepEqual([old.finished, old.tokens, old.opened, next.opened, old.settled], [true, 210, true, false, CAN_CHECK ? true : null])
+}))
+
+await test('a version that would send another model stops the run before any step', withFixture(async f => {
+  const { status, output } = await f.run()
+  assert.deepEqual([status, f.calls()], [3, []], output)
+  assert.match(output, /The new version does not send model test-model with effort high/)
+  assert.deepEqual([existsSync(join(f.out, 'work')), f.held()], [false, []])
+}, dir => {
+  const file = 'graphs/hunt/skills/bughunt/native-runner.mjs'
+  return { [file]: readFileSync(join(dir, file), 'utf8').replace(': config.subagentModel;', ": 'fixed-model';") }
+}))
+
+await test('a version that changes the model only when it sends is stopped at that step', withFixture(async f => {
+  const { output } = await f.run()
+  const [{ old, new: next }] = f.result().results
+  assert.deepEqual([f.calls().length, old.finished, next.finished, f.held()], [1, true, false, []], output)
+}, dir => {
+  const file = 'graphs/hunt/skills/bughunt/native-runner.mjs', line = 'const argv = nativeLeafArgs(config, opts, paths)'
+  return { [file]: readFileSync(join(dir, file), 'utf8').replace(line, `${line}.map(arg => arg === config.subagentModel ? 'fixed-model' : arg)`) }
+}))
+
+await test('a stop signal ends the running step, removes the copies and holds the item', withFixture(async f => {
+  const { child, ended } = f.start({ run: true }, { script: ['hang'] })
+  while (!f.calls().length && child.exitCode === null) await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(existsSync(join(f.out, 'work')), true)
+  child.kill('SIGTERM')
+  const { status, output } = await ended
+  assert.equal(status, 143, output)
+  assert.throws(() => process.kill(f.calls()[0].pid, 0), { code: 'ESRCH' })
+  assert.deepEqual([f.calls().length, existsSync(join(f.out, 'work')), f.held().length, f.result().stoppedBy], [1, false, 1, 'SIGTERM'])
+  assert.equal(existsSync(join(f.out, '1-old', 'step.jsonl')), true)
+}))
+
+await test('sends a named endpoint its own address and refuses an unknown provider', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hunt-replay-endpoint-'))
+  try {
+    const config = { codex: { endpoints: { local: { baseUrl: 'http://127.0.0.1:9' } } } }
+    const settings = { provider: 'local', model: 'm', effort: 'high' }
+    const bin = join(root, 'cli.mjs')
+    writeFileSync(bin, '#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)))\n', { mode: 0o700 })
+    const provider = replayProvider(settings, { env: { AUTOBUILD_CODEX_BIN: bin }, config })
+    assert.match(provider.label, /^codex@local:[0-9a-f]{12} \(http:\/\/127\.0\.0\.1:9\), model m, effort high$/)
+    const { log } = await provider.send(['exec', '-'], { cwd: root, env: process.env, logFile: join(root, 'log'), timeoutMs: 10_000 })
+    const sent = JSON.parse(readFileSync(log, 'utf8'))
+    assert.deepEqual([sent[0], sent.at(-1), sent.includes('model_providers.pandastack-local.base_url="http://127.0.0.1:9"')], ['exec', '-', true])
+    for (const name of ['another', 'toString', 'Codex']) {
+      assert.throws(() => replayProvider({ ...settings, provider: name }, { config }), new RegExp(`Unknown provider ${name}. Use codex, claude, local`))
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+await test('reads only a clean answer as finished, and whatever it cannot tell as unknown', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hunt-replay-read-')), log = join(root, 'log')
+  const read = (provider, lines, exit) => {
+    writeFileSync(log, lines.map(line => typeof line === 'string' ? line : JSON.stringify(line)).join('\n'))
+    return replayProvider({ provider, model: 'm', effort: 'high' }).read({ exit, log }).outcome
+  }
+  try {
+    const flagged = 'This content was flagged for possible cybersecurity risk.'
+    const completed = { type: 'turn.completed', usage: {} }, declined = { type: 'error', message: flagged }
+    const answered = { type: 'result', subtype: 'success', is_error: false, structured_output: { written: false } }
+    const said = { type: 'item.completed', item: { type: 'agent_message', text: flagged } }
+    for (const [provider, lines, exit, outcome] of [
+      ['codex', [completed], 0, 'finished'], ['codex', [said, completed], 0, 'finished'], ['codex', [completed], 1, 'unknown'],
+      ['codex', [declined, completed], 0, 'declined'], ['codex', ['null', '7', '{broken'], 1, 'unknown'],
+      ['codex', [], 2, 'ended'], ['codex', [], 124, 'unknown'], ['codex', [], 130, 'unknown'], ['codex', [{ type: 'thread.started' }], 1, 'unknown'],
+      ['claude', [answered], 0, 'finished'], ['claude', [{ ...answered, is_error: true }], 0, 'unknown'],
+      ['claude', [{ ...answered, structured_output: undefined }], 0, 'unknown'], ['claude', [{ ...answered, stop_reason: 'refusal' }], 0, 'declined'],
+    ]) assert.equal(read(provider, lines, exit), outcome, `${provider} ${JSON.stringify(lines)} exit ${exit}`)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+await test('a file counts as opened only at a path boundary', () => {
+  for (const command of ["sed -n '1,9p' skills/bughunt/evidence.mjs", 'cat "evidence.mjs"', 'Read /a/evidence.mjs', 'x=$(cat evidence.mjs)',
+    'cat evidence.mjs|head', 'node a/evidence.mjs; ls', 'wc <evidence.mjs']) assert.equal(opensFile(command, 'evidence.mjs'), true, command)
+  for (const command of ['cat my-evidence.mjs', 'cat evidence.mjs.bak', 'cat evidenceXmjs', 'cat evidence.mjs/x', 'ls', '']) {
+    assert.equal(opensFile(command, 'evidence.mjs'), false, command)
+  }
+  assert.equal(opensFile('cat other/evidence.mjs', 'bughunt/evidence.mjs'), false)
+})
+
+await test('declines are reported beside an answer they do not change, and each answer has its exit code', () => {
+  const arm = change => ({ finished: true, declined: false, settled: true, verdict: 'REPRODUCED', commands: 1, tokens: 9, opened: null, ...change })
+  const rows = change => Array.from({ length: 15 }, (_, i) => ({ hunt: 'h', finding: 'F1', skip: null, first: 'old', old: arm(), new: arm(change(i)) }))
+  const better = rows(() => ({ tokens: 5 }))
+  const lost = { ...better[0], old: arm({ finished: false, declined: true }), new: arm({ finished: false, skipped: 'the other version was declined' }) }
+  const { lines, answer, declined } = replayReport({ results: [...better, lost], steps: 31 }, 'tokens')
+  assert.deepEqual([answer.decision, answer.pairs, declined], ['eligibleForReview', 15, { old: 1, new: 0 }])
+  assert.ok(lines.includes('declined: old 1, new 0 (not part of the answer)') && lines.at(-1) === 'answer: eligibleForReview')
+  assert.equal(replayReport({ results: rows(i => ({ settled: i > 0 })), steps: 30 }, 'tokens').answer.decision, 'reject')
+  assert.deepEqual(EXIT, { eligibleForReview: 0, reject: 1, inconclusive: 2 })
+})
