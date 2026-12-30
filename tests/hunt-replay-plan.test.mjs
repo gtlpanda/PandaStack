@@ -222,6 +222,22 @@ await test('scores a target with an exact two-sided sign test', () => {
   assert.equal(replayDecision(cheaper, 'tokens').decision, 'inconclusive')
 })
 
+await test('compares tokens only where both versions settled the finding, and needs 15 such pairs', () => {
+  const cheaper = (count, oldSettled, newSettled) => pairsOf(count, () => arm(oldSettled, false, 9), () => arm(newSettled, false, 4))
+  const tokens = pairs => { const { decision, pairs: complete, targetPairs } = replayDecision(pairs, 'tokens'); return [decision, complete, targetPairs] }
+  assert.deepEqual(tokens(cheaper(40, false, false)), ['inconclusive', 40, 0], 'cheap, and settles nothing')
+  const both = cheaper(15, true, true)
+  assert.deepEqual(tokens([...both, ...cheaper(5, false, false)]), ['eligibleForReview', 20, 15])
+  assert.deepEqual(tokens([...both.slice(1), ...cheaper(26, false, false)]), ['inconclusive', 40, 14])
+  // A finding only one version settled is no token pair either, whichever version that is.
+  assert.deepEqual(tokens([...both.slice(1), ...cheaper(6, false, true)]), ['inconclusive', 20, 14])
+  assert.deepEqual(tokens([...both, ...cheaper(1, true, false)]), ['reject', 16, 15])
+  const unknown = { old: arm(true, false, 9), new: arm(true, false, null) }
+  assert.deepEqual(tokens([...both, unknown]), ['inconclusive', 16, 15])
+  // The other target measures how a step works, so it counts every complete pair.
+  assert.equal(replayDecision(pairsOf(15, () => arm(false, true), () => arm(false, false)), 'opened:evidence.mjs').decision, 'eligibleForReview')
+})
+
 await test('counts only pairs where both versions finished, neither was declined and both were checked', () => {
   const pairs = pairsOf(15, () => arm(true, true), () => arm(true, false))
   const decide = change => replayDecision([{ old: { ...pairs[0].old }, new: { ...pairs[0].new, ...change } }, ...pairs.slice(1)],

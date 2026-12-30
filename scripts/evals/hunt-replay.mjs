@@ -23,6 +23,7 @@ Usage: node scripts/evals/hunt-replay.mjs --old <checkout> --new <checkout> --it
 --provider   codex, claude, or an endpoint named in agent-config.json. --old-provider and --new-provider (and the same
              for model and effort) set one version. Both must be equal, or nothing runs.
 --target     One measure the new version should lower: tokens, or steps that open a file with that path ending.
+             Tokens are compared only where both versions settled the finding, and at least 15 such pairs are needed.
 --max-steps  Model steps for both versions together (default 40), checked before anything starts.
 --run        Send the steps. Without it only the plan is printed.
 
@@ -67,14 +68,14 @@ function armText(arm) {
 export function replayReport({ results, steps }, target) {
   const answer = replayDecision(results, target)
   const declined = Object.fromEntries(SIDES.map(side => [side, results.filter(row => row[side].declined).length]))
-  const { decision, pairs, wins, losses, improvements, regressions, p } = answer
+  const { decision, pairs, wins, losses, targetPairs, improvements, regressions, p } = answer
   const lines = [
     ...results.flatMap((row, index) => row.skip ? [`item ${index + 1}: skipped: ${row.skip}`]
       : [`item ${index + 1}: ${row.hunt} ${row.finding}, ${row.first} first`, ...SIDES.map(side => `  ${side}: ${armText(row[side])}`)]),
     `steps sent: ${steps}`,
     `declined: old ${declined.old}, new ${declined.new} (not part of the answer)`,
     `settled: new wins ${wins}, loses ${losses}, over ${pairs} complete pair(s)`,
-    ...(target ? [`target ${target}: better in ${improvements}, worse in ${regressions}, p = ${shown(p)}`] : []),
+    ...(target ? [`target ${target}: better in ${improvements}, worse in ${regressions}, over ${targetPairs} pair(s), p = ${shown(p)}`] : []),
     `answer: ${decision}`,
   ]
   return { lines, answer, declined }

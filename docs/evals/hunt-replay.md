@@ -43,6 +43,9 @@ was declined.
 | `reject` | the new version settles fewer findings (`REPRODUCED` or `PREEXISTING`) than the old one |
 | `eligibleForReview` | not worse on settled, and the pairs that differ favour the new version on the one target named up front (exact two-sided sign test, p < 0.05) |
 
+For `tokens`, only pairs in which both versions settled the finding are compared, and there must be at least 15 of them.
+A version that settles nothing cannot win by being cheap.
+
 Declines are printed for both versions beside the answer and never change it. There is no declines target.
 
 ## Providers and hosts
