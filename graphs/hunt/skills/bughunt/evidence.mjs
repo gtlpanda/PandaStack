@@ -305,15 +305,17 @@ const CAPTURE_JS=join(dirname(VERIFY_SH),'retention.mjs')
 // Installed dependencies are not in git: link the repo's own packages into the
 // export. The folder that holds the links is private to the run, so a tool that
 // keeps a cache in node_modules (.vite, .vitest-cache, .vite-temp) does not
-// write into the user's installed dependencies. A hidden folder is linked only
-// when it holds packages: the scripts of .bin can start one in .pnpm by its path.
+// write into the user's installed dependencies. A hidden folder is there only when
+// it holds packages: the scripts of .bin can start one in .pnpm by its path. Those
+// folders are private too, because an install in the run changes what they list.
 // Hidden files are the package manager's own records, so the run gets copies.
 const PACKAGE_FOLDERS = new Set(['.bin', '.pnpm', '.store', '.bun', '.prisma'])
 function linkPackages(entries, from, to) {
   mkdirSync(to)
   for (const entry of entries) {
-    const source = join(from, entry.name), target = join(to, entry.name)
-    if (!entry.name.startsWith('.') || PACKAGE_FOLDERS.has(entry.name)) symlinkSync(source, target)
+    const source = join(from, entry.name), target = join(to, entry.name), listsPackages = PACKAGE_FOLDERS.has(entry.name) || entry.name === 'node_modules'
+    if (listsPackages && entry.isDirectory()) linkPackages(readdirSync(source, { withFileTypes: true }), source, target)
+    else if (listsPackages || !entry.name.startsWith('.')) symlinkSync(source, target)
     else if (entry.isFile()) copyFileSync(source, target)
   }
 }
