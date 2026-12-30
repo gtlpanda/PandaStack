@@ -74,17 +74,18 @@ export function settle({ countsText, code, signal, output, label, timedOutMs = n
     if ([parsed?.pass, parsed?.fail, parsed?.skipped].every(Number.isInteger)) counts = parsed
   } catch { /* no counts: handled below */ }
   let text = output
+  const failurePrefix = `${output && !output.endsWith('\n') ? '\n' : ''}  FAIL ${label} `
   if (timedOutMs !== null) {
-    text += `  FAIL ${label} still running after ${timedOutMs} ms (PANDASTACK_TEST_FILE_TIMEOUT_MS); killed\n`
+    text += `${failurePrefix}still running after ${timedOutMs} ms (PANDASTACK_TEST_FILE_TIMEOUT_MS); killed\n`
     return { pass: counts?.pass ?? 0, fail: (counts?.fail ?? 0) + 1, skipped: counts?.skipped ?? 0, text }
   }
   if (!counts) {
-    text += `  FAIL ${label} reported no test counts (exit ${code ?? signal})\n`
+    text += `${failurePrefix}reported no test counts (exit ${code ?? signal})\n`
     return { pass: 0, fail: 1, skipped: 0, text }
   }
   let { pass, fail, skipped } = counts
   if ((code !== 0 || signal) && fail === 0) {
-    text += `  FAIL ${label} exited ${code ?? signal} after its tests passed\n`
+    text += `${failurePrefix}exited ${code ?? signal} after its tests passed\n`
     fail += 1
   }
   return { pass, fail, skipped, text }

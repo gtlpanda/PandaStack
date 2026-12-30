@@ -37,7 +37,7 @@ check "binary file does not false-positive" "scan '$TMP/bin.dat'"
 
 echo "== staged mode + pre-commit hook in a scratch repo"
 mkdir -p "$TMP/repo/scripts" && cd "$TMP/repo" && git init -q
-cp "$REPO/scripts/check-secrets.sh" scripts/ && cp -r "$REPO/.githooks" . && git config core.hooksPath .githooks
+cp "$REPO/scripts/check-secrets.sh" scripts/ && cp -R "$REPO/.githooks" . && git config core.hooksPath .githooks
 G="git -c user.email=t@example.com -c user.name=t"
 echo 'token = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"' > leak.txt  # allow-secret
 git add .

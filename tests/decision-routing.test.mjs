@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { mock } from 'node:test'
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -27,12 +28,17 @@ async function fixture(work, options) {
 await test('wait snapshots the recipient, isolates requests, and replays delivery after reopen without ack', { skip: NO_LINUX_STORES }, () => fixture(async (queue, root, store) => {
   queue.request(request()); queue.request(request({ id: 'other', runId: 'other-run' }))
   const target = recipient(), controller = new AbortController()
-  const waiting = waitForDecision({ queue, id: 'choice', recipient: target, pollMs: 5, timeoutMs: 500, signal: controller.signal })
-  target.runId = 'other-run'; target.deliveryId = 'mutated'
-  queue.answer('other', reply)
-  assert.equal(queue.read('choice').delivery, null)
-  queue.answer('choice', reply)
-  const delivered = await waiting
+  const delivered = await withWaitClock(async clock => {
+    const waiting = clock.watch(waitForDecision({ queue, id: 'choice', recipient: target, pollMs: 5, timeoutMs: 500,
+      signal: controller.signal }))
+    await clock.waitForPoll()
+    target.runId = 'other-run'; target.deliveryId = 'mutated'
+    queue.answer('other', reply)
+    assert.equal(queue.read('choice').delivery, null)
+    queue.answer('choice', reply)
+    clock.wake()
+    return waiting
+  })
   assert.equal(delivered.state, 'delivered'); assert.deepEqual(delivered.delivery, recipient()); assert.equal(delivered.ack, null)
   assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
   const reopened = createDecisionQueue(store)
@@ -50,30 +56,47 @@ await test('wait rejects pending wrong/stale recipients, missing requests, cance
   await assert.rejects(waitForDecision({ ...opts, recipient: { ...recipient(), repo: '/elsewhere' } }), code('WRONG_RECIPIENT'))
   await assert.rejects(waitForDecision({ ...opts, recipient: { ...recipient(), revision: 'b'.repeat(40) } }), code('STALE'))
   await assert.rejects(waitForDecision({ ...opts, id: 'missing' }), code('NOT_FOUND'))
-  const waiting = waitForDecision(opts); queue.cancel('choice', { reason: 'No longer needed' })
-  await assert.rejects(waiting, code('CANCELLED'))
+  await withWaitClock(async clock => {
+    const waiting = clock.watch(waitForDecision(opts))
+    await clock.waitForPoll()
+    queue.cancel('choice', { reason: 'No longer needed' })
+    clock.wake()
+    await assert.rejects(waiting, code('CANCELLED'))
+  })
   queue.request(request({ id: 'expired', expiresAt: '2026-01-01T00:00:02Z' }))
   await assert.rejects(waitForDecision({ ...opts, id: 'expired' }), code('EXPIRED'))
   queue.close()
   await assert.rejects(waitForDecision(opts), code('IO_ERROR'))
 }))
 
-async function withWaitClock(work) {
+async function withWaitClock(work, expectedDelay = 5) {
   const timers = createRequire(import.meta.url)('node:timers/promises')
   const delay = timers.setTimeout
   const now = Object.getOwnPropertyDescriptor(performance, 'now')
-  let elapsed = 0, release
+  let elapsed = 0, release, waiting
+  const firstSleep = Promise.withResolvers()
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T00:00:02Z') })
   Object.defineProperty(performance, 'now', { configurable: true, value: () => elapsed })
   timers.setTimeout = ms => {
-    assert.equal(ms, 5)
+    assert.equal(ms, expectedDelay)
     assert.equal(release, undefined)
-    return new Promise(resolve => { release = resolve })
+    return new Promise(resolve => {
+      release = resolve
+      firstSleep.resolve()
+    })
   }
   syncBuiltinESMExports()
   try {
-    await work({
+    return await work({
       set(ms) { elapsed = ms },
-      get sleeping() { return release !== undefined },
+      watch(promise) {
+        waiting = promise
+        waiting.catch(() => {})
+        return waiting
+      },
+      waitForPoll() {
+        return Promise.race([firstSleep.promise, waiting.then(() => assert.fail('wait finished before its first poll'))])
+      },
       wake() {
         assert.equal(typeof release, 'function')
         const resolve = release
@@ -82,10 +105,15 @@ async function withWaitClock(work) {
       },
     })
   } finally {
+    // Let a suspended wait finish before restoring the clock and reporting any fixture error.
+    elapsed = Infinity
+    release?.()
+    await waiting?.catch(() => {})
     timers.setTimeout = delay
     syncBuiltinESMExports()
     if (now) Object.defineProperty(performance, 'now', now)
     else delete performance.now
+    mock.timers.reset()
   }
 }
 
@@ -97,7 +125,8 @@ await test('wait checks cancellation once more when the first pending read exhau
       try { return queue.deliver(...args) }
       finally { if (++calls === 1) clock.set(101) }
     } }
-    const waiting = waitForDecision({ queue: observed, id: 'choice', recipient: recipient(), pollMs: 5, timeoutMs: 100 })
+    const waiting = clock.watch(waitForDecision({ queue: observed, id: 'choice', recipient: recipient(),
+      pollMs: 5, timeoutMs: 100 }))
     queue.cancel('choice', { reason: 'No longer needed' })
     await assert.rejects(waiting, code('CANCELLED'))
     assert.equal(calls, 2)
@@ -111,8 +140,9 @@ await test('late wake reads durable changes once, times out if still pending, an
       const controller = new AbortController()
       let calls = 0
       const observed = { deliver(...args) { calls++; return queue.deliver(...args) } }
-      const waiting = waitForDecision({ queue: observed, id, recipient: recipient(),
-        pollMs: 5, timeoutMs: 100, signal: controller.signal })
+      const waiting = clock.watch(waitForDecision({ queue: observed, id, recipient: recipient(),
+        pollMs: 5, timeoutMs: 100, signal: controller.signal }))
+      await clock.waitForPoll()
       assert.equal(calls, 1)
       clock.set(1)
       if (id === 'cancel') queue.cancel(id, { reason: 'No longer needed' })
@@ -137,8 +167,8 @@ for (const [id, committedAt, outcome] of [
     await fixture(async queue => {
       queue.request(request({ id }))
       await withWaitClock(async clock => {
-        const waiting = waitForDecision({ queue, id, recipient: recipient(), pollMs: 5, timeoutMs: 100 })
-        assert.equal(clock.sleeping, true)
+        const waiting = clock.watch(waitForDecision({ queue, id, recipient: recipient(), pollMs: 5, timeoutMs: 100 }))
+        await clock.waitForPoll()
         now = `2026-01-01T00:00:${committedAt}Z`
         clock.set(id === 'timely-answer' ? 100 : 120)
         if (id === 'late-cancel') queue.cancel(id, { reason: 'Past the wait deadline' })
@@ -181,15 +211,14 @@ for (const when of ['ordinary', 'final']) {
           const opts = { queue, id: 'choice', recipient: recipient(), pollMs: 5, timeoutMs: 15 }
           const started = process.hrtime.bigint()
           if (when === 'ordinary') blocker.exec('BEGIN IMMEDIATE')
-          const result = waitForDecision(opts).catch(error => error)
+          const result = clock.watch(waitForDecision(opts))
           if (when === 'final') blocker.exec('BEGIN IMMEDIATE')
-          const slept = clock.sleeping
+          await clock.waitForPoll()
           clock.set(16)
-          if (slept) clock.wake()
-          const error = await result
+          clock.wake()
+          const error = await result.catch(error => error)
           const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6
           assert.ok(elapsedMs < 800, `held lock exceeded wait bound: ${Math.round(elapsedMs)} ms (${error?.code})`)
-          assert.equal(slept, true, 'the ordinary poll must leave time to retry')
           assert.equal(error?.code, 'TIMEOUT')
         })
       } finally { blocker.close() }
@@ -273,11 +302,15 @@ await test('decision CLI waits for native answers and reports timeout/conflict s
   const timeout = await cli([...args, '0'])
   assert.equal(timeout.status, 1); assert.deepEqual(timeout.out, []); assert.deepEqual(JSON.parse(timeout.err[0]), { error: 'TIMEOUT' })
   assert.equal(queue.read('choice').delivery, null)
-  const timer = setTimeout(() => queue.answer('choice', reply), 10)
-  try {
-    const result = await cli([...args, '1000'])
-    assert.equal(result.status, 0); assert.deepEqual(result.err, []); assert.equal(JSON.parse(result.out[0]).state, 'delivered')
-  } finally { clearTimeout(timer) }
+  const result = await withWaitClock(async clock => {
+    const waiting = clock.watch(cli([...args, '1000']))
+    await clock.waitForPoll()
+    assert.equal(queue.read('choice').state, 'pending')
+    queue.answer('choice', reply)
+    clock.wake()
+    return waiting
+  }, 100)
+  assert.equal(result.status, 0); assert.deepEqual(result.err, []); assert.equal(JSON.parse(result.out[0]).state, 'delivered')
   assert.equal(queue.read('choice').ack, null)
   writeFileSync(who, JSON.stringify({ ...recipient(), deliveryId: 'competing' }))
   const conflict = await cli([...args, '1000'])
