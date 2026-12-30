@@ -147,7 +147,7 @@ await test('a node_modules that cannot be read as a folder has no packages, and 
 const NO_PNPM = NO_ISOLATION || (spawnSync('pnpm', ['--version']).status !== 0 && 'pnpm is not installed')
 for (const [name, script, folder] of [
   ['pnpm starts no install before the suite, which would write into the repo\'s packages', 'node suite.test.mjs'],
-  ['a suite that installs and removes packages itself changes only its own folder', 'pnpm install --offline && pnpm remove --offline lib && node suite.test.mjs'],
+  ['a suite that installs and removes packages itself changes only its own folder', 'pnpm install --offline && pnpm remove lib && node suite.test.mjs'],
   ['a suite can install a package that is a folder, which pnpm copies again every time', 'pnpm install --offline && node suite.test.mjs', true],
 ]) await test(name, { skip: NO_PNPM }, () => fixture(({ repo, state, git, evidence, reproduce }) => {
   const before = listing(join(repo, 'node_modules'))

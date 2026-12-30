@@ -332,7 +332,8 @@ const CAPTURE_JS=join(dirname(VERIFY_SH),'retention.mjs')
 // write into the user's installed dependencies. A hidden folder is there only when
 // it holds packages: the scripts of .bin can start one in .pnpm by its path. Those
 // folders are private too, because an install in the run changes what they list.
-// Hidden files are the package manager's own records, so the run gets copies.
+// Files, such as .modules.yaml and .pnpm/lock.yaml, are the package manager's own
+// records or start scripts, so the run gets copies.
 const PACKAGE_FOLDERS = new Set(['.bin', '.pnpm', '.store', '.bun', '.prisma'])
 function linkPackages(entries, from, to) {
   mkdirSync(to)
@@ -341,8 +342,8 @@ function linkPackages(entries, from, to) {
     // pnpm copies a package that is a folder (file:./lib) again at every install, so the run needs its own.
     if (entry.isDirectory() && entry.name.includes('@file+')) cpSync(source, target, { recursive: true, verbatimSymlinks: true })
     else if (listsPackages && entry.isDirectory()) linkPackages(readdirSync(source, { withFileTypes: true }), source, target)
-    else if (listsPackages || !entry.name.startsWith('.')) symlinkSync(source, target)
     else if (entry.isFile()) copyFileSync(source, target)
+    else if (listsPackages || !entry.name.startsWith('.')) symlinkSync(source, target)
   }
 }
 // What a node_modules path holds, or null when there is no folder that can be read.
