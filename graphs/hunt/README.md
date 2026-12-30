@@ -516,7 +516,8 @@ ledger.
 - **Running code from the change.** Only `evidence.mjs` does it:
   - **Where:** in a fresh `checkout-index` export of each commit, so the repo,
     its worktrees, and the user's checkout are never touched. The repo's
-    `node_modules` are linked in when present.
+    installed packages are linked in when present, one by one, into a
+    `node_modules` folder of the export, so a tool's cache there stays private.
   - **Environment:** only an allowlist of variables a toolchain needs (`PATH`,
     `HOME`, locale, `TMPDIR`, and the Node, Go, Python, Java, and Rust home
     variables), none of them named like a credential. Nothing else reaches the
@@ -532,7 +533,7 @@ ledger.
     namespace, loopback was unreachable. Where `unshare` is missing, it falls
     back to the process group and says so in the evidence.
   - **What is not isolated:** the test can still read and write files your user
-    can, including the repo's linked `node_modules`. Run `/bughunt` only on
+    can, including the installed packages it links to. Run `/bughunt` only on
     changes you are willing to execute locally.
   - **Tool probes never run the change's code.** "Is pytest installed?" is
     asked from an empty temp directory, with `python3 -I`, the sandbox
