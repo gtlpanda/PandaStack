@@ -3,8 +3,8 @@ import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { run } from '../../../build/skills/build-app/driver/proc.mjs';
-import { readHunt } from './land.mjs';
-import { refusalMessage } from './native-status.mjs';
+import { declinedSteps, ledgerProblems } from '../../../../core/skills/findings/findings.mjs';
+import { readNativeArtifact, refusalMessage } from './native-status.mjs';
 
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -17,15 +17,34 @@ function records(text, delimiter) {
   return text.slice(0, -delimiter.length).split(delimiter);
 }
 const line = text => text.replace(/\n$/, '');
-function probe(repo, args, absent, binary = false) {
+function probe(repo, args, absent, binary = false, input = undefined) {
   const env = { PATH: process.env.PATH, TMPDIR: '/tmp', LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_ALLOW_PROTOCOL: '' };
   const result = spawnSync('git', ['-C', repo, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
-    { env, timeout: 15000, maxBuffer: 32 * 1024 * 1024 });
+    { env, input, timeout: 15000, maxBuffer: 32 * 1024 * 1024 });
   if (!result.error && result.status === absent && !result.stdout?.length
     && (!result.stderr?.length || absent === 2 && String(result.stderr) === 'error: reference does not exist\n')) return null;
   requireProof(!result.error && result.status === 0 && !result.stderr.length, `Git proof failed for ${args[0]}`);
   return binary ? result.stdout : decoder.decode(result.stdout);
+}
+
+const BATCH_BYTES = 16 * 1024 * 1024;
+// Compares every file with its committed bytes. One Git process answers for up to 16 MiB of files.
+function sameContents(tree, files) {
+  for (let start = 0, end; start < files.length; start = end) {
+    let bytes = files[start].size;
+    for (end = start + 1; end < files.length && bytes + files[end].size <= BATCH_BYTES; end++) bytes += files[end].size;
+    const batch = files.slice(start, end);
+    const output = probe(tree, ['cat-file', '--batch'], undefined, true, batch.map(({ blob }) => blob + '\n').join(''));
+    let offset = 0;
+    for (const { file, blob, size } of batch) {
+      const current = readFileSync(file);
+      if (current.length !== size) return false; // Otherwise one file could cover the next one's bytes.
+      const committed = Buffer.concat([Buffer.from(`${blob} blob ${size}\n`), current, Buffer.from('\n')]);
+      if (!output.subarray(offset, offset += committed.length).equals(committed)) return false;
+    }
+  }
+  return true;
 }
 
 function mountPoints() {
@@ -86,11 +105,18 @@ export function inspectHuntTree(repo, key) {
     requireProof(intake?.version === 1 && intake.key === key && intake.repo === repo && intake.stateDir === stateDir
       && intake.tree === path && intake.target?.dirty === false && typeof head === 'string' && oid.test(head), 'Intake identity mismatch');
     entry(join(stateDir, 'ledger.json'));
-    const { ledger, lastRun, finished } = readHunt({ stateDir, key, head });
-    requireProof(finished && ledger.key === key && ledger.status === 'done' && isDeepStrictEqual(ledger.target, intake.target)
+    const ledger = JSON.parse(readNativeArtifact(common, `bughunt/${key}/ledger.json`, 8 << 20).toString('utf8'));
+    requireProof(!ledgerProblems(ledger).length, 'Incomplete or mismatched publication');
+    const lastRun = ledger.runs.at(-1);
+    // Filling a lens runs intake again with the merge-base as the base, which rewrites these three fields. The head,
+    // the merge-base and the rest of the target must still match.
+    const target = value => ({ ...value, base: null, baseSha: null, baseFetched: null }), report = join(stateDir, 'report.md');
+    requireProof(lastRun?.status === 'done' && lastRun.head === head && !declinedSteps(ledger).length
+      && ledger.key === key && ledger.status === 'done' && isDeepStrictEqual(target(ledger.target), target(intake.target))
       && typeof lastRun.at === 'string' && lastRun.at && ledger.reason === lastRun.reason
       && (ledger.reason == null || typeof ledger.reason === 'string') && ledger.reason !== refusalMessage
-      && read(join(stateDir, 'report.md')).length, 'Incomplete or mismatched publication');
+      // A hunt run from Claude Code prints its report and saves none.
+      && (!lstatSync(report, { throwIfNoEntry: false }) || read(report).length), 'Incomplete or mismatched publication');
 
     const registered = records(git(['worktree', 'list', '--porcelain', '-z']), '\0\0');
     const paths = registered.map(record => {
@@ -109,7 +135,11 @@ export function inspectHuntTree(repo, key) {
       if (['refs', 'logs'].includes(name)) {
         entry(file, true);
         requireProof(isDeepStrictEqual(readdirSync(file), name === 'refs' ? [] : ['HEAD']), 'Unexpected checkout admin directory contents');
-        if (name === 'logs') entry(join(file, 'HEAD'));
+        if (name === 'logs') {
+          // Only this log may hold a commit made here. Hunts just move between commits.
+          entry(join(file, 'HEAD'));
+          requireProof(records(text(join(file, 'HEAD')), '\n').every(row => /^[^\t]*(?:\t(?:checkout: .*)?)?$/.test(row)), 'Commits made in the checkout');
+        }
       } else {
         requireProof(['HEAD', 'index', 'commondir', 'gitdir', 'ORIG_HEAD'].includes(name), 'Unexpected checkout admin entry');
         entry(file);
@@ -137,43 +167,40 @@ export function inspectHuntTree(repo, key) {
     }
     entry(join(common, 'objects', 'pack'), true);
     requireProof(!readdirSync(join(common, 'objects', 'pack')).some(name => name.endsWith('.promisor')), 'Partial Git history');
-    const hintRef = 'refs/remotes/origin/HEAD', hint = git(['symbolic-ref', '-q', '--no-recurse', hintRef], 1);
-    requireProof(hint === null ? git(['show-ref', '--exists', hintRef], 2) === null : /^refs\/remotes\/origin\/.+\n$/.test(hint), 'Invalid default branch hint');
-    const refs = (hint === null ? ['main', 'master'] : [line(hint).slice('refs/remotes/origin/'.length)]).map(name => `refs/heads/${name}`);
-    const local = refs.filter(ref => git(['show-ref', '--exists', ref], 2) !== null);
-    requireProof(local.length === 1 && git(['symbolic-ref', '-q', local[0]], 1) === null, 'Missing or ambiguous local default branch');
-    const tip = line(git(['show-ref', '--hash', '--verify', local[0]]));
-    requireProof(oid.test(tip) && git(['cat-file', '-t', tip]) === 'commit\n', 'Invalid local default tip');
-    const history = records(git(['rev-list', '--objects', '--no-object-names', '--missing=print', tip]), '\n');
-    requireProof(history.includes(tip) && history.every(id => oid.test(id) && id.length === tip.length)
-      && git(['merge-base', '--is-ancestor', head, tip]) === '', 'Unverified local history');
+    // The commit must outlive the checkout: complete locally, and held by a branch or remote-tracking ref.
+    const history = records(git(['rev-list', '--objects', '--no-object-names', '--missing=print', head]), '\n');
+    requireProof(history.includes(head) && history.every(id => oid.test(id) && id.length === head.length)
+      && git(['for-each-ref', '--count=1', '--contains', head, '--format=%(refname)', 'refs/heads', 'refs/remotes']) !== '',
+    'Unverified local history');
 
     const tracked = new Map(), dirs = new Set();
-    const expected = records(treeGit(['ls-tree', '-rz', '--full-tree', head]), '\0').map(row => {
-      const match = /^(100644|100755) blob ([0-9a-f]+)\t(.+)$/s.exec(row);
+    const expected = records(treeGit(['ls-tree', '-rlz', '--full-tree', head]), '\0').map(row => {
+      const match = /^(100644|100755) blob ([0-9a-f]+) +(\d+)\t(.+)$/s.exec(row);
       requireProof(match && oid.test(match[2]), 'Unsupported tracked entry');
-      const [, mode, blob, name] = match;
+      const [, mode, blob, size, name] = match;
       requireProof(name.split('/').every(part => part && !['.', '..', '.git'].includes(part.toLowerCase())) && !tracked.has(name), 'Invalid tracked path');
-      tracked.set(name, { mode, blob });
+      tracked.set(name, { mode, blob, size: Number(size) });
       for (let dir = dirname(name); dir !== '.'; dir = dirname(dir)) dirs.add(dir);
       return `H ${mode} ${blob} 0\t${name}`;
     });
     requireProof(isDeepStrictEqual(records(treeGit(['ls-files', '--sparse', '-vz', '--stage']), '\0'), expected), 'Index differs from HEAD');
     requireProof(treeGit(['diff-index', '--cached', '--ita-invisible-in-index', '--no-ext-diff',
       '--no-textconv', '--ignore-submodules=none', head, '--']) === '', 'Cached changes or intent to add');
+    const files = [];
     function walk(dir, prefix = '') {
       for (const bytes of readdirSync(dir, { encoding: 'buffer' })) {
         const name = decoder.decode(bytes), file = join(dir, name), relative = prefix + name;
         if (relative === '.git') continue;
         if (dirs.delete(relative)) { entry(file, true); walk(file, relative + '/'); continue; }
         const trackedFile = tracked.get(relative);
-        requireProof(trackedFile && Boolean(entry(file).mode & 0o100) === (trackedFile.mode === '100755')
-          && readFileSync(file).equals(probe(path, ['cat-file', 'blob', trackedFile.blob], undefined, true)), 'Checkout contents differ from HEAD');
+        requireProof(trackedFile && Boolean(entry(file).mode & 0o100) === (trackedFile.mode === '100755'), 'Checkout contents differ from HEAD');
+        files.push({ file, ...trackedFile });
         tracked.delete(relative);
       }
     }
     walk(path);
     requireProof(!tracked.size && !dirs.size, 'Missing checkout entries');
+    requireProof(sameContents(path, files), 'Checkout contents differ from HEAD');
     return { status: 'CANDIDATE', path, adminDir, head, latestRun: { head, at: lastRun.at } };
   } catch (error) { return { status: 'KEEP', reason: error.message || 'Tree proof unavailable' }; }
 }

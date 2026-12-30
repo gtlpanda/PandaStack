@@ -29,8 +29,10 @@ import { claudeAgentSettings, readAgentConfig, validateConcurrency } from "../..
 import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { statePath } from "./config.mjs";
-import { errorChannelVerdict, readClaudeResult } from "../../../../core/skills/native-runtime/claude-result.mjs";
-import { claudeExecArgs, runClaudeExec } from "../../../../core/skills/native-runtime/claude-exec.mjs";
+import { errorChannelVerdict } from "../../../../core/skills/native-runtime/claude-result.mjs";
+import { installChecks } from '../../../../core/skills/native-runtime/codex-installs.mjs'
+import { providerDetails } from '../../../../core/skills/native-runtime/launch-settings.mjs'
+import { readProviderResult } from '../../../../core/skills/native-runtime/provider-adapter.mjs'
 import { countPassing, featureById, nextFeature, readBlockers, readFeatures, readProgress, writeFeatures, blockedClosure } from "./features.mjs";
 import { frozenChanges, gateHasPaths, gateLine, gitControlChanges, gitControlDigest, reuseLines, runGate } from "./gate.mjs";
 import { cacheDigest, dropCache, treeDigest } from "./gate-cache.mjs";
@@ -42,9 +44,7 @@ import { buildEnv, evidencePromptLine, sessionConfigEnv, git, sh, quote } from "
 import { evidenceDirProblem } from "./evidence.mjs";
 import { isOurs } from "../../../build/skills/build-app/driver/proc.mjs";
 import { clearStopFailure, readSession, readStopFailure, writeSession } from "./session.mjs";
-import { runCodex, readCodexResult } from "./codex.mjs";
-import { checkCodexLaunch } from "./codex-installs.mjs";
-import { observeContextLaunch } from './context-receipt.mjs';
+import { launchAdapter } from './provider-launch.mjs'
 import { finishCodexBuilder, finishCodexReview } from "./codex-gate.mjs";
 import { runFeatureTests } from "./tests.mjs";
 import { countUnreviewed } from "./review-baseline.mjs";
@@ -443,7 +443,7 @@ async function runLoopWork(config, options, decisionTrace) {
         log(`iteration ${iteration + 1}: ${feature.id} — ${feature.title} (base ${base.slice(0, 8)}, ${passingBefore} passing)`);
         started = Date.now();
         control = gitControlDigest(config);
-        exitCode = await runClaude(config, {
+        exitCode = await runProviderSession(config, {
           role: "builder",
           prompt: decisionGate ? config.prompt + decisionGate.context : config.prompt,
           beforeLaunch: decisionGate ? () => {
@@ -465,7 +465,7 @@ async function runLoopWork(config, options, decisionTrace) {
       } finally { decisionGate?.close(); }
       if (interrupted) return 130;
       const elapsed = Math.round((Date.now() - started) / 1000);
-      const result = config.backend === "codex" ? readCodexResult(iterLog) : readClaudeResult(iterLog);
+      const result = readProviderResult(config.backend, iterLog, 'claude')
       if (config.backend === "codex") countCodexTokens(codexTokens, result);
       else totalCost += Number(result?.total_cost_usd ?? 0);
 
@@ -650,17 +650,17 @@ function preflight(config, log) {
       log(`preflight: uncommitted changes from an earlier attempt are kept for the next session:\n${dirty.split("\n").slice(0, 20).join("\n")}`);
     }
   }
-  const bin = config.backend === "codex" ? config.codexBin : config.claudeBin;
-  const claude = sh(config, `command -v ${quote(bin)}`);
-  if (!claude.ok) {
+  const provider = providerDetails(config.backend, 'claude')
+  const bin = config[provider.binKey]
+  const available = sh(config, `command -v ${quote(bin)}`)
+  const installed = installChecks(provider.installLayout)
+  if (!available.ok) {
     log(`preflight: ${bin} not found on PATH`);
     failed = true;
-  } else if (config.backend === "codex") {
-    // Log which Codex runs. Refuse only when it is older than another install on PATH;
-    // a lone outdated Codex is logged, not refused.
-    const codex = checkCodexLaunch(bin, buildEnv(config).PATH, config.root);
-    log(`preflight: ${codex.message}`);
-    if (!codex.ok) failed = true;
+  } else if (installed) {
+    const install = installed.checkLaunch(bin, buildEnv(config).PATH, config.root)
+    log(`preflight: ${install.message}`)
+    if (!install.ok) failed = true
   }
   for (const check of config.preflight ?? []) {
     const result = sh(config, check.command, { timeoutMs: 120_000 });
@@ -735,42 +735,8 @@ export function sessionSettings(config) {
   return { ...native, model: config.model ?? native.model, env, hooks, permissions: { deny: [...deny, "Bash(git push)", "Bash(git push *)", "Bash(rm -rf *)", "Bash(curl *)", "Bash(wget *)", "Bash(npx *)"] } };
 }
 
-async function runClaude(config, options) {
-  if (config.backend === "codex") return runClaudeWork(config, options);
-  return withTrackedRun(autobuildTracking(config, "session"), () => runClaudeWork(config, options));
-}
-
-async function runClaudeWork(config, { role, prompt, appendSystemPrompt, maxTurns, maxBudgetUsd, allowedTools, logFile, beforeLaunch, onContextSupplied, onContextUncertain }) {
-  if (config.backend === "codex") {
-    const feedback = statePath(config, "codex-feedback.txt");
-    if (role === "builder" && existsSync(feedback)) prompt += `\nPrevious gate feedback:\n${readFileSync(feedback, "utf8")}`;
-    return runCodex(config, { role, prompt, appendSystemPrompt, logFile, beforeLaunch, onContextSupplied, onContextUncertain }, track);
-  }
-  // What the host's gate reported after the previous session on this feature (claude-host).
-  const hostFeedback = role === "builder" ? readHostFeedback(config) : null;
-  if (hostFeedback) prompt += `\nThe gate that ran after the previous session on ${hostFeedback.feature} failed. Fix this first:\n${hostFeedback.feedback.slice(-8000)}`;
-  const settingsFile = statePath(config, `session-settings.json`);
-  writeFileSync(settingsFile, `${JSON.stringify(sessionSettings(config), null, 2)}\n`);
-  const env = buildEnv(config, {
-    AUTOBUILD_ACTIVE: "1",
-    HARNESS_ACTIVE: "1",
-    AUTOBUILD_ROLE: role,
-    HARNESS_ROLE: role,
-    AUTOBUILD_HOME: HOME,
-    ...sessionConfigEnv(config),
-    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
-    CLAUDE_CODE_RETRY_WATCHDOG: "1",
-    CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS: String(config.limits.watchdogMaxWaitMs),
-  });
-  const args = claudeExecArgs({
-    prompt, model: config.model, maxTurns, maxBudgetUsd, permissionMode: "dontAsk", settingsFile,
-    allowedTools, disallowedTools: config.disallowedTools, strictMcpConfig: true, appendSystemPrompt, includeHookEvents: true,
-  });
-  beforeLaunch?.();
-  return runClaudeExec(config.claudeBin, args, {
-    cwd: config.root, env, logFile,
-    onSpawn: (child) => { track(child); observeContextLaunch(child, { onContextSupplied, onContextUncertain }); },
-  });
+async function runProviderSession(config, options) {
+  return launchAdapter(config.backend).session(config, options, { track, sessionSettings, readHostFeedback })
 }
 
 // A Codex session's token usage, when it reported any. A missing or malformed count (absent, null, a
@@ -855,13 +821,8 @@ async function probeUntilAvailable(config, log, limits, sleepMs, maxWaitHours = 
 // One one-turn probe session on the configured provider: { code, result }.
 async function runProbe(config) {
   const probeLog = statePath(config, "probe.jsonl");
-  const env = buildEnv(config, { CLAUDE_CODE_RETRY_WATCHDOG: "0" });
-  const code = config.backend === "codex"
-    ? await runCodex(config, { role: "probe", prompt: "Reply OK.", logFile: probeLog }, track)
-    : await runClaudeExec(config.claudeBin,
-      claudeExecArgs({ prompt: "Reply with OK.", model: config.probeModel, maxTurns: 1, tools: "", strictMcpConfig: true }),
-      { cwd: config.root, env, logFile: probeLog, oneLog: true, onSpawn: track });
-  return { code, result: config.backend === "codex" ? readCodexResult(probeLog) : readClaudeResult(probeLog) };
+  const code = await launchAdapter(config.backend).probe(config, probeLog, track)
+  return { code, result: readProviderResult(config.backend, probeLog, 'claude') }
 }
 
 /**
@@ -893,7 +854,7 @@ async function runReview(config, { since, iteration, runId, log, cacheBefore }) 
     `Append each finding as one line to ${config.progressFile}: 'REVIEW ${date}: DEFECT <file:line> <title> — <scenario; suggested fix>' for a bug in built code, 'REVIEW ${date}: PROPOSED-FEATURE <title> — <why>' for missing work, or 'BLOCKER <ID>: <why>' only for a pending feature whose test or contract is wrong. ` +
     `If there are no findings, append 'REVIEW ${date}: no drift or defects found'. Do not change code, tests or the feature list. Commit only ${config.progressFile} with message 'chore(review): drift review after ${iteration} iterations'. Then stop.`;
   log(`review: comparing ${since.slice(0, 8)}..${base.slice(0, 8)}`);
-  const exitCode = await runClaude(config, {
+  const exitCode = await runProviderSession(config, {
     role: "review",
     prompt,
     appendSystemPrompt: `No human is present. Never ask questions. You may only write ${config.progressFile}.`,
@@ -902,7 +863,7 @@ async function runReview(config, { since, iteration, runId, log, cacheBefore }) 
     allowedTools: config.reviewTools,
     logFile: reviewLog,
   });
-  const result = config.backend === "codex" ? readCodexResult(reviewLog) : readClaudeResult(reviewLog);
+  const result = readProviderResult(config.backend, reviewLog, 'claude')
   keepOwnGateMemory(config, cacheBefore, "review", log);
   if (config.backend === "codex") finishCodexReview(config, { base, exitCode, result, log });
   if (classifyOutcome({ result }).kind === 'provider_refusal') {
