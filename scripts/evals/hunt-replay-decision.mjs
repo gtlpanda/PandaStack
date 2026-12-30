@@ -1,0 +1,25 @@
+// Decide whether a matched hunt replay is ready for review.
+const MIN_PAIRS = 15
+const ALPHA_RECIPROCAL = 20n
+
+export function replayDecision(pairs, target) {
+  const usable = pairs.filter(({ old, new: next }) => old?.finished && next?.finished && !old.declined && !next.declined)
+  const wins = usable.filter(({ old, new: next }) => !old.settled && next.settled).length
+  const losses = usable.filter(({ old, new: next }) => old.settled && !next.settled).length
+  const measure = target === 'tokens' ? 'tokens' : 'opened'
+  const measured = target ? usable.filter(pair => pair.old[measure] != null && pair.new[measure] != null) : []
+  const improvements = measured.filter(pair => pair.new[measure] < pair.old[measure]).length
+  const regressions = measured.filter(pair => pair.new[measure] > pair.old[measure]).length
+  const differences = improvements + regressions
+  const outcomes = 1n << BigInt(differences)
+  let tail = 1n, combinations = 1n
+  for (let i = 1; i <= Math.min(improvements, regressions); i++) {
+    combinations = combinations * BigInt(differences - i + 1) / BigInt(i)
+    tail += combinations
+  }
+  const targetMet = measured.length === usable.length && improvements > regressions && 2n * tail * ALPHA_RECIPROCAL < outcomes
+  const p = measured.length ? Math.min(1, Number(2n * tail * 10n ** 16n / outcomes) / 1e16) : null
+  const decision = usable.length < MIN_PAIRS ? 'inconclusive' : losses > wins ? 'reject'
+    : targetMet ? 'eligibleForReview' : 'inconclusive'
+  return { decision, pairs: usable.length, wins, losses, improvements, regressions, p }
+}
