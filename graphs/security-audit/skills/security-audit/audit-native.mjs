@@ -17,7 +17,9 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Refusal, Usage, loadRun, nextStep, parseInitArgs, raiseBudget, readJson, writeJson } from './audit-run.mjs'
+import { readDeclined } from './declined-steps.mjs'
 import { openAuditJournal } from './dispatch-journal.mjs'
+import { projectDeclines } from './native-declines.mjs'
 import { runNativeAuditStage } from './native-stage.mjs'
 import { NATIVE_DIR, createNativeCodexHost } from './native-codex.mjs'
 import { loadOfferingCatalog } from '../../../../core/skills/native-runtime/catalog.mjs'
@@ -140,7 +142,8 @@ function openJournal(runDir, native, grant, log) {
 
 function summary(runDir) {
   const { meta } = loadRun(runDir)
-  return `status=${meta.run_status} agents_spent=${meta.agents_spent}${meta.budget === null ? '' : ` budget=${meta.budget}`}`
+  const gaps = readDeclined(runDir)?.gaps ?? []
+  return `status=${meta.run_status} agents_spent=${meta.agents_spent}${meta.budget === null ? '' : ` budget=${meta.budget}`}${gaps.length ? ` declined=${gaps.length}` : ''}`
 }
 
 // The end of a run: its three reports exist and are not empty, and the status says whether the pass was complete.
@@ -179,6 +182,7 @@ async function drive(runDir, own, log) {
     for (;;) {
       const next = nextStep(loadRun(runDir))
       if (next.step === 'done') break
+      projectDeclines(runDir)   // before every step, a helper's too: no unit declined here or in another run at this commit is planned again
       if (stopRequested || controller.signal.aborted) return { code: 3, line: `AUDIT: PAUSED interrupted between stages; resume with: audit-native.mjs resume ${runDir}` }
       if (Object.hasOwn(HELPER_COMMANDS, next.step)) {
         if (!runHelper(next.step, runDir, log)) return { code: 1, line: `AUDIT: FAIL the ${next.step} helper refused; run ${runDir} is left as it is` }

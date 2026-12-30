@@ -586,8 +586,11 @@ async function recon() {
   if (PART === 'facts') {
     const bad = requireParts(RECON_IDS.map(id => `recon${id}`))
     if (bad) return finish('escalate', bad)
+    // A researcher the provider declined at this commit is not asked again: its area comes back with no fact and the reason as its limit.
+    const skip = A.skip ?? {}
+    if (!isObj(skip) || !Object.entries(skip).every(([id, why]) => RECON_IDS.includes(id) && isText(why))) return finish('escalate', 'args.skip must map a researcher to the reason it is left out')
     phase('Recon')
-    const answers = await pool(RECON_IDS, MAX_PARALLEL, id => callNode('researcher', `recon-${id}`, reconPrompt(id), RESEARCH_SCHEMA))
+    const answers = await pool(RECON_IDS, MAX_PARALLEL, id => (Object.hasOwn(skip, id) ? { items: [], limits: [skip[id]] } : callNode('researcher', `recon-${id}`, reconPrompt(id), RESEARCH_SCHEMA)))
     const failures = []
     const facts = RECON_IDS.map((id, i) => {
       const r = answers[i]
@@ -598,7 +601,7 @@ async function recon() {
       return null
     })
     ledger.results = { part: 'facts', facts: facts.filter(Boolean) }
-    return failures.length ? finish('escalate', failures.join('; ')) : finish('done', `${facts.reduce((n, f) => n + f.items.length, 0)} facts from ${facts.length} researchers`)
+    return failures.length ? finish('escalate', failures.join('; ')) : finish('done', `${facts.reduce((n, f) => n + f.items.length, 0)} facts from ${facts.length - Object.keys(skip).length} researchers`)
   }
   const bad = requireParts(['ranking', 'architectureSummary', 'ledger'])
   if (bad) return finish('escalate', bad)

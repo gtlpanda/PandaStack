@@ -1,8 +1,9 @@
 // Runs whole native audits of the toy app on the fake `codex`, with chosen leaves declined or failing, and says which leaves were sent. Not a test file.
+import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mkRepo, sandbox } from './audit-fixtures.mjs'
+import { meta, mkRepo, sandbox } from './audit-fixtures.mjs'
 import { TOY_FILES } from './toy-app.mjs'
 import { main } from '../skills/security-audit/audit-native.mjs'
 
@@ -10,12 +11,12 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const FAKE = join(HERE, '..', '..', '..', 'tests', 'fixtures', 'fake-source-only-codex.mjs')
 const ANSWERS = join(HERE, 'native-declining-answers.mjs')
 
-// `decline` and `fail` are patterns of agent IDs: one is declined in the provider's own words, the other ends as an ordinary failure. Both can be changed between runs.
-export function fakeAudit(name, { decline = '', fail = '', repo = mkRepo(TOY_FILES, name) } = {}) {
+// The rules (native-declining-answers.mjs) are patterns of agent IDs: `decline` in the provider's own words, `fail` as an ordinary failure. `answer` changes them between runs.
+export function fakeAudit(name, { repo = mkRepo(TOY_FILES, name), ...firstRules } = {}) {
   const work = mkdtempSync(join(sandbox, `${name}-`)), auth = join(work, 'auth.json'), sentFile = join(work, 'sent'), rules = join(work, 'rules.json'), bin = join(work, 'codex')
   writeFileSync(auth, 'not-a-real-login-file', { mode: 0o600 })
-  const answer = next => writeFileSync(rules, JSON.stringify({ decline: '', fail: '', ...next }))
-  answer({ decline, fail })
+  const answer = next => writeFileSync(rules, JSON.stringify(next))
+  answer(firstRules)
   writeFileSync(bin, `#!/bin/sh\nFAKE_CODEX_ANSWER='${ANSWERS}' FAKE_RULES='${rules}' FAKE_SENT='${sentFile}' exec ${process.execPath} ${FAKE} "$@"\n`)
   chmodSync(bin, 0o755)
   const sent = () => (existsSync(sentFile) ? readFileSync(sentFile, 'utf8').trim().split('\n').filter(Boolean) : [])
@@ -26,8 +27,34 @@ export function fakeAudit(name, { decline = '', fail = '', repo = mkRepo(TOY_FIL
     return { code, lines, sent: sent().slice(before), dir: lines.map(l => /native run (\S+):/.exec(l)?.[1]).find(Boolean) }
   }
   return {
-    repo, answer,
+    repo, work, answer,
     run: (extra = []) => call(['run', repo, '--full', ...(extra.includes('--budget') ? [] : ['--budget', '60']), '--max-parallel', '2', ...own, ...extra]),
     resume: dir => call(['resume', dir, ...own]),
   }
+}
+
+export const reportOf = dir => readFileSync(join(dir, 'REPORT.md'), 'utf8')
+
+// What holds for every declined step, whatever it was: the run ends incomplete because of it, with its report; each agent was sent once; resuming sends nothing; and a new audit at the
+// same commit, where nothing would be declined any more, ends incomplete too. Returns the two runs for what is particular to the step. `compare` adds an audit that declined nothing.
+export async function declinedAudit(name, decline, { compare = false } = {}) {
+  const f = fakeAudit(name, { decline })
+  const first = await f.run()
+  const declined = first.sent.filter(l => new RegExp(decline).test(l))
+  assert.ok(declined.length > 0, `nothing was declined: ${first.sent.join(' ')}`)
+  assert.equal(new Set(declined).size, declined.length, `a declined agent was sent again: ${first.sent.join(' ')}`)
+  const ended = run => {
+    assert.equal(run.code, 5, run.lines.join('\n'))
+    assert.match(run.lines.at(-1), /^AUDIT: DONE status=incomplete .* declined=[1-9]/)
+    assert.equal(meta(run.dir).incomplete_reason, 'provider_declined')
+    assert.match(reportOf(run.dir), /### Declined by codex: [1-9]/)
+    assert.match(reportOf(run.dir), /An audit on another provider may take them/)
+  }
+  ended(first)
+  const resumed = await f.resume(first.dir)
+  assert.deepEqual([resumed.code, resumed.sent], [5, []])
+  f.answer({})
+  const second = await f.run()
+  ended(second)
+  return { first, second, ...(compare && { plain: await fakeAudit(name).run() }) }
 }

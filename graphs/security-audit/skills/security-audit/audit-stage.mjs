@@ -36,8 +36,9 @@ import { applyCriticProblems, criticTransitionContext, criticBudgetExhausted, cr
 import { RECON_IDS, checkFacts } from './audit-facts.mjs'
 import { companions, ordinary, parts, resolve as resolveBlock } from './blocks.mjs'
 import { CLIP, architectureOf, baseInput, blockText, clipText, clipValue, profileName, profilePart } from './audit-inputs.mjs'
-import { applyConsolidate, applyValidate, consolidateInput, validateInput } from './audit-verdicts.mjs'
+import { applyConsolidate, applyValidate, closeConsolidation, consolidateInput, validateInput } from './audit-verdicts.mjs'
 import { applyVerify, verifyInput } from './audit-verify.mjs'
+import { PROVIDER_DECLINED, STEPS, endWithout, isDeclined, leaveOut } from './declined-steps.mjs'
 import { CRITIC_MANIFEST_FILE, CRITIC_SECTION, criticStageInput, criticStageScript, planCriticManifest } from './critic-stage.mjs'
 
 // Found from the real file, so the install symlink (~/.claude/skills/security-audit) does not matter, as in upstream.mjs.
@@ -64,7 +65,7 @@ const show = v => String(JSON.stringify(v)).slice(0, 80)
 const STAGE_NAME = /^([0-9]{2,})-([a-z0-9-]+)$/
 const stagesDir = runDir => join(runDir, 'stages')
 
-function listStages(runDir) {
+export function listStages(runDir) {
   const dir = stagesDir(runDir)
   if (!existsSync(dir)) return []
   return readdirSync(dir, { withFileTypes: true })
@@ -122,11 +123,17 @@ function feedbackFor(runDir, file, scope) {
   return mine.length ? { feedback: { attempt: mine.length, of: MAX_SYNTH_ATTEMPTS, problems: mine.at(-1).problems } } : {}
 }
 
+const notResearched = why => `This area was not researched: ${why}.`   // the limit the synthesizer is told of a researcher the run goes without
+
 // The stage input for one part of recon: plain data, the text upstream's own files hold (blocks.mjs slices it, nothing here retypes it).
 export function reconInput(runDir, meta, part) {
   const base = { stage: 'recon', part, tree: join(runDir, 'tree'), maxParallel: meta.limits.max_parallel, execution: { capability: meta.execution_capability, blockers: meta.execution_blockers } }
   const p = parts()
-  if (part === 'facts') return { ...base, parts: Object.fromEntries(RECON_IDS.map(id => [`recon${id}`, p[`recon${id}`].text])) }
+  if (part === 'facts') {
+    const declined = RECON_IDS.filter(id => isDeclined(runDir, STEPS.recon(id)))
+    const why = declined.length ? leaveOut(runDir, declined.map(STEPS.recon)) : null
+    return { ...base, ...(declined.length && { skip: Object.fromEntries(declined.map(id => [id, notResearched(why)])) }), parts: Object.fromEntries(RECON_IDS.map(id => [`recon${id}`, p[`recon${id}`].text])) }
+  }
   return {
     ...base, profile: meta.profile, scope_paths: meta.scope_paths, prior: priorSummary(runDir), facts: readFacts(runDir), ...feedbackFor(runDir, SEED_FEEDBACK, undefined),
     parts: {
@@ -252,10 +259,62 @@ function stopOnCriticBudget(runDir, run, step, who) {
   refuse(`${REASONS.critic}: the budget no longer covers ${who} (--budget ${run.meta.budget}, ${run.meta.agents_spent} spent); no agent was launched, ${deferred} planned unit(s) were deferred and the run is marked incomplete`)
 }
 
+// ---------- a step the provider declined (declined-steps.mjs) ----------
+// Without a critic or a minter the hunt cannot go on: what is still planned is deferred, and the candidates it has are validated.
+function endHuntDeclined(runDir, run, step) {
+  const why = leaveOut(runDir, [step])
+  return { why, deferred: stopHunting(runDir, PROVIDER_DECLINED, run) }
+}
+// Asked before a stage is planned: a step declined earlier at this commit, by this run or another, is not sent.
+function stopOnDecline(runDir, run, step, who) {
+  if (!isDeclined(runDir, step)) return
+  const { why, deferred } = endHuntDeclined(runDir, run, step)
+  appendEvent(runDir, { cmd: 'plan', stage: step, result: 'refused', reason: PROVIDER_DECLINED, counts: { deferred } })
+  refuse(`${who} was ${why} at this commit and is not asked again; hunting stops here, ${deferred} planned unit(s) were deferred, and what was found is still validated`)
+}
+// Without a synthesizer, or without any researcher, there is nothing to hunt: the run ends with its report.
+function stopReconOnDecline(runDir, part) {
+  const areas = RECON_IDS.map(STEPS.recon)
+  const steps = isDeclined(runDir, STEPS.synthesis) ? [STEPS.synthesis] : part === 'facts' && areas.every(s => isDeclined(runDir, s)) ? areas : []
+  if (!steps.length) return
+  const why = endWithout(runDir, steps)
+  appendEvent(runDir, { cmd: 'plan', stage: 'recon', result: 'refused', reason: PROVIDER_DECLINED, part })
+  refuse(`${steps.length > 1 ? 'every reconnaissance researcher' : 'the synthesizer of the coverage units'} was ${why} at this commit and is not asked again; without it nothing can be hunted, so no agent was launched. An audit on another provider can do it`)
+}
+// A stage that came back without a result because its agent was declined is settled here, as done without it. Null for any other escalation, which is planned again.
+function settleDeclined({ runDir, run, stage, input, result, event, notes }) {
+  // The cost and the result are saved first, and `goWithout` moves the run on last, as in every applier.
+  const finish = (steps, effect, goWithout) => {
+    recordSpend(runDir, stage.name, result.budgetSpent)
+    writeJson(join(stage.dir, 'result.json'), result)
+    event('declined', {}, PROVIDER_DECLINED)
+    notes.push(`${steps.join(', ')}: ${goWithout(runDir, steps)}; ${effect}`)
+    return { summary: `${input.part} declined=true agents=${result.budgetSpent}`, notes, then: `node audit-run.mjs next ${runDir}` }
+  }
+  if (input.part === 'facts') {
+    // An area that was left out from the start came back with a placeholder, not with facts.
+    const got = isObj(result.results) && Array.isArray(result.results.facts) ? result.results.facts.filter(f => isObj(f) && !Object.hasOwn(input.skip ?? {}, f.agent)) : []
+    const missing = RECON_IDS.filter(id => !got.some(f => f.agent === id))
+    // Nothing missing, or another failure among them: the next plan asks that researcher again, and leaves out the declined ones.
+    if (!missing.length || !missing.every(id => isDeclined(runDir, STEPS.recon(id)))) return null
+    if (!got.length) return finish(missing.map(STEPS.recon), 'nothing can be hunted, and the run ends with its report', endWithout)
+    const why = leaveOut(runDir, missing.map(STEPS.recon))
+    notes.push(`reconnaissance goes on without ${missing.join(', ')}: ${why}`)
+    const facts = RECON_IDS.map(id => got.find(f => f.agent === id) ?? { agent: id, items: [], limits: [notResearched(why)] })
+    return APPLIERS.recon({ runDir, run, stage, input, result: { ...result, status: 'done', results: { part: 'facts', facts } }, event, notes })
+  }
+  const step = { synthesize: STEPS.synthesis, critic: STEPS.critic, mint: STEPS.mint, consolidate: STEPS.consolidate }[input.part]
+  if (step === undefined || !isDeclined(runDir, step)) return null
+  if (step === STEPS.synthesis) return finish([step], 'nothing can be hunted, and the run ends with its report', endWithout)
+  if (step === STEPS.consolidate) return finish([step], 'the candidates are validated as they stand', (dir, steps) => { const why = leaveOut(dir, steps); closeConsolidation(dir, why); return why })
+  return finish([step], 'hunting stops, what is still planned is deferred, and what was found is still validated', () => endHuntDeclined(runDir, run, step).why)
+}
+
 // How each step is planned: the stage directory's label, the part, and the input. A gate that stops the stage refuses here, before anything is written.
 const PLANNERS = {
   recon(runDir, run) {
     const part = existsSync(join(runDir, 'recon-facts.json')) ? 'synthesize' : 'facts'
+    stopReconOnDecline(runDir, part)
     // The strict gate before any agent runs, again for this part: a retry must not spend past a budget the run was given (SKILL.md: never exceed it silently).
     const gate = reconGate(run.meta.profile, run.meta.budget, run.meta.agents_spent, part)
     if (!gate.ok) {
@@ -282,11 +341,13 @@ const PLANNERS = {
     return { label: `hunt-w${next.wave}`, part: 'hunt', input }
   },
   critic(runDir, run, next) {
+    stopOnDecline(runDir, run, STEPS.critic, 'the coverage critic')
     stopOnCriticBudget(runDir, run, 'critic', 'the critic')
     return { label: `critic-${next.kind}-w${next.wave}`, part: 'critic', input: criticInput(runDir, run, next) }
   },
   mint(runDir, run, next) {
     const input = mintInput(runDir, run, next)
+    if (input.proposals.length) stopOnDecline(runDir, run, STEPS.mint, 'the minter')
     if (input.proposals.length) stopOnCriticBudget(runDir, run, 'mint', 'the minter')   // with nothing to mint no agent is called, so nothing is gated
     return { label: `mint-${input.kind}-w${next.wave}`, part: 'mint', input }
   },
@@ -385,6 +446,7 @@ export function pendingNativeApplication(runDir) {
 // cannot fit one script ends the run as every wave stage does. The dispatch is native-critic.mjs's; this only plans and writes.
 function planCriticPartitionStage(runDir, run, next) {
   const started = Date.now()
+  stopOnDecline(runDir, run, STEPS.critic, 'the coverage critic')
   stopOnCriticBudget(runDir, run, 'critic', 'the critic')
   // graphInput of critic-partitions.mjs says every partition critic follows a hunting wave; a critic of a ledger no wave hunted would be told something false.
   if (next.hunted === false) refuse('the critic of a ledger no hunting wave ran cannot be partitioned: its partition prompt would claim a wave hunted it; nothing was changed')
@@ -612,6 +674,8 @@ export function applyStage(runDir, returnedFile) {
   const event = (outcome, extra = {}, reason = null) => appendEvent(runDir, { cmd: 'apply', stage: next.step, result: outcome, reason, duration_ms: Date.now() - started, part: input.part, stage_dir: stage.name, agents: result.budgetSpent, ...extra })
   // The agents ran whatever they returned, so what they cost is recorded for an escalation too, and the result is kept.
   if (result.status === 'escalate') {
+    const settled = settleDeclined({ runDir, run, stage, input, result, event, notes })
+    if (settled) return settled
     recordSpend(runDir, stage.name, result.budgetSpent)
     writeJson(join(stage.dir, 'result.json'), result)
     event('escalated', {}, result.reason)

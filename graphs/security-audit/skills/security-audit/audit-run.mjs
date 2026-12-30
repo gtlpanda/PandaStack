@@ -468,14 +468,17 @@ function describePrior(path, source, repo) {
   }
 }
 
+// The run-<N> directories in `parent`, by number.
+export function runDirsIn(parent) {
+  const own = lexists(parent) ? readdirSync(parent, { withFileTypes: true }).filter(e => e.isDirectory() && RUN_NAME.test(e.name)) : []
+  return own.sort((a, b) => Number(a.name.slice(4)) - Number(b.name.slice(4))).map(e => realpathSync(join(parent, e.name)))
+}
+
 // run-<N> directories in each of `parents` ([dir, source] pairs, each numerically), then each --prior directory
 // not already among them. The claimed run itself is never its own prior.
 export function discoverPriors(parents, current, explicit, repo) {
   const found = new Map()
-  for (const [parent, source] of parents) {
-    const own = lexists(parent) ? readdirSync(parent, { withFileTypes: true }).filter(e => e.isDirectory() && RUN_NAME.test(e.name)) : []
-    for (const e of own.sort((a, b) => Number(a.name.slice(4)) - Number(b.name.slice(4)))) if (!found.has(realpathSync(join(parent, e.name)))) found.set(realpathSync(join(parent, e.name)), source)
-  }
+  for (const [parent, source] of parents) for (const path of runDirsIn(parent)) if (!found.has(path)) found.set(path, source)
   for (const dir of explicit) if (!found.has(realpathSync(dir))) found.set(realpathSync(dir), '--prior')
   found.delete(realpathSync(current))
   return [...found].map(([path, source]) => describePrior(path, source, repo))
@@ -529,6 +532,8 @@ export function nextStep({ meta, state, ledger, findings }) {
   // it keeps (VALIDATION-AND-REPORTING.md, Phase 6). Hunting stops where it is and the candidates it has are still
   // validated; a run that stopped before any hunting has nothing to validate.
   if (ending) {
+    // Straight after seed a Codex run may already hold carried records, which wait for their verifiers and not for a hunter.
+    if (state.last === 'seed' && meta.run_status === 'in_progress') { needLedger(); if (awaitingVerifier(ledger) > 0) return coverageDone() }
     if (['init', 'recon', 'seed'].includes(state.last)) return toReport()
     if (HUNTING.includes(state.last)) { needLedger(); return coverageDone() }
   }

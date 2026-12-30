@@ -23,6 +23,7 @@ import { QUICK_DEFERRED, rulesOf } from './audit-profile.mjs'
 import { validateFindingsFile, validateLedgerFile } from './upstream.mjs'
 import { cell, code, fence, fenceTag, inline, plain, plural, where } from './audit-md.mjs'
 import { metadataProblems, validateRunAuthority } from './audit-run.mjs'
+import { PROVIDER_DECLINED, readDeclined } from './declined-steps.mjs'
 import { parsePool, parseDecisions } from './audit-findings.mjs'
 import { criticResultProblems } from './audit-ledger.mjs'
 import { validateFindingsDocument, validateLedgerDocument } from './upstream.mjs'
@@ -54,6 +55,7 @@ const WHY = {
   ledger_rejected_by_validator: 'upstream\'s validator rejected coverage-ledger.json when the report was made (the file changed after it was written, or the validator did), so no coverage figure from it is reported',
   complete_check_failed: 'complete-check found the run not completable',
   stage_input_too_large: 'a stage input did not fit one Workflow script',
+  [PROVIDER_DECLINED]: 'the provider declined a part of the work, which is listed below',
 }
 
 // ---------- the data a report is made of ----------
@@ -69,7 +71,7 @@ export function reportContext(runDir, rejected = { findings: null, ledger: null 
   const critic = readJson(join(runDir, 'critic.json'))
   const link = ledger ? linkCheck({ runDir, records, ledger, decisions, pool, meta }) : { problems: [], unresolved: [] }
   const missing = rejected.findings !== null && rejected.findings !== MISSING ? FINDINGS_REJECTED : meta.incomplete_reason ?? 'no_record_written'
-  return { meta, state, ledger, records, decisions, rejected, priors: Array.isArray(priors) ? priors : [], critic: isObj(critic) ? critic : null, unresolved: unresolvedOf({ meta, records, decisions, pool, link, missing }), problems: [...rejectionProblems(rejected), ...problemsOf(runDir, meta)] }
+  return { meta, state, ledger, records, decisions, rejected, declined: readDeclined(runDir), priors: Array.isArray(priors) ? priors : [], critic: isObj(critic) ? critic : null, unresolved: unresolvedOf({ meta, records, decisions, pool, link, missing }), problems: [...rejectionProblems(rejected), ...problemsOf(runDir, meta)] }
 }
 // Why a file is not read: what upstream's validator said when it rejected the file, or that a run marked complete has no such file (complete-check requires both).
 export const MISSING = 'the file is missing'
@@ -108,6 +110,28 @@ const boundariesOf = (ctx, fp) => [...new Set(linkedUnits(ctx.ledger, fp).map(u 
 const traceLine = (r, table = false) => { const t = list(r.trace); return t.length ? `${where(t[0].file, t[0].line, table)} (${inline(t[0].kind, 20)})${t.length > 1 ? ` → ${where(t.at(-1).file, t.at(-1).line, table)} (${inline(t.at(-1).kind, 20)})` : ''}` : '(no trace)' }
 const countBy = (items, key) => items.reduce((m, i) => m.set(key(i), (m.get(key(i)) ?? 0) + 1), new Map())
 
+// What each declined step was, in words, by the name declined-steps.mjs gives it.
+const DECLINED_WORK = {
+  synthesis: () => 'the synthesis of the coverage units: nothing could be hunted without it', critic: () => 'the coverage critic: hunting stopped there',
+  mint: () => 'the units for the gaps the critic found: hunting stopped there', consolidate: () => 'the grouping of candidates by root cause: each was validated as it stands',
+  recon: area => `reconnaissance area ${code(area, 20)}`, unit: (id, ctx) => `the hunt of ${unitsOf(ctx.ledger, [id]).map(labelOf)[0] ?? code(id, 400)}`,
+  validate: fp => `the validation of candidate ${code(fp)}`, verify: fp => `the final check of record ${code(fp)}`, replacement: fp => `the check of the replacement of record ${code(fp)}`,
+}
+function declinedLines(ctx) {
+  const { gaps = [], unreadable = [], provider } = ctx.declined ?? {}
+  const out = [], by = inline(provider ?? '', 40)
+  if (gaps.length) {
+    out.push('', `### Declined by ${by}: ${plural(gaps.length, 'step')}`, '',
+      `This audit went without these. ${by} is not asked for them again at this commit. An audit on another provider may take them: it finds this run and hunts its deferred units first.`, '')
+    for (const step of gaps) { const [kind] = step.split(':', 1); out.push(`- ${DECLINED_WORK[kind](step.slice(kind.length + 1), ctx)}`) }
+  }
+  if (unreadable.length) {
+    out.push('', '### Other runs whose journal could not be read', '', `A step ${by} declined in one of these is not known here, so it may have been asked again:`, '')
+    for (const u of unreadable) out.push(`- ${code(u.run, 400)}: ${plain(u.why, 200)}`)
+  }
+  return out
+}
+
 function statusSection(ctx) {
   const { meta, unresolved } = ctx
   const out = ['## Status', '']
@@ -117,6 +141,7 @@ function statusSection(ctx) {
     out.push(`The run is **INCOMPLETE** (${code(meta.incomplete_reason, 80)}): ${WHY[meta.incomplete_reason] ?? 'see the reason'}. This is a partial pass.`)
   }
   if (ctx.problems.length) out.push('', 'What went wrong:', '', ...ctx.problems.map(p => `- ${inline(p, 400)}`))
+  out.push(...declinedLines(ctx))
   if (unresolved.length) {
     out.push('', `### Unresolved candidates: ${plural(unresolved.length, 'fingerprint')}, not findings`, '',
       'Candidate validation or record verification did not finish for these. They are leads that no independent verifier settled; none is a finding under any verdict, and none is in findings.json.', '',

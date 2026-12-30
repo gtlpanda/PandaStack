@@ -10,6 +10,7 @@ import { assertAuditJournalOwner, readAuditJournal } from './dispatch-journal.mj
 import { createAuditCriticStageCheckpoints, createAuditStageCheckpoints } from './native-checkpoints.mjs'
 import { criticInvocationIds } from './critic-stage.mjs'
 import { readCriticManifest, runCriticPartitions } from './native-critic.mjs'
+import { projectDeclines } from './native-declines.mjs'
 import { publishPartialReport, readPartialReport } from './audit-report.mjs'
 import { inspectSnapshotProtection } from './snapshot-protection.mjs'
 import { createNativeRuntime } from '../../../../core/skills/native-runtime/runtime.mjs'
@@ -86,6 +87,7 @@ export async function runNativeAuditStage(options) {
       result.budgetSpent = readAuditJournal(runDir).rows.filter(r => owned.includes(r.input?.invocationId)).length
     } else result = await runtime.run('security-audit-flow', stageInput, { invocationId: plan.invocationId })
     writeJson(plan.returned, result)
+    projectDeclines(runDir)
     const applied = apply()
     publish()
     value = { stageName: plan.stage.name, invocationId: plan.invocationId, result, applied }

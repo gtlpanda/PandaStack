@@ -21,6 +21,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CARRIED, REASONS, Usage, advanceState, appendEvent, countStatuses, formatNext, git, isCommitId, loadRun, markIncomplete, nextStep, readJson, refuse, waveAllowance, writeJson } from './audit-run.mjs'
 import { BlockError, companions, ordinary, resolve as resolveBlock } from './blocks.mjs'
+import { STEPS as DECLINABLE, isDeclined, leaveOut } from './declined-steps.mjs'
 import { PROFILES, QUICK_DEFERRED, QUICK_SUBSYSTEM_REF, rulesOf } from './audit-profile.mjs'
 import { canonicalCoverageId, isSafeRelativePath, validateFindingsFile, validateLedgerDocument, validateLedgerFile } from './upstream.mjs'
 
@@ -352,6 +353,14 @@ export const criticBudgetExhausted = meta => meta.budget !== null && meta.budget
 // A unit no hunter will take, unassigned with the reason. Only for a unit with no live evidence (planned, in_progress, or just reopened by reassign()).
 const deferUnit = (u, reason) => ({ ...u, status: 'deferred', agent_id: null, unresolved: [reason] })
 
+// The units of `units` the provider declined to hunt, deferred with that reason, by coverage_id: named gaps, neither failed nor to be retried.
+function declinedUnits(runDir, units) {
+  const declined = units.filter(u => isDeclined(runDir, DECLINABLE.unit(u.coverage_id)))
+  if (!declined.length) return new Map()
+  const why = leaveOut(runDir, declined.map(u => DECLINABLE.unit(u.coverage_id)))
+  return new Map(declined.map(u => [u.coverage_id, deferUnit(u, why)]))
+}
+
 // Defers every unit a hunter would take or already has been given (a wave planned and not run), with the reason, without ending the run: upstream's
 // budget_cannot_reserve_critics_and_validation, after which the retained final-clean critic records the gap. Returns how many units it deferred (none
 // when it already ran). A unit assigned and not yet merged has no evidence, so it can be deferred; a unit a verifier owns is not hunter work.
@@ -388,14 +397,17 @@ export function planWave(runDir) {
   const started = Date.now()
   const run = loadRun(runDir)
   const { wave } = expectStep(run, 'plan-wave')
-  const { meta, ledger } = run
+  const { meta } = run
   if (criticBudgetExhausted(meta)) {
     const deferred = exhaustCriticBudget(runDir, run)
     finish(runDir, 'plan-wave', started, { hunters: 0, assigned: 0, deferred, still_planned: 0 }, { wave }, { reason: REASONS.critic, wave, assignments: [] })
     return { summary: `wave=${wave} hunters=0 assigned=0 deferred=${deferred} reason=${REASONS.critic}`, notes: [] }
   }
+  // A unit the provider declined to hunt at this commit, in this run or an earlier one, is given to no hunter of it.
+  const patched = declinedUnits(runDir, run.ledger.filter(isHunterWork))
+  const ledger = run.ledger.map(u => patched.get(u.coverage_id) ?? u)
   const { work, allowance, groups, funded } = wavePlan(meta, ledger)
-  const patched = new Map()
+  const leftOut = patched.size
   let hunters = []
   if (allowance.hunters === 0) {
     // Upstream: launch no hunter from this wave and defer its planned units (HUNTING.md, "A budget bounds it the same way").
@@ -413,11 +425,12 @@ export function planWave(runDir) {
   }
   const next = ledger.map(u => patched.get(u.coverage_id) ?? u)
   commitLedger(runDir, next)
-  const deferred = allowance.hunters === 0 ? work.length : 0
+  const unfunded = allowance.hunters === 0 ? work.length : 0
+  const deferred = unfunded + leftOut
   const assigned = hunters.reduce((n, h) => n + h.units.length, 0)
-  finish(runDir, 'plan-wave', started, { hunters: hunters.length, assigned, deferred, still_planned: work.length - assigned - deferred }, { wave },
-    { reason: deferred ? allowance.reason : null, wave, assignments: hunters.map(h => ({ agent_id: h.agent_id, coverage_ids: h.units.map(u => u.coverage_id) })) })
-  return { summary: `wave=${wave} hunters=${hunters.length} assigned=${assigned} deferred=${deferred}${deferred ? ` reason=${allowance.reason}` : ''}`, notes: [] }
+  finish(runDir, 'plan-wave', started, { hunters: hunters.length, assigned, deferred, still_planned: work.length - assigned - unfunded }, { wave },
+    { reason: unfunded ? allowance.reason : null, wave, assignments: hunters.map(h => ({ agent_id: h.agent_id, coverage_ids: h.units.map(u => u.coverage_id) })) })
+  return { summary: `wave=${wave} hunters=${hunters.length} assigned=${assigned} deferred=${deferred}${unfunded ? ` reason=${allowance.reason}` : ''}${leftOut ? ` declined=${leftOut}` : ''}`, notes: [] }
 }
 
 // ---------- merge-wave ----------
@@ -492,8 +505,8 @@ export function mergeWave(runDir, results) {
   const unknown = Object.keys(results).filter(id => !hunters.has(id))
   if (unknown.length) refuse(`results for hunter(s) this wave did not plan: ${unknown.join(', ')}`)
 
-  const patched = new Map(), notes = [], newCandidates = [], queued = []
-  const tally = { merged: 0, failed: 0, deferred: 0, ignored_entries: 0, orphan_candidates: 0, dropped_uncovered: 0 }
+  const patched = declinedUnits(runDir, assigned.filter(u => !isObj(results[u.agent_id]))), notes = [], newCandidates = [], queued = []
+  const tally = { merged: 0, failed: 0, deferred: patched.size, ignored_entries: 0, orphan_candidates: 0, dropped_uncovered: 0 }
   for (const [agent, units] of hunters) {
     const result = Object.hasOwn(results, agent) ? results[agent] : null
     const shaped = isObj(result) && ['units', 'candidates', 'hardening', 'uncovered'].every(k => Array.isArray(result[k]))
@@ -505,6 +518,7 @@ export function mergeWave(runDir, results) {
     tally.ignored_entries += stray
     const done = []
     for (const unit of units) {
+      if (patched.has(unit.coverage_id)) { notes.push(`${unit.coverage_id} (${agent}): ${patched.get(unit.coverage_id).unresolved[0]}; deferred`); continue }
       const matches = entries.filter(e => e.coverage_id === unit.coverage_id)
       const outcome = !shaped ? { reason: 'no result, or not { units, candidates, hardening, uncovered } arrays' } : matches.length !== 1 ? { reason: `the result lists this unit ${matches.length} times, not once` } : applyUnitResult(unit, matches[0], candidates, runDir)
       if (outcome.unit) { done.push(outcome.unit); continue }

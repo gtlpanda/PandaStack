@@ -23,6 +23,7 @@ import { LEDGER_FILE, MAX_CANDIDATE_BYTES } from './audit-ledger.mjs'
 import { refProblem } from './audit-facts.mjs'
 import { isSafeAgentId, validateFindingsDocument, validateFindingsFile, validateLedgerFile } from './upstream.mjs'
 import { rulesOf } from './audit-profile.mjs'
+import { PROVIDER_DECLINED, readDeclined } from './declined-steps.mjs'
 
 export const CONFIRMED_REACHABLE = false   // plan D1 A: nothing in v1 can establish a bounded local observed result
 // PandaStack's own reason strings (upstream's five are in audit-run.mjs REASONS). validation_budget_exhausted is upstream's, and is used for
@@ -413,8 +414,8 @@ export function completeProblems(runDir) {
 export function finishRun(runDir) {
   const { meta } = loadRun(runDir)
   if (meta.run_status === 'incomplete') return { ok: false, status: 'incomplete', problems: [], message: `the run is incomplete (${meta.incomplete_reason}): it stays so, and the report discloses why` }
-  const ending = endingReason(meta)
-  if (ending !== null) { markIncomplete(runDir, ending, { final: true }); return { ok: false, status: 'incomplete', problems: [], message: `the run is marked incomplete (${ending}), and the report discloses why` } }
+  const ending = endingReason(meta) ?? (readDeclined(runDir)?.gaps.length ? PROVIDER_DECLINED : null)   // a step the provider declined is a gap: such a run is never complete
+  if (ending !== null && meta.run_status === 'in_progress') { markIncomplete(runDir, ending, { final: true }); return { ok: false, status: 'incomplete', problems: [], message: `the run is marked incomplete (${ending}), and the report discloses why` } }
   const { problems } = completeProblems(runDir)
   if (problems.length === 0) { markComplete(runDir); return { ok: true, status: 'complete', problems, message: 'every candidate has an independent final disposition and every retained record passed Phase 5: the run is complete' } }
   if (meta.run_status === 'complete') return { ok: false, status: 'complete', problems, message: `the run is marked complete and ${problems.length} problem(s) were found: it is not downgraded` }

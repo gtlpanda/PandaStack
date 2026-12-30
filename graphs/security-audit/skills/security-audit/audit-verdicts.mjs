@@ -15,6 +15,7 @@ import { CLIP, PHASE5, architectureOf, baseInput, blockText, clipText, clipValue
 import { CANDIDATES_FILE, CONFIRMED_WITHOUT_EVIDENCE, HISTORY_FILE, MAX_TRIES, VERDICTS, agentId, decisionsOf, ensureDecisions, entryOf, historyOf, needsPhase5, readPool, recordAgent, recordProblems, saveDecisions, transitionProblem } from './audit-findings.mjs'
 import { companions, parts } from './blocks.mjs'
 import { rulesOf } from './audit-profile.mjs'
+import { STEPS, declinedBy, endWithout, isDeclined, leaveOut } from './declined-steps.mjs'
 
 const isObj = v => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isText = v => typeof v === 'string' && v.trim() !== ''
@@ -32,9 +33,12 @@ export const MAX_CONSOLIDATE_BYTES = 300_000
 // Consolidation is optional work: with fewer than two candidates there is nothing to group, with the budget at its last agent it would take the one a verifier
 // needs, and with an input that cannot fit one script it cannot run. Each of these closes the step with no merge and says why (the same thing an invalid
 // grouping does: the candidates are validated as they stand).
-export function skipConsolidation(runDir, why) {
+export function closeConsolidation(runDir, why) {
   writeJson(join(runDir, CONSOLIDATION_FILE), { version: 1, stage: null, applied: false, problems: [why], groups: [] })
   advanceState(runDir, 'consolidate')
+}
+export function skipConsolidation(runDir, why) {
+  closeConsolidation(runDir, why)
   appendEvent(runDir, { cmd: 'plan', stage: 'consolidate', result: 'skipped', reason: why })
   refuse(`consolidation skipped: ${why}; no agent was launched and nothing was merged. The candidates are validated as they stand: \`audit-run.mjs next\` says validate`)
 }
@@ -48,6 +52,7 @@ export function consolidateInput(runDir, run) {
   }))
   const input = { ...baseInput(runDir, run.meta, 'consolidate'), architecture_md: architectureOf(runDir), candidates, parts: { consolidation: blockText(CONSOLIDATION) } }
   if (pool.length < 2) skipConsolidation(runDir, `${pool.length} candidate(s): fewer than two have nothing to group`)
+  if (isDeclined(runDir, STEPS.consolidate)) skipConsolidation(runDir, `the grouping was ${leaveOut(runDir, [STEPS.consolidate])} at this commit and is not asked again`)
   const left = run.meta.budget === null ? Infinity : run.meta.budget - run.meta.agents_spent
   // Validation funds floor(left / verifiersPerCandidate) candidates (validateInput below: two in standard and deep, which keep a Phase 5 verifier each; one in quick). The grouping's
   // one agent is worth spending only when it does not lower that number: in standard at 2 left it would leave 1, which funds none.
@@ -261,9 +266,19 @@ function closeValidation(runDir, run, decisions) {
   advanceState(runDir, 'validate')
 }
 
+// A candidate whose verifier the provider declined, by this run or an earlier one at this commit: no other verifier of that provider is given it, so it stays unvalidated.
+const candidateDeclined = (runDir, fingerprint) => isDeclined(runDir, STEPS.validate(fingerprint))
+function leaveOutDeclined(runDir, decisions) {
+  const declined = decisions.entries.filter(e => e.state === 'pending' && candidateDeclined(runDir, e.fingerprint))
+  if (!declined.length) return decisions
+  const out = markUnvalidated(decisions, declined, endWithout(runDir, declined.map(e => STEPS.validate(e.fingerprint))))
+  saveDecisions(runDir, out)
+  return out
+}
+
 export function validateInput(runDir, run) {
   const pool = readPool(runDir)
-  let decisions = ensureDecisions(runDir, pool)
+  let decisions = leaveOutDeclined(runDir, ensureDecisions(runDir, pool))
   const pending = decisions.entries.filter(e => e.state === 'pending')
   const left = run.meta.budget === null ? Infinity : Math.max(0, run.meta.budget - run.meta.agents_spent)
   const rules = rulesOf(run.meta)
@@ -345,7 +360,9 @@ export function applyValidate({ runDir, run, stage, input, result, event, notes,
   // Every verifier of a round of first tries returned nothing: that is the environment (an agent the session cannot see yet), not any candidate. No try is used and the
   // stage is planned again, as a failed recon is. In a round of retries a missing result is a failed try like any other, which is what bounds the loop.
   const fresh = input.candidates.every(c => entryOf(decisions, c.fingerprint)?.attempts.length === 0 && entryOf(decisions, c.fingerprint)?.state === 'pending')
-  if (fresh && ids.every(id => got[id] === null)) {
+  const declined = new Set(input.candidates.filter(c => got[c.agent_id] === null && candidateDeclined(runDir, c.fingerprint)).map(c => c.fingerprint))
+  const others = input.candidates.filter(c => !declined.has(c.fingerprint))
+  if (fresh && others.length && others.every(c => got[c.agent_id] === null)) {
     recordSpend(runDir, stage.name, result.budgetSpent)
     writeJson(join(stage.dir, 'result.json'), result)
     event('escalated', {}, 'every verifier returned nothing')
@@ -369,6 +386,10 @@ export function applyValidate({ runDir, run, stage, input, result, event, notes,
     history = recordAgent(history, e.fingerprint, 'validator', c.agent_id)
     const judged = judgeValidator(runDir, e, got[c.agent_id], cache)
     if (judged.decision) { tally.decided += 1; return { ...e, state: 'decided', decision: judged.decision, record: judged.record, verifier_id: c.agent_id, decided_in: stage.name, phase5: phase5Of(judged.record, c.agent_id) } }
+    if (declined.has(e.fingerprint)) {
+      tally.unvalidated += 1
+      return { ...e, attempts: [...e.attempts, { id: c.agent_id, stage: stage.name, kind: 'declined', problems: [declinedBy(runDir)] }], state: 'unvalidated', unresolved: declinedBy(runDir) }
+    }
     const attempts = [...e.attempts, { id: c.agent_id, stage: stage.name, kind: judged.kind, problems: judged.problems }]
     if (attempts.length < MAX_TRIES) { tally.retried += 1; return { ...e, attempts } }
     tally.unvalidated += 1
@@ -377,7 +398,8 @@ export function applyValidate({ runDir, run, stage, input, result, event, notes,
   const out = { ...decisions, rounds: { ...decisions.rounds, validate: Math.max(decisions.rounds.validate, input.round) }, entries }
   saveDecisions(runDir, out)
   writeJson(join(runDir, HISTORY_FILE), history)
-  for (const e of entries) if (e.state === 'unvalidated') markIncomplete(runDir, e.unresolved)
+  endWithout(runDir, [...declined].map(STEPS.validate))
+  for (const e of entries) if (e.state === 'unvalidated' && !candidateDeclined(runDir, e.fingerprint)) markIncomplete(runDir, e.unresolved)
   recordSpend(runDir, stage.name, result.budgetSpent)
   writeJson(join(stage.dir, 'result.json'), result)
   const pending = entries.filter(e => e.state === 'pending').length
