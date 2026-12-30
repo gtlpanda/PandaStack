@@ -164,15 +164,23 @@ export function recordSpend(runDir, key, invocations) {
 // complete run is never marked down. Returns the standing reason. run-metadata.json has one writer: this module.
 // `downgrade` is for one caller and one reason: the report finding that a file complete-check passed is now one a vendored validator rejects, so the run's claim of
 // completeness is false (the only way a complete run is ever marked down; every other caller refuses it).
-export function markIncomplete(runDir, reason, { downgrade = false } = {}) {
+//
+// A run with a dispatch journal (a Codex run) can send no leaf once it is marked incomplete, and what it has still needs its verifiers. So its reason is kept as `ending_reason`
+// while it stays in_progress, `next` treats it as an incomplete run, and finishRun (audit-findings.mjs) marks it at the end (`final`).
+const JOURNAL_DIR = 'native-dispatch'
+export const endingReason = meta => (meta.run_status === 'incomplete' ? meta.incomplete_reason : meta.run_status === 'in_progress' ? meta.ending_reason ?? null : null)
+export const endsIncomplete = meta => meta.run_status === 'incomplete' || endingReason(meta) !== null
+export function markIncomplete(runDir, reason, { downgrade = false, final = false } = {}) {
   if (typeof reason !== 'string' || reason.trim() === '') throw new TypeError(`an incomplete_reason is non-empty text, not ${JSON.stringify(reason)}`)
   const file = join(runDir, 'run-metadata.json')
   const meta = readJson(file)
   if (meta === undefined) refuse(`${runDir} has no run-metadata.json: it is not a run directory`)
   if (meta.run_status === 'complete' && downgrade !== true) refuse('a complete run cannot be marked incomplete')
-  if (meta.run_status === 'incomplete') return meta.incomplete_reason
-  writeJson(file, { ...meta, run_status: 'incomplete', incomplete_reason: reason })
-  return reason
+  const standing = endingReason(meta) ?? reason
+  if (meta.run_status === 'incomplete') return standing
+  if (meta.run_status === 'in_progress' && !final && lexists(join(runDir, JOURNAL_DIR))) writeJson(file, { ...meta, ending_reason: standing })
+  else writeJson(file, { ...meta, run_status: 'incomplete', incomplete_reason: standing })
+  return standing
 }
 
 // Marks the run complete: upstream's terminal state (a), only after audit-findings.mjs complete-check has found every candidate decided and every retained
@@ -506,7 +514,8 @@ const candidateFingerprints = ledger => new Set(ledger.flatMap(u => [...(u.statu
 // `ledger` and `findings` are undefined when the file does not exist. Throws a refusal when disk is inconsistent.
 export function nextStep({ meta, state, ledger, findings }) {
   const go = (step, extra = {}) => ({ step, ...extra })
-  const toReport = () => go('report', meta.run_status === 'incomplete' ? { reason: meta.incomplete_reason } : {})   // the report discloses why
+  const ending = endsIncomplete(meta)
+  const toReport = () => go('report', ending ? { reason: endingReason(meta) } : {})   // the report discloses why
   if (state.last === 'report') {
     if (meta.run_status === 'in_progress') refuse('the report is written but run_status is still in_progress: a finished run is complete or incomplete')
     return go('done', { status: meta.run_status, reason: meta.incomplete_reason })
@@ -519,8 +528,8 @@ export function nextStep({ meta, state, ledger, findings }) {
   // Terminal state (b), an incomplete run, discloses its gap in the report, but only after Phase 5 passed for every record
   // it keeps (VALIDATION-AND-REPORTING.md, Phase 6). Hunting stops where it is and the candidates it has are still
   // validated; a run that stopped before any hunting has nothing to validate.
-  if (meta.run_status === 'incomplete') {
-    if (['init', 'recon', 'seed'].includes(state.last)) return go('report', { reason: meta.incomplete_reason })
+  if (ending) {
+    if (['init', 'recon', 'seed'].includes(state.last)) return toReport()
     if (HUNTING.includes(state.last)) { needLedger(); return coverageDone() }
   }
   switch (state.last) {
@@ -558,7 +567,7 @@ export function nextStep({ meta, state, ledger, findings }) {
     case 'write-findings': {
       // A first write that failed leaves no findings.json (the previous file is left alone, and there was none) and says so in stage-state.json: the run is incomplete (with its own reason, or
       // the one it already had, which stands), and the report says why. Only that explains a missing file.
-      if (findings === undefined && state.write_failed === true && meta.run_status === 'incomplete') return toReport()
+      if (findings === undefined && state.write_failed === true && ending) return toReport()
       if (!Array.isArray(findings)) refuse('findings.json is missing or not an array after write-findings')
       // Quick merges Phase 3 and Phase 5 (VALIDATION-AND-REPORTING.md, Phase 5): its validate stage was the records' final check, and write-findings ended the run.
       if (rulesOf(meta).mergedValidation) return toReport()
