@@ -85,6 +85,12 @@ async function hunt(f, { decline = [], limited = [], bugs = {}, verdict = 'confi
     mode, fixBranch: f.prep.branch, processRunner, elsewhere, log: line => logs.push(line), isolationProbe: () => ({ pidns: true }), ...options })
   return { ...run, sent, logs, commands }
 }
+// How often provider-report counts a declined step, one number per row.
+function declineCounts(f) {
+  const r = spawnSync(process.execPath, [join(REPO, 'scripts/pandastack.mjs'), 'provider-report', '--repo', f.repo, '--json'], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  return JSON.parse(r.stdout).map(line => line.declined).filter(Boolean)
+}
 const withFixture = fn => async () => { const f = fixture(); try { await fn(f) } finally { f.close() } }
 const declinedIn = ledger => [...(ledger.runs.at(-1).declined ?? [])].sort()
 const row = (ledger, lens) => ledger.coverage.find(c => c.lens === lens)
@@ -263,9 +269,15 @@ await test('when every hunter declines, each lens is a gap: the hunt finishes, i
   assert.deepEqual([status(f).hunted, status(f).disposition], [true, 'manual_review'])
   assert.match(awaitingFill(r.ledger, f.prep.stateDir, [], () => true)[0], new RegExp(`awaiting .*${all[0].slice(6)}.* on claude .*--fill`))
 }))
-await test('when some hunters decline and the rest fail, the hunt is unfinished', withFixture(async f => {
+await test('when some hunters decline and the rest fail, the hunt is unfinished and the earlier hunt is left as it was', withFixture(async f => {
+  const first = await hunt(f, { bugs: { logic: [BUG] } })
+  const head = commitCode(f, 'export const add = (a, b) => Number(a) + Number(b) + 0;\n'); prepare(f, 'next')
+  writeFileSync(join(f.prep.stateDir, 'ledger.json'), JSON.stringify(first.ledger)) // a hunt started from the command line keeps it
   const r = await hunt(f, { decline: ['hunt: security'], limited: ['hunt: logic', 'hunt: regression', 'hunt: contract', 'hunt: errors', 'hunt: concurrency'] })
-  assert.deepEqual([r.code, r.ledger.status, status(f).hunted], [8, 'escalate', false])
+  assert.deepEqual([r.code, r.ledger.status, status(f).hunted, r.ledger.runs.at(-1).head], [8, 'escalate', false, head])
+  assert.ok(first.ledger.findings.length)
+  assert.deepEqual([r.ledger.target, r.ledger.findings, r.ledger.coverage], [first.ledger.target, first.ledger.findings, first.ledger.coverage])
+  assert.equal(r.commands.some(c => / recheck /.test(c)), false, 'reproductions of the earlier head must not run at this one')
 }))
 
 console.log('== a decline beside another failure')
@@ -413,6 +425,16 @@ await test('old receipts, their decisions and an old declined lens stop nothing:
 }))
 
 console.log('== what else reads a hunt')
+await test('a decline kept beside the ledger is counted once, and a ledger set aside unread does not stop the report', withFixture(async f => {
+  const { ledger } = await hunt(f)
+  await hunt(f, { decline: ['hunt: security'], beforeDecline: () => writeFileSync(ledgerAt(f, ledger.key), '{') })
+  const names = () => readdirSync(f.prep.stateDir).filter(name => /^ledger-/.test(name)).map(name => name.split('-')[1])
+  assert.deepEqual(names(), ['declined'])
+  assert.deepEqual(declineCounts(f), [1])
+  await hunt(f)
+  assert.deepEqual(names(), ['declined', 'unreadable'])
+  assert.deepEqual(declineCounts(f), [1])
+}))
 await test('provider-report counts each declined step of recorded hunts once', withFixture(async f => {
   await hunt(f, { decline: ['hunt: security', 'reproduce: F1'], bugs: { logic: [BUG] } })
   commitCode(f, 'export const add = (a, b) => Number(a) + Number(b) + 0;\n'); prepare(f, 'next')

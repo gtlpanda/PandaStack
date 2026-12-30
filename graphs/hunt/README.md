@@ -106,7 +106,7 @@ Before it prepares anything, a Codex hunt reads the saved ledgers once, so that 
 Codex declined is not sent to it again at the same commit. A decline the ledger cannot
 take is kept beside it, in `ledger-declined-*.json`. If a ledger cannot be read, the hunt
 says a past decline may not be known and goes on; its own unreadable ledger is set aside
-as `ledger-unreadable-*.json`. Receipts (`native-hunt-refusal-*.json`) that older versions
+as `ledger-unreadable-*.json`, and every later hunt names it until you delete it. Receipts (`native-hunt-refusal-*.json`) that older versions
 left are ignored and may be deleted, so a decline recorded only in one is not known.
 A `native-hunt.lock` an older version kept after a decline is cleared when its recorded
 process is gone, and kept otherwise.
