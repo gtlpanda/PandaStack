@@ -80,7 +80,8 @@ export function sandboxEnv(base = process.env) {
   const env = {}
   for (const [key, value] of Object.entries(base)) if (ENV_ALLOW.test(key) && !SECRET.test(key)) env[key] = value
   if (typeof env.PATH === 'string') env.PATH = absolutePathEntries(env.PATH)
-  return Object.assign(env, { CI: 'true', NO_COLOR: '1' })
+  // pnpm may install before it runs a script, which writes into the repo's installed packages through the links.
+  return Object.assign(env, { CI: 'true', NO_COLOR: '1', pnpm_config_verify_deps_before_run: 'false' })
 }
 
 // What this machine can isolate, probed once. Measured on WSL2 (2026-11-06):

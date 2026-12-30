@@ -31,7 +31,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 `
 const fails = id => `import { sum } from '../sum.mjs'\nassert.equal(sum(2, 2), 4, 'BUGHUNT-${id} sum subtracts')\n`
 
-function fixture(work) {
+function fixture(work, prepare = () => {}) {
   const root = mkdtempSync(join(tmpdir(), 'private-node-modules-'))
   try {
     const repo = join(root, 'repo'), app = join(repo, 'app')
@@ -46,6 +46,7 @@ function fixture(work) {
     put(join(repo, 'suite.test.mjs'), "console.log('no packages needed')\n")
     put(join(app, 'package.json'), '{"devDependencies":{"vitest":"1.0.0"}}')
     for (const dir of [repo, app]) put(join(dir, 'sum.mjs'), 'export const sum = (a, b) => a + b\n')
+    prepare(repo)
     git('add', '.'); git('commit', '-qm', 'base'); git('checkout', '-q', '-b', 'feature')
     for (const dir of [repo, app]) put(join(dir, 'sum.mjs'), 'export const sum = (a, b) => a - b\n')
     git('add', '.'); git('commit', '-qm', 'feature')
@@ -141,4 +142,19 @@ await test('a node_modules that cannot be read as a folder has no packages, and 
     // The folder without permissions cannot be removed as it is.
     if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) chmodSync(path, 0o755)
   }
+}))
+
+const NO_PNPM = NO_ISOLATION || (spawnSync('pnpm', ['--version']).status !== 0 && 'pnpm is not installed')
+await test('pnpm starts no install before the suite, which would write into the repo\'s packages', { skip: NO_PNPM }, () => fixture(({ repo, state, git, evidence, reproduce }) => {
+  const before = listing(join(repo, 'node_modules'))
+  reproduce('F1', 'tests/f1.test.mjs', "import assert from 'node:assert/strict'\n")
+  const { key } = JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')), fix = join(state, 'fix')
+  git('worktree', 'add', '-qb', `bughunt/${key}`, fix, 'HEAD')
+  put(join(fix, 'sum.mjs'), 'export const sum = (a, b) => a + b\n')
+  assert.match(evidence('fix', state, 'F1'), /^FIX: PASS F1$/m)
+  assert.deepEqual(listing(join(repo, 'node_modules')), before)
+}, repo => {
+  put(join(repo, 'lib/package.json'), '{"name":"lib","version":"1.0.0"}')
+  put(join(repo, 'package.json'), '{"type":"module","scripts":{"test":"node suite.test.mjs"},"dependencies":{"lib":"file:./lib"}}')
+  run('pnpm', ['install', '--offline', '--config.verify-deps-before-run=false'], { cwd: repo })
 }))
