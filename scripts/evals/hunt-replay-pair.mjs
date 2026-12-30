@@ -59,18 +59,22 @@ function holdStore(state) {
   const holds = replayHolds(state)
   const file = ({ branchKey, target }) => join(state, 'holds', `${branchKey}-${target.head}.json`)
   // Whole or not at all: a hold that could not be saved leaves nothing, because its step is not sent.
+  const row = (item, status) => ({ branchKey: item.branchKey, head: item.target.head, status, file: file(item) })
   const save = (item, status) => {
-    const path = file(item), row = { branchKey: item.branchKey, head: item.target.head, status }
+    const path = file(item)
     try {
-      writeFileSync(`${path}.tmp`, JSON.stringify(row), { mode: 0o600, flush: true })
+      writeFileSync(`${path}.tmp`, JSON.stringify(row(item, status)), { mode: 0o600, flush: true })
       renameSync(`${path}.tmp`, path)
     } catch (error) { rmSync(`${path}.tmp`, { force: true }); throw error }
-    return { ...row, file: path }
   }
   return {
     reason: item => replayHold(item, holds),
     open: item => save(item, 'pending'),
-    keep: (item, status) => holds.push(save(item, status)),
+    // Held in this replay even if it cannot be saved. The file then still says `pending`.
+    keep(item, status) {
+      holds.push(row(item, status))
+      save(item, status)
+    },
     release: item => rmSync(file(item)),
   }
 }
@@ -89,10 +93,11 @@ async function replayItem(item, order, { store, steps, stopped, run, folders }) 
       open = admitted = true
       steps.used++
     }
+    const retract = () => { admitted = false; steps.used-- }
     const decline = () => { declined = true; store.keep(item, 'declined') }
     const { workspace, logs } = folders(side)
     let arm
-    try { arm = await run(item, side, { workspace, logs, stopped, admit, decline }) }
+    try { arm = await run(item, side, { workspace, logs, stopped, admit, retract, decline }) }
     catch (error) { arm = { error: error.message } }
     finally { rmSync(workspace, { force: true, recursive: true }) }
     await letSignalsIn()
@@ -113,8 +118,8 @@ async function replayItem(item, order, { store, steps, stopped, run, folders }) 
 
 /**
  * Runs every planned item and returns {results, steps, signal}. `prepare({work, stopped})` runs once, and only when there
- * is something to replay. `run(item, side, {workspace, logs, stopped, admit, decline})` replays one version: it calls
- * `letSignalsIn()` and `admit()` right before the step is sent and `decline()` as soon as a decline is read. It returns `finished`, `answered`
+ * is something to replay. `run(item, side, {workspace, logs, stopped, admit, retract, decline})` replays one version: it calls
+ * `letSignalsIn()` and `admit()` right before the step is sent, `retract()` if it is then not sent, and `decline()` as soon as a decline is read. It returns `finished`, `answered`
  * (the provider's answer is known not to be a decline) and `endRun` (why nothing more can be sent, such as a usage limit).
  */
 export async function runReplayPairs(plan, run, prepare = () => {}) {

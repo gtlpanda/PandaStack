@@ -90,7 +90,7 @@ function prepareHunted(version, item, workspace) {
 }
 
 /** The `run` of runReplayPairs: one version of one item, through `provider`. */
-export async function replayArm(item, side, { version, settings, provider, target, workspace, logs, stopped, admit, decline }) {
+export async function replayArm(item, side, { version, settings, provider, target, workspace, logs, stopped, admit, retract, decline }) {
   const lines = []
   let answer = null, stateDir, reportingLens
   const processRunner = async (bin, argv, options) => {
@@ -111,7 +111,9 @@ export async function replayArm(item, side, { version, settings, provider, targe
     if (declined) throw new Error(declined)
     await letSignalsIn()
     admit()
-    const sent = await provider.send(argv, options)
+    await letSignalsIn()
+    if (stopped()) { retract(); throw new Error('stopped before the step was sent') }
+    const sent = await provider.send(argv, options, [item.repo.root, item.repo.common])
     answer = provider.read(sent)
     if (answer.outcome === 'declined') decline()
     copyFileSync(sent.log, join(logs, 'step.jsonl'))

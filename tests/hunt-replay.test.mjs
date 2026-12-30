@@ -104,7 +104,7 @@ await test('prints the plan and sends nothing without --run', withFixture(async 
   for (const expected of [/^old: [0-9a-f]{12}; codex, model test-model, effort high$/m, /^new: .*its uncommitted changes are not used$/m,
     /^item 2: feature-test\/ledger\.json F2 at [0-9a-f]{12}; reproducer, once per version$/m, /^steps: 4 of at most 40, for 2 item\(s\); 0 skipped$/m,
     /^Nothing was sent/m]) assert.match(output, expected)
-  assert.equal(output.includes('cannot run reproductions'), !CAN_CHECK)
+  assert.deepEqual([output.includes('cannot run reproductions'), output.includes('a test the model wrote runs as you')], [!CAN_CHECK, CAN_CHECK])
   assert.deepEqual([f.calls(), existsSync(f.out), existsSync(join(f.root, 'state'))], [[], false, false])
   const stray = join(f.root, 'state/holds/stray.json')
   mkdirSync(dirname(stray), { recursive: true })
@@ -293,6 +293,18 @@ await test('a stop signal while a version is being copied prevents its step', wi
   assert.deepEqual([results[0].old.skipped, results[0].new.skipped, results[1].skip], ['stopped', 'stopped', 'stopped'])
 }))
 
+await test('a stop signal while the hold is being saved prevents its step', withFixture(async f => {
+  const preload = join(f.root, 'preload.mjs')
+  writeFileSync(preload, `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const rename = fs.renameSync
+fs.renameSync = (from, to) => { rename(from, to); if (to.includes('/state/holds/')) process.kill(process.pid, 'SIGTERM') }
+syncBuiltinESMExports()\n`)
+  const { status, output } = await f.run({}, { script: ['hang'], environment: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` } })
+  const { steps, results: [{ old, new: next }] } = f.result()
+  assert.deepEqual([status, steps, f.calls().length, f.held(), old.skipped, next.skipped], [143, 0, 0, [], 'stopped', 'stopped'], output)
+}))
+
 await test('a replay killed during a step never sends that item again', withFixture(async f => {
   const { child, ended } = f.start({ run: true }, { script: ['hang'] })
   while (!f.calls().length && child.exitCode === null) await new Promise(resolve => setTimeout(resolve, 20))
@@ -316,13 +328,15 @@ await test('sends a named endpoint its own address and refuses an unknown provid
     writeFileSync(bin, '#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)))\n', { mode: 0o700 })
     const provider = replayProvider(settings, { env: { AUTOBUILD_CODEX_BIN: bin }, config })
     assert.match(provider.label, /^codex@local:[0-9a-f]{12} \(http:\/\/127\.0\.0\.1:9\), model m, effort high$/)
-    const send = async cwd => {
-      const { log } = await provider.send(['exec', '-'], { cwd, env: process.env, logFile: join(root, 'log'), timeoutMs: 10_000 })
+    const send = async (cwd, sources) => {
+      const { log } = await provider.send(['exec', '-'], { cwd, env: process.env, logFile: join(root, 'log'), timeoutMs: 10_000 }, sources)
       return JSON.parse(readFileSync(log, 'utf8'))
     }
     const sent = await send(root)
     // A step keeps the temporary folders unless its own folder is in one, and never gets the user's extra ones.
-    assert.deepEqual([sent, await send('/')].map(args => args.filter(arg => arg.startsWith('sandbox_workspace_write.')).length), [3, 1])
+    // It loses them as well when the hunted repository, whose installed packages its test uses, is in one.
+    const launches = [sent, await send('/'), await send('/', [root]), await send('/', ['/'])]
+    assert.deepEqual(launches.map(args => args.filter(arg => arg.startsWith('sandbox_workspace_write.')).length), [3, 1, 3, 1])
     assert.deepEqual([sent[0], sent.at(-1), sent.includes('model_providers.pandastack-local.base_url="http://127.0.0.1:9"')], ['exec', '-', true])
     for (const name of ['another', 'toString', 'Codex']) {
       assert.throws(() => replayProvider({ ...settings, provider: name }, { config }), new RegExp(`Unknown provider ${name}. Use codex, claude, local`))
@@ -368,7 +382,7 @@ await test('a file counts as opened only at a path boundary', () => {
   for (const command of ["sed -n '1,9p' skills/bughunt/evidence.mjs", 'cat "evidence.mjs"', 'Read /a/evidence.mjs', 'x=$(cat evidence.mjs)',
     'cat evidence.mjs|head', 'node a/evidence.mjs; ls', 'wc <evidence.mjs',
     String.raw`bash -lc "sed -n '1,9p' \"skills/evidence.mjs\""`, String.raw`bash -lc "bash -c \"cat \\\"evidence.mjs\\\"\""`,
-    `bash -lc "cat 'skills/evidence.mjs'"`, String.raw`bash -lc 'cat '\''evidence.mjs'\'''`]) assert.equal(opensFile(command, 'evidence.mjs'), true, command)
+    'cat \\\nevidence.mjs', `bash -lc "cat 'skills/evidence.mjs'"`, String.raw`bash -lc 'cat '\''evidence.mjs'\'''`]) assert.equal(opensFile(command, 'evidence.mjs'), true, command)
   for (const command of ['cat my-evidence.mjs', 'cat evidence.mjs.bak', 'cat evidenceXmjs', 'cat evidence.mjs/x', 'ls', '',
     String.raw`bash -lc "cat \"my-evidence.mjs\""`, String.raw`bash -lc "cat \"evidence.mjs.bak\""`, String.raw`cat evidence.mjs\ copy`,
     String.raw`cat my\ evidence.mjs`]) {

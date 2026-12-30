@@ -50,6 +50,7 @@ function planLines(plan, providers, canCheck) {
       `item ${index + 1}: ${hunt} ${findingId} at ${short(target.head)}${skip ? `; skipped: ${skip}` : '; reproducer, once per version'}`),
     `steps: ${steps} of at most ${options.maxSteps}, for ${items.length - skipped} item(s); ${skipped} skipped`,
     `target: ${options.target ?? 'none'}; output: ${out}`,
+    ...(canCheck ? ['note: a test the model wrote runs as you, with no network but with your write access, as in every hunt'] : []),
     ...strayHolds.map(file => `note: ${file} cannot be read and does not say what it holds, so it holds nothing`),
     ...(canCheck ? [] : ['note: this host cannot run reproductions, so results stay unknown and the answer will be inconclusive']),
   ]

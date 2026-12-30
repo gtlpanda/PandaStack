@@ -34,9 +34,11 @@ This prints the plan and sends nothing. **`--run` starts real, paid model steps.
 - **Sources are only read.** Work happens in private copies, removed at the end and on a stop signal. The exception is installed `node_modules`: they are shared with the source, as in a normal hunt, so a test
   tool that writes a cache there writes in the source's folder.
 
-- **The host runs nothing a step could change.** The copies and logs are in a private folder beside the holds, wherever
+- **The host runs nothing a model step can write to.** The copies and logs are in a private folder beside the holds, wherever
   `--out` is, and are put in `--out` only after the last step. Codex steps get no extra writable folders from your Codex
-  settings. They lose the temporary folders too if you moved the holds into one.
+  settings. They lose the temporary folders too if the holds or the hunted repository are in one.
+  **Not covered:** the test a model wrote, when `evidence.mjs` runs it. As in every hunt, it has no network but can
+  write wherever you can, also in the copies.
 
 A hold is one file in `~/.local/state/pandastack/hunt-replay/holds`, named after its branch and commit. One marked
 `pending` means the answer was lost, for example because the replay was killed. A person decides whether to remove it.

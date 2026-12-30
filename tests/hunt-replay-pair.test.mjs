@@ -197,6 +197,18 @@ await test('a hold that cannot be saved sends nothing and leaves nothing behind'
   assert.equal((await replay(root, [item(0)])).sent.length, 2)
 }))
 
+await test('a decline that cannot be saved still holds its hunt, now and later', withFolder(async root => {
+  const blocked = join(root, 'state', 'holds', `${holdOf(0)}.tmp`)
+  const { sent, results } = await replay(root, [item(0), item(0, 'F2')], (_row, _side, { decline }) => {
+    mkdirSync(blocked) // the next write of this hold fails
+    try { decline() } catch { /* the hunt runner goes on after an error in a step */ }
+    rmSync(blocked, { recursive: true, force: true })
+    return {}
+  })
+  assert.deepEqual([sent, results[0].old.declined, results[1].skip], [['h0-F1-old'], true, 'declined replay in history'])
+  assert.deepEqual((await replay(root, [item(0)], undefined, { out: 'later' })).sent, [])
+}))
+
 // A folder on another disk than the temporary folder, or undefined on a machine without one.
 const OTHER_DISK = ['/dev/shm', '/tmp', homedir()].find(dir => {
   try { accessSync(dir, constants.W_OK | constants.X_OK); return statSync(dir).dev !== statSync(tmpdir()).dev } catch { return false }
