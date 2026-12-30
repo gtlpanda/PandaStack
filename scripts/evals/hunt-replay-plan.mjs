@@ -18,7 +18,8 @@ const NAME = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/
 // The latest ledger of a hunt (or one set aside, or a fill's), or the saved result of one of its earlier runs.
 const HUNT = /^([a-z0-9][a-z0-9._-]*)\/(?:(?:fills\/[a-zA-Z0-9_-]+\/)?ledger(?:-[a-zA-Z0-9._-]+)?|(native\/[a-zA-Z0-9_-]+\/result))\.json$/
 const REACHED_REPRODUCTION = ['confirmed', 'reproduced', 'preexisting', 'not_reproduced']
-const HELD = new Map([['declined', 'declined replay in history'], ['pending', 'unconfirmed replay in history']])
+const HELD = new Map([['declined', 'declined replay in history'], ['pending', 'unconfirmed replay in history'],
+  ['unwritten', 'replay without a test in history']])
 const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
 export function replayArgs(args) {

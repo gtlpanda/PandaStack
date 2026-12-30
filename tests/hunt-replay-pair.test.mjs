@@ -82,6 +82,23 @@ for (const position of [0, 1]) {
   }
 }
 
+for (const version of [1, 2]) {
+  await test(`version ${version} without a test ends the item, is saved at once, and leaves other hunts alone`, withFolder(async root => {
+    let calls = 0
+    const { sent, results } = await replay(root, [item(0), item(0, 'F2'), item(1)], (row, side, { leaveOut }) => {
+      if (row.hunt !== 'h0' || ++calls !== version) return done
+      leaveOut('no way in')
+      assert.equal(JSON.parse(readFileSync(join(root, 'state', 'holds', holdOf(0)))).status, 'unwritten')
+      return done
+    })
+    const [{ old, new: next }, second, other] = results, mine = version === 1 ? old : next
+    assert.deepEqual([sent.length, mine.finished, mine.declined, mine.unwritten], [version + 2, false, false, 'no way in'])
+    if (version === 1) assert.equal(next.skipped, 'the other version wrote no test')
+    assert.deepEqual([second.skip, other.old.finished, other.new.finished], ['replay without a test in history', true, true])
+    assert.deepEqual(held(root), [holdOf(0)])
+  }))
+}
+
 await test('an unknown answer holds the item, a known failure does not', withFolder(async root => {
   const answers = { h0: {}, h1: { answered: true }, h2: { finished: true, answered: true } }
   const { sent, results } = await replay(root, [item(0), item(1), item(2), item(0, 'F2')], ({ hunt }) => {
@@ -94,6 +111,14 @@ await test('an unknown answer holds the item, a known failure does not', withFol
   assert.deepEqual(held(root), [holdOf(0)])
   const again = await replay(root, [item(0), item(1)], undefined, { out: 'second' })
   assert.deepEqual([again.results[0].skip, again.results[1].skip], ['unconfirmed replay in history', null])
+}))
+
+await test('a usage limit after an answer without a test holds the item and still ends the run', withFolder(async root => {
+  const { sent, results } = await replay(root, [item(0), item(1)], (row, side, { leaveOut }) => {
+    leaveOut('no way in')
+    return { endRun: 'usage limit' }
+  })
+  assert.deepEqual([sent.length, results[1].skip, held(root)], [1, 'usage limit', [holdOf(0)]])
 }))
 
 await test('a usage limit ends the run without holding anything', withFolder(async root => {

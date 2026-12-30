@@ -7,7 +7,8 @@ import { SIDES, replayHold, replayHolds } from './hunt-replay-plan.mjs'
 
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const makeFolder = (path, recursive = false) => mkdirSync(path, { recursive, mode: 0o700 })
-const notStarted = skipped => ({ finished: false, declined: false, skipped })
+const notStarted = skipped => ({ finished: false, declined: false, unwritten: null, skipped })
+const OTHER = { declined: 'the other version was declined', unwritten: 'the other version wrote no test' }
 
 // One replay at a time per user: two could start the two versions of one item blind of each other. The lock is also the
 // replay's private folder: the host runs the copied versions and reads the hunt's files there, so no step may write in it.
@@ -77,36 +78,39 @@ function holdStore(state) {
   }
 }
 
-// Runs one item in `order`. The second version starts only after the first one's answer is known and is not a decline.
+// Runs one item in `order`. The second version starts only after the first one's answer is known, is not a decline and
+// comes with a test.
 async function replayItem(item, order, { store, steps, stopped, run, folders }) {
   const arms = {}
   let open = false
   for (const side of order) {
     await letSignalsIn()
     if (stopped()) { arms[side] = notStarted('stopped'); continue }
-    let admitted = false, declined = false
+    let admitted = false, held = null, unwritten = null
     const admit = () => {
-      if (admitted || declined || stopped() || steps.used >= steps.max) throw new Error('Replay dispatch is not permitted')
+      if (admitted || held || stopped() || steps.used >= steps.max) throw new Error('Replay dispatch is not permitted')
       if (!open) store.open(item)
       open = admitted = true
       steps.used++
     }
     const retract = () => { admitted = false; steps.used-- }
-    const decline = () => { declined = true; store.keep(item, 'declined') }
+    const hold = status => { held = status; store.keep(item, status) }
+    const decline = () => hold('declined')
+    const leaveOut = reason => { unwritten = reason; hold('unwritten') }
     const { workspace, logs } = folders(side)
     let arm
-    try { arm = await run(item, side, { workspace, logs, stopped, admit, retract, decline }) }
+    try { arm = await run(item, side, { workspace, logs, stopped, admit, retract, decline, leaveOut }) }
     catch (error) { arm = { error: error.message } }
     finally { rmSync(workspace, { force: true, recursive: true }) }
     await letSignalsIn()
     if (!admitted && stopped()) { arms[side] = notStarted('stopped'); continue }
-    arms[side] = { ...arm, finished: arm.finished === true && admitted && !declined, declined }
+    arms[side] = { ...arm, finished: arm.finished === true && admitted && !held, declined: held === 'declined', unwritten }
     if (arms[side].finished) continue
     // Whether the provider declined is unknown unless the arm says it answered.
-    const unknown = admitted && !declined && arm.answered !== true
+    const unknown = admitted && !held && arm.answered !== true
     if (unknown) store.keep(item, 'pending')
-    if (unknown || declined) open = false
-    const why = declined ? 'the other version was declined' : 'the other version did not finish'
+    if (unknown || held) open = false
+    const why = OTHER[held] ?? 'the other version did not finish'
     for (const other of SIDES) arms[other] ??= notStarted(why)
     break
   }
@@ -116,8 +120,9 @@ async function replayItem(item, order, { store, steps, stopped, run, folders }) 
 
 /**
  * Runs every planned item and returns {results, steps, signal}. `prepare({work, stopped})` runs once, and only when there
- * is something to replay. `run(item, side, {workspace, logs, stopped, admit, retract, decline})` replays one version: it calls
- * `letSignalsIn()` and `admit()` right before the step is sent, `retract()` if it is then not sent, and `decline()` as soon as a decline is read. It returns `finished`, `answered`
+ * is something to replay. `run(item, side, {workspace, logs, stopped, admit, retract, decline, leaveOut})` replays one version: it
+ * calls `letSignalsIn()` and `admit()` right before the step is sent, `retract()` if it is then not sent, and as soon as the
+ * answer is read `decline()` for a decline or `leaveOut(reason)` for one without a test. It returns `finished`, `answered`
  * (the provider's answer is known not to be a decline) and `endRun` (why nothing more can be sent, such as a usage limit).
  * `summary({results, steps, signal})` is what result.json holds. A stop before the first step leaves no --out behind.
  */

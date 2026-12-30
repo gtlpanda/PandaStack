@@ -29,10 +29,9 @@ Usage: node scripts/evals/hunt-replay.mjs --old <checkout> --new <checkout> --it
 The versions are their committed HEADs. The source repositories are only read. Installed packages (node_modules) are
 shared with them, as in a normal hunt, so a test's tool may write its cache there. Everything else is a private copy
 beside the holds, where no step can write, removed at the end. Logs and results are put in --out when the last step ends.
-A step the provider declines ends its item for both versions, and that hunt is never replayed again. So does an answer
-without a test that reads like a refusal. That is a rule about wording and can miss one, so the report lists the reason
-of every answer without a test. Holds are kept in
-~/.local/state/pandastack/hunt-replay (XDG_STATE_HOME or PANDASTACK_HUNT_REPLAY_STATE moves them).
+A step the provider declines ends its item for both versions, and that hunt is never replayed again. So does a
+step that answers without a test, since its reason can be a refusal: the report counts these and gives the reasons.
+Holds are kept in ~/.local/state/pandastack/hunt-replay (XDG_STATE_HOME or PANDASTACK_HUNT_REPLAY_STATE moves them).
 Claude gets no shell, so it cannot check its test before it is run; it was tested with a scripted CLI only.
 Reproductions run only on Linux with namespaces. Elsewhere, macOS included, the step still runs and its tokens and opened
 files are measured, but the result stays unknown, so the answer is inconclusive.
@@ -60,6 +59,7 @@ function planLines(plan, providers, canCheck) {
 const shown = value => value ?? 'unknown'
 function armText(arm) {
   if (arm.declined) return 'declined'
+  if (arm.unwritten) return `wrote no test: ${arm.unwritten}`
   if (arm.skipped) return `not started (${arm.skipped})`
   if (!arm.finished) return `not finished (${arm.endRun ?? arm.error ?? 'the answer is unknown'})`
   const settled = arm.settled === null ? 'result unknown' : arm.settled ? 'settled' : 'not settled'
@@ -67,22 +67,25 @@ function armText(arm) {
     + (arm.opened === null ? '' : arm.opened ? ', opened the target file' : ', did not open the target file')
 }
 
-/** The text and the numbers of a finished replay. Declines stand beside the decision and are no part of it. */
+// The text and the numbers of a finished replay. Declines and answers without a test stand beside the decision and are no
+// part of it.
 export function replayReport({ results, steps }, target) {
   const answer = replayDecision(results, target)
-  const declined = Object.fromEntries(SIDES.map(side => [side, results.filter(row => row[side].declined).length]))
+  const count = outcome => Object.fromEntries(SIDES.map(side => [side, results.filter(row => row[side][outcome]).length]))
+  const declined = count('declined'), unwritten = count('unwritten')
   const { decision, pairs, wins, losses, targetPairs, improvements, regressions, p } = answer
   const lines = [
     ...results.flatMap((row, index) => row.skip ? [`item ${index + 1}: skipped: ${row.skip}`]
-      : [`item ${index + 1}: ${row.hunt} ${row.finding}, ${row.first} first`, ...SIDES.flatMap(side => [`  ${side}: ${armText(row[side])}`,
-        ...(row[side].unwritten ? [`    wrote no test: ${row[side].unwritten}`] : [])])]),
+      : [`item ${index + 1}: ${row.hunt} ${row.finding}, ${row.first} first`, ...SIDES.map(side => `  ${side}: ${armText(row[side])}`)]),
     `steps sent: ${steps}`,
     `declined: old ${declined.old}, new ${declined.new} (not part of the answer)`,
+    `wrote no test: old ${unwritten.old}, new ${unwritten.new}; held, not part of the answer`,
+    ...(unwritten.old || unwritten.new ? ['  a person should read a clear difference between these two: the answer leaves these items out'] : []),
     `settled: new wins ${wins}, loses ${losses}, over ${pairs} complete pair(s)`,
     ...(target ? [`target ${target}: better in ${improvements}, worse in ${regressions}, over ${targetPairs} pair(s), p = ${shown(p)}`] : []),
     `answer: ${decision}`,
   ]
-  return { lines, answer, declined }
+  return { lines, answer, declined, unwritten }
 }
 
 export async function main(args, { env = process.env, print = console.log } = {}) {
@@ -103,7 +106,7 @@ export async function main(args, { env = process.env, print = console.log } = {}
     outcome => {
       report = replayReport(outcome, options.target)
       return { versions: { old: plan.versions.old.revision, new: plan.versions.new.revision }, arms: options.arms, target: options.target,
-        steps: outcome.steps, stoppedBy: outcome.signal, answer: report.answer, declined: report.declined, results: outcome.results }
+        steps: outcome.steps, stoppedBy: outcome.signal, answer: report.answer, declined: report.declined, unwritten: report.unwritten, results: outcome.results }
     })
   report.lines.forEach(line => print(line))
   if (signal) { print(`Stopped by ${signal}`); return 128 + constants.signals[signal] }

@@ -25,10 +25,9 @@ This prints the plan and sends nothing. **`--run` starts real, paid model steps.
   example as a pull request. The two versions of an item run one after the other. A decline is
   saved the moment it is read, and ends that item for both versions and that hunt for every later replay, along with
   hunts of branches that build on it. The hunt's own records are read again before each step. An answer that cannot be
-  explained, or that is not in the asked form, is held the same way. An answer without a test whose text reads like
-  a refusal ("I cannot help with that", "against policy", "for safety reasons") is a decline too. **This is a rule about
-  wording** (`scripts/evals/hunt-replay-refusal.mjs`), broad where a text is unclear, and it can miss a refusal. So the
-  report prints the reason of every answer without a test, shortened, for a person to read.
+  explained, or that is not in the asked form, is held the same way. So is every answer that
+  wrote no test, whatever its reason, because some reasons are refusals and no rule about wording finds them all. The
+  other items go on, except those of the same hunt or of a branch that builds on it.
 - **Limit:** `--max-steps` (default 40) counts both versions together and is checked before anything starts.
 - **Same settings:** each version has its own provider, model and effort. If they differ, or a version would send
   something else, nothing is sent.
@@ -45,13 +44,13 @@ This prints the plan and sends nothing. **`--run` starts real, paid model steps.
   write wherever you can, also in the copies.
 
 A hold is one file in `~/.local/state/pandastack/hunt-replay/holds`, named after its branch and commit. One marked
-`pending` means the answer was lost, for example because the replay was killed. A person decides whether to remove it.
-A hold that cannot be read still holds what its name says, and the plan names the file.
+`pending` means the answer was lost, for example because the replay was killed. One marked
+`unwritten` means the step answered without a test. A person decides whether to remove either. A hold that cannot be read still holds what its name says, and the plan names the file.
 
 ## The answer
 
-`scripts/evals/hunt-replay-decision.mjs` holds the whole rule. A pair counts when both versions finished and neither
-was declined.
+`scripts/evals/hunt-replay-decision.mjs` holds the whole rule. A pair counts when both versions wrote a test and
+neither was declined.
 
 | Answer | When |
 |---|---|
@@ -63,6 +62,10 @@ For `tokens`, only pairs in which both versions settled the finding are compared
 A version that settles nothing cannot win by being cheap.
 
 Declines are printed for both versions beside the answer and never change it. There is no declines target.
+
+Answers without a test are left out too, whichever version gave them and whichever went first. The report counts them per
+version and gives each reason, shortened. **Read a clear difference between the two counts yourself:** a new version that
+gives up more often does not lose for it here.
 
 ## Providers and hosts
 

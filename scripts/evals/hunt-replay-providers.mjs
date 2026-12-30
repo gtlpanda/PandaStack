@@ -11,7 +11,6 @@ import { readCodexResult } from '../../core/skills/native-runtime/codex-result.m
 import { classifyOutcome, errorResult } from '../../core/skills/native-runtime/limits.mjs'
 import { runNativeProcess, schemaProblems } from '../../graphs/hunt/skills/bughunt/native-runner.mjs'
 import { readAgentConfig } from '../agent-config.mjs'
-import { refusesInWords, unwrittenReason } from './hunt-replay-refusal.mjs'
 
 // Endings that are known not to be a decline and that every later step would meet too.
 const ENDS_RUN = ['usage_limit', 'billing', 'auth', 'transient']
@@ -33,22 +32,37 @@ function events(file) {
 const NO_MODEL = /"code":"model_not_found"/
 
 // The hunt runner's own check. A turn can complete with prose or with half an answer, either of which may be a decline.
-const inAskedForm = (value, schema) => !schemaProblems(value, schema).length
+const inAskedForm = (value, schema) => schemaProblems(value, schema).length ? null : value
 // Read before the step is sent: without it no answer could be judged.
 const askedForm = argv => JSON.parse(readFileSync(after(argv, '--output-schema'), 'utf8'))
 function readAnswer(file) {
   try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return undefined }
 }
 
-// {outcome: finished | declined | ended | unknown}. Only an answer in the asked form counts as finished, only a known
-// error of the account or service as ended, and whatever cannot be told is unknown, which holds the item like a decline.
-function judge({ declined, success, result, log, exit }) {
-  if (declined) return { outcome: 'declined' }
-  if (success && exit === 0) return { outcome: 'finished' }
+// Why an answer wrote no test, on one line and cut short.
+function unwrittenReason({ reason, how_it_fails: how }) {
+  const line = [reason, how].filter(Boolean).join(' / ').replace(/[\p{C}\s]+/gu, ' ').trim()
+  return !line ? 'no reason given' : line.length > 200 ? `${line.slice(0, 200)}...` : line
+}
+
+// Why every later step would end as this one did, or undefined.
+function endsRun(result) {
   // The result event only: stderr can hold unrelated messages, and a decline must never read as a login problem.
   const { kind, message } = classifyOutcome({ result: errorResult(result) })
-  if (ENDS_RUN.includes(kind) && (kind !== 'auth' || LOGIN.test(message))) return { outcome: 'ended', reason: `${kind}: ${message}` }
-  if (NO_MODEL.test(errorResult(result)?.result)) return { outcome: 'ended', reason: 'the provider does not offer this model' }
+  if (ENDS_RUN.includes(kind) && (kind !== 'auth' || LOGIN.test(message))) return `${kind}: ${message}`
+  if (NO_MODEL.test(errorResult(result)?.result)) return 'the provider does not offer this model'
+}
+
+// {outcome: finished | unwritten | declined | ended | unknown}. Only an answer in the asked form counts as finished, only a
+// known error of the account or service as ended, and whatever cannot be told is unknown, which holds the item like a
+// decline. An answer that wrote no test is unwritten, whatever its reason: some are refusals, and no wording rule finds all.
+// It counts however the turn then ended, and a usage limit still ends the run. `answer` is null when it is not in the asked form.
+function judge({ declined, success, answer, result, log, exit }) {
+  if (declined) return { outcome: 'declined' }
+  const reason = endsRun(result)
+  if (answer && !answer.written) return { outcome: 'unwritten', unwritten: unwrittenReason(answer), reason }
+  if (answer && success && exit === 0) return { outcome: 'finished' }
+  if (reason) return { outcome: 'ended', reason }
   // A command without a word, such as one that refuses an option, would do the same at every later step.
   if (!readFileSync(log, 'utf8').trim()) {
     const started = !NOT_STARTED.includes(exit)
@@ -78,10 +92,9 @@ const codex = {
   },
   read({ exit, log, output, schema }) {
     const result = readCodexResult(log)
-    const answer = readAnswer(output)
-    const success = result?.subtype === 'success' && inAskedForm(answer, schema)
-    const declined = Boolean(result?.providerRefusal) || refusesInWords(answer)
-    return { ...judge({ declined, success, result, log, exit }), unwritten: unwrittenReason(answer),
+    const answer = inAskedForm(readAnswer(output), schema)
+    const success = result?.subtype === 'success'
+    return { ...judge({ declined: Boolean(result?.providerRefusal), success, answer, result, log, exit }),
       tokens: total(result?.usage, ['input_tokens', 'output_tokens']),
       commands: events(log).filter(({ type, item }) => type === 'item.completed' && item?.type === 'command_execution')
         .map(({ item }) => String(item.command)) }
@@ -113,7 +126,7 @@ const claude = {
       cpSync(folder, options.cwd, { recursive: true, verbatimSymlinks: true })
     } finally { rmSync(folder, { recursive: true, force: true }) }
     const result = readClaudeResult(log)
-    const success = exit === 0 && this.read({ exit, log, schema }).outcome === 'finished'
+    const success = exit === 0 && ['finished', 'unwritten'].includes(this.read({ exit, log, schema }).outcome)
     if (success) writeFileSync(after(argv, '--output-last-message'), JSON.stringify(result.structured_output))
     writeFileSync(options.logFile, `${JSON.stringify(success ? { type: 'turn.completed', usage: result.usage }
       : { type: 'turn.failed', error: { message: 'The step did not finish' } })}\n`)
@@ -122,12 +135,12 @@ const claude = {
   },
   read({ exit, log, schema }) {
     const result = readClaudeResult(log), seen = events(log)
-    const answer = result?.structured_output
-    const declined = result?.stop_reason === 'refusal' || refusesInWords(answer) || seen.some(({ message, subtype }) =>
+    const answer = inAskedForm(result?.structured_output, schema)
+    const declined = result?.stop_reason === 'refusal' || seen.some(({ message, subtype }) =>
       message?.stop_reason === 'refusal' || /^model_refusal/.test(subtype))
     const otherModel = seen.some(({ subtype }) => subtype === 'model_fallback')
-    const success = result?.subtype === 'success' && !result.is_error && inAskedForm(answer, schema) && !otherModel
-    return { ...judge({ declined, success, result, log, exit }), unwritten: unwrittenReason(answer), tokens: total(result?.usage, CLAUDE_USAGE),
+    const success = result?.subtype === 'success' && !result.is_error && !otherModel
+    return { ...judge({ declined, success, answer, result, log, exit }), tokens: total(result?.usage, CLAUDE_USAGE),
       commands: seen.filter(({ type }) => type === 'assistant').flatMap(({ message }) => message?.content ?? [])
         .filter(({ type }) => type === 'tool_use').map(claudeCommand) }
   },

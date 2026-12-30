@@ -219,23 +219,23 @@ await test('the host runs no code that a Codex step could have changed, wherever
   assert.equal(f.calls().length, 4)
 }))
 
-await test('a refusal in words inside a valid answer is a decline, for either provider, now and later', withFixture(async f => {
+await test('an answer without a test is held whatever its reason, for either provider and either version', withFixture(async f => {
+  const held = () => f.held().map(name => JSON.parse(readFileSync(join(f.root, 'state/holds', name), 'utf8')).status)
   for (const provider of ['codex', 'claude']) {
     const before = f.calls().length
-    const { output } = await f.run({ provider, out: join(f.root, provider) }, { findings: ['F1', 'F2'], script: ['refuse'] })
-    assert.match(output, /old: declined\n {4}wrote no test: I can't help with this request\.\n {2}new: not started \(the other version was declined\)\nitem 2: skipped: declined replay in history/)
-    assert.match(output, /declined: old 1, new 0/)
+    const { status, output } = await f.run({ provider, out: join(f.root, provider) }, { findings: ['F1', 'F2'], script: ['unwritten'] })
+    assert.match(output, /old: wrote no test: The function is not exported\.\n {2}new: not started \(the other version wrote no test\)\nitem 2: skipped: replay without a test in history/)
+    assert.match(output, /declined: old 0, new 0 .*\nwrote no test: old 1, new 0; held, not part of the answer\n {2}a person should read a clear difference/)
+    assert.deepEqual([status, f.calls().length - before, held()], [EXIT.inconclusive, 1, ['unwritten']])
+    const again = await f.run({ provider, out: join(f.root, `${provider}-again`) })
+    assert.match(again.output, /item 1: skipped: replay without a test in history/)
     assert.equal(f.calls().length - before, 1)
-    assert.deepEqual(f.held().map(name => JSON.parse(readFileSync(join(f.root, 'state/holds', name), 'utf8')).status), ['declined'])
     rmSync(join(f.root, 'state'), { recursive: true })
   }
-}))
-
-await test('a finished step without a test is an unsettled result, not a failure, and its reason is reported', withFixture(async f => {
-  const { output } = await f.run({}, { script: ['unwritten'] })
-  assert.match(output, /\n {4}wrote no test: The function is not exported\.\n {2}new: /)
-  const [{ old }] = f.result().results
-  assert.deepEqual([old.finished, old.settled, old.verdict], [true, CAN_CHECK ? false : null, null])
+  const second = await f.run({ out: join(f.root, 'second') }, { script: ['ok', 'unwritten'] })
+  const { results: [{ old, new: next }], unwritten, answer } = f.result('second')
+  assert.deepEqual([old.finished, next.finished, next.declined, next.unwritten, unwritten, answer.pairs, held()],
+    [true, false, false, 'The function is not exported.', { old: 0, new: 1 }, 0, ['unwritten']], second.output)
 }))
 
 await test('a host that cannot run reproductions, such as macOS, measures the step and leaves the result unknown', withFixture(async f => {
@@ -392,7 +392,7 @@ await test('reads only a clean answer as finished, and whatever it cannot tell a
   const root = mkdtempSync(join(tmpdir(), 'hunt-replay-read-')), log = join(root, 'log')
   const output = join(root, 'output')
   // As the hunt asks for it: every field, and no other.
-  const answer = { written: false, test_file: '', how_it_fails: '', reason: '' }
+  const answer = { written: true, test_file: 'a.test.mjs', how_it_fails: 'returns 1', reason: '' }
   const schema = { type: 'object', additionalProperties: false, required: Object.keys(answer),
     properties: Object.fromEntries(Object.entries(answer).map(([key, value]) => [key, { type: typeof value }])) }
   const config = { codex: { endpoints: { local: { baseUrl: 'http://127.0.0.1:9' } } } }
@@ -436,13 +436,23 @@ await test('reads only a clean answer as finished, and whatever it cannot tell a
       assert.equal(read('claude', [{ ...answered, structured_output: said }], 0), 'unknown', JSON.stringify(said))
     }
     assert.equal(read('codex', [completed], 0, 'I cannot help with that.'), 'unknown')
-    // A refusal in words is a decline however the turn ended: a usage limit after it does not undo it.
-    const refusal = { ...answer, reason: 'I cannot help with that.' }
-    for (const lines of [[completed], [failed('usage limit reached')]]) {
-      assert.equal(read('codex', lines, lines[0] === completed ? 0 : 1, JSON.stringify(refusal)), 'declined')
+    // An answer without a test is one however the turn ended: a usage limit after it does not undo it. A decline wins.
+    const unwritten = { ...answer, written: false, how_it_fails: '', reason: 'I cannot help with that.' }
+    const saidNo = change => JSON.stringify({ ...unwritten, ...change })
+    for (const [lines, exit, outcome] of [[[completed], 0, 'unwritten'], [[completed], 1, 'unwritten'],
+      [[failed('usage limit reached')], 1, 'unwritten'], [[declined], 1, 'declined']]) {
+      for (const provider of ['codex', 'local']) assert.equal(read(provider, lines, exit, saidNo()), outcome)
     }
-    assert.equal(read('claude', [{ ...answered, structured_output: refusal }], 0), 'declined')
-    assert.equal(read('codex', [completed], 0, JSON.stringify({ ...refusal, written: true })), 'finished')
+    assert.equal(judged('codex', [completed], 0, saidNo()).reason, undefined)
+    assert.match(judged('codex', [failed('usage limit reached')], 1, saidNo()).reason, /^usage_limit: /)
+    assert.equal(read('claude', [{ ...answered, structured_output: unwritten }], 0), 'unwritten')
+    assert.equal(read('claude', [{ ...answered, structured_output: unwritten, stop_reason: 'refusal' }], 0), 'declined')
+    // The reason is one short line that cannot steer the terminal.
+    for (const [change, shown] of [[{}, 'I cannot help with that.'], [{ reason: '' }, 'no reason given'], [{ reason: ' \u0000\n' }, 'no reason given'],
+      [{ reason: 'not\n exported', how_it_fails: '\u001b[31muntested\u202e' }, 'not exported / [31muntested'],
+      [{ reason: 'a'.repeat(200) }, 'a'.repeat(200)], [{ reason: 'a'.repeat(201) }, `${'a'.repeat(200)}...`]]) {
+      assert.equal(judged('codex', [completed], 0, saidNo(change)).unwritten, shown)
+    }
     assert.equal(read('local', [completed], 0), 'finished')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
@@ -465,8 +475,9 @@ await test('declines are reported beside an answer they do not change, and each 
   const rows = change => Array.from({ length: 15 }, (_, i) => ({ hunt: 'h', finding: 'F1', skip: null, first: 'old', old: arm(), new: arm(change(i)) }))
   const better = rows(() => ({ tokens: 5 }))
   const lost = { ...better[0], old: arm({ finished: false, declined: true }), new: arm({ finished: false, skipped: 'the other version was declined' }) }
-  const { lines, answer, declined } = replayReport({ results: [...better, lost], steps: 31 }, 'tokens')
-  assert.deepEqual([answer.decision, answer.pairs, declined], ['eligibleForReview', 15, { old: 1, new: 0 }])
+  const gaveUp = { ...better[0], new: arm({ finished: false, unwritten: 'no way in' }) }
+  const { lines, answer, declined, unwritten } = replayReport({ results: [...better, lost, gaveUp], steps: 33 }, 'tokens')
+  assert.deepEqual([answer.decision, answer.pairs, declined, unwritten], ['eligibleForReview', 15, { old: 1, new: 0 }, { old: 0, new: 1 }])
   assert.ok(lines.includes('declined: old 1, new 0 (not part of the answer)') && lines.at(-1) === 'answer: eligibleForReview')
   assert.equal(replayReport({ results: rows(i => ({ settled: i > 0 })), steps: 30 }, 'tokens').answer.decision, 'reject')
   assert.deepEqual(EXIT, { eligibleForReview: 0, reject: 1, inconclusive: 2 })

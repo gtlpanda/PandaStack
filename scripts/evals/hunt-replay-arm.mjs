@@ -90,7 +90,7 @@ function prepareHunted(version, item, workspace) {
 }
 
 /** The `run` of runReplayPairs: one version of one item, through `provider`. */
-export async function replayArm(item, side, { version, settings, provider, target, workspace, logs, stopped, admit, retract, decline }) {
+export async function replayArm(item, side, { version, settings, provider, target, workspace, logs, stopped, admit, retract, decline, leaveOut }) {
   const lines = []
   let answer = null, mismatch, stateDir, reportingLens
   const processRunner = async (bin, argv, options) => {
@@ -116,6 +116,7 @@ export async function replayArm(item, side, { version, settings, provider, targe
     const sent = await provider.send(argv, options, [item.repo.root, item.repo.common])
     answer = provider.read(sent)
     if (answer.outcome === 'declined') decline()
+    if (answer.outcome === 'unwritten') leaveOut(answer.unwritten)
     copyFileSync(sent.log, join(logs, 'step.jsonl'))
     copyFileSync(`${sent.log}.stderr`, join(logs, 'step.stderr'))
     return sent.exit
@@ -131,7 +132,7 @@ export async function replayArm(item, side, { version, settings, provider, targe
     const suffix = target?.startsWith('opened:') ? target.slice('opened:'.length) : null
     return { finished: answer?.outcome === 'finished' && code === 0, answered: ['finished', 'ended'].includes(answer?.outcome),
       endRun: mismatch ?? answer?.reason, settled: isolation().pidns ? SETTLED.includes(verdict) : null, verdict,
-      commands: answer?.commands.length ?? null, tokens: answer?.tokens ?? null, unwritten: answer?.unwritten ?? null,
+      commands: answer?.commands.length ?? null, tokens: answer?.tokens ?? null,
       opened: answer && suffix ? answer.commands.some(command => opensFile(command, suffix)) : null,
       ...(code === 0 ? {} : { error: failure ?? ledger?.reason ?? lines.at(-1) }) }
   } finally {
