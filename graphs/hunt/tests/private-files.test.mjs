@@ -112,16 +112,48 @@ await test('any path works, and tools that lie in a shared folder stay there, re
   }
 }))
 
-await test('packages stay readable when node_modules is a link into a shared folder', { skip: NO_LIMIT }, () => temporary(root => {
-  const own = join(root, 'export'), repo = join(root, 'repo')
+await test('a link in the repo does not choose what a run gets from a shared folder', { skip: NO_LIMIT }, () => temporary(root => {
+  const own = join(root, 'export'), repo = join(root, 'repo'), kept = { PATH: process.env.PATH, VIRTUAL_ENV: process.env.VIRTUAL_ENV }
   for (const folder of [own, repo]) fs.mkdirSync(folder)
-  // The real folder has the longer path: it must be put back before the link to it.
-  const installed = 'a-folder-with-a-longer-name/node_modules'
-  put(join(root, installed, 'pkg/index.js'), 'the package')
-  fs.symlinkSync('../' + installed, join(repo, 'node_modules'))
-  fs.symlinkSync(join(repo, 'node_modules/pkg'), join(own, 'pkg'))
-  assert.equal(limited([own], repo, "console.log(JSON.stringify(require('fs').readFileSync('pkg/index.js', 'utf8')))"), 'the package')
+  put(join(root, 'other/file'), 'not for the run')
+  put(join(repo, 'inside/file'), 'the repo')
+  fs.symlinkSync('../other', join(repo, 'node_modules'))
+  fs.symlinkSync('inside', join(repo, 'near'))
+  try {
+    // Also when a path that the user chose goes through that link.
+    process.env.PATH += delimiter + join(repo, 'node_modules')
+    process.env.VIRTUAL_ENV = join(repo, 'node_modules')
+    const read = "const fs = require('fs'); console.log(JSON.stringify(process.argv.slice(1).map(path => { try { return fs.readFileSync(path, 'utf8') } catch (error) { return error.code } })))"
+    assert.deepEqual(limited([own], repo, read, [join(repo, 'node_modules/file'), join(root, 'other/file'), join(repo, 'near/file')]), ['ENOENT', 'ENOENT', 'the repo'])
+  } finally {
+    for (const [name, value] of Object.entries(kept)) if (value === undefined) delete process.env[name]; else process.env[name] = value
+  }
 }))
+
+await test('a cache is a view, and never makes the repo writable', { skip: NO_LIMIT }, () => {
+  // In a namespace of its own, because a cache lies outside the shared folders. The path has every character that has a
+  // meaning in the options of an overlay. The cache holds the repo and the run's folder, is the repo, or lies in it.
+  const inner = `import { limitFiles, wrapIsolation, sandboxEnv } from ${JSON.stringify(join(skill, 'evidence.mjs'))}
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+const cache = '/mnt/a:b,c\\\\d e=f', repo = cache + '/repo', own = cache + '/export', out = [], folders = [cache, repo, repo + '/inside', own]
+for (const folder of folders) fs.mkdirSync(folder, { recursive: true })
+fs.writeFileSync(cache + '/old', 'before')
+const script = "const fs = require('fs'); let old = 'before'; try { fs.writeFileSync(process.argv[1] + '/old', 'by the run'); old = fs.readFileSync(process.argv[1] + '/old', 'utf8') } catch {}; console.log(JSON.stringify([old, ...process.argv.slice(1).map(path => { try { fs.writeFileSync(path + '/new', 'x'); return 'yes' } catch (error) { return error.code } })]))"
+for (const path of [cache, repo, repo + '/inside']) {
+  process.env.GOCACHE = path
+  const { args, problem } = limitFiles([own], repo)
+  if (!args) { out.push(problem); continue }
+  const [program, ...rest] = wrapIsolation([process.execPath, '-e', script, ...folders], 20000, args), run = spawnSync(program, rest, { cwd: own, env: sandboxEnv(), encoding: 'utf8' })
+  out.push([...JSON.parse(run.stdout || JSON.stringify([run.stderr])), fs.readFileSync(cache + '/old', 'utf8'), ...folders.map(folder => fs.existsSync(folder + '/new'))])
+  fs.rmSync(own + '/new', { force: true })
+}
+console.log(JSON.stringify(out))`
+  const setup = 'mount -n -t tmpfs tmpfs /mnt && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"'
+  const out = JSON.parse(command('unshare', ['-cm', '--keep-caps', 'sh', '-c', setup, 'sh', process.execPath, '--input-type=module', '-e', inner]))
+  const outside = ['before', false, false, false, true], readOnly = ['before', 'EROFS', 'EROFS', 'EROFS', 'yes', ...outside]
+  assert.deepEqual(out, [['by the run', 'yes', 'EROFS', 'EROFS', 'yes', ...outside], readOnly, readOnly])
+})
 
 await test('a tool behind links finds the rest of itself', { skip: NO_LIMIT }, () => temporary(root => {
   const path = process.env.PATH, own = join(root, 'export'), repo = join(root, 'repo')
@@ -280,11 +312,21 @@ await test('evidence says for every run whether its files were limited, and stil
   fs.mkdirSync(repo)
   git('init', '-q', '-b', 'main')
   put(join(repo, 'package.json'), '{"type":"module","scripts":{"test":"node suite.test.mjs"}}')
-  // In a limited run pnpm must keep its own store and start no install before the suite.
+  // In a limited run pnpm must keep the user's store, whatever the repo says, and may install before the suite when the run
+  // has a view of that store: it can write there, and nothing of it comes out.
+  const store = join(root, 'pnpm/store')
+  put(join(store, 'v11/files/00/package'), 'a package')
   put(join(repo, 'suite.test.mjs'), `import fs from 'node:fs'
 let limited = false; try { fs.accessSync(${JSON.stringify(repo)}, fs.constants.W_OK) } catch { limited = true }
 const { pnpm_config_store_dir: store, pnpm_config_verify_deps_before_run: install } = process.env
-if (store !== (limited ? '/the user/store/v11' : undefined) || (limited && install !== 'false')) process.exit(1)
+let view = false; if (limited) try { fs.writeFileSync(store + '/v11/new', 'x'); view = true } catch {}
+console.log(JSON.stringify({ limited, view, store, install }))
+if (limited) fs.writeFileSync((process.env.GOCACHE ?? process.env.HOME + '/.cache/go-build') + '/entry', 'x') // Go needs this
+if (store !== (limited ? ${JSON.stringify(store)} : undefined)) process.exit(1)
+if (limited && fs.readFileSync(store + '/v11/files/00/package', 'utf8') !== 'a package') process.exit(1)
+// Only a suite, which gets this folder, lets pnpm install.
+const suite = Boolean(process.env.VERIFY_EVIDENCE_DIR)
+if (install !== (!suite || (limited && !view) ? 'false' : undefined) || (limited && view !== !fs.existsSync(${JSON.stringify(join(repo, 'no-overlay'))}))) process.exit(1)
 `)
   put(join(repo, 'autobuild.json'), '{"runners":{"node":{"command":"node"}}}')
   put(join(repo, 'features.json'), '{"features":[{"id":"A1","testKind":"node"}]}')
@@ -308,19 +350,26 @@ assert.equal(sum(2, 2), 4, 'BUGHUNT-F1 sum subtracts')
   // A mount that fails, and one that says it worked and did nothing.
   put(join(root, 'fails/mount'), '#!/bin/sh\nexit 32\n', 0o755)
   put(join(root, 'lies/mount'), '#!/bin/sh\nexit 0\n', 0o755)
-  for (const [folder, files] of [[null, 'export-only'], ['fails', 'not limited'], ['lies', 'not limited']]) {
-    const env = { ...process.env, PATH: (folder ? join(root, folder) + delimiter : '') + process.env.PATH }
+  // A machine without overlays: still limited, and the store is only read.
+  put(join(root, 'plain/mount'), `#!/bin/sh\ncase " $* " in *' overlay '*) exit 32;; esac\nexec ${command('sh', ['-c', 'command -v mount'])} "$@"\n`, 0o755)
+  // One that gives the run a writable folder in place of the view.
+  put(join(root, 'swaps/mount'), `#!/bin/sh\nfor last; do :; done\ncase " $* " in *userxattr*) exec ${command('sh', ['-c', 'command -v mount'])} -n -t tmpfs tmpfs "$last";; esac\nexec ${command('sh', ['-c', 'command -v mount'])} "$@"\n`, 0o755)
+  for (const [folder, files] of [[null, 'export-only'], ['plain', 'export-only'], ['fails', 'not limited'], ['lies', 'not limited'], ['swaps', 'not limited']]) {
+    const limited = files === 'export-only'
+    if (folder === 'plain') put(join(repo, 'no-overlay'), '')
+    const env = { ...process.env, PNPM_HOME: join(root, 'pnpm'), PATH: (folder ? join(root, folder) + delimiter : '') + process.env.PATH }
     const evidence = action => spawnSync(process.execPath, [join(skill, 'evidence.mjs'), action, state, ...(action === 'recheck' ? [] : ['F1'])], { encoding: 'utf8', env }).stdout.trim().split('\n')
     for (const [action, last] of [['repro', 'EVIDENCE: REPRODUCED F1'], ['fix', 'FIX: PASS F1'], ['recheck', 'RECHECK: PASS']]) {
       const lines = evidence(action)
       assert.equal(lines.at(-1), last, lines.join('\n'))
       if (action === 'recheck') assert.ok(lines.some(line => line.startsWith('RECHECK ACCEPTANCE A1: PASS ')), lines.join('\n'))
-      assert.equal(lines.filter(line => line.startsWith('FILES: not limited. ')).length, folder ? 1 : 0, lines.join('\n'))
+      assert.equal(lines.filter(line => line.startsWith('FILES: not limited. ')).length, limited ? 0 : 1, lines.join('\n'))
     }
     const { runs } = JSON.parse(fs.readFileSync(join(state, 'evidence/F1.json'), 'utf8'))
     const report = command(process.execPath, [join(REPO, 'core/skills/findings/findings.mjs'), 'report', join(state, 'ledger.json'), join(state, 'evidence')])
-    assert.equal(report.includes('\nFiles were not limited: '), Boolean(folder), report)
+    assert.equal(report.includes('\nFiles were not limited: '), !limited, report)
     assert.deepEqual(runs.map(run => [run.arm, run.files]), ['head', 'merge-base', 'fixed', 'without', 'suite with the repair'].map(arm => [arm, files]))
+    assert.equal(fs.existsSync(join(store, 'v11/new')), false, 'what a run writes in the store stays in the run')
   }
 }))
 

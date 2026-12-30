@@ -46,7 +46,7 @@ import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
 import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
 import { readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
-import { CHECK_FILES, PRIVATE_FILES, privateFilesArgs } from './private-files.mjs'
+import { CHECK_FILES, PRIVATE_FILES, pnpmStore, privateFilesArgs } from './private-files.mjs'
 import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
 export const VERDICTS = ['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'ERROR']
@@ -84,16 +84,15 @@ export function sandboxEnv(base = process.env) {
   if (typeof env.PATH === 'string') env.PATH = absolutePathEntries(env.PATH)
   return Object.assign(env, { CI: 'true', NO_COLOR: '1' })
 }
-// For a run of one test, which gets the repo's .pnpm, and for a suite whose files are limited. pnpm may install before it
-// runs a script: that would write into those packages through the links, and a limited run cannot write in pnpm's store.
-// A limited run also cannot get hard links from the store, and pnpm would use a new, empty one: it is told to keep the
-// store that it wrote down when it installed the packages.
-function packagesEnv(repo, limited) {
-  const env = { ...sandboxEnv(), pnpm_config_verify_deps_before_run: 'false' }
-  let store
-  try { store = limited && /^\s*"?storeDir"?:\s*["']?([^"'\n]+)/m.exec(readFileSync(join(repo, 'node_modules', '.modules.yaml'), 'utf8'))?.[1].trim() } catch { /* not installed by pnpm */ }
-  return store ? { ...env, pnpm_config_store_dir: store } : env
-}
+// A limited run gets no hard links from pnpm's store, and pnpm would use a new, empty one: it is told to keep the user's.
+const storeEnv = files => files.args && files.store ? { pnpm_config_store_dir: files.store } : {}
+const NO_INSTALL = { pnpm_config_verify_deps_before_run: 'false' }
+// For a run of one test, which gets the repo's .pnpm. pnpm may install before it runs a script, which would write into
+// those packages through the links.
+const packagesEnv = files => ({ ...sandboxEnv(), ...storeEnv(files), ...NO_INSTALL })
+// For a suite, whose own install stays in its export. pnpm 10 and 11 cannot install without writing in the store, so where
+// the run cannot do that pnpm starts no install by itself.
+const suiteEnv = files => ({ ...sandboxEnv(), ...storeEnv(files), ...(files.args && !files.storeView ? NO_INSTALL : {}) })
 
 // What this machine can isolate, probed once. Measured on WSL2 (2026-11-06):
 // - unshare -rnpf --kill-child gives a fresh PID namespace, so every process a
@@ -122,15 +121,19 @@ export function isolation() {
 }
 // The mounts that let a run write only in its `own` folders and a private temporary folder: { args }, or { problem } when
 // this machine cannot make them. They are tried once with a program that looks at the result, so a run is never thought
-// to be limited when it is not. `repo` is what the run reads its packages from.
+// to be limited when it is not. `repo` is what the run reads its packages from. With `args` come `store`, pnpm's store or
+// null, and `storeView`: whether the run can write in its view of it.
 export function limitFiles(own, repo) {
   if (!isolation().pidns) return { args: null, problem: 'this machine has no user namespaces' }
   let files
-  try { files = privateFilesArgs(own, [repo, join(repo, 'node_modules')]) } catch (error) { return { args: null, problem: error.message } }
+  try { files = privateFilesArgs(own, repo) } catch (error) { return { args: null, problem: error.message } }
   if (!files) return { args: null, problem: 'no shared folder is free for the bookkeeping' }
-  const argv = namespaceArgv([process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open: files.open })], 10, files.args)
+  const argv = namespaceArgv([process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open: files.open, views: files.views })], 10, files.args)
   const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: sandboxEnv() })
-  if (tried.status === 0) return { args: files.args }
+  if (tried.status === 0) {
+    const store = pnpmStore() // native: a path that isFolder accepts never makes it throw
+    return { args: files.args, store, storeView: store !== null && JSON.parse(tried.stdout).includes(realpathSync.native(store)) }
+  }
   return { args: null, problem: String(tried.stderr || '').trim().split('\n').pop() || tried.error?.message || `the trial ended with exit ${tried.status}` }
 }
 export function wrapIsolation(argv, timeoutMs, files = null) {
@@ -434,7 +437,7 @@ function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker) {
   const started = Date.now()
   let r
   try {
-    r = spawnSync(argv[0], argv.slice(1), { cwd: runner.cwd, env: packagesEnv(repo, files.args), stdio: ['ignore', fd, fd], timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs, killSignal: 'SIGKILL' })
+    r = spawnSync(argv[0], argv.slice(1), { cwd: runner.cwd, env: packagesEnv(files), stdio: ['ignore', fd, fd], timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs, killSignal: 'SIGKILL' })
   } finally {
     closeSync(fd)
   }
@@ -799,7 +802,7 @@ function runSuite(repo, dir, workDir, name, timeoutMs) {
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds,files.args)
   mkdirSync(verifyRoot,{mode:0o700})
   const fd=openSync(outFile,'wx',0o600),started=Date.now();let r
-  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...(files.args?packagesEnv(repo,true):sandboxEnv()),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd)}
+  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd)}
   const lines=readFileSync(outFile,'utf8').trimEnd().split('\n'),last=lines.at(-1)||''
   const failing=lines.map(l=>l.match(/^  \[(\d+)\] (.+)$/)).filter(m=>m&&m[1]!=='0').map(m=>m[2])
   const timedOut=Boolean(r.error?.code==='ETIMEDOUT'||((r.signal==='SIGKILL'||r.status===137||r.status===124)&&Date.now()-started>=seconds*1000-100))

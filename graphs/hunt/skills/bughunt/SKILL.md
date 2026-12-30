@@ -170,7 +170,8 @@ Before launching, tell the human:
   unverified. Each runs in a fresh export of its commit, with only an allowlist
   of the environment (no credentials), a timeout, no outside network (loopback
   stays up) and a process namespace that dies with the run. It can write only in
-  that export, its evidence folder and a private temporary folder. Where Linux
+  that export, its evidence folder and a private temporary folder; what it writes
+  in your caches is gone when it ends. Where Linux
   refuses the read-only mounts, it still runs, can write any file your user can,
   and the output has a line that starts with `FILES: not limited`; repeat that
   line in your report. On every host it can read any file your user can, so run
