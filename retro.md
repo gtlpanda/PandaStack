@@ -5756,3 +5756,15 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   tests are required for behavior changes.
 - **Who it reaches:** `install.sh` links this file as `~/.claude/CLAUDE.md`, so the defaults change for every install.
 - **Size:** 182 to 174 lines. No code changed, so no tests were added.
+
+## A step a provider declines no longer freezes the branch (2026-12-29)
+
+- **What:** when a provider declined one hunt step, the whole branch was held (no gate pass, no intake, no new hunt, no clean-up) until a
+  person typed a code in a terminal. The owner ordered that rule removed. A declined step is now a gap in that one hunt or build slice.
+- **Who takes it:** any other provider, with the normal fill or its own hunt. Autobuild and /build-app accept that provider's pass.
+- **Unchanged:** a merge needs a finished hunt that covers the head and passes; an uncovered lens or an open finding above LOW is not a
+  pass; a declined step is never sent again to the provider that declined it at that commit, and never reworded.
+- **Trap:** preparing a hunt sets the saved ledger aside, so anything that may refuse to start must ask first.
+- **Trap:** removing a guard also removes what its tests protected by accident. Two audits found four such assertions; they are back.
+- **Limit:** a decline known only from a receipt written before 2026-12-26 is no longer known.
+- **Size:** 64 files, +1521 / -4081. Workflow tests 3383, acceptance 1057.
