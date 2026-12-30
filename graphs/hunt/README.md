@@ -544,8 +544,12 @@ ledger.
     and the hunt report says so too.
   - **What is not isolated:** the test can still read every file your user can,
     and reach a service whose socket lies anywhere else, such as in your home
-    folder. Tools that must write in your home folder fail. Run `/bughunt`
-    only on changes you are willing to execute locally.
+    folder. Run `/bughunt` only on changes you are willing to
+    execute locally.
+  - **What the file limit stops:** a tool that must write in your home folder
+    fails. pnpm 10 and 11 write in their store, so a suite that runs
+    `pnpm install` fails with them, and the verdict of its repair is BLOCKED.
+    pnpm 12 works.
   - **Tool probes never run the change's code.** "Is pytest installed?" is
     asked from an empty temp directory, with `python3 -I`, the sandbox
     environment, and a time limit. A probe inside the export once imported a
