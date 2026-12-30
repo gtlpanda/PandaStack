@@ -28,16 +28,19 @@ function gitCommand(words) {
 }
 
 // Options that make exit 1 an answer. A Map: the subcommand is a word of a saved command, and could be `constructor`.
-const gitAsks = new Map([['diff', ['--quiet', '--exit-code', '--no-index']], ['merge-base', ['--is-ancestor']]])
+const gitAsks = new Map([['diff', ['--quiet', '--exit-code']], ['merge-base', ['--is-ancestor']]])
 
-// Whether exit 1 is an answer: true, false, or null when an argument the shell fills in could make it one.
+// Whether exit 1 is an answer: true, false, or null when that is not known: an argument the shell fills in could make it one,
+// and `diff --no-index` exits 1 both for a difference and for a path it cannot open.
 function gitExitIsAnswer({ subcommand, args }, output) {
   if (subcommand === 'grep' || subcommand === 'show-ref') return output === false
   const asks = gitAsks.get(subcommand)
   if (!asks) return false
   const separator = args.findIndex(({ text }) => text === '--')
   const flags = separator === -1 ? args : args.slice(0, separator)
-  if (flags.some(({ text, literal }) => literal && asks.includes(text))) return true
+  const has = option => flags.some(({ text, literal }) => literal && text === option)
+  if (subcommand === 'diff' && has('--no-index')) return null
+  if (asks.some(has)) return true
   return flags.every(({ literal }) => literal) ? false : null
 }
 

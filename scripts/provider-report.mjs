@@ -119,8 +119,8 @@ function finishedLength(bytes) {
 }
 
 // Read at most the log limit and one sentinel byte on the same descriptor.
-// A changing or oversized snapshot never supplies a terminal event. While its hunt may still run (`open`), a log that got
-// longer, or whose last line is not finished, is not damaged: its step is writing it.
+// A changing or oversized snapshot never supplies a terminal event. Only while its hunt may still run (`open`) can a log get
+// longer, or end in a line that is not finished: its step is writing it, and the finished lines count.
 function readProtocol(common, path, eventRead, damaged, open) {
   const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
   const fd = openSync(nativeArtifactPath(common, path), flags)
@@ -136,8 +136,9 @@ function readProtocol(common, path, eventRead, damaged, open) {
     while (used < bytes.length && (n = readSync(fd, bytes, used, bytes.length - used, null))) used += n
     const after = fstatSync(fd)
     if (used > protocolLimit || after.size > protocolLimit) return 'truncated'
-    if (used !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
-      if (!(open && after.size > before.size)) damaged?.()
+    const grew = open && after.size > before.size
+    if (!grew && (used !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs)) {
+      damaged?.()
       return 'unknown'
     }
 

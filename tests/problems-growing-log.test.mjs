@@ -66,7 +66,7 @@ await test('tests/problems-growing-log.test.mjs — a log that grows while its h
     const { diagnostics } = JSON.parse(result.stdout)
     assert.ok(diagnostics.some(row => row.message === 'hunt still running, open steps not counted'), 'the hunt is not seen as running')
     assert.deepEqual(diagnostics.filter(row => row.message === 'damaged protocol').map(row => row.path), [],
-      'BUGHUNT-F10 the intact log of a running step is reported as damaged because it grew during the read')
+      'the intact log of a running step is reported as damaged because it grew during the read')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -119,6 +119,6 @@ await test('tests/problems-growing-log.test.mjs — a line that a running step i
 await test('tests/problems-growing-log.test.mjs — a broken line before the last, a log that got shorter and one that grows after its hunt ended are still damage', () => {
   assert.deepEqual(reportOn('{"type":\n' + failed('second')), { damaged: ['damaged protocol'], failures: ['npm exited 1'] })
   assert.deepEqual(reportOn(failed('first'), { after: 'cut' }).damaged, ['damaged protocol'])
-  assert.deepEqual(reportOn(failed('first'), { after: 'grow' }).damaged, [])
+  assert.deepEqual(reportOn(failed('first'), { after: 'grow' }), { damaged: [], failures: ['npm exited 1'] })
   assert.deepEqual(reportOn(failed('first'), { after: 'grow', running: false }).damaged, ['damaged protocol'], 'nobody should be writing it')
 })
