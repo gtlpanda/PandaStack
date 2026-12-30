@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
@@ -144,6 +145,69 @@ await test('a tool behind links finds the rest of itself', { skip: NO_LIMIT }, (
   }
 }))
 
+await test('a path that a commit can make odd stops nothing and does not lift the limit', { skip: NO_LIMIT }, () => temporary(root => {
+  const own = join(root, 'export'), repo = join(root, 'repo'), before = process.env.VIRTUAL_ENV
+  for (const folder of [own, repo, join(root, 'far/away/inner'), join(root, 'far/away/target')]) fs.mkdirSync(folder, { recursive: true })
+  put(join(root, 'far/away/target/file'), 'found')
+  fs.symlinkSync('far/away/inner', join(root, 'x'))
+  fs.symlinkSync('x/../target', join(root, 'through')) // the kernel goes to far/away/target, plain text says ./target
+  fs.symlinkSync('loop', join(root, 'loop'))
+  fs.symlinkSync('nowhere', join(root, 'broken'))
+  const read = "let text = null; try { text = require('fs').readFileSync(process.env.VIRTUAL_ENV + '/file', 'utf8') } catch {}; console.log(JSON.stringify([text]))"
+  try {
+    for (const [path, readable] of Object.entries({ through: true, 'x/../target': true, loop: false, broken: false, 'far/away/target/file': false })) {
+      const link = join(repo, 'node_modules')
+      fs.rmSync(link, { force: true })
+      fs.symlinkSync('../' + path, link)
+      process.env.VIRTUAL_ENV = root + '/' + path
+      const [text] = limited([own], repo, read)
+      if (!readable) assert.equal(text, null, path)
+    }
+    // A link of the system that says "<path> (deleted)": it is a folder, and its path leads nowhere.
+    const gone = join(root, 'gone')
+    fs.mkdirSync(gone)
+    const open = fs.openSync(gone, 'r')
+    fs.rmdirSync(gone)
+    process.env.VIRTUAL_ENV = `/proc/self/fd/${open}`
+    try { assert.deepEqual(limited([own], repo, read), [null]) } finally { fs.closeSync(open) }
+  } finally {
+    if (before === undefined) delete process.env.VIRTUAL_ENV
+    else process.env.VIRTUAL_ENV = before
+  }
+}))
+
+const RUNTIME = `/run/user/${process.getuid?.()}`
+const NO_RUNTIME = NO_LIMIT || ((() => { try { fs.accessSync(RUNTIME, fs.constants.W_OK); return false } catch { return 'this machine has no runtime folder for the user' } })())
+await test('a tool in the runtime folder of the user is there, a socket is not, whatever leads to it', { skip: NO_RUNTIME }, async () => {
+  const base = fs.mkdtempSync(join(RUNTIME, 'private-files-')), server = createServer(), kept = { PATH: process.env.PATH, VIRTUAL_ENV: process.env.VIRTUAL_ENV }
+  try {
+    put(join(base, 'tool/bin/fixture-tool'), '#!/bin/sh\necho "tool runs"\n', 0o755)
+    fs.mkdirSync(join(base, 'service/deep/bin'), { recursive: true })
+    await new Promise((done, failed) => server.once('error', failed).listen(join(base, 'service/deep/socket'), done))
+    temporary(root => {
+      const own = join(root, 'export'), repo = join(root, 'repo')
+      for (const folder of [own, repo]) fs.mkdirSync(folder)
+      const look = "let tool = null; try { tool = require('child_process').execFileSync('fixture-tool', { encoding: 'utf8' }) } catch {}; console.log(JSON.stringify([tool, require('fs').existsSync(process.argv[1])]))"
+      const cases = {
+        'a link that a commit holds': () => fs.symlinkSync(join(base, 'service'), join(repo, 'node_modules')),
+        'the runtime folder itself': () => { process.env.VIRTUAL_ENV = RUNTIME },
+        'a toolchain folder': () => { process.env.VIRTUAL_ENV = join(base, 'service') },
+        'the folder above bin': () => { process.env.PATH += delimiter + join(base, 'service/deep/bin') },
+        'a bin that is not there': () => { process.env.PATH += delimiter + join(base, 'service/bin') },
+      }
+      for (const [name, arrange] of Object.entries(cases)) {
+        process.env.PATH = kept.PATH + delimiter + join(base, 'tool/bin')
+        arrange()
+        assert.deepEqual(limited([own], repo, look, [join(base, 'service/deep/socket')]), ['tool runs\n', false], name)
+      }
+    })
+  } finally {
+    server.close()
+    fs.rmSync(base, { recursive: true, force: true })
+    for (const [name, value] of Object.entries(kept)) if (value === undefined) delete process.env[name]; else process.env[name] = value
+  }
+})
+
 await test("a run reaches none of the user's terminals and System V queues", { skip: NO_LIMIT || (spawnSync('ipcmk', ['--version']).status !== 0 && 'ipcmk is not installed') }, () => temporary(root => {
   const own = join(root, 'export'), repo = join(root, 'repo')
   for (const folder of [own, repo]) fs.mkdirSync(folder)
@@ -199,7 +263,8 @@ const script = "try { require('fs').writeFileSync(process.argv[1] + '/x', 'x'); 
 const [program, ...args] = wrapIsolation([process.execPath, '-e', script, extra], 20000, files)
 console.log(spawnSync(program, args, { cwd: own, env: sandboxEnv(), encoding: 'utf8' }).stdout.trim())`
   for (const [name, expected] of Object.entries(extra)) {
-    const setup = 'mount -n -t tmpfs tmpfs /mnt && mkdir "/mnt/$1" && mount -n -t tmpfs tmpfs "/mnt/$1" && shift && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"'
+    // The first mount at the path is hidden by the second, which has more limits: its line must not count.
+    const setup = 'mount -n -t tmpfs tmpfs /mnt && mkdir "/mnt/$1" && mount -n -t tmpfs tmpfs "/mnt/$1" && mount -n -t tmpfs -o nosuid,nodev,noexec tmpfs "/mnt/$1" && shift && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"'
     const out = command('unshare', ['-cm', '--keep-caps', 'sh', '-c', setup, 'sh', name, process.execPath, '--input-type=module', '-e', inner, own, repo, '/mnt/' + name])
     assert.equal(out, String(expected), JSON.stringify(name))
   }

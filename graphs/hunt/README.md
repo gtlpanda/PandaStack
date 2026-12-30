@@ -543,8 +543,8 @@ ledger.
     and the reason, the output has a line that starts with `FILES: not limited`,
     and the hunt report says so too.
   - **What is not isolated:** the test can still read every file your user can,
-    and reach a service whose socket lies anywhere else, such as in your home
-    folder. Run `/bughunt` only on changes you are willing to
+    and reach a service whose socket or named pipe lies anywhere else, such as
+    in your home folder. Run `/bughunt` only on changes you are willing to
     execute locally.
   - **What the file limit stops:** a tool that must write in your home folder
     fails. pnpm 10 and 11 write in their store, so a suite that runs

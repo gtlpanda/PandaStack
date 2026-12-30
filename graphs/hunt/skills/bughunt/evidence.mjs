@@ -125,7 +125,8 @@ export function isolation() {
 // to be limited when it is not. `repo` is what the run reads its packages from.
 export function limitFiles(own, repo) {
   if (!isolation().pidns) return { args: null, problem: 'this machine has no user namespaces' }
-  const files = privateFilesArgs(own, [repo, join(repo, 'node_modules')])
+  let files
+  try { files = privateFilesArgs(own, [repo, join(repo, 'node_modules')]) } catch (error) { return { args: null, problem: error.message } }
   if (!files) return { args: null, problem: 'no shared folder is free for the bookkeeping' }
   const argv = namespaceArgv([process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open: files.open })], 10, files.args)
   const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: sandboxEnv() })
