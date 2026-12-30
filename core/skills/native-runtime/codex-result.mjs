@@ -9,6 +9,7 @@ const DECLINED = [
   'This request has been flagged for possible cybersecurity risk.',
   'This content was flagged for possible biological risk.',
   'This request has been flagged for possible biological risk.',
+  "Invalid prompt: we've limited access to this content for safety reasons.",
 ]
 
 /** Whether the message of a top-level `error` or `turn.failed` event says the provider declined the work. */

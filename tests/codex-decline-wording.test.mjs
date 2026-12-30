@@ -18,6 +18,7 @@ const SENTENCES = [
   'This request has been flagged for possible cybersecurity risk.',
   'This content was flagged for possible biological risk.',
   'This request has been flagged for possible biological risk.',
+  "Invalid prompt: we've limited access to this content for safety reasons.",
 ]
 const lines = events => `${events.map(event => JSON.stringify(event)).join('\n')}\n`
 const completed = { type: 'turn.completed', usage: {} }
@@ -70,6 +71,8 @@ await test('a sentence that is close to one of them is an ordinary error', () =>
     'This request was flagged for possible cybersecurity risk.', 'This content has been flagged for possible biological risk.',
     'This request has been flagged for possible  biological risk.', 'This content was flagged for possible legal risk.',
     'This content was flagged for possible biological and cybersecurity risk.', 'This content was flagged.', '',
+    'Invalid prompt: the input is too long.', "Invalid prompt: we've limited access to this content for billing reasons.",
+    "Invalid prompt: we've limited access to this model for safety reasons.", "We've limited access to this content for safety reasons.",
   ]) {
     assert.equal(isDeclineMessage(message), false, message)
     assert.equal(read([{ type: 'error', message }]).providerRefusal, undefined, message)
@@ -87,5 +90,5 @@ await test('the provider report counts every wording as declined', () => withFol
   const leaves = SENTENCES.map((_, index) => ({ id: `00${index + 1}-skeptic`, role: 'skeptic', label: 'verify', state: 'blocked' }))
   writeFileSync(join(run, 'status.json'), JSON.stringify({ version: 1, state: 'blocked', run: { id: 'hunt-123', head: 'a'.repeat(40) }, leaves }))
   const { stdout, stderr } = spawnSync(process.execPath, [CLI, 'provider-report', '--json'], { cwd: root, env, encoding: 'utf8', timeout: 15_000 })
-  assert.deepEqual(JSON.parse(stdout), [{ provider: 'codex', step: 'skeptic', completed: 0, declined: 4, ended: 1, unknown: 0 }], stderr)
+  assert.deepEqual(JSON.parse(stdout), [{ provider: 'codex', step: 'skeptic', completed: 0, declined: SENTENCES.length, ended: 1, unknown: 0 }], stderr)
 }))
