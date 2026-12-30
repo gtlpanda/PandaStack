@@ -1,0 +1,49 @@
+// Private copies for a hunt replay. The sources are only read: each copy has its own objects, refs and index, and only
+// installed packages are linked, as a normal hunt links them.
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, symlinkSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { gitEnv } from '../../graphs/hunt/skills/bughunt/git-env.mjs'
+
+export const REPLAY_BRANCH = 'replay', REPLAY_BASE = 'replay-base'
+const GIT_TIMEOUT_MS = 10 * 60_000 // a large repository on a slow disk
+
+function git(dir, ...args) {
+  const result = spawnSync('git', ['-C', dir, '-c', 'core.hooksPath=/dev/null', ...args],
+    { env: gitEnv(), encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 })
+  if (result.error || result.status !== 0) {
+    throw new Error(`Copying a repository failed at git ${args[0]}: ${result.error?.message ?? result.stderr.trim()}`)
+  }
+  return result.stdout
+}
+
+// The whole history, because hunt intake looks for the merge-base. On one disk git links the unchanging object files
+// instead of copying them, so a copy costs almost nothing until files are checked out.
+function clone(common, dir) {
+  git(dirname(dir), 'clone', '--quiet', '--local', '--no-checkout', '--no-tags', '--template=', '--', common, dir)
+  git(dir, 'remote', 'remove', 'origin')
+}
+
+/** One PandaStack version, checked out at the commit the plan pinned. */
+export function copyVersion({ common, revision }, dir) {
+  clone(common, dir)
+  git(dir, 'checkout', '--quiet', '--detach', revision)
+}
+
+/**
+ * The hunted repository, with a branch for the hunted commit and one for its merge-base. Nothing is checked out: the
+ * hunt makes its own analysis tree. HEAD is at the merge-base, so an empty folder is not read as uncommitted work.
+ */
+export function copyHunted({ root, common }, { head, mergeBase }, dir) {
+  clone(common, dir)
+  git(dir, 'update-ref', `refs/heads/${REPLAY_BRANCH}`, head)
+  git(dir, 'update-ref', `refs/heads/${REPLAY_BASE}`, mergeBase)
+  git(dir, 'update-ref', '--no-deref', 'HEAD', mergeBase)
+  const manifests = git(dir, 'ls-tree', '-r', '-z', '--name-only', head).split('\0').filter(path => path.endsWith('/package.json'))
+  for (const folder of new Set(['.', ...manifests.map(dirname)])) {
+    const installed = join(root, folder, 'node_modules')
+    if (!existsSync(installed)) continue
+    mkdirSync(join(dir, folder), { recursive: true })
+    symlinkSync(installed, join(dir, folder, 'node_modules'))
+  }
+}
