@@ -21,7 +21,6 @@ import { featuresWithoutPasses } from '../../../autobuild/tool/lib/features.mjs'
 import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evidence-paths.mjs'
 import { readLedger } from '../../../../core/skills/findings/findings.mjs'
 import { fillableProblem, fillLedgerPath, readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
-import { assertIntakeAdmission } from './review-status.mjs'
 import { isolation } from './evidence.mjs'
 
 // The host supplies this separately from the persisted intake. The graph
@@ -103,7 +102,7 @@ function must(r, what) {
 const commitOf = (repo, ref) => must(git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]), `resolving ${ref}`)
 const hasCommit = (repo, sha) => git(repo, ['cat-file', '-e', `${sha}^{commit}`]).ok
 // Prefer the remote-tracking branch, so the base is what the PR merges into.
-function baseRef(repo, name) {
+export function baseRef(repo, name) {
   if (name.startsWith('origin/')) return name
   return git(repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${name}`]).ok ? `origin/${name}` : name
 }
@@ -333,7 +332,6 @@ export function intake(opts, at) {
   const baseSha = commitOf(repo, t.base)
   const mergeBase = must(git(repo, ['merge-base', baseSha, head]), `finding the merge-base of ${t.base} and ${t.head}`)
   if (mergeBase === head) throw new Error(`${t.label} has no commits beyond ${t.base}: nothing to review`)
-  assertIntakeAdmission(repo, { ...t, head, mergeBase }, at, opts.skip)
   const { files, skipped, attributes } = changedFiles(repo, mergeBase, head, { skip: opts.skip || [] })
   const lenses = routeLenses(files)
   const common = must(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'finding the git directory')
@@ -393,7 +391,6 @@ function main(argv) {
       if (fill && (basename(dirname(dir)) !== 'bughunt' || basename(dir) !== intake.key)) {
         throw new Error(`a fill run cannot start: ${dir} is not the hunt's state dir <git common dir>/bughunt/${intake.key}`)
       }
-      if (intake.repo) assertIntakeAdmission(intake.repo, intake.target, intake.at, intake.target?.skipped?.operatorGlobs)
       const ledger = readLedger(join(dir, 'ledger.json'), intake.key)
       // A fill starts only when the saved hunt admits it, recorded first: the exclusive record also refuses a race.
       const unfillable = fill && fillableProblem(ledger, intake, fill, dir, readFillAttempts(dir))

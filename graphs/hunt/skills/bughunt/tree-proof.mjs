@@ -3,8 +3,8 @@ import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { run } from '../../../build/skills/build-app/driver/proc.mjs';
-import { declinedSteps, ledgerProblems } from '../../../../core/skills/findings/findings.mjs';
-import { readNativeArtifact, refusalMessage } from './native-status.mjs';
+import { ledgerProblems } from '../../../../core/skills/findings/findings.mjs';
+import { readNativeArtifact } from './native-status.mjs';
 
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -111,10 +111,10 @@ export function inspectHuntTree(repo, key) {
     // Filling a lens runs intake again with the merge-base as the base, which rewrites these three fields. The head,
     // the merge-base and the rest of the target must still match.
     const target = value => ({ ...value, base: null, baseSha: null, baseFetched: null }), report = join(stateDir, 'report.md');
-    requireProof(lastRun?.status === 'done' && lastRun.head === head && !declinedSteps(ledger).length
+    requireProof(lastRun?.status === 'done' && lastRun.head === head
       && ledger.key === key && ledger.status === 'done' && isDeepStrictEqual(target(ledger.target), target(intake.target))
       && typeof lastRun.at === 'string' && lastRun.at && ledger.reason === lastRun.reason
-      && (ledger.reason == null || typeof ledger.reason === 'string') && ledger.reason !== refusalMessage
+      && (ledger.reason == null || typeof ledger.reason === 'string')
       // A hunt run from Claude Code prints its report and saves none.
       && (!lstatSync(report, { throwIfNoEntry: false }) || read(report).length), 'Incomplete or mismatched publication');
 
