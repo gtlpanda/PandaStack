@@ -33,13 +33,22 @@ const MARKER = 'QA-LOOP-STUB-MARKER'
 
 // The stub host: logs its argv and whether qa-loop's env reached it, then does what the
 // plan says. "$ID" in plan.recordText is replaced by the invocation id from the args file.
-const STUB_HOST = `import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+// A plan that is a list gives one entry per host run; plan.checkpoints are the files of the store it leaves.
+const STUB_HOST = `import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const hostArgs = JSON.parse(readFileSync(process.argv[3], 'utf8'))
-const plan = JSON.parse(readFileSync(process.env.QA_STUB_PLAN, 'utf8'))
+const plans = [JSON.parse(readFileSync(process.env.QA_STUB_PLAN, 'utf8'))].flat()
+const earlier = existsSync(process.env.QA_STUB_LOG) ? readFileSync(process.env.QA_STUB_LOG, 'utf8').split('\\n').length - 1 : 0
+const plan = plans[Math.min(earlier, plans.length - 1)]
 appendFileSync(process.env.QA_STUB_LOG, JSON.stringify({ argv: process.argv.slice(2), invocationId: hostArgs.invocationId,
   marker: process.env.QA_STUB_MARKER ?? null }) + '\\n')
 if (plan.runDir) mkdirSync(hostArgs.runDir, { recursive: true })
+if (plan.checkpoints) {
+  const store = join(hostArgs.runDir, 'checkpoints')
+  mkdirSync(store, { recursive: true, mode: 0o700 })
+  for (const [name, text] of Object.entries(plan.checkpoints)) writeFileSync(join(store, name), text, { mode: 0o600 })
+}
+if (plan.storeIsFile) writeFileSync(join(hostArgs.runDir, 'checkpoints'), '')
 const resultPath = join(hostArgs.runDir, 'result.json')
 if (typeof plan.recordText === 'string') {
   const text = plan.recordText.replaceAll('$ID', hostArgs.invocationId)
@@ -293,6 +302,79 @@ try {
         assert.equal(existsSync(c.inflight), plan.runDir === true, 'the inflight file is kept exactly when the run directory exists')
       } catch (error) { error.message = `[${label}] ${error.message}`; throw error }
     }
+  })
+
+  // The host says CHECKPOINT_UNCERTAIN when a save was still open at its deadline, and that save can finish while the
+  // host closes its store. Only the store knows, so qa-loop asks it before it sends a person to settle a call.
+  const uncertainPlan = files => ({ runDir: true, exit: 3, stderr: `${JSON.stringify({ error: 'CHECKPOINT_UNCERTAIN' })}\n`,
+    checkpoints: Object.fromEntries(Object.entries(files).map(([name, value]) => [name, typeof value === 'string' ? value : JSON.stringify(value)])) })
+  const saved = row('returned', { completion: { outcome: 'returned', wire: { json: '{}' }, usage: null, receipt: {} } })
+  const allSaved = uncertainPlan(saved), otherId = 'nr-' + 'b'.repeat(64)
+  const lock = { '.lock': JSON.stringify({ nonce: 'b'.repeat(64), pid: process.pid }) + '\n' }
+  const settleHint = runDir => `node ${realpathSync(TREE)}/core/skills/native-runtime/graph-reconcile.mjs list --run-dir ${runDir}`
+  const exit4 = (c, r, error, hint) => {
+    const { invocationId, runDir } = readJson(c.inflight)
+    assert.deepEqual(r, { code: 4, stdout: '', stderr: `${JSON.stringify({ error, invocationId, hint: hint(runDir) })}\n` })
+    assert.ok(hostCalls(c).every(call => call.invocationId === invocationId), 'one invocation')
+    assert.equal(existsSync(c.ledgerFile), false, 'the ledger is unchanged')
+  }
+
+  await test('CHECKPOINT_UNCERTAIN with every call saved: the same invocation runs once more, with the same args file, and is recorded', () => {
+    for (const fresh of [false, true]) {
+      const c = makeCase()
+      const report = assertDone(loop(c, [allSaved, donePlan()], { fresh }))
+      const [first, second, ...more] = hostCalls(c)
+      assert.deepEqual([second, more], [first, []], 'the same command, twice in all')
+      assert.deepEqual([report.status, report.invocationId, report.resumed, report.recorded], ['done', first.invocationId, false, true])
+      assert.equal(existsSync(c.inflight), false)
+    }
+  })
+
+  await test('CHECKPOINT_UNCERTAIN twice with every call saved: exit 4 UNCERTAIN_NOTHING_HELD with the command to run again; that command resumes it', () => {
+    const c = makeCase()
+    const r = loop(c, allSaved)
+    exit4(c, r, 'UNCERTAIN_NOTHING_HELD', () => `node ${realpathSync(QA_LOOP)} --args-file ${join(c.dir, `args-${caseNo}.json`)}`)
+    assert.equal(hostCalls(c).length, 2, 'one more run, never a third')
+    const { invocationId } = readJson(c.inflight)
+    const report = assertDone(loop(c, donePlan()))
+    assert.deepEqual([report.invocationId, report.resumed], [invocationId, true])
+    // With `fresh` the same command starts over, which is right only on a rebuilt tree: the hint says so.
+    const f = makeCase()
+    exit4(f, loop(f, allSaved, { fresh: true }), 'UNCERTAIN_NOTHING_HELD',
+      () => `rebuild the tree, then: node ${realpathSync(QA_LOOP)} --args-file ${join(f.dir, `args-${caseNo}.json`)}`)
+  })
+
+  await test('CHECKPOINT_UNCERTAIN with a held call, a lock, or a store that cannot be read is exit 4 with the reconcile hint, and nothing more runs', () => {
+    const variants = { prepared: row('prepared'), uncertain: row('uncertain', { code: 'RUNTIME_ABORTED' }), corrupt: { [`${callId}.json`]: 'not json' }, lock,
+      'a saved call beside a held one': { ...saved, [`${otherId}.json`]: { version: 1, callId: otherId, binding: { callId: otherId }, state: 'prepared' } } }
+    for (const [label, files] of Object.entries(variants)) {
+      const c = makeCase()
+      try {
+        exit4(c, loop(c, uncertainPlan(files)), 'CHECKPOINT_UNCERTAIN', settleHint)
+        assert.equal(hostCalls(c).length, 1)
+      } catch (error) { error.message = `[${label}] ${error.message}`; throw error }
+    }
+    // No store at all, and one that `graph-reconcile list` refuses (a file where the directory goes).
+    for (const plan of [{ ...allSaved, checkpoints: undefined }, { ...allSaved, checkpoints: undefined, storeIsFile: true }]) {
+      const c = makeCase()
+      exit4(c, loop(c, plan), 'CHECKPOINT_UNCERTAIN', settleHint)
+      assert.equal(hostCalls(c).length, 1)
+    }
+  })
+
+  await test('after the one more run, a held call or another host error is reported as from any run', () => {
+    const c = makeCase()
+    exit4(c, loop(c, [allSaved, uncertainPlan(row('uncertain', { code: 'RUNTIME_ABORTED' }))]), 'CHECKPOINT_UNCERTAIN', settleHint)
+    assert.equal(hostCalls(c).length, 2)
+    const other = makeCase()
+    assertError(loop(other, [allSaved, { runDir: true, exit: 3, stderr: `${JSON.stringify({ error: 'RUNTIME_ABORTED' })}\n` }]), 3, 'RUNTIME_ABORTED')
+    assert.equal(hostCalls(other).length, 2)
+  })
+
+  await test('another host error is never run again, even with every call saved', () => {
+    const c = makeCase()
+    assertError(loop(c, { ...allSaved, stderr: `${JSON.stringify({ error: 'RUNTIME_ABORTED' })}\n` }), 3, 'RUNTIME_ABORTED')
+    assert.equal(hostCalls(c).length, 1)
   })
 
   // G4 (D133, spec/contracts/g4-limit-pause.md): a usage-limit pause holds no call, and the tree its finished
