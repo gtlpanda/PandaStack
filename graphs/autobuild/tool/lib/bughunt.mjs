@@ -114,11 +114,12 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
     return HUNT_EXIT;
   }
   // Asked before prepareHunt sets the saved review aside. Another provider may have hunted this commit since.
-  const { review: status, passed, refused } = beforeRepairHunt({ repo, head: head0, provider: config.backend, base, log });
+  const { passed, refused } = beforeRepairHunt({ repo, head: head0, provider: config.backend, base, log });
   const ranHere = previous && Number.isInteger(previous.code) && sameHuntHead(config, previous.head, head0);
   // A memo is not review evidence. Recheck the actual ledger and host gate.
-  if (passed || (ranHere && status.hunted)) {
-    if (status.disposition === "pass") {
+  const status = ranHere && !passed ? reviewStatus(repo, head0, { base: baseRef(repo, base) }) : null;
+  if (passed || status?.hunted) {
+    if (passed || status.disposition === "pass") {
       const control = gitControlDigest(config);
       const gate = runGate(config, { baseSha: head0, failFast: true, caller: "hunt-cached" });
       for (const line of reuseLines(gate)) log(`bug hunt: host gate: ${line}`);

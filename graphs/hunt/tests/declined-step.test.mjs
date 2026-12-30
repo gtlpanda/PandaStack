@@ -542,6 +542,19 @@ for (const [step, mode, stops] of [['hunt: security', 'discover', false], ['repr
     assert.deepEqual(before(f), { passed: false, refused: null, logs: '' }, 'neither the decline nor the pass is at the next commit')
   }))
 }
+await test('before a repair hunt, when git cannot tell whether a hunt passed, nothing starts and it gives git\'s reason', withFixture(async f => {
+  otherHunt(f)
+  const hunted = f.git('rev-parse', 'HEAD'), kept = JSON.parse(readFileSync(ledgerAt(f, f.prep.key), 'utf8'))
+  put(ledgerAt(f, 'other'), { ...kept, key: 'other' })
+  commitCode(f, 'export const add = (a, b) => Number(a) + Number(b) + 0;\n'); prepare(f, 'next')
+  const tree = f.git('rev-parse', `${hunted}^{tree}`), object = join(f.repo, '.git/objects', tree.slice(0, 2), tree.slice(2))
+  await hunt(f, { decline: ['hunt: security'] })
+  rmSync(object, { force: true })
+  const r = before(f)
+  assert.equal(r.passed, false); assert.match(r.refused, /^codex declined a step at [0-9a-f]{12}, and whether another hunt passed there cannot be read: listing [0-9a-f]+: .+/)
+  rmSync(ledgerAt(f, f.prep.key))
+  assert.deepEqual(before(f), { passed: false, refused: null, logs: '' }, 'with no decline the lookup is not made')
+}))
 await test('before a repair hunt with no decline, a finished pass does not stand in for it', withFixture(async f => {
   otherHunt(f); assert.deepEqual(before(f), { passed: false, refused: null, logs: '' })
 }))

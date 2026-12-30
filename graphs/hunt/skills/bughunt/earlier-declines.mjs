@@ -68,18 +68,21 @@ export const refusedStart = (repo, head, provider, mode) =>
   declinedStart(earlierDeclines(nativeCommonDirectory(repo), head, provider), mode, head, provider)
 
 // What a driver asks before it prepares a repair hunt on `provider` at `head`, for a pull request into `base`:
-//   review   what review-status says of that commit, from the base intake would take
 //   passed   `provider` declined a step there, a lens included, and a finished hunt passes: use it, start none
 //   refused  why no hunt may start on `provider` there, and why no pass was found; else null
+// The base is the one intake would take. When the lookup itself fails, a pass may be there, so nothing is started over it.
 export function beforeRepairHunt({ repo, head, provider, base, log = () => {} }) {
   const earlier = earlierDeclines(nativeCommonDirectory(repo), head, provider)
-  const declined = [earlier.lenses, earlier.reproductions, earlier.stops, earlier.repairs].some(steps => steps.length)
-  const review = reviewStatus(repo, head, { base: baseRef(repo, base) })
-  if (declined && review.hunted && review.disposition === 'pass') return { review, passed: true, refused: null }
+  if (![earlier.lenses, earlier.reproductions, earlier.stops, earlier.repairs].some(steps => steps.length)) return { passed: false, refused: null }
+  const at = head.slice(0, 12)
+  let review
+  try { review = reviewStatus(repo, head, { base: baseRef(repo, base) }) }
+  catch (e) { return { passed: false, refused: `${provider} declined a step at ${at}, and whether another hunt passed there cannot be read: ${e.message}.` } }
+  if (review.hunted && review.disposition === 'pass') return { passed: true, refused: null }
+  const why = `No passing hunt to use at ${at}: ${review.hunted ? `the one there is ${review.disposition} (${review.because.join(', ')})` : review.reason}.`
   const refused = declinedStart(earlier, 'fix', head, provider)
-  const why = `No passing hunt to use at ${head.slice(0, 12)}: ${review.hunted ? `the one there is ${review.disposition} (${review.because.join(', ')})` : review.reason}.`
-  if (declined && !refused) log(`bug hunt: ${why}`)
-  return { review, passed: false, refused: refused && `${refused} ${why}` }
+  if (!refused) log(`bug hunt: ${why}`)
+  return { passed: false, refused: refused && `${refused} ${why}` }
 }
 
 // What to do after a repair hunt that did not finish: `again` (how to start it once more), unless `provider` declined a
