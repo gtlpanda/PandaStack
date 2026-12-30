@@ -210,7 +210,7 @@ await test('runs Claude with the same prompt and settings, no shell, and writes 
   assert.ok(prompt.includes('SAVED REASON') && args.includes('--strict-mcp-config'))
   const folder = /^Your reproduction directory \(write only here\): (.+)\/$/m.exec(prompt)[1]
   assert.deepEqual(args.filter(arg => /^(Edit|Write)\b/.test(arg)), [`Edit(/${folder}/**)`, `Write(/${folder}/**)`])
-  // Claude Code protects files under .git, so its folder is elsewhere, and what it wrote is copied back.
+  // Claude Code may refuse to write under .git, so its folder is elsewhere, and what it wrote is copied back.
   assert.deepEqual([folder, folder.includes('.git'), existsSync(folder), retries], [cwd, false, false, false])
   assert.deepEqual([value('--tools'), args.some(arg => arg.startsWith('Bash'))], ['Read,Grep,Glob,Edit,Write', false])
   assert.equal(existsSync(join(f.out, '1-old/repro/F1/files/tests/add-null.test.mjs')), true)

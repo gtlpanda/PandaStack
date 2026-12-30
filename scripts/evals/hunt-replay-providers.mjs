@@ -71,9 +71,9 @@ const claudeCommand = ({ name, input = {} }) => input.command ?? [name, input.fi
 
 const claude = {
   bin: env => env.AUTOBUILD_CLAUDE_BIN || 'claude',
-  // The same prompt and answer schema. It may read, and write only in its reproduction folder. Claude Code protects
-  // files under .git, where a hunt keeps that folder, so it writes in a temporary one that is copied back. It gets no
-  // shell: a command such as `git diff --output` could write anywhere.
+  // The same prompt and answer schema. It may read, and write only in its reproduction folder. A hunt keeps that
+  // folder under .git, where Claude Code may refuse to write (not tested with the real CLI), so it writes in a temporary
+  // one that is copied back. It gets no shell: a command such as `git diff --output` could write anywhere.
   async send(bin, argv, options, { model, effort }) {
     const log = `${options.logFile}.claude`
     const folder = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-step-')))
@@ -82,7 +82,8 @@ const claude = {
     '--tools', 'Read,Grep,Glob,Edit,Write', '--effort', effort, '--setting-sources', '', '--no-session-persistence',
     '--json-schema', readFileSync(after(argv, '--output-schema'), 'utf8')]
     const env = { ...options.env, AUTOBUILD_BACKEND: 'claude', PANDASTACK_PROVIDER: 'claude',
-      // A declined step must not be sent again, to this model or another one.
+      // A declined step must not be sent again, to this model or another one. The real CLI's use of these two is not
+      // tested, so read() also looks for its fallback events.
       CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: '1', CLAUDE_CODE_DISABLE_REFUSAL_RETRY: '1' }
     let exit
     try {
