@@ -13,11 +13,12 @@ const { fn } = load(FLOW)
 const target = { head: 'c'.repeat(40), mergeBase: 'd'.repeat(40), label: 'test', title: 'test' }
 
 async function hunt(coverage) {
-  const intake = { target, files: [], signals: {}, untrusted: {}, acceptance: { file: null }, lenses: { routed: ['logic'], reasons: { logic: 'always' } } }
+  const intake = { at: '2026-01-02T03:04:05.000Z', target, files: [], signals: {}, untrusted: {}, acceptance: { file: null }, lenses: { routed: ['logic'], reasons: { logic: 'always' } } }
   const impact = { summary: '', changes: [], callers: [], contracts: [], tests: [], protections: [], lenses: [] }
   const { result } = await run(fn, { 'impact-mapper': [impact], hunter: [{ lens_token: 'logic-q4m7', findings: [], coverage }] },
     { repo: '/tmp/repo', tree: '/tmp/tree', configDir: '/tmp/config', stateDir: '/tmp/state', mode: 'discover', intake, prior: [] })
   assert.equal(result.status, 'done')
+  assert.equal(result.startedAt, intake.at, 'the run carries the time its intake was made')
   return result
 }
 const lens = result => result.coverage.find(c => c.lens === 'logic')

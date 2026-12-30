@@ -55,10 +55,23 @@ try {
     assert.deepEqual(awaitingFill(LEDGER(), state), [`HUNT: security on claude: its fill is saved (fills/${HEAD}-claude/ledger.json); review-status reads it with this hunt`])
     rmSync(join(state, 'fills'), { recursive: true })
   })
+  await test('a saved fill counts only for exactly the lenses it hunted, in any order', () => {
+    const save = lenses => writeLedger(fillLedgerPath(state, HEAD, 'claude'), { ...emptyLedger('pr-7'), status: 'escalate', fill: { lenses, provider: 'claude' } })
+    const line = (...open) => awaitingFill(LEDGER({ coverage: [row('logic'), ...open.map(lens => assigned(lens))] }), state)[0]
+    try {
+      save(['security'])
+      assert.equal(line('errors', 'security'), `HUNT: errors,security stay not covered: the fill on claude at this head (fills/${HEAD}-claude/ledger.json) hunted security, and there is one fill per head; a new full hunt can cover them`)
+      assert.match(line('errors'), /^HUNT: errors stay not covered: .* hunted security,/)
+      assert.match(line('security'), /its fill is saved/)
+      save(['security', 'errors'])
+      assert.match(line('errors', 'security'), /its fill is saved/)
+      assert.match(line('security'), /^HUNT: security stay not covered: .* hunted security,errors,/)
+    } finally { rmSync(join(state, 'fills'), { recursive: true, force: true }) }
+  })
   await test('a fill already started on that provider at this head is never offered again, for any of its lenses', () => {
     const ledger = LEDGER({ coverage: [row('logic'), assigned('security'), assigned('errors')] })
     assert.deepEqual(awaitingFill(ledger, state, [{ head: HEAD, provider: 'claude', lenses: ['security'] }]),
-      ['HUNT: security already started on claude by a fill at this head and is not offered again; security,errors stay not covered: a new hunt is the owner\'s decision'])
+      ['HUNT: security already started on claude by a fill at this head and is not offered again; security,errors stay not covered until a new full hunt covers them'])
     assert.match(awaitingFill(ledger, state, [{ head: 'e'.repeat(40), provider: 'claude', lenses: ['security'] }, { head: HEAD, provider: 'codex', lenses: ['security'] }])[0],
       /^HUNT: awaiting security,errors on claude/, 'a fill at another head, or on another provider, does not count')
   })
@@ -86,16 +99,19 @@ function stateDir(ledger = LEDGER({ impact: IMPACT }), root = mkdtempSync(join(r
 const rootOf = dir => dirname(dirname(dir))
 const graphInput = (dir, ...flags) => spawnSync(process.execPath, [INTAKE_SCRIPT, 'graph-input', dir, ...flags], { encoding: 'utf8' })
 const FILL_DIR = dir => dirname(fillLedgerPath(dir, HEAD, 'claude'))
-await test('a hunt with a declined step admits no fill: a person decides, and the one fill attempt is not used up', () => {
-  for (const status of ['done', 'escalate']) {
-    const dir = stateDir(LEDGER({ impact: IMPACT, status, runs: [{ head: HEAD, status, declined: ['hunt: errors'] }] }))
-    try {
-      const r = graphInput(dir, '--fill', 'security', '--provider', 'claude')
-      assert.equal(r.status, 1, r.stdout)
-      assert.match(r.stderr, /the provider declined hunt: errors.*A person decides/)
+await test('a declined lens is filled like an assigned one, by the other provider and at once with it', () => {
+  const declined = { lens: 'errors', status: 'not_covered', declinedBy: 'codex', areas: 0, note: '' }
+  const ledger = LEDGER({ impact: IMPACT, coverage: [...LEDGER().coverage, declined], runs: [{ head: HEAD, status: 'done', declined: ['hunt: errors'] }] })
+  const dir = stateDir(ledger)
+  try {
+    for (const [lenses, provider, why] of [['errors', 'codex', /no lens is open to codex/], ['errors', 'claude', /every lens open to claude at once: security,errors/]]) {
+      const r = graphInput(dir, '--fill', lenses, '--provider', provider)
+      assert.equal(r.status, 1, r.stdout); assert.match(r.stderr, why)
       assert.deepEqual([existsSync(FILL_DIR(dir)), readFillAttempts(dir)], [false, []])
-    } finally { rmSync(rootOf(dir), { recursive: true, force: true }) }
-  }
+    }
+    const r = graphInput(dir, '--fill', 'security,errors', '--provider', 'claude')
+    assert.equal(r.status, 0, r.stderr)
+  } finally { rmSync(rootOf(dir), { recursive: true, force: true }) }
 })
 await test('a fill the hunt admits gets a state dir of its own: the intake, only its lenses, the earlier impact, no earlier findings', () => {
   const dir = stateDir(LEDGER({ impact: IMPACT, findings: [] }))
@@ -106,11 +122,14 @@ await test('a fill the hunt admits gets a state dir of its own: the intake, only
     assert.match(r.stdout, new RegExp(`^FILL STATE: ${FILL_DIR(dir)}$`, 'm'))
     const input = JSON.parse(readFileSync(join(FILL_DIR(dir), 'input.json'), 'utf8'))
     assert.deepEqual([input.only, input.provider, input.priorImpact, input.prior], [['security'], 'claude', IMPACT, []])
+    assert.equal(input.followUp, true, 'a fill follows up on unread areas too')
     assert.equal(readFileSync(join(FILL_DIR(dir), 'intake.json'), 'utf8'), readFileSync(join(dir, 'intake.json'), 'utf8'))
     assert.equal(existsSync(join(dir, 'input.json')), false, 'the hunt\'s own state is left alone')
     assert.deepEqual(readFillAttempts(dir).map(a => [a.head, a.provider, a.lenses]), [[HEAD, 'claude', ['security']]], 'recorded before the fill runs')
     assert.equal(graphInput(dir).status, 0)
-    assert.deepEqual(['only', 'provider', 'priorImpact'].filter(k => k in JSON.parse(readFileSync(join(dir, 'input.json'), 'utf8'))), [], 'a plain input carries no fill')
+    const plain = JSON.parse(readFileSync(join(dir, 'input.json'), 'utf8'))
+    assert.deepEqual(['only', 'provider', 'priorImpact'].filter(k => k in plain), [], 'a plain input carries no fill')
+    assert.equal(plain.followUp, true, 'a Claude hunt follows up on unread areas, as the Codex runner does')
   } finally { rmSync(rootOf(dir), { recursive: true, force: true }) }
 })
 await test('a fill that started is never started again on that provider, even when it stopped before it was saved', () => {
@@ -130,9 +149,9 @@ await test('a fill that started is never started again on that provider, even wh
 await test('a fill the hunt does not admit, or a malformed one, fails and writes nothing', () => {
   const two = LEDGER({ coverage: [row('logic'), assigned('security'), assigned('errors')] })
   for (const [ledger, flags, why] of [
-    [LEDGER(), ['--fill', 'logic', '--provider', 'claude'], /every lens assigned to claude at once: security/],
-    [two, ['--fill', 'security', '--provider', 'claude'], /every lens assigned to claude at once: security,errors/],
-    [LEDGER(), ['--fill', 'security', '--provider', 'codex'], /no lens is assigned to codex/],
+    [LEDGER(), ['--fill', 'logic', '--provider', 'claude'], /every lens open to claude at once: security/],
+    [two, ['--fill', 'security', '--provider', 'claude'], /every lens open to claude at once: security,errors/],
+    [LEDGER(), ['--fill', 'security', '--provider', 'codex'], /no lens is open to codex/],
     [LEDGER({ status: 'escalate' }), ['--fill', 'security', '--provider', 'claude'], /did not finish/],
     [{ ...emptyLedger('pr-7') }, ['--fill', 'security', '--provider', 'claude'], /no hunt is saved under pr-7/],
     [LEDGER({ target: { head: 'e'.repeat(40), mergeBase: MB } }), ['--fill', 'security', '--provider', 'claude'], /another head/],

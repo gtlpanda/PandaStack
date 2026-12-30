@@ -197,7 +197,7 @@ function prCreate(dir, args, ghRepo, ghHost) {
     try { return { tip, s: reviewStatus(dir, tip, { base }) } }
     catch { return { tip, s: null } }
   })
-  const blocked = statuses.find(x => x.s?.kind === 'provider_refusal') ?? statuses.find(x => x.s?.blocked)
+  const blocked = statuses.find(x => x.s?.blocked)
   if (blocked) return 'review gate: ' + blocked.s.reason
   if (statuses.some(({ s }) => !s)) return 'review gate: cannot read review evidence for all branch tips.'
   const ok = statuses.filter(x => x.s.docsOnly || x.s.hunted).map(x => x.tip)
@@ -245,14 +245,14 @@ function prMerge(dir, args, ghBin, ghRepo, ghHost) {
   if (!commitOf(dir, head)) {
     return deny(`${label}'s head ${String(head).slice(0, 12)} is not in this clone.`, `Fetch it (\`git fetch origin pull/${pr ? pr.number : '<n>'}/head\`), then retry.`)
   }
-  const s = reviewStatus(dir, head, { base: `origin/${pr.baseRefName}`, pr: pr.number, prUrl: pr.url })
+  const s = reviewStatus(dir, head, { base: `origin/${pr.baseRefName}`, pr: pr.number })
   if (s.blocked) return `review gate: ${s.reason}`
   if (s.docsOnly) return null
   if (s.baseMissing) return deny(`${s.reason}, so the gate cannot tell what ${label} contains.`, `Fetch it (\`git fetch origin ${pr.baseRefName}\`), then retry.`)
   const hunt = pr ? `/bughunt ${pr.number}` : '/bughunt'
   if (!s.hunted) return deny(`no finished /bughunt covers ${label} at ${String(head).slice(0, 12)}.`, `Run \`${hunt}\`, fix what it finds, then merge.`)
   if (s.disposition !== 'pass') {
-    return deny(`the /bughunt of ${label} (at ${s.head.slice(0, 12)}) is ${s.disposition}${s.because.length ? `: ${s.because.join(', ')}` : ''}.`, `Fix those (\`${hunt} --fix\` repairs reproduced bugs), re-run the hunt, then merge; a manual_review result needs a person.`)
+    return deny(`the /bughunt of ${label} (at ${s.head.slice(0, 12)}) is ${s.disposition}${s.because.length ? `: ${s.because.join(', ')}` : ''}.`, `Fix those (\`${hunt} --fix\` repairs reproduced bugs), cover a lens nobody covered with the \`/bughunt --fill\` its hunt prints or a full \`/bughunt\` on another provider, and merge once a hunt passes.`)
   }
   return null
 }

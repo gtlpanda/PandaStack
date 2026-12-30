@@ -208,9 +208,18 @@ export function emptyLedger(key) {
 }
 
 // What a hunt records for a step its provider declined. The run lists those steps in `declined`, by label, whether or
-// not it finished. A run with one is never a finished review: review-status does not count it, disposition never passes it.
+// not it finished. A decline is a gap in that one hunt: the lens stays not covered, the finding has no reproduction.
+// A saved list that is malformed is read for the labels it does hold; it never stops a reader.
 export const DECLINED_NOTE = 'not reviewed (provider declined)'
-export const declinedSteps = ledger => ledger?.runs?.at(-1)?.declined ?? []
+export const declinedSteps = ledger => {
+  const listed = ledger?.runs?.at?.(-1)?.declined
+  return Array.isArray(listed) ? listed.filter(label => typeof label === 'string' && label) : []
+}
+// The provider that declined a lens, or null. A row from before `declinedBy` has only the note, and only codex recorded one.
+export const declinedBy = row => row?.status !== 'not_covered' ? null : row.declinedBy ?? (row.note === DECLINED_NOTE ? 'codex' : null)
+// The one rule for who may take a lens this hunt left uncovered: the provider it was assigned to, else, for a declined
+// lens, the one that did not decline it. Null when the lens is open to nobody by this rule.
+export const takerOf = row => row?.assignedTo ?? (declinedBy(row) ? PROVIDERS.find(p => p !== declinedBy(row)) : null)
 const isStepList = d => Array.isArray(d) && d.length > 0 && d.every(x => typeof x === 'string' && x)
 
 // Problems with a ledger, as plain strings; empty means it is sound.
@@ -223,10 +232,6 @@ export function ledgerProblems(l) {
   if (typeof l.key !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(l.key)) p.push(`key must be a slug, got ${JSON.stringify(l.key)}`)
   if (!Array.isArray(l.findings)) return [...p, 'findings must be a list']
   if (!Array.isArray(l.runs)) p.push('runs must be a list')
-  else l.runs.forEach((r, i) => {
-    const d = r?.declined
-    if (d !== undefined && !isStepList(d)) p.push(`runs[${i}].declined must be a non-empty list of step labels`)
-  })
   if (l.fill !== undefined && !(l.fill && typeof l.fill === 'object' && Array.isArray(l.fill.lenses) && l.fill.lenses.length
     && l.fill.lenses.every(x => LENSES.includes(x)) && new Set(l.fill.lenses).size === l.fill.lenses.length && PROVIDERS.includes(l.fill.provider))) {
     p.push(`fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
@@ -236,6 +241,10 @@ export function ledgerProblems(l) {
     if (!c || typeof c !== 'object') return void p.push(`coverage[${i}] must be an object`)
     if (!COVERAGE_STATUSES.includes(c.status)) p.push(`coverage[${i}].status must be one of ${COVERAGE_STATUSES.join(', ')}`)
     if ('provider' in c && !PROVIDERS.includes(c.provider)) p.push(`coverage[${i}].provider must be one of ${PROVIDERS.join(', ')}`)
+    if ('declinedBy' in c) {
+      if (!PROVIDERS.includes(c.declinedBy)) p.push(`coverage[${i}].declinedBy must be one of ${PROVIDERS.join(', ')}`)
+      else if (c.status !== 'not_covered') p.push(`coverage[${i}]: only a not_covered row can be declined`)
+    }
     if (!('assignedTo' in c)) return
     if (!PROVIDERS.includes(c.assignedTo)) p.push(`coverage[${i}].assignedTo must be one of ${PROVIDERS.join(', ')}`)
     else if (c.status !== 'not_covered') p.push(`coverage[${i}]: only a not_covered row can be assigned to another provider`)
@@ -320,7 +329,7 @@ export function saveRun(ledger, intake, result, at, started = null) {
     || new Set(fill.lenses).size !== fill.lenses.length || !PROVIDERS.includes(fill.provider))) {
     throw new Error(`a fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
   }
-  // A decline that cannot be read is refused, never dropped: without it the run could read as a pass.
+  // A decline that cannot be read is refused, never dropped: without it the step could be sent to that provider again.
   const declined = Array.isArray(result.declined) && !result.declined.length ? undefined : result.declined
   if (declined !== undefined && !isStepList(declined)) throw new Error('the run result\'s declined must be a list of step labels')
   const finished = result.status === 'done'
@@ -468,11 +477,14 @@ export function uncoveredLenses(ledger) {
     ...routed.filter(lens => !rows.some(c => c && c.lens === lens)).map(lens => ({ lens, status: 'not_covered', missing: true }))]
 }
 
+// Why an uncovered lens is open, for a reader: who it was assigned to, or who declined it.
+const openTo = row => row?.assignedTo ? ` (assigned to ${row.assignedTo})` : declinedBy(row) ? ` (declined by ${declinedBy(row)}; open to another provider)` : ''
+
 // The PR's disposition, computed from findings and acceptance verdicts, never chosen by a model:
 // manual_review when the last run did not finish; changes_requested when a
 // confirmed or reproduced bug above LOW is still open or acceptance failed; manual_review when a
-// HIGH or CRITICAL one is unsettled, a lens was not fully covered, the provider declined a step, or acceptance has not passed; pass
-// otherwise.
+// one above LOW was found but never checked, a HIGH or CRITICAL one could not be reproduced, a lens was not fully
+// covered (declined or not), or acceptance has not passed; pass otherwise.
 export function disposition(ledger) {
   if (ledger.status && ledger.status !== 'done') return { disposition: 'manual_review', because: [`the last run stopped: ${ledger.reason || ledger.status}`] }
   const open = (ledger.findings || []).filter(OPEN)
@@ -480,15 +492,16 @@ export function disposition(ledger) {
   const acceptance = ledger.acceptance || []
   const failed = acceptance.filter(a => a.verdict === 'FAIL')
   if (actionable.length || failed.length) return { disposition: 'changes_requested', because: [...actionable.map(f => f.finding_id), ...failed.map(a => `${a.id} acceptance test fails at the head`)] }
-  const unsettled = open.filter(f => BLOCKING.includes(f.severity) && ['candidate', 'contested', 'not_reproduced'].includes(f.verification_status))
+  // candidate: no skeptic was asked. contested: the skeptic did not settle it and no referee answered.
+  const unchecked = open.filter(f => ['candidate', 'contested'].includes(f.verification_status) && f.severity !== 'LOW')
+  const unsettled = open.filter(f => BLOCKING.includes(f.severity) && f.verification_status === 'not_reproduced')
   const uncovered = uncoveredLenses(ledger)
   const pending = acceptance.filter(a => a.verdict !== 'PASS')
-  const declined = declinedSteps(ledger)
-  if (unsettled.length || uncovered.length || declined.length || pending.length) {
+  if (unchecked.length || unsettled.length || uncovered.length || pending.length) {
     return { disposition: 'manual_review', because: [
+      ...unchecked.map(f => `${f.finding_id} found but never checked`),
       ...unsettled.map(f => f.finding_id),
-      ...uncovered.map(c => `${c && c.lens} ${c && c.status === 'partial' ? 'partly covered' : 'not covered'}${c && c.assignedTo ? ` (assigned to ${c.assignedTo})` : ''}${c && c.missing ? ' (no coverage row)' : ''}`),
-      ...declined.map(label => `${label} ${DECLINED_NOTE}: a person decides`),
+      ...uncovered.map(c => `${c && c.lens} ${c && c.status === 'partial' ? 'partly covered' : 'not covered'}${openTo(c)}${c && c.missing ? ' (no coverage row)' : ''}`),
       ...pending.map(a => `${a.id} acceptance not run: ${a.verdict === 'ERROR' ? a.reason || 'no reason was recorded' : 'no run was recorded'}`),
     ] }
   }
@@ -551,6 +564,8 @@ export function renderReport(ledger, evidence = {}) {
   L.push(`Disposition: **${d.disposition.replace('_', ' ')}**${d.because.length ? ` (${d.because.join(', ')})` : ''}.`)
   if (ledger.reproductionSkipReason) L.push(`Reproductions were skipped on this host. ${ledger.reproductionSkipReason}. Run the hunt on Linux with working isolation to reproduce findings.`)
   if (ledger.status && ledger.status !== 'done') L.push(`The last run stopped early: ${ledger.reason || ledger.status}.`)
+  const declined = declinedSteps(ledger)
+  if (declined.length) L.push(`Declined by the provider: ${declined.join(', ')}.`)
   if (ledger.routing) {
     const r = ledger.routing
     L.push(`Lenses run: ${(r.lenses || []).join(', ') || 'none'}${(r.skipped || []).length ? `; skipped: ${r.skipped.map(s => `${s.lens} (${s.why})`).join(', ')}` : ''}.`)
@@ -573,6 +588,7 @@ export function renderReport(ledger, evidence = {}) {
     const staticOnly = ['confirmed', 'contested', 'candidate'].includes(f.verification_status) ? ' Static evidence only.' : ''
     if (ra?.written === false && ra.skipped === true) L.push(`- **Reproduction:** skipped: ${ra.reason}.${staticOnly}`)
     else if (ra && ra.verdict) L.push(`- **Reproduction:** ${ra.verdict}: ${ra.reason}${ra.test_file ? ` (\`${ra.test_file}\`)` : ''}.${staticOnly}`)
+    else if (ra?.written === false && (ra.declinedBy || ra.reason === DECLINED_NOTE)) L.push('- **Reproduction:** confirmed, no reproduction: provider declined. Static evidence only.')
     else if (ra && ra.written === false) L.push(`- **Reproduction:** no test written: ${ra.reason}.${staticOnly}`)
     else if (ra && ra.written === true) L.push(`- **Reproduction:** attempted (\`${ra.test_file}\`), no verdict: ${ra.reason || 'unknown'}.${staticOnly}`)
     else if (staticOnly) L.push(`- **Reproduction:** not attempted.${staticOnly}`)
@@ -605,7 +621,7 @@ export function renderReport(ledger, evidence = {}) {
   L.push('', '## Coverage', '')
   if (!(ledger.coverage || []).length) L.push('None recorded.')
   for (const c of ledger.coverage || []) {
-    L.push(`- ${c.lens}: ${c.status}${c.provider ? ` by ${c.provider}` : ''}${c.assignedTo ? `, assigned to ${c.assignedTo}` : ''}${c.note ? ` (${c.note})` : ''}`)
+    L.push(`- ${c.lens}: ${c.status}${c.provider ? ` by ${c.provider}` : ''}${c.assignedTo ? `, assigned to ${c.assignedTo}` : declinedBy(c) ? `, declined by ${declinedBy(c)}, open to another provider` : ''}${c.note ? ` (${c.note})` : ''}`)
     // Areas a hunter read with no bug found, with the question only a run can answer (needs_run). A stored
     // ledger is re-checked here: an entry without text is skipped, and text is kept on one line.
     for (const q of Array.isArray(c.questions) ? c.questions : []) {

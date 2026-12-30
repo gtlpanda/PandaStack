@@ -17,7 +17,9 @@ import assert from 'node:assert/strict'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { REPORT_SCHEMA, INSTALL_ROOT, huntArgs, huntPrep, huntStateDir, qaLoopTimeoutMs, readQaReport, readQaError, tokenUsage, codexVerdict, hostCommit, sliceRules, leafEnv } from '../skills/build-app/driver/codex-session.mjs'
 import { settingsFromEnv } from '../skills/build-app/driver/driver.mjs'
-import { emptyLedger, recordOutcome, writeLedger } from '../../../core/skills/backlog/backlog.mjs'
+import { prBody } from '../skills/build-app/driver/finish.mjs'
+import { emptyLedger, recordOutcome, unblock, writeLedger } from '../../../core/skills/backlog/backlog.mjs'
+import { emptyLedger as emptyHunt, saveRun, writeLedger as writeLedgerOfHunt } from '../../../core/skills/findings/findings.mjs'
 import { trackSession, stopSessions, probeUntilAvailable } from '../skills/build-app/driver/session.mjs'
 import { expectedCodexRow } from '../../../tests/codex-expected-state.mjs'
 
@@ -74,7 +76,7 @@ function box(replies = {}, { limitOnce = false } = {}) {
   const fake = join(dir, 'fake-codex')
   mkdirSync(fake)
   const prefix = id => `UNATTENDED BUILD (PandaStack /build-app, Codex). Slice ${id}:`
-  const roles = ['S1', 'S2', 'S3'].map(id => ({ role: id, prefix: prefix(id) })).concat([{ role: 'probe', prefix: 'Reply OK.' }])
+  const roles = ['S1', 'S2', 'S3', 'S4'].map(id => ({ role: id, prefix: prefix(id) })).concat([{ role: 'probe', prefix: 'Reply OK.' }])
   const b = { dir, bin, codex: join(bin, 'codex'), fake, claudeLog: join(dir, 'claude-calls.log'), qaLog: join(dir, 'qa.log'), huntLog: join(dir, 'hunt.log'), ghLog: join(dir, 'gh.log'), home: join(dir, 'home') }
   mkdirSync(b.home)
   b.script = r => writeFileSync(join(fake, 'script.json'), JSON.stringify({ roles, replies: r }))
@@ -218,21 +220,111 @@ await test('the session\'s own report decides needs-human and escalate; a Codex 
   assert.ok(b2.callsOf('S1').length >= 2, 'codex was asked again and failed again; no other provider was')
 })
 
-await test('a provider refusal ends the run: no escalated attempt, no retry, nothing sent elsewhere, and a rerun does not ask again', () => {
-  const b = box({ S1: good('S1'), S2: { refuse: true } })
-  const root = repo()
+// S1 stands alone, S2 is declined, S3 needs S2, S4 needs only S1.
+const FOUR = { ...BACKLOG, requirements: ['R1', 'R2', 'R3', 'R4'], slices: [slice(1, []), slice(2, ['S1']), slice(3, ['S2']), slice(4, ['S1'])] }
+const DECLINING = { S1: good('S1'), S2: { refuse: true }, S3: good('S3'), S4: good('S4') }
+const resume = root => execFileSync(process.execPath, [DRIVER, 'resume', '--repo', root, '--app', APP], { encoding: 'utf8' })
+
+await test('a declined slice stays open and is sent once: independent slices land, and neither a rerun, resume nor unblock sends it to that provider again', () => {
+  const b = box(DECLINING)
+  const root = repo(FOUR)
   const r = drive(b, root)
   assert.equal(r.code, 3, r.out)
-  assert.equal(b.callsOf('S2').length, 1, 'the refused slice is asked exactly once')
-  const l = ledger(root)
-  assert.equal(l.slices.S2, undefined, 'a refusal is not an escalated attempt (that path re-plans and retries)')
-  assert.match(status(root).message, /S2: the provider declined this work; it is never retried, rerouted or sent to another provider/)
-  assert.equal(status(root).state, 'braked')
-  assert.ok(existsSync(join(stateDir(root), 'provider-refusal.json')))
+  const s = ledger(root).slices
+  assert.deepEqual([s.S1.status, s.S2.status, s.S4.status], ['done', 'blocked', 'done'])
+  assert.deepEqual([s.S2.declinedBy, s.S2.reasons], [['codex'], []], 'a decline is not an escalated attempt (that path re-plans and retries)')
+  assert.equal(s.S3, undefined, 'the slice that needs it waits')
+  assert.match(status(root).message, /every remaining slice is blocked: S2 \(declined by codex; open to another provider\), S3/)
+  assert.doesNotMatch(status(root).message, /person|remove|rephrase|reword/i)
+  assert.match(driverLog(root), /S2: codex declined this slice/)
+  resume(root)
+  assert.throws(() => execFileSync(process.execPath, [DRIVER, 'unblock', '--repo', root, '--app', APP, '--slice', 'S2', '--answer', 'say it another way'], { stdio: 'pipe' }),
+    e => /S2 was declined by codex/.test(String(e.stderr)))
   const again = drive(b, root)
   assert.equal(again.code, 3, again.out)
-  assert.equal(b.callsOf('S2').length, 1, 'the rerun spawned nothing')
-  assert.match(status(root).message, /a Codex provider refusal is recorded/)
+  assert.equal(b.callsOf('S2').length, 1, 'the declined slice is asked exactly once')
+  assert.equal(b.callsOf('S3').length, 0)
+})
+
+// Merges `id`'s files into `branch` as a session outside the driver does, and leaves the checkout on main.
+function landOutside(root, id, branch = INT) {
+  const git = (...argv) => execFileSync('git', argv, { cwd: root, stdio: 'pipe' })
+  git('switch', '-q', '-c', 'outside', branch)
+  for (const [path, text] of Object.entries(good(id).writes)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text) }
+  git('add', '-A'); git('commit', '-q', '-m', 'work'); git('switch', '-q', branch)
+  git('merge', '-q', '--no-ff', '-m', `${id}: slice`, 'outside'); git('branch', '-q', '-D', 'outside'); git('switch', '-q', 'main')
+}
+
+await test('a declined slice another provider landed on integration is recorded as landed, and the slices that need it are built', () => {
+  const b = box(DECLINING), root = repo(FOUR)
+  assert.equal(drive(b, root).code, 3, 'the declined slice brakes the build')
+  landOutside(root, 'S2')
+  const r = drive(b, root), { S2, S3 } = ledger(root).slices
+  assert.deepEqual([r.code, S2.status, S2.frozen, S3?.status], [0, 'done', ['tests/S2.test.js'], 'done'], status(root).message)
+  assert.match(driverLog(root), /S2: already on integration\/toy \(landed outside this build after codex declined it\); recorded as landed/)
+  assert.equal(b.callsOf('S2').length, 1, 'the declined slice is not sent to codex again')
+  const outside = of => prBody(FOUR, of, 'QA', null, 'codex').split('\n').filter(line => /outside this build/.test(line)).map(line => line.slice(0, 8))
+  assert.deepEqual([outside(ledger(root)), outside(emptyLedger())], [['A slice ', '- **S2**'], []], 'the PR says which slice the driver did not check')
+})
+
+await test('the commits of another app on the base branch land no slice of this one, declined or never built', () => {
+  const b = box(DECLINING), root = repo(FOUR)
+  for (const id of ['S1', 'S2']) landOutside(root, id, 'main')
+  execFileSync('git', ['switch', '-q', INT], { cwd: root })
+  execFileSync('git', ['merge', '-q', '--no-edit', 'main'], { cwd: root, stdio: 'pipe' })
+  b.script({ ...DECLINING, S1: reply('done', { 'src/own.js': 'own\n', 'tests/own.test.js': 'test own\n' }) })
+  for (const run of ['first', 'second']) {
+    assert.equal(drive(b, root).code, 3, run)
+    assert.deepEqual([b.callsOf('S1').length, ledger(root).slices.S2.status, ledger(root).slices.S2.declinedBy], [1, 'blocked', ['codex']], run)
+  }
+})
+
+await test('a slice blocked on a question stays blocked, also when its commits are on integration: only an answer reopens it', () => {
+  const b = box({ S1: good('S1'), S2: reply('needs-human', {}, { questions: ['which one?'] }) }), root = repo()
+  assert.equal(drive(b, root).code, 3)
+  landOutside(root, 'S2')
+  assert.equal(drive(b, root).code, 3)
+  assert.deepEqual([ledger(root).slices.S2.status, ledger(root).slices.S2.questions], ['blocked', ['which one?']])
+  assert.doesNotMatch(driverLog(root), /S2: already on/)
+})
+
+await test('a provider-refusal.json an older driver left does not stop a build: its slice stays open, the others go on', () => {
+  const b = box({ ...DECLINING, S2: good('S2') })
+  const root = repo(FOUR)
+  mkdirSync(stateDir(root), { recursive: true })
+  writeFileSync(join(stateDir(root), 'provider-refusal.json'), JSON.stringify({ slice: 'S2', at: '2026-12-01T00:00:00.000Z', log: 'x' }))
+  const r = drive(b, root)
+  assert.equal(r.code, 3, r.out)
+  assert.deepEqual([ledger(root).slices.S4.status, ledger(root).slices.S2.declinedBy], ['done', ['codex']])
+  assert.equal(b.callsOf('S2').length, 0, 'the slice it names is not sent to that provider again')
+})
+
+await test('a provider-refusal.json that names no slice to hold neither stops nor crashes a build', () => {
+  const shapes = ['{', 'null', '[]', '5', '{"slice":null}', '{"slice":{}}', '{"slice":"S9"}', '{"slice":"S1","during":"usage-limit probe"}']
+  for (const text of shapes) {
+    const b = box({ S1: good('S1') })
+    const root = repo({ ...BACKLOG, slices: [slice(1, [])], requirements: ['R1'] })
+    mkdirSync(stateDir(root), { recursive: true })
+    writeFileSync(join(stateDir(root), 'provider-refusal.json'), text)
+    const r = drive(b, root)
+    assert.equal(r.code, 0, `${text}: ${r.out}`)
+    assert.equal(b.callsOf('S1').length, 1, text)
+  }
+})
+
+await test('the build ledger takes a declined outcome, rejects a malformed one and never reopens it by an answer', () => {
+  const declined = recordOutcome(emptyLedger(), 'S1', { kind: 'declined', provider: 'codex' })
+  assert.deepEqual([declined.slices.S1.status, declined.slices.S1.declinedBy, declined.escalatedSinceLanding], ['blocked', ['codex'], []])
+  for (const provider of [undefined, null, '', 5, [], {}]) assert.throws(() => recordOutcome(emptyLedger(), 'S1', { kind: 'declined', provider }), /declined outcome needs/)
+  assert.throws(() => unblock(declined, 'S1', ['go on']), /S1 was declined by codex/)
+  // Only a landing closes it, and only once; a slice blocked for another reason takes no landing.
+  const landed = { kind: 'landed', frozen: [] }, done = recordOutcome(declined, 'S1', landed)
+  assert.equal(done.slices.S1.status, 'done')
+  const asked = recordOutcome(emptyLedger(), 'S1', { kind: 'needs-human', questions: ['which?'] })
+  for (const [from, outcome] of [[done, landed], [asked, landed], [declined, { kind: 'escalated', reason: 'x' }]]) assert.throws(() => recordOutcome(from, 'S1', outcome), /only a pending slice/)
+  const file = join(mkdtempSync(join(tmpdir(), 'build-ledger-')), 'ledger.json')
+  for (const declinedBy of ['codex', null, [5], {}]) assert.throws(() => writeLedger(file, { ...declined, slices: { S1: { status: 'blocked', declinedBy } } }), /declinedBy/)
+  writeLedger(file, declined)
 })
 
 await test('a session that changes .git hooks, config or info ends the run before anything runs in the repo: no commit, no set-aside, nothing landed', () => {
@@ -276,18 +368,20 @@ await test('a usage limit with no reset time: the one-turn codex probe runs, the
   assert.equal(b.callsOf('S1').length, 1, 'the retry reached the fake once; the limited call never did')
 })
 
-await test('a provider refusal while waiting out a usage limit brakes the run; nothing is probed or retried again (CP-09d)', () => {
+await test('a declined usage-limit probe ends the run after one probe; a later run sends the slice, which was never declined (CP-09d)', () => {
   const b = box({ S1: good('S1'), probe: { refuse: true } }, { limitOnce: true })
   const root = repo({ ...BACKLOG, slices: [slice(1, [])], requirements: ['R1'] })
   const r = drive(b, root, { env: { HARNESS_BUILD_MAX_LIMIT_WAIT_HOURS: '0.01' } })
   assert.equal(r.code, 3, `${r.out}\n${status(root).message}`)
   // Before CP-09d the refused probe was probed again until the wait cap, and the run paused (exit 8).
   assert.equal(b.callsOf('probe').length, 1, 'one probe: a refusal is never probed again')
-  // limitOnce stops the first S1 call before the fake, so 0 here means no retry after the refusal.
-  assert.equal(b.callsOf('S1').length, 0, 'the slice is not retried after the refusal')
-  assert.ok(existsSync(join(stateDir(root), 'provider-refusal.json')), 'the refusal is recorded for a person')
+  // limitOnce stops the first S1 call before the fake, so 0 here means the slice was not sent after the refusal.
+  assert.equal(b.callsOf('S1').length, 0, 'the slice is not sent in this run')
   assert.match(status(root).message, /declined the usage-limit probe/)
-  assert.equal(JSON.parse(readFileSync(join(stateDir(root), 'provider-refusal.json'), 'utf8')).during, 'usage-limit probe')
+  assert.ok(!existsSync(join(stateDir(root), 'provider-refusal.json')))
+  const later = drive(b, root)
+  assert.equal(later.code, 0, `${later.out}\n${status(root).message}`)
+  assert.equal(b.callsOf('S1').length, 1)
 })
 
 await test('lock and resume: a live driver or a live session holds the lock; a build is pinned to its provider; resume continues without rebuilding', async () => {
@@ -393,15 +487,34 @@ await test('a hunt that saves no finished run brakes; a hunt with nothing to rev
   assert.match(driverLog(merged), /bug hunt skipped: .*nothing to review/)
 })
 
-await test('an incomplete refusal inventory stops the build without retry advice', () => {
+await test('a hunt step Codex declined is sent once: the build ends open to any other provider, with no advice to retry it; an old receipt changes nothing', () => {
   const b = box({ S1: good('S1'), S2: good('S2') })
+  // Every prompt that is no slice and no probe is a step of the real hunt CLI.
+  const script = JSON.parse(readFileSync(join(b.fake, 'script.json'), 'utf8'))
+  script.roles.push({ role: 'hunt', prefix: '' })
+  script.replies.hunt = { refuse: true }
+  writeFileSync(join(b.fake, 'script.json'), JSON.stringify(script))
   const root = repo()
   writeFileSync(join(root, '.git', 'native-hunt-refusal-' + '0'.repeat(64) + '.json'), '{}')
-  const r = drive(b, root, { env: { HARNESS_BUILD_BUGHUNT: '1', HARNESS_BUILD_HUNT_CLI: '', FAKE_QA_STEP: '{}' } })
-  assert.equal(r.code, 3, r.out)
-  assert.equal(b.callsOf(null).length, 0)
-  assert.match(status(root).message, /refusal.*inspect/i)
-  assert.doesNotMatch(status(root).message, /resume|to retry/i)
+  for (const attempt of ['first', 'second']) {
+    const r = drive(b, root, { env: { HARNESS_BUILD_BUGHUNT: '1', HARNESS_BUILD_HUNT_CLI: '' } })
+    assert.equal(r.code, 3, `${attempt}: ${r.out}`)
+    assert.equal(b.callsOf('hunt').length, 1, `${attempt}: the declined step was sent once`)
+    assert.match(status(root).message, /codex already declined impact map .*open to any other provider/, attempt)
+    assert.doesNotMatch(status(root).message, /retry|reword|rephrase/i, attempt)
+  }
+  assert.equal(gitOut(root, 'log', '-1', '--format=%s', INT), 'S2: slice 2', 'every slice stays landed')
+  // Another provider hunts that commit and passes: the build goes on to its end, and that review is still there.
+  const hunts = join(root, '.git', 'bughunt'), [state] = readdirSync(hunts).map(name => join(hunts, name)).filter(dir => existsSync(join(dir, 'intake.json')))
+  const intake = JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')), file = join(state, 'ledger.json')
+  const coverage = intake.lenses.routed.map(lens => ({ lens, status: 'covered', areas: 1, note: '' }))
+  const declined = readFileSync(file, 'utf8')
+  writeFileSync(join(state, 'ledger-codex.json'), declined)
+  writeLedgerOfHunt(file, saveRun(emptyHunt(intake.key), intake, { status: 'done', mode: 'discover', head: intake.target.head, findings: [], coverage }, new Date().toISOString()))
+  const passing = readFileSync(file, 'utf8'), r = drive(b, root, { env: { HARNESS_BUILD_BUGHUNT: '1', HARNESS_BUILD_HUNT_CLI: '' } })
+  assert.equal(r.code, 0, `${r.out}\n${status(root).message}`)
+  assert.match(driverLog(root), /a finished hunt passed at [0-9a-f]{7} after codex declined a step; not repeated/)
+  assert.deepEqual([b.callsOf('hunt').length, readFileSync(file, 'utf8') === passing], [1, true])
 })
 
 await test('the real hunt CLI accepts the driver\'s arguments (--backend codex --mode fix) and drives the fake codex; with no scripted leaves the run brakes, never falls back', () => {
@@ -411,7 +524,7 @@ await test('the real hunt CLI accepts the driver\'s arguments (--backend codex -
   assert.equal(r.code, 3, `${r.out}\n${status(root).message}`)
   const huntLog = readFileSync(join(stateDir(root), 'logs', readdirLog(root, /^bughunt-.*\.log$/)), 'utf8')
   assert.match(huntLog, /^Native hunt: fix; lenses=.*; state=/m, 'the real CLI parsed the arguments and ran')
-  assert.match(status(root).message, /the bug hunt did not finish/)
+  assert.match(status(root).message, /the bug hunt did not finish .*run \/build-app resume to retry it/)
   assert.ok(b.callsOf(null).length > 0, 'the real CLI launched the fake codex given by --codex-bin')
 })
 
@@ -558,7 +671,7 @@ await test('the catalog row is the one the contract pins, and the SKILL.md secti
   const at = md.indexOf('## Codex runner')
   const section = md.slice(at, md.indexOf('\n## ', at + 5))
   assert.ok(at > 0 && md.indexOf('## PR-first delivery exception') > at, 'the section sits before the PR-first section')
-  for (const needle of ['--backend codex', 'driver.mjs', 'qa-loop.mjs', 'native-cli.mjs', '--mode fix', 'provider-refusal.json', 'OFFERING_UNSUPPORTED', 'tokens']) assert.ok(section.includes(needle), needle)
+  for (const needle of ['--backend codex', 'driver.mjs', 'qa-loop.mjs', 'native-cli.mjs', '--mode fix', 'declined', 'OFFERING_UNSUPPORTED', 'tokens']) assert.ok(section.includes(needle), needle)
   assert.doesNotMatch(section, /\.claude|CLAUDE_CONFIG_DIR|CLAUDE_SKILL_DIR/, 'no Claude path in the Codex section')
   // The first bash block resolves the roots through a symlink, with only builtins and the named tools.
   const block = /```bash\n([\s\S]*?)\n```/.exec(section)[1]

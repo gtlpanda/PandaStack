@@ -64,9 +64,7 @@ the runner-model leaf. Its timeout and token accounting differ from Claude's
 USD/turn caps. See the [autobuild reference](../autobuild/tool/README.md).
 
 **Leaving a lens to the other provider.** By default a Codex hunt runs every
-lens itself. If Codex declines one, that lens is reported as "not reviewed
-(provider declined)", the hunt exits 12, and a person decides; it is never handed
-to another provider afterwards. To leave a lens to Claude before any hunt starts,
+lens itself. To leave a lens to Claude before any hunt starts,
 set `bughuntLensProviders` in a repository's `autobuild.json`, or, for every
 repository on your machine that does not set it, `~/.config/pandastack/hunt.json`:
 
@@ -78,8 +76,6 @@ repository on your machine that does not set it, `~/.config/pandastack/hunt.json
   hunt cannot pass until you run the `/bughunt --fill` command it prints in Claude Code.
 - The repository's setting wins; `{}` there runs every lens on Codex.
 - The file must say exactly that and nothing more, in at most 4096 bytes. Anything else stops the hunt before it starts.
-- After the owner's decision on a declined hunt, only a full review by one provider counts. A Codex hunt
-  that would leave out a lens the change needs then stops before any hunter runs and prints the full `/bughunt` to run in Claude Code at that commit.
 - `propose` and `fix` hunts, autobuild's included, ignore both settings.
 
 ## The review gate
@@ -96,30 +92,24 @@ repository on your machine that does not set it, `~/.config/pandastack/hunt.json
 | `hub pull-request`, `hub merge`, a `gh alias` for `pr create`, `pr merge`, or `api` | never |
 | `git push` to the remote's default branch in any spelling (`HEAD:main`, `heads/main`, `refs/heads/*`, a matching `:` push), `--all`, `--mirror` | never; push a branch and open a PR |
 
-**Provider refusals.** For code changes, a retained native refusal takes
-precedence over a cached pass. The gate reports the stop without requesting
-another hunt. See [the review handoff](../../docs/pr-first-delivery.md#hand-off-a-blocked-review)
-for the read-only status command and the distinction between the current and
-refused commits.
+**A step the provider declines** is a gap in that one hunt, not a state of the branch.
+The ledger's `declined` list and the report name it, and the other steps count.
 
-In a native discover hunt, a declined hunter or reproducer is recorded as "not
-reviewed (provider declined)" and the other steps still finish, with their
-findings in the ledger and report. The run's `declined` list in the ledger names
-every declined step, finished or not. The declined request is never sent again,
-the hunt exits 12, its disposition is never `pass`, and the head stays blocked
-until a person decides. A run with a declined step never covers a commit and
-admits no fill. The decline is saved in the ledger before the hunt goes on, which
-also ends any earlier pass there, so a missing receipt changes nothing: the PR
-gates, intake, a new hunt and tree cleanup all stop, and the reason names the
-declined steps and the ledger. Ledgers set aside by a later hunt, fills and
-damaged ledgers count too, and so does a decline that a shallow or partial clone
-cannot place. To clear it, a person resolves the receipt for that head; if the
-receipt is lost, they put it back or move that ledger out of the Git directory.
-`node scripts/pandastack.mjs refusal list` also shows each decline with no receipt
-(`receipt_missing`: commit, steps, ledger) and each record that cannot be read
-(`record_unreadable`), and the reason points at it. It does not look for the receipt.
-A declined impact map, skeptic or referee, any decline in a repair hunt, or a
-receipt that cannot be saved stops the hunt.
+| Declined step | What it means |
+|---|---|
+| hunter | Its lens is "not covered", so the hunt is no pass. The CLI prints the `/bughunt --fill` command for another installed provider, or says the lens is open to any other. Any session may run it. |
+| reproducer | The finding is confirmed with no reproduction, and counts like any other confirmed finding. |
+| impact map, skeptic, referee | The hunt ends unfinished. A hunt on another provider may start at once; autobuild and `/build-app` accept its pass at that commit. |
+| repair, fix verification | The repair hunt ends unfinished. Only another repair hunt on that provider is held back. |
+
+Before it prepares anything, a Codex hunt reads the saved ledgers once, so that a step
+Codex declined is not sent to it again at the same commit. A decline the ledger cannot
+take is kept beside it, in `ledger-declined-*.json`. If a ledger cannot be read, the hunt
+says a past decline may not be known and goes on; its own unreadable ledger is set aside
+as `ledger-unreadable-*.json`, and every later hunt names it until you delete it. Receipts (`native-hunt-refusal-*.json`) that older versions
+left are ignored and may be deleted, so a decline recorded only in one is not known.
+A `native-hunt.lock` an older version kept after a decline is cleared when its recorded
+process is gone, and kept otherwise.
 
 **What "covers" means.** A ledger whose latest run finished at head H covers
 commit X when two things hold:
@@ -251,6 +241,7 @@ and discovery cost $9.64 for 10 cases.
 intake.mjs (the session, deterministic) → the commits, files, hunks, routing signals, analysis worktree
 impact (impact-mapper) → route = intake signals ∪ impact picks, capped at maxHunters
   → hunt × lens (hunter, in parallel)
+  → one follow-up × lens that left areas unread (hunter, for those areas only)
   → merge in code: drop candidates without a trigger, path, observable, or evidence, or under
     confidence 60; drop every finding of a hunter that never read its lens; dedupe against this run
     and the ledger's earlier findings
@@ -274,7 +265,7 @@ a hunter returns nothing → its lens is not_covered, and the disposition become
 |------|-----|-------|--------|--------|
 | Orchestrator | the `/bughunt` session | opus | high | intake, save, report |
 | Impact mapper | `agents/impact-mapper.md` | sonnet | high | once per run |
-| Hunter | `agents/hunter.md`, preloads `bug-lenses` | sonnet | high | once per routed lens |
+| Hunter | `agents/hunter.md`, preloads `bug-lenses` | sonnet | high | once per routed lens, and once more for the areas it left unread |
 | Skeptic | `agents/skeptic.md` | sonnet | high | once per candidate |
 | Referee | `core/agents/advisor.md` (shared), "Refereeing a finding" | fable | high | once per run, only when something is contested |
 | Reproducer | `agents/reproducer.md` | sonnet | high | once per confirmed finding, up to maxRepros |
@@ -431,12 +422,20 @@ a hunter returns nothing → its lens is not_covered, and the disposition become
     its parent. One that does not hold goes back to `rejected`.
 - **The disposition is computed** (`findings.mjs disposition`), never chosen by a model.
   - **changes requested:** an open confirmed or reproduced bug above LOW.
-  - **manual review:** an unsettled HIGH or CRITICAL finding, a lens not fully covered, or a run that stopped early. A stopped run never replaces the saved findings.
+  - **manual review:** a finding above LOW that was never checked (for example because the token budget ran out), a HIGH or CRITICAL one that could not be reproduced, a lens not fully covered, or a run that stopped early. A stopped run never replaces the saved findings.
+    `/bughunt` again at the same commit checks what was left unchecked. What a fill left unchecked stays until the next commit.
   - A hunter that lists no areas examined and no findings counts as partial coverage.
   - An area a hunter read with no bug found, but that only a run could settle (a test, a fixture, CI), is
     `needs_run` with its question. It counts as covered, and the report lists each question under its lens
     ("Only a run can answer"). A `needs_run` area with no question counts as not examined. `not_covered`
     means the hunter did not read the area.
+  - A lens with areas not examined gets one follow-up step, for those areas only, with the same label, model and
+    rules. An area counts as read only when that step says so; the rest stay not examined, and the lens partial.
+    There is never a second follow-up, and none after an empty or unusable answer, past the token budget, or when
+    any hunter returned nothing without being declined (it may have met a limit). A declined follow-up is a declined
+    step: its whole lens is a gap that another provider may fill. One that fails or times out leaves its areas
+    unread and the hunt goes on, but a limit, a billing or sign-in failure or a stop still ends it. On Codex all
+    follow-ups together get half of the time the hunt has left.
   - **pass:** otherwise.
 
 ## State
@@ -617,7 +616,8 @@ second time.
 - **Token budget.** With a token budget set (a `+500k` directive), no costly
   stage (verify, referee, reproduce, repair) starts once less than 40,000 tokens
   remain. The run then finishes with what it has, the reason says where it
-  stopped, and the run records `budget_stop`.
+  stopped, and the run records `budget_stop`. Follow-ups start only when, at the
+  first hunters' average cost, they fit in half of what is left above that.
 - **Each run in the ledger records:**
   - its head, status, and reason;
   - the ids added;
@@ -665,6 +665,7 @@ Credits for the methods adapted here are in
 [`core/skills/bug-lenses/CREDITS.md`](../../core/skills/bug-lenses/CREDITS.md).
 
 Tests: `tests/bughunt-flow.test.mjs` (routing and drift),
+`tests/hunt-follow-up.test.mjs` (the follow-up for unread areas),
 `tests/intake.test.mjs` (intake over throwaway repos), and
 `tests/gate.test.mjs` (the review gate and review-status, over throwaway repos with a fake `gh`), run by
 `scripts/test-workflow.sh`, plus `tests/findings.test.mjs` at the repo root.

@@ -9,7 +9,6 @@ import { pathToFileURL } from 'node:url';
 import { test as workflowTest } from '../scripts/workflow-harness.mjs';
 import { emptyLedger, readLedger, renderReport, saveRun, writeLedger } from '../core/skills/findings/findings.mjs';
 import { isCleanupPublication } from '../graphs/hunt/skills/bughunt/cleanup.mjs';
-import { refusalMessage } from '../graphs/hunt/skills/bughunt/native-status.mjs';
 
 const test = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url ? nodeTest : workflowTest;
 const key = 'base..topic', at = '2026-01-01T00:00:00.000Z';
@@ -109,10 +108,7 @@ await test('inspection binds clean detached Git metadata and local history witho
     ]),
     ...[['key', 'wrong'], ['target', {}], ['status', 'escalate'], ['reason', 'different']].map(([k, v]) => [`ledger ${k}`, f => { f.ledger[k] = v; f.publish(); }]),
     ...[['head', 'a'.repeat(40)], ['status', 'escalate'], ['at', ''], ['at', undefined], ['reason', undefined]].map(([k, v]) => [`run ${k} ${v}`, f => { f.ledger.runs[0][k] = v; f.publish(); }]),
-    ['declined step', f => { f.ledger.runs[0].declined = ['hunt: security']; f.publish(); }],
-    ...[[true, false], [false, true], [true, true]].map(([top, run]) => [`refusal ${top} ${run}`, f => {
-      f.ledger.reason = top ? refusalMessage : 'done'; f.ledger.runs[0].reason = run ? refusalMessage : 'done'; f.publish();
-    }]),
+    ['declined step', f => { f.ledger.runs[0].declined = ['hunt: security']; f.publish(); }, true],
     ...['refs', 'ORIG_HEAD'].flatMap(name => (name === 'refs' ? ['file', 'link', 'populated'] : ['directory', 'link', 'malformed', 'different']).map(kind => [`${name} ${kind}`, f => {
       const path = f.admin(name);
       fs.rmSync(path, { recursive: true, force: true });

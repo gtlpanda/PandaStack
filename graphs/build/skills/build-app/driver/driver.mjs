@@ -32,12 +32,12 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  validateBacklog, ledgerPath, readLedger, writeLedger, nextSlice, frozenFiles, recordOutcome, brake, sliceState, resume, unblock,
+  validateBacklog, ledgerPath, readLedger, writeLedger, nextSlice, frozenFiles, mayLand, recordOutcome, brake, sliceState, resume, unblock,
 } from '../../../../../core/skills/backlog/backlog.mjs'
 import { defaultBase, finalQaPrompt, qaReport, prBody, pushAndOpenPr } from './finish.mjs'
 import { isPrFirstDelivery } from '../../../../hunt/skills/bughunt/gate.mjs'
-import { automationBlock } from '../../../../hunt/skills/bughunt/review-status.mjs'
 import { prepareHunt, readHunt, landHunt, keepAttempt, bughuntPrompt, bughuntLine } from '../../../../hunt/skills/bughunt/land.mjs'
+import { afterUnfinishedHunt, beforeRepairHunt } from '../../../../hunt/skills/bughunt/earlier-declines.mjs'
 import { parseResetTime, planLimitWait } from '../../../../../core/skills/native-runtime/limits.mjs'
 import { buildEnv, git, run, isOurs, tail } from './proc.mjs'
 import { sessionSettings, sliceArgs, runClaude, runChild, sessionVerdict, probeUntilAvailable, stopSessions, writeJson, readResult, readText, NO_BG_CEILING } from './session.mjs'
@@ -108,17 +108,21 @@ function readPid(file) {
 
 // After a crash: a pending slice whose `S<n>: ` commits are already on
 // integration landed before the ledger was written. Record it, with the test
-// files those commits touched, instead of building it again.
+// files those commits touched, instead of building it again. The same for a
+// declined slice whose commits another provider's session put there. Commits
+// that are on the base branch too are not this app's: every app starts at S1.
 function reconcile(repo, integration, backlog, ledger, log) {
-  const subjects = git(repo, ['log', '--format=%H %s', integration]).stdout.split('\n').filter(Boolean)
+  const base = defaultBase(repo)
+  const subjects = git(repo, ['log', '--ignore-missing', '--format=%H %s', integration, `^refs/heads/${base}`, `^refs/remotes/origin/${base}`, '--']).stdout.split('\n').filter(Boolean)
   for (const sl of backlog.slices) {
-    if (sliceState(ledger, sl.id).status !== 'pending') continue
+    const state = sliceState(ledger, sl.id)
+    if (!mayLand(state)) continue
     const shas = subjects.filter(l => l.slice(41).startsWith(`${sl.id}: `)).map(l => l.slice(0, 40))
     if (!shas.length) continue
-    const files = shas.flatMap(sha => git(repo, ['show', '--name-only', '--no-renames', '--format=', sha]).stdout.split('\n').filter(Boolean))
-    const frozen = [...new Set(files)].filter(f => TEST_FILE.test(f) && existsSync(join(repo, f)))
+    const files = shas.flatMap(sha => git(repo, ['show', '-m', '--first-parent', '--name-only', '--no-renames', '--format=', sha]).stdout.split('\n').filter(Boolean))
+    const frozen = [...new Set(files)].filter(f => TEST_FILE.test(f) && git(repo, ['cat-file', '-e', `${integration}:${f}`]).ok)
     ledger = recordOutcome(ledger, sl.id, { kind: 'landed', frozen })
-    log(`${sl.id}: already on ${integration} (the driver stopped before recording it); recorded as landed`)
+    log(`${sl.id}: already on ${integration} (${state.declinedBy ? `landed outside this build after ${state.declinedBy.join(', ')} declined it` : 'the driver stopped before recording it'}); recorded as landed`)
   }
   return ledger
 }
@@ -237,8 +241,6 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
     // A hunt already landed at this head (a resume after a failed push) is not repeated.
     const head0 = git(repo, ['rev-parse', integration]).stdout.trim()
-    const stop = automationBlock(repo, head0)
-    if (stop) return { ended: end(EXIT.brake, 'braked', `Refusal evidence requires inspection. ${stop.reason}`) }
     let previous = null
     try { previous = JSON.parse(readFileSync(files.hunt, 'utf8')) } catch { previous = null }
     if (previous && previous.head === head0 && typeof previous.line === 'string') {
@@ -246,6 +248,15 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       return { line: previous.line }
     }
     let prep, logFile, code, huntCost, huntOut = ''
+    // Asked before anything sets the saved review aside. Another provider may have hunted this commit since.
+    if (codex) {
+      const { passed, refused } = beforeRepairHunt({ repo, head: head0, provider: 'codex', base, log })
+      if (passed) {
+        log(`bug hunt: a finished hunt passed at ${head0.slice(0, 7)} after codex declined a step; not repeated`)
+        return { line: `The bug hunt passed at ${head0.slice(0, 7)}, after codex declined a step there.` }
+      }
+      if (refused) return { ended: end(EXIT.brake, 'braked', `the bug hunt was not started: ${refused} Every slice and the final QA stay landed`) }
+    }
     if (codex) {
       // The native CLI prepares the hunt itself (intake and the fix worktree), runs it on Codex, and never lands.
       logFile = join(logs, `bughunt-${stamp}.log`)
@@ -255,8 +266,6 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       huntCost = 'tokens not metered by the native hunt'
       try { huntOut = readFileSync(logFile, 'utf8') } catch { huntOut = '' }
       const huntErr = readText(`${logFile}.stderr`)
-      const denial = /^HUNT_REFUSAL_STOP: (.+)$/m.exec(huntErr)
-      if (denial) return { ended: end(stopping ? EXIT.stopped : EXIT.brake, stopping ? 'stopped' : 'braked', denial[1]) }
       const stateDir = huntStateDir(huntOut)
       if (!stateDir) {
         const skip = /hunt preparation: (.*nothing to review.*)/.exec(huntErr)
@@ -294,11 +303,11 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     if (stopping) return { ended: end(EXIT.stopped, 'stopped', keep(`stopped by request during the bug hunt (${huntCost}); every slice and the final QA stay landed`)) }
     const { ledger: hl, lastRun, finished } = readHunt({ stateDir, key, head })
     if (!finished) {
-      const verdict = codex ? { kind: 'normal', message: /provider_refusal/.test(`${huntOut}${readText(`${logFile}.stderr`)}`) ? 'the provider declined this work; automatic retry is blocked' : '' } : sessionVerdict(logFile, files.stopFailure)
+      const verdict = codex ? { kind: 'normal', message: '' } : sessionVerdict(logFile, files.stopFailure)
       // The native hunt exits with the driver's own codes for a usage limit (8), billing (9) and auth (10).
       const byKind = { billing: EXIT.billing, auth: EXIT.auth, usage_limit: EXIT.limitTooFar, transient: EXIT.apiDown }
       const exitCode = codex && [EXIT.limitTooFar, EXIT.billing, EXIT.auth].includes(code) ? code : byKind[verdict.kind] || EXIT.brake
-      return { ended: end(exitCode, exitCode === EXIT.brake ? 'braked' : 'paused', keep(`the bug hunt did not finish (exit ${code}, ${huntCost}${lastRun ? `; its last run: ${lastRun.status}${lastRun.reason ? `: ${lastRun.reason}` : ''}` : '; it saved no run'}${verdict.message ? `, ${verdict.message}` : ''}); every slice and the final QA stay landed: run /build-app resume to retry it`)) }
+      return { ended: end(exitCode, exitCode === EXIT.brake ? 'braked' : 'paused', keep(`the bug hunt did not finish (exit ${code}, ${huntCost}${lastRun ? `; its last run: ${lastRun.status}${lastRun.reason ? `: ${lastRun.reason}` : ''}` : '; it saved no run'}${verdict.message ? `, ${verdict.message}` : ''}); every slice and the final QA stay landed: ${afterUnfinishedHunt(repo, head, codex ? 'codex' : 'claude', 'run /build-app resume to retry it')}`)) }
     }
     const landed = await landHunt({ repo, integration, prep, frozen: frozenFiles(ledger), verifyCommand: cfg.verifyCommand, ledger: hl, stopped: () => stopping })
     if (landed.stopped) return { ended: end(EXIT.stopped, 'stopped', keep(`stopped by request during the bug hunt's checks (${huntCost}); every slice and the final QA stay landed`)) }
@@ -439,7 +448,9 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     let recorded = null
     try { recorded = JSON.parse(readFileSync(files.backend, 'utf8')).backend } catch { recorded = Object.keys(ledger.slices || {}).length ? 'claude' : null }
     if (recorded && recorded !== cfg.backend) return end(EXIT.preflight, 'failed', `preflight: ${app} was started on ${recorded}; run it with --backend ${recorded}. The driver never switches providers or falls back to the other one mid-build`)
-    if (codex && existsSync(files.refusal)) return end(EXIT.brake, 'braked', `a Codex provider refusal is recorded (${files.refusal}); the driver never retries, translates or reroutes refused work. A person decides: remove that file to try again`)
+    const before = ledger
+    if (codex) ledger = withOldRefusal(files.refusal, backlog, ledger, log)
+    if (ledger !== before) writeLedger(files.ledger, ledger)
     if (!recorded) writeJson(files.backend, { backend: cfg.backend })
     if (!codex) writeJson(files.settings, sessionSettings(join(HERE, 'hooks')))
     log(`building ${app}${codex ? " on codex" : ""}: ${backlog.slices.length} slice(s), ${backlog.slices.filter(s => sliceState(ledger, s.id).status === 'done').length} already landed`)
@@ -492,11 +503,16 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
 
       const report = devReport(codex ? reportFile : files.devLedger)
       const verdict = codex ? codexVerdict(logFile) : sessionVerdict(logFile, files.stopFailure)
-      // A refusal is never an escalated attempt: that path re-plans and tries again, and refused work is never retried.
+      // A declined slice is never an escalated attempt: that path re-plans and sends it again. It stays open; the others go on.
       if (verdict.kind === 'provider_refusal') {
         setAside(repo, branch, integration, attempt, log)
-        writeJson(files.refusal, { slice: slice.id, at: new Date().toISOString(), log: logFile })
-        return end(EXIT.brake, 'braked', `${slice.id}: the provider declined this work; it is never retried, rerouted or sent to another provider. Its work is kept on attempt/${attempt}. A person decides what happens next (${files.refusal})`)
+        ledger = recordOutcome(ledger, slice.id, { kind: 'declined', provider: cfg.backend })
+        writeLedger(files.ledger, ledger)
+        log(`${slice.id}: ${cfg.backend} declined this slice (${cost}); it is not sent there again and stays open to another provider. It and its dependents wait, the rest keep building`)
+        notify(`${slice.id} was declined by ${cfg.backend}; it stays open to another provider`)
+        transient = 0
+        limitWaitedMs = 0
+        continue
       }
       // A session that ended on the API, not on its own work, is not counted.
       if (!report && verdict.kind !== 'normal') {
@@ -528,9 +544,8 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
             })
             limitWaitedMs += waited.ms
             if (waited.refused) {
-              // A refusal is never retried, whether a slice session or the probe met it.
-              writeJson(files.refusal, { slice: slice.id, during: 'usage-limit probe', at: new Date().toISOString(), log: files.probe })
-              return end(EXIT.brake, 'braked', `${slice.id}: the provider declined the usage-limit probe while the driver waited to retry this slice; it is never retried, rerouted or sent to another provider. Its work is kept on attempt/${attempt}. A person decides what happens next (${files.refusal})`)
+              // Never probed again in this run. The slice itself was not declined, so it stays pending.
+              return end(EXIT.brake, 'braked', `${slice.id}: ${cfg.backend} declined the usage-limit probe, so the driver cannot tell when usage is back. The slice itself was not declined and stays pending; its work is kept on attempt/${attempt}`)
             }
             if (!waited.ok && !stopping) return end(EXIT.limitTooFar, 'paused', `usage still unavailable after ${cfg.maxLimitWaitHours} h of probing; run /build-app resume later`)
           }
@@ -576,6 +591,19 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
   }
+}
+
+// An older driver stopped the whole build with provider-refusal.json. Only the slice it names was declined: that one is
+// recorded in the ledger and the build goes on. A refused usage-limit probe (`during`) declined no slice.
+function withOldRefusal(file, backlog, ledger, log) {
+  if (!existsSync(file)) return ledger
+  let old = null
+  try { old = JSON.parse(readFileSync(file, 'utf8')) } catch { old = null }
+  const known = backlog.slices.some(s => s.id === old?.slice)
+  if (!known) log(`${file} names no slice of this backlog; the build goes on, but a slice declined earlier may not be known`)
+  if (!known || old.during || sliceState(ledger, old.slice).status !== 'pending') return ledger
+  log(`${old.slice}: codex declined this slice in an earlier run; it is not sent there again and stays open to another provider`)
+  return recordOutcome(ledger, old.slice, { kind: 'declined', provider: 'codex' })
 }
 
 // Keeps a failed attempt for a human to read and leaves the tree on integration,

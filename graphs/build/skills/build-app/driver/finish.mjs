@@ -46,13 +46,14 @@ export function prBody(backlog, ledger, qaLine, huntLine = null, backend = 'clau
   const codex = backend === 'codex'
   const rows = backlog.slices.map(s => {
     const st = sliceState(ledger, s.id)
-    return `- **${s.id}** ${s.title}: ${s.acceptance.length} criteria${st.reasons.length ? `, ${st.reasons.length} earlier attempt(s)` : ''}`
+    return `- **${s.id}** ${s.title}: ${s.acceptance.length} criteria${st.reasons.length ? `, ${st.reasons.length} earlier attempt(s)` : ''}${st.declinedBy ? `; landed outside this build after ${st.declinedBy.join(', ')} declined it` : ''}`
   })
   return [
     codex
       ? `Built unattended by \`/build-app\` on Codex from \`docs/backlog.json\` (${backlog.slices.length} slices), one fresh Codex session per slice.`
       : `Built unattended by \`/build-app\` from \`docs/backlog.json\` (${backlog.slices.length} slices), one fresh \`/dev --slice\` session per slice.`,
     'Each slice landed only after the driver\'s own checks: every commit `S<n>: `-prefixed, a clean tree, no frozen test changed, and its own verify passing.',
+    ...(backlog.slices.some(s => sliceState(ledger, s.id).declinedBy) ? ['A slice marked "landed outside this build" is the exception: this build ran neither its session nor those checks.'] : []),
     '',
     '## Slices',
     ...rows,
