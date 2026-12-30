@@ -15,6 +15,9 @@ const HUNT = 'graphs/hunt/skills/bughunt'
 // Never a real program: a model step that escapes the seam below fails instead of being sent.
 const MODEL_STEP = 'hunt-replay-model-step'
 const SETTLED = ['REPRODUCED', 'PREEXISTING']
+// This host could not run the test: a tool is not installed, or the commit could not be exported. Not a file type that has
+// no runner, which the step chose.
+const NOT_RUN = /^the (?:(?:run|recheck) failed|test could not run at the (?:head|merge-base)): (?!no runner for )/
 const KEPT = ['repro', 'evidence', 'ledger.json', 'report.md']
 const after = (argv, flag) => argv[argv.indexOf(flag) + 1]
 
@@ -89,6 +92,12 @@ function prepareHunted(version, item, workspace) {
   return { stateDir, reportingLens: routed.includes('logic') ? 'logic' : routed[0] ?? 'logic' }
 }
 
+/** Whether the finding is settled, or null when this host could not tell. A test that ended badly or in time out does not settle it. */
+export function settledBy({ verdict, reason } = {}) {
+  if (!isolation().pidns || !verdict || (verdict === 'ERROR' && NOT_RUN.test(reason))) return null
+  return SETTLED.includes(verdict)
+}
+
 /** The `run` of runReplayPairs: one version of one item, through `provider`. */
 export async function replayArm(item, side, { version, settings, provider, target, workspace, logs, stopped, admit, retract, decline, leaveOut }) {
   const lines = []
@@ -128,10 +137,10 @@ export async function replayArm(item, side, { version, settings, provider, targe
       config: huntConfig(version.defaults, workspace, settings), stopped, processRunner, log: line => lines.push(line),
       // Ask for the test on every host. Where it cannot be run, evidence.mjs still refuses and the result is unknown.
       isolationProbe: () => ({ pidns: true }) }).catch(error => ({ failure: error.message }))
-    const verdict = ledger?.findings?.[0]?.reproduction_artifact?.verdict ?? null
+    const artifact = ledger?.findings?.[0]?.reproduction_artifact ?? {}
     const suffix = target?.startsWith('opened:') ? target.slice('opened:'.length) : null
     return { finished: answer?.outcome === 'finished' && code === 0, answered: ['finished', 'ended'].includes(answer?.outcome),
-      endRun: mismatch ?? answer?.reason, settled: isolation().pidns ? SETTLED.includes(verdict) : null, verdict,
+      endRun: mismatch ?? answer?.reason, settled: settledBy(artifact), verdict: artifact.verdict ?? null,
       commands: answer?.commands.length ?? null, tokens: answer?.tokens ?? null,
       opened: answer && suffix ? answer.commands.some(command => opensFile(command, suffix)) : null,
       ...(code === 0 ? {} : { error: failure ?? ledger?.reason ?? lines.at(-1) }) }

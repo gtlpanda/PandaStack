@@ -49,8 +49,10 @@ A hold is one file in `~/.local/state/pandastack/hunt-replay/holds`, named after
 
 ## The answer
 
-`scripts/evals/hunt-replay-decision.mjs` holds the whole rule. A pair counts when both versions wrote a test and
-neither was declined.
+`scripts/evals/hunt-replay-decision.mjs` holds the whole rule. A pair counts when both versions wrote a test,
+neither was declined and this host could run both tests. When it could not, for example because pytest is not installed,
+the result is unknown and the pair is left out. A test that ran and failed for another reason, that ran out of time, or whose
+file type has no runner counts as not settled.
 
 | Answer | When |
 |---|---|
