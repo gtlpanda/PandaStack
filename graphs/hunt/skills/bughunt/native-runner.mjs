@@ -159,7 +159,7 @@ function recordedPid(lock) {
   try { const { pid } = JSON.parse(readFileSync(join(lock, 'owner.json'), 'utf8')); return Number.isSafeInteger(pid) && pid > 0 ? pid : null; }
   catch { return null; }
 }
-function processGone(pid) {
+export function processGone(pid) {
   try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
 }
 function clearOldDeclineLock(lock) {
