@@ -61,8 +61,7 @@ function endsRun(result) {
 // It counts however the turn then ended, and a usage limit still ends the run. `answer` is null when it is not in the asked form.
 function judge({ declined, success, answer, result, log, exit }) {
   if (declined) return { outcome: 'declined' }
-  // An error logged before the host ended the step may be one the command was already past.
-  const reason = HOST_ENDED.includes(exit) ? undefined : endsRun(result)
+  const reason = !result || HOST_ENDED.includes(exit) ? undefined : endsRun(result)
   if (answer && !answer.written) return { outcome: 'unwritten', unwritten: unwrittenReason(answer), reason }
   if (answer && success && exit === 0) return { outcome: 'finished' }
   if (reason) return { outcome: 'ended', reason }
@@ -97,7 +96,9 @@ const codex = {
     const result = readCodexResult(log)
     const answer = inAskedForm(readAnswer(output), schema)
     const success = result?.subtype === 'success'
-    return { ...judge({ declined: Boolean(result?.providerRefusal), success, answer, result, log, exit }),
+    // Codex also logs errors it then recovers from. Only this event says that its turn failed.
+    const failed = events(log).some(({ type }) => type === 'turn.failed')
+    return { ...judge({ declined: Boolean(result?.providerRefusal), success, answer, result: failed ? result : null, log, exit }),
       tokens: total(result?.usage, ['input_tokens', 'output_tokens']),
       commands: events(log).filter(({ type, item }) => type === 'item.completed' && item?.type === 'command_execution')
         .map(({ item }) => String(item.command)) }

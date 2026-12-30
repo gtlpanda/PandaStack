@@ -317,7 +317,7 @@ await test('a stop signal while a version is being copied prevents its step', wi
   // The replay waits for this git, so the signal arrives while it can run nothing else.
   const bin = join(f.root, 'bin'), real = process.env.PATH.split(delimiter).map(dir => join(dir, 'git')).find(path => existsSync(path))
   mkdirSync(bin)
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *" clone "*"/work/arm") kill -TERM "$PPID" ;; esac\nexec '${real}' "$@"\n`, { mode: 0o700 })
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *" clone "*"/work/arm-"*) kill -TERM "$PPID" ;; esac\nexec '${real}' "$@"\n`, { mode: 0o700 })
   const { status, output } = await f.run({}, { findings: ['F1', 'F2'], script: ['hang'], environment: { PATH: [bin, process.env.PATH].join(delimiter) } })
   assert.deepEqual([status, f.calls().length, f.held().length], [143, 0, 0], output)
   assert.match(output, /old: not started \(stopped\)\n {2}new: not started \(stopped\)\nitem 2: skipped: stopped\nsteps sent: 0/)

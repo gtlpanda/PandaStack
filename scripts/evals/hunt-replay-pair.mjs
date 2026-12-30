@@ -1,5 +1,6 @@
 // Run a planned replay one version at a time. A step is admitted only after its hold is saved, and a decline ends its
 // item for both versions, now and in every later replay.
+import { randomUUID } from 'node:crypto'
 import { cpSync, mkdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -148,7 +149,8 @@ export async function runReplayPairs(plan, run, prepare = () => {}, summary = ou
     // --out must be a folder that can be made, checked before anything is sent.
     makeFolder(out)
     rmdirSync(out)
-    const work = join(folder, 'work'), saved = join(folder, 'out')
+    // A step can outlive a killed replay. The name is new each time, so what such a step still writes is not read here.
+    const work = join(folder, 'work'), saved = join(folder, 'out'), arm = `arm-${randomUUID()}`
     makeFolder(work)
     makeFolder(saved)
     const write = (name, value) => writeFileSync(join(saved, name), JSON.stringify(value, null, 2), { mode: 0o600 })
@@ -167,7 +169,7 @@ export async function runReplayPairs(plan, run, prepare = () => {}, summary = ou
         const folders = side => {
           const logs = join(saved, `${index + 1}-${side}`)
           makeFolder(logs)
-          return { logs, workspace: join(work, 'arm') }
+          return { logs, workspace: join(work, arm) }
         }
         // The version that goes first alternates, so time of day favours neither.
         const order = started % 2 ? [...SIDES].reverse() : SIDES

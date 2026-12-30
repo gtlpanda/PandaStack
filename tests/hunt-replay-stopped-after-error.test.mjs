@@ -30,8 +30,10 @@ await test('a step ended by the host is unknown, whatever error its log holds fr
     const overloaded = { type: 'error', message: 'Reconnecting... 1/5 (the server is overloaded)' }
     const working = { type: 'item.completed', item: { type: 'command_execution', command: 'git diff' } }
 
-    // The same error does end a step that ended by itself, and a stopped step without it is unknown.
-    const failed = read([started, overloaded], 1)
+    const turnFailed = { type: 'turn.failed', error: { message: overloaded.message } }
+
+    // The same error does end a step whose turn failed, and a stopped step without it is unknown.
+    const failed = read([started, overloaded, turnFailed], 1)
     assert.equal(failed.outcome, 'ended')
     assert.match(failed.reason, /^transient: /)
     assert.equal(read([started, working], STOPPED).outcome, 'unknown')

@@ -16,10 +16,10 @@ const HUNT = 'graphs/hunt/skills/bughunt'
 const MODEL_STEP = 'hunt-replay-model-step'
 const SETTLED = ['REPRODUCED', 'PREEXISTING']
 // What evidence.mjs says when this host could not run the test: a tool is not installed or does not start, the commit could
-// not be exported, the run could not be isolated, or the disk is full. Any other error is one the step's own test can cause, and counts against it.
+// not be exported, the run could not be isolated, or the disk is full. Any other error, EACCES too, is one the step's own test can cause, and counts against it.
 const HOST_ERROR = [
   /^the test could not run at the (?:head|merge-base): (?:.* is not installed\b|reading \w+ failed: |checking out \w+ failed: |the runner could not start |spawnSync )/,
-  /^the (?:run|recheck) failed: (?:Required non-root execution isolation is unavailable$|spawnSync |E(?:ACCES|AGAIN|DQUOT|IO|MFILE|NFILE|NOMEM|NOSPC|ROFS)\b)/,
+  /^the (?:run|recheck) failed: (?:Required non-root execution isolation is unavailable$|spawnSync |E(?:AGAIN|DQUOT|IO|MFILE|NFILE|NOMEM|NOSPC|ROFS)\b)/,
 ]
 const KEPT = ['repro', 'evidence', 'ledger.json', 'report.md']
 const after = (argv, flag) => argv[argv.indexOf(flag) + 1]
