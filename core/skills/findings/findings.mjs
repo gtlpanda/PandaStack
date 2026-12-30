@@ -563,7 +563,7 @@ export function renderReport(ledger, evidence = {}) {
   }
   L.push(`Disposition: **${d.disposition.replace('_', ' ')}**${d.because.length ? ` (${d.because.join(', ')})` : ''}.`)
   if (ledger.reproductionSkipReason) L.push(`Reproductions were skipped on this host. ${ledger.reproductionSkipReason}. Run the hunt on Linux with working isolation to reproduce findings.`)
-  const open = Object.values(evidence).filter(e => e.head === t.head).flatMap(e => e.runs).find(run => run?.files === 'not limited')
+  const open = Object.values(evidence).flatMap(e => e.runs).find(run => run?.files === 'not limited' && run.at_head === t.head)
   if (open) L.push(`Files were not limited: the code of the hunt's tests could write wherever your user can (${open.files_problem}).`)
   if (ledger.status && ledger.status !== 'done') L.push(`The last run stopped early: ${ledger.reason || ledger.status}.`)
   const declined = declinedSteps(ledger)
@@ -648,7 +648,7 @@ function readJson(path) {
 export function readEvidence(dir) {
   const out = {}
   if (!dir || !existsSync(dir)) return out
-  for (const f of readdirSync(dir).filter(n => /^F[0-9]+\.json$/.test(n))) {
+  for (const f of readdirSync(dir).filter(n => /^(F[0-9]+|recheck)\.json$/.test(n))) {
     const id = f.replace(/\.json$/, '')
     try {
       const e = JSON.parse(readRegularFile(join(dir, f)))

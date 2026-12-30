@@ -552,12 +552,14 @@ export function readEvidenceRecord(stateDir, id) {
   try { return JSON.parse(readFileSync(join(stateDir, 'evidence', `${id}.json`), 'utf8')) } catch { return { finding_id: id, runs: [] } }
 }
 function writeEvidence(stateDir, id, kind, runs, fields) {
+  const { head } = readIntake(stateDir).target
   const record = readEvidenceRecord(stateDir, id)
   const at = new Date().toISOString()
   if (kind === 'repro') Object.assign(record, fields, { at })
   else record[kind] = { ...fields, at }
   record.finding_id = id
-  record.runs = [...(record.runs || []).filter(r => (r.kind || 'repro') !== kind), ...runs.map(r => ({ kind, ...r }))]
+  // `at_head` says which head the hunt was at: a repair can be on file without a reproduction.
+  record.runs = [...(record.runs || []).filter(r => (r.kind || 'repro') !== kind), ...runs.map(r => ({ kind, ...r, at_head: head }))]
   mkdirSync(join(stateDir, 'evidence'), { recursive: true })
   const path = join(stateDir, 'evidence', `${id}.json`)
   writeFileSync(`${path}.tmp`, JSON.stringify(record, null, 2) + '\n')
@@ -675,6 +677,10 @@ export function recheck(stateDir, opts = {}) {
   }
   for (const c of corrected) lines.push(`RECHECK ${c.finding_id}: corrected ${c.from} -> ${c.to}`)
   lines.push(corrected.length ? `RECHECK: CORRECTED ${corrected.length}` : 'RECHECK: PASS')
+  // The report reads this too: an acceptance test and a fix that was committed before have no record of their own.
+  const at_head = intake.target.head
+  mkdirSync(join(stateDir, 'evidence'), { recursive: true })
+  writeFileSync(join(stateDir, 'evidence', 'recheck.json'), JSON.stringify({ runs: ran.map(({ arm, files, files_problem }) => ({ arm, files, files_problem, at_head })) }, null, 2) + '\n')
   return { checked, corrected: corrected.length, lines, files: notLimited(ran) }
 }
 
