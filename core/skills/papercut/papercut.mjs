@@ -84,9 +84,9 @@ function fchmodDir(dir) {
 }
 
 // Opens the store file without following a symlink at its name. 0600, this user's.
-function openStore(path, flags) {
+function openStore(path, flags, { readOnly = false } = {}) {
   let fd
-  try { fd = openSync(path, flags | constants.O_NOFOLLOW, 0o600) } catch (e) {
+  try { fd = openSync(path, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600) } catch (e) {
     if (e.code === 'ELOOP' || e.code === 'EMLINK') throw storeError(`refusing a symlinked papercut store: ${path}`)
     if (e.code === 'ENOENT') return null
     throw storeError(`cannot open ${path}: ${e.code || e.message}`)
@@ -95,7 +95,7 @@ function openStore(path, flags) {
     const st = fstatSync(fd)
     if (!st.isFile()) throw storeError(`papercut store is not a regular file: ${path}`)
     if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw storeError(`papercut store is not yours: ${path}`)
-    if ((st.mode & 0o077) !== 0) fchmodSync(fd, 0o600)
+    if (!readOnly && (st.mode & 0o077) !== 0) fchmodSync(fd, 0o600)
     return fd
   } catch (e) {
     closeSync(fd)
@@ -247,9 +247,38 @@ export function normalize(text) {
     .trim()
 }
 
-/** The grouping key: the same tool, the same command shape and the same failure. */
+const optionError = /\b(?:unknown|unrecognized|unsupported) (?:option|flag)\s*:?\s*["'`]?(-{1,2}[a-z][\w-]*)(?![\w-])/gi
+const missingCommand = /\b([\w][\w.-]*)(?::\s+command not found\b|\s+(?:is|was) not (?:installed|on (?:the )?PATH)\b)/gi
+
+function groupTool(fields) {
+  const tool = fields.tool.trim()
+  return /^shell profile \([\w.-]+ [\w.-]+ hook\)$/i.test(tool) && /\bbash\b/i.test(fields.actual)
+    ? tool.replace(/^shell/i, 'bash') : tool
+}
+
+function failureKey(fields) {
+  const tool = groupTool(fields)
+  const command = fields.tried.trim().replace(/\s+\([^\n]*\)$/, '')
+  const markers = new Set(Array.from(fields.actual.matchAll(optionError), match => match[1]))
+  if (markers.size === 1) {
+    const [flag] = markers
+    if (command.split(/\s+/).some(word => word === flag || word.startsWith(flag + '='))) {
+      return ['unsupported option', tool.toLowerCase(), command.replace(/\s+/g, ' '), flag]
+    }
+  }
+  const hook = /^bash profile \(([\w.-]+) ([\w.-]+) hook\)$/i.exec(tool)
+  if (hook && command.split(/\s+/)[0] === hook[2] &&
+      Array.from(fields.actual.matchAll(missingCommand)).some(match => match[1] === hook[1])) {
+    return ['missing hook command', tool.toLowerCase()]
+  }
+  return null
+}
+
+const digest = parts => createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16)
+
+/** Group stable diagnostics when identifiable, with the legacy key as a fallback. */
 export function signature(fields) {
-  return createHash('sha256').update([fields.tool.toLowerCase(), normalize(fields.tried), normalize(fields.actual)].join('\n')).digest('hex').slice(0, 16)
+  return digest(failureKey(fields) ?? [fields.tool.toLowerCase(), normalize(fields.tried), normalize(fields.actual)])
 }
 
 // The repository the agent is working in: its top-level directory name only.
@@ -322,38 +351,45 @@ function isRecord(r) {
 }
 
 /** Every readable report, oldest first, and how many lines could not be read. */
-export function readReports({ env = process.env } = {}) {
+export function readReports({ env = process.env, readOnly = false } = {}) {
   const dir = storeDir(env)
+  const path = join(dir, STORE_FILE)
+  const empty = () => ({ reports: [], skipped: 0, path, lineNumbers: [] })
   let st
   try { st = lstatSync(dir) } catch (e) {
-    if (e.code === 'ENOENT') return { reports: [], skipped: 0, path: join(dir, STORE_FILE) }
+    if (e.code === 'ENOENT') return empty()
     throw storeError(`cannot read ${dir}: ${e.code || e.message}`)
   }
   if (st.isSymbolicLink()) throw storeError(`refusing a symlinked papercut store dir: ${dir}`)
-  const path = join(dir, STORE_FILE)
-  const fd = openStore(path, constants.O_RDONLY)
-  if (fd === null) return { reports: [], skipped: 0, path }
+  const fd = openStore(path, constants.O_RDONLY, { readOnly })
+  if (fd === null) return empty()
   let text
   try { text = readFileSync(fd, 'utf8') } catch (e) { throw storeError(`cannot read ${path}: ${e.code || e.message}`) } finally { closeSync(fd) }
-  const reports = []
+  const reports = [], lineNumbers = []
   let skipped = 0
-  for (const line of text.split('\n')) {
+  for (const [index, line] of text.split('\n').entries()) {
     if (!line.trim()) continue
     try {
       const r = JSON.parse(line)
-      if (isRecord(r)) reports.push(r)
+      if (isRecord(r)) {
+        reports.push(r)
+        lineNumbers.push(index + 1)
+      }
       else skipped++
     } catch { skipped++ }
   }
-  return { reports, skipped, path }
+  return { reports, skipped, path, lineNumbers }
 }
 
 /** Groups reports by tool, then by signature; newest group first. */
 export function summarize(reports) {
   const groups = new Map()
   for (const r of reports) {
-    const key = `${r.tool}\u0000${r.signature}`
-    const g = groups.get(key) ?? { tool: r.tool, signature: r.signature, count: 0, first: r.at, last: r.at, agents: new Set(), repos: new Set(), latest: r }
+    const diagnosis = failureKey(r)
+    const tool = groupTool(r)
+    const sig = diagnosis ? digest(diagnosis) : r.signature
+    const key = JSON.stringify([tool.toLowerCase(), sig])
+    const g = groups.get(key) ?? { tool, signature: sig, count: 0, first: r.at, last: r.at, agents: new Set(), repos: new Set(), latest: r }
     g.count++
     if (r.at < g.first) g.first = r.at
     if (r.at >= g.last) { g.last = r.at; g.latest = r }

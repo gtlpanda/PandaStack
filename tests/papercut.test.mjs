@@ -8,7 +8,9 @@ import { tmpdir } from 'node:os'
 import { spawn, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { test, REPO } from '../scripts/workflow-harness.mjs'
-import { normalize, redactSecrets, scrub, signature, storeDir, summarize, validateFields } from '../core/skills/papercut/papercut.mjs'
+import {
+  normalize, readReports, redactSecrets, scrub, signature, storeDir, summarize, validateFields,
+} from '../core/skills/papercut/papercut.mjs'
 import { redactSecrets as blueprintRedact } from '../graphs/blueprint/skills/blueprint/blueprint-state.mjs'
 
 const CLI = join(REPO, 'core', 'skills', 'papercut', 'papercut.mjs')
@@ -256,6 +258,45 @@ await test('summary groups by tool and signature with counts, newest group first
     const list = JSON.parse(s.run(['list', '--json', '--limit', '2']).stdout)
     assert.deepEqual(list.reports.map(r => r.actual), ['RECHECK F3: ERROR', 'RECHECK F2: ERROR'])
     for (const bad of ['0', '-1', 'x', '1.5']) assert.equal(s.run(['list', '--limit', bad]).status, 2, bad)
+  } finally { s.done() }
+})
+
+await test('regroups old reports on specific failure markers without merging nearby failures', () => {
+  const stored = (tried, actual, id, tool = 'example') => ({ ...GOOD, tried, actual, tool, at: String(id), signature: String(id) })
+  const rows = [
+    stored('example scan --fast', 'Unknown option: --fast', 1),
+    stored('example scan --fast (during setup)', 'setup: unrecognized option "--fast"', 2),
+    stored('example scan --slow', 'unknown option --slow', 3),
+    stored('example export --fast', 'unknown option --fast', 4),
+    stored('example scan --fast', 'cannot connect after flag --fast', 5),
+    stored('cd ./one && example', 'helper: command not found', 6, 'bash profile (helper cd hook)'),
+    stored('cd ./two && example', 'Bash profile calls helper, but helper is not on PATH', 7, 'shell profile (helper cd hook)'),
+    stored('cd ./two && example', 'Bash profile calls helper, but another is not on PATH', 8, 'shell profile (helper cd hook)'),
+    stored('pwd', 'helper: command not found', 9, 'bash profile (helper cd hook)'),
+  ]
+  assert.deepEqual(summarize(rows).map(g => [g.latest.at, g.count]), [
+    ['9', 1], ['8', 1], ['7', 2], ['5', 1], ['4', 1], ['3', 1], ['2', 2],
+  ])
+  assert.equal(signature(rows[0]), signature(rows[1]))
+  assert.notEqual(signature({ ...rows[0], tried: 'example scan1 --fast' }),
+    signature({ ...rows[0], tried: 'example scan2 --fast' }))
+})
+
+await test('read-only reports keep permissions and bytes and retain physical line numbers', () => {
+  const s = sandbox()
+  try {
+    const missing = readReports({ env: s.env, readOnly: true })
+    assert.deepEqual(missing.lineNumbers, [])
+    assert.equal(lstatSync(s.store, { throwIfNoEntry: false }), undefined)
+    assert.equal(s.file().status, 0)
+    const path = join(s.store, 'papercuts.jsonl')
+    const original = '\n{broken\n' + readFileSync(path, 'utf8')
+    writeFileSync(path, original)
+    chmodSync(path, 0o644)
+    const result = readReports({ env: s.env, readOnly: true })
+    assert.deepEqual([result.lineNumbers, result.skipped, result.reports.length], [[3], 1, 1])
+    assert.equal(statSync(path).mode & 0o777, 0o644)
+    assert.equal(readFileSync(path, 'utf8'), original)
   } finally { s.done() }
 })
 
