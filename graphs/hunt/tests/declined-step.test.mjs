@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { scanHuntRecords } from '../../../scripts/provider-report.mjs'
 import { runNativeHunt, runNativeProcess, withNativeRepoLock } from '../skills/bughunt/native-runner.mjs'
 import { gateDecision } from '../skills/bughunt/gate.mjs'
 import { prepareHunt, readHunt } from '../skills/bughunt/land.mjs'
@@ -461,7 +462,10 @@ await test('provider-report names every lens declined in a hunt that a usage lim
   // The order of the routed lenses settles the third hunter alone; the first one's log is gone.
   put(result, { ...graph, routing: { ...graph.routing, lenses: ['logic', 'security', 'regression'] } })
   assert.deepEqual(declineCounts(f), ['regression:1', 'security:1'])
-  rmSync(join(dir, '002-hunter.jsonl')); assert.deepEqual(declineCounts(f), ['regression:1'], 'a hunter known by its place keeps its lens')
+  rmSync(join(dir, '002-hunter.jsonl')); assert.deepEqual(declineCounts(f), ['regression:1', 'security:1'], 'the saved list still names the one whose log is gone')
+  const steps = []
+  scanHuntRecords(join(f.repo, '.git'), { step: ({ path, step, outcome }) => { if (outcome === 'declined') steps.push([path.split('/').at(-1), step]) } })
+  assert.deepEqual(steps, [['002-hunter.jsonl', 'security'], ['004-hunter.jsonl', 'regression']], 'a hunter known by its place keeps its lens')
 }))
 await test('provider-report counts each declined step of recorded hunts once', withFixture(async f => {
   await hunt(f, { decline: ['hunt: security', 'reproduce: F1'], bugs: { logic: [BUG] } })
