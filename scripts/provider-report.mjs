@@ -1,7 +1,7 @@
 // Read retained hunt records and report step outcomes by provider.
 import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, writeSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { LENSES, PROVIDERS, ledgerProblems } from '../core/skills/findings/findings.mjs'
+import { LENSES, PROVIDERS, REPRODUCE, ledgerProblems } from '../core/skills/findings/findings.mjs'
 import { processGone, schemaProblems } from '../graphs/hunt/skills/bughunt/native-runner.mjs'
 import { nativeArtifactPath, nativeCommonDirectory, readNativeArtifact } from '../graphs/hunt/skills/bughunt/native-status.mjs'
 
@@ -309,6 +309,8 @@ function inspectLedger(record, count, ledgerDeclines, issue, observeRun) {
     if (!stable) return invalid()
   }
   const lenses = data.coverage.map(entry => entry?.lens)
+  // A fill that only wrote tests hunts no lens.
+  if (!lenses.length && data.fill?.lenses?.length === 1 && data.fill.lenses[0] === REPRODUCE) return notify(true)
   if (!lenses.length || lenses.some(lens => !LENSES.includes(lens)) || new Set(lenses).size !== lenses.length) {
     return invalid()
   }

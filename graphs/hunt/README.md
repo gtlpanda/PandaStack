@@ -72,6 +72,9 @@ repository on your machine that does not set it, `~/.config/pandastack/hunt.json
 {"lensProviders": {"security": "claude"}}
 ```
 
+- `"reproduce": "claude"` leaves the tests of the confirmed findings to Claude. The findings stay confirmed, and the
+  same `/bughunt --fill` command writes their tests. An untested finding above LOW blocks; one at LOW does not, so
+  such a hunt can pass before the fill.
 - The hunt prints which file made the choice. The lens stays "not covered", so the
   hunt cannot pass until you run the `/bughunt --fill` command it prints in Claude Code.
 - The repository's setting wins; `{}` there runs every lens on Codex.
@@ -98,7 +101,7 @@ The ledger's `declined` list and the report name it, and the other steps count.
 | Declined step | What it means |
 |---|---|
 | hunter | Its lens is "not covered", so the hunt is no pass. The CLI prints the `/bughunt --fill` command for another installed provider, or says the lens is open to any other. Any session may run it. |
-| reproducer | The finding is confirmed with no reproduction, and counts like any other confirmed finding. |
+| reproducer | The finding is confirmed with no reproduction, and counts like any other confirmed finding. The printed `/bughunt --fill reproduce` lets the other provider test it. The result counts only when `evidence.mjs recheck` ran that test. |
 | impact map, skeptic, referee | The hunt ends unfinished. A hunt on another provider may start at once; autobuild and `/build-app` accept its pass at that commit. |
 | repair, fix verification | The repair hunt ends unfinished. Only another repair hunt on that provider is held back. |
 

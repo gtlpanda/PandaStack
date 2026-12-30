@@ -27,8 +27,8 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { nativeCommonDirectory } from './native-status.mjs'
 import { gitEnv, safeGit } from './git-env.mjs'
-import { readLedger, disposition, findingsCapped, OPEN, takerOf, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
-import { fillLedgerPath } from './lens-providers.mjs'
+import { readLedger, disposition, findingsCapped, OPEN, REPRODUCE, takerOf, uncoveredLenses } from '../../../../core/skills/findings/findings.mjs'
+import { fillLedgerPath, readFillFindings } from './lens-providers.mjs'
 import { readRepoPolicy } from './repo-policy.mjs'
 
 // The repo's own hooks and fsmonitor never run for these reads.
@@ -193,7 +193,8 @@ function huntedHead(ledger) {
 // saved its own ledger for the same head and merge-base (lens-providers.mjs fillLedgerPath). The two are read
 // together: each such row is replaced by the fill's row for that lens, and the findings are the union of both
 // legs (a fill's ids are prefixed with its provider). Nothing is deduplicated, settled or removed across legs, so
-// the worst of them decides. Every fill saved at this head adds its findings, even when a later hunt at the same
+// the worst of them decides. The one exception is a finding the hunt left to that provider to test: the fill's own runs
+// settle it under the hunt's id, and without them it stays confirmed (lens-providers.mjs readFillFindings). Every fill saved at this head adds its findings, even when a later hunt at the same
 // head no longer assigns its lenses: a re-hunt never carries a fill's findings forward, so it must not drop them.
 // Returns {ledger, fills, truncated} or {problem}.
 function withFills(stateDir, key, ledger) {
@@ -203,7 +204,8 @@ function withFills(stateDir, key, ledger) {
   const dir = join(stateDir, 'fills')
   const saved = existsSync(dir) ? readdirSync(dir).filter(name => name.startsWith(`${head}-`)).map(name => name.slice(head.length + 1)) : []
   let coverage = ledger.coverage
-  const findings = [...ledger.findings], fills = []
+  let findings = ledger.findings
+  const fills = []
   let truncated = false // a fill's run dropped findings over its cap
   for (const provider of [...new Set([...byProvider.keys(), ...saved])]) {
     const lenses = byProvider.get(provider) || []
@@ -222,17 +224,22 @@ function withFills(stateDir, key, ledger) {
       coverage = coverage.map(c => (takerOf(c) === provider ? fill.coverage.find(r => r.lens === c.lens) : c))
     }
     if (findingsCapped(fill, head)) truncated = true
-    findings.push(...fill.findings.map(f => ({ ...f, finding_id: `${provider}:${f.finding_id}` })))
+    const { settled, extra } = usable(fill, ledger) ? readFillFindings(ledger, fill, provider) : { settled: new Map(), extra: fill.findings }
+    findings = [...findings.map(f => settled.get(f.finding_id) ?? f), ...extra.map(f => ({ ...f, finding_id: `${provider}:${f.finding_id}` }))]
     fills.push(relative(dirname(stateDir), path))
   }
   return { ledger: { ...ledger, coverage, findings }, fills, truncated }
 }
+// Whether a fill can settle a finding of the hunt at all: it finished, at the hunt's head and merge-base.
+const usable = (fill, { target }) => fill.status === 'done' && fill.runs.at(-1)?.status === 'done'
+  && fill.target?.head === target.head && Boolean(target.mergeBase) && fill.target.mergeBase === target.mergeBase
 // Why a fill cannot stand in for the rows assigned to its provider, or null.
 function fillProblem(ledger, fill, provider, lenses) {
   const last = fill.runs.at(-1)
   if (fill.status !== 'done' || !last || last.status !== 'done') return `the fill did not finish (${fill.reason || fill.status || 'no run'})`
   if (!fill.fill || fill.fill.provider !== provider) return 'the ledger there is not a fill by that provider'
-  if (fill.fill.lenses.length !== lenses.length || !lenses.every(l => fill.fill.lenses.includes(l))) {
+  const hunted = fill.fill.lenses.filter(l => l !== REPRODUCE)
+  if (hunted.length !== lenses.length || !lenses.every(l => hunted.includes(l))) {
     return `the fill hunted ${fill.fill.lenses.join(', ')}, not the lenses assigned`
   }
   if (fill.target?.head !== ledger.target.head || last.head !== ledger.target.head) return 'the fill is at another head'

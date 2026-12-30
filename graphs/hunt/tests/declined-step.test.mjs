@@ -16,6 +16,7 @@ import { huntStatus } from '../../autobuild/tool/lib/bughunt.mjs'
 import { afterUnfinishedHunt, beforeRepairHunt, earlierDeclines } from '../skills/bughunt/earlier-declines.mjs'
 import { reviewStatus } from '../skills/bughunt/review-status.mjs'
 import { emptyLedger, ledgerProblems, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
+import { NO_ISOLATION } from './isolation.mjs'
 import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs'
 
 delete process.env.PANDASTACK_REVIEW_GATE // these tests need the gate on, whatever the developer's own session has
@@ -121,11 +122,15 @@ function gates(f) {
   return { create, merge }
 }
 // The other provider's fill, started by the documented command and saved as its own ledger.
-function fill(f, provider = 'claude', lens = 'security') {
-  const r = spawnSync(process.execPath, [join(REPO, 'graphs/hunt/skills/bughunt/intake.mjs'), 'graph-input', f.prep.stateDir, '--fill', lens, '--provider', provider], { encoding: 'utf8' })
+// With `tests` it also takes the tests of the hunt's findings, and leaves those as it was given them.
+function fill(f, provider = 'claude', lens = 'security', tests = false) {
+  const lenses = tests ? [lens, 'reproduce'] : [lens]
+  const r = spawnSync(process.execPath, [join(REPO, 'graphs/hunt/skills/bughunt/intake.mjs'), 'graph-input', f.prep.stateDir, '--fill', lenses.join(','), '--provider', provider], { encoding: 'utf8' })
   if (r.status !== 0) return r
   const dir = /^FILL STATE: (.+)$/m.exec(r.stdout)[1], taken = JSON.parse(readFileSync(join(dir, 'intake.json'), 'utf8'))
-  const result = { status: 'done', findings: [], coverage: [{ lens, status: 'covered', provider, areas: 1, note: '' }], routing: { lenses: [lens], skipped: [] }, fill: { lenses: [lens], provider } }
+  const { owed = [] } = JSON.parse(readFileSync(join(dir, 'input.json'), 'utf8'))
+  const result = { status: 'done', findings: owed, coverage: [{ lens, status: 'covered', provider, areas: 1, note: '' }], routing: { lenses: [lens], skipped: [] },
+    fill: { lenses, provider, ...(tests ? { owed: owed.map(x => x.finding_id) } : {}) } }
   writeLedger(join(dir, 'ledger.json'), saveRun(emptyLedger(taken.key), taken, result, new Date().toISOString()))
   return r
 }
@@ -144,6 +149,49 @@ await test('a declined hunter: its lens is not covered and names who declined it
   assert.match(readFileSync(join(f.prep.stateDir, 'report.md'), 'utf8'), /Declined by the provider: hunt: security\./)
   assert.deepEqual(readdirSync(join(f.repo, '.git')).filter(name => name.startsWith('native-hunt')), [], 'no receipt and no lock is left')
   assert.doesNotMatch(r.logs.join('\n'), NO_RETRY)
+}))
+
+await test('a test the provider declines in this run is open to the other provider, together with a lens it declined', withFixture(async f => {
+  const r = await hunt(f, { decline: ['hunt: security', 'reproduce: F1'], bugs: { logic: [BUG] } })
+  assert.deepEqual([r.code, r.sent.filter(label => label === 'reproduce: F1').length], [0, 1])
+  const offer = awaitingFill(r.ledger, f.prep.stateDir, [], () => true)
+  assert.equal(offer.length, 1)
+  assert.match(offer[0], /^HUNT: awaiting security,reproduce on claude \(security,reproduce declined by codex; tests: F1\); .*\/bughunt --fill security,reproduce --base [0-9a-f]+$/)
+  if (NO_ISOLATION) return // a machine that cannot run a test takes the lens alone
+  assert.deepEqual([status(f).disposition, status(f).open], ['changes_requested', null])
+  const started = fill(f, 'claude', 'security', true)
+  assert.equal(started.status, 0, started.stderr)
+  assert.deepEqual([status(f).disposition, status(f).because, status(f).open], ['changes_requested', ['F1'], ['F1']], 'the lens is covered, and the untested finding still blocks, once')
+}))
+
+await test('after the other provider tested a finding, landing its verified repair clears the review, as it does without a fill', { skip: NO_ISOLATION }, withFixture(async f => {
+  await hunt(f, { decline: ['hunt: security', 'reproduce: F1'], bugs: { logic: [BUG] } })
+  assert.equal(fill(f, 'claude', 'security', true).status, 0)
+  const at = join(f.prep.stateDir, 'ledger.json'), saved = JSON.parse(readFileSync(at, 'utf8')), hunted = f.git('rev-parse', 'HEAD')
+  const [finding] = saved.findings, filled = join(f.prep.stateDir, 'fills', `${hunted}-claude`, 'ledger.json'), copies = JSON.parse(readFileSync(filled, 'utf8'))
+  const run = { kind: 'repro', timedOut: false, error: null }, mergeBase = saved.target.mergeBase
+  const proof = { verification_status: 'reproduced', reproduction_artifact: { written: true, verdict: 'REPRODUCED' },
+    test_results: [{ ...run, arm: 'head', sha: hunted, exit: 1, marker: true }, { ...run, arm: 'merge-base', sha: mergeBase, exit: 0, marker: false }] }
+  const commit = commitCode(f, 'export const add = (a, b) => { if (a === null) throw new TypeError("null"); return Number(a) + Number(b); };\n')
+  const repaired = { ...finding, ...proof, root_cause: 'r', fix_status: 'verified', fix_artifact: { commit }, history: [...finding.history, { field: 'fix_status', from: 'proposed', to: 'verified', why: 'w' }] }
+  for (const copy of [finding, { ...finding, ...proof }]) for (const mine of [repaired, { ...repaired, history: [], description: 'found again from scratch' }]) {
+    writeLedger(filled, { ...copies, findings: [copy] })
+    writeLedger(at, { ...saved, findings: [finding] })
+    assert.equal(status(f, hunted).disposition, 'changes_requested')
+    writeLedger(at, { ...saved, findings: [mine] })
+    assert.deepEqual([status(f, hunted).because, status(f).disposition, status(f).open], [['F1'], 'pass', []], `${copy.verification_status}, ${mine.description}`)
+  }
+}))
+
+await test('a test assigned to the other provider before the hunt is never sent here, on a later hunt at that commit either', withFixture(async f => {
+  for (const stamp of ['one', 'two']) {
+    prepare(f, stamp)
+    const r = await hunt(f, { elsewhere: { reproduce: 'claude' }, bugs: { logic: [BUG] } })
+    assert.deepEqual([r.code, r.sent.filter(label => label.startsWith('reproduce'))], [0, []])
+    assert.deepEqual(r.ledger.findings.map(x => [x.verification_status, x.reproduction_artifact.assignedTo]), [['confirmed', 'claude']])
+    assert.match(awaitingFill(r.ledger, f.prep.stateDir)[0], /^HUNT: awaiting reproduce on claude \(assigned by configuration before the hunt; tests: F1\)/)
+    assert.equal(status(f).disposition, 'changes_requested')
+  }
 }))
 
 await test('a lens nobody covered is not a pass; the other provider fills it with the normal fill, and then it is one', withFixture(async f => {
