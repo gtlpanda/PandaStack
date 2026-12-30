@@ -166,7 +166,7 @@ await test('a partly covered lens is manual review, not pass', () => {
 })
 await test('manual review for an unsettled HIGH or CRITICAL, or a lens not covered', () => {
   for (const s of ['candidate', 'contested', 'not_reproduced']) assert.equal(disposition(ledgerWith([F(s)])).disposition, 'manual_review', s)
-  assert.equal(disposition(ledgerWith([F('candidate', 'MEDIUM')])).disposition, 'pass')
+  assert.equal(disposition(ledgerWith([F('candidate', 'MEDIUM')])).disposition, 'manual_review')
   assert.deepEqual(disposition(ledgerWith([], [{ lens: 'security', status: 'not_covered' }])), { disposition: 'manual_review', because: ['security not covered'] })
 })
 await test('refuted, pre-existing, and stale findings are never open; a verified fix does not close a finding (it is not in the PR yet)', () => {
