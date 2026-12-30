@@ -49,6 +49,19 @@ await test('a declined hunter: every unit it was given is deferred at once as de
   for (const u of again) assert.deepEqual([u.status, u.unresolved, u.agent_id, u.last_assignment], ['deferred', [BY], null, undefined], 'left out before a hunter is planned')
 })
 
+await test('every hunter declined, in the first wave or in all: no unit is hunted again, and a new audit goes on without a hunter to hunt with', linux, async () => {
+  for (const [name, decline] of [['first', '^h1-'], ['all', '^h\\d']]) {
+    const { first, second } = await declinedAudit(`d-hunters-${name}`, decline)
+    const wave1 = first.sent.filter(l => l.startsWith('h1-'))
+    assert.equal(wave1.length, 3)
+    assert.ok(gapsOf(first.dir).length >= 4, 'every unit of the first wave')
+    assert.ok(!JSON.stringify(readLedger(first.dir)).includes('hunter_result_invalid_twice'))
+    const known = gapsOf(first.dir)
+    for (const u of readLedger(second.dir)) if (known.includes(`unit:${u.coverage_id}`)) assert.deepEqual([u.status, u.last_assignment], ['deferred', undefined])
+    assert.ok(second.sent.some(l => /^cf?\d/.test(l)), 'the critic still looks at what is there')
+  }
+})
+
 await test('a declined critic: hunting stops, what was found is still validated and verified', linux, async () => {
   const { first, second } = await declinedAudit('d-critic', '^c1$')
   assert.deepEqual(gapsOf(first.dir), ['critic'])

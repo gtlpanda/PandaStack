@@ -530,9 +530,9 @@ export function nextStep({ meta, state, ledger, findings }) {
   }
   // Terminal state (b), an incomplete run, discloses its gap in the report, but only after Phase 5 passed for every record
   // it keeps (VALIDATION-AND-REPORTING.md, Phase 6). Hunting stops where it is and the candidates it has are still
-  // validated; a run that stopped before any hunting has nothing to validate.
+  // validated; a run that stopped before any hunting has nothing to validate, except the records an earlier run's findings brought into its ledger.
   if (ending) {
-    // Straight after seed a Codex run may already hold carried records, which wait for their verifiers and not for a hunter.
+    // Those are validated in a Codex run whatever stopped it, as long as its journal takes calls (it is in_progress). A run without a journal is incomplete by now, and goes to its report.
     if (state.last === 'seed' && meta.run_status === 'in_progress') { needLedger(); if (awaitingVerifier(ledger) > 0) return coverageDone() }
     if (['init', 'recon', 'seed'].includes(state.last)) return toReport()
     if (HUNTING.includes(state.last)) { needLedger(); return coverageDone() }

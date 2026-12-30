@@ -46,6 +46,17 @@ await test('a Codex run that stopped hunting goes on to its candidates, and ends
   assert.equal(finishRun(run.runDir).status, 'incomplete')
 })
 
+await test('stopped straight after seed, for any reason: a Codex run still validates the records an earlier run left it; with none, or without a journal, it goes to its report', () => {
+  const state = { version: 1, last: 'seed', wave: 0, critic_kind: null }
+  const carried = [{ status: 'planned', prior_status: 'prior_needs_validation' }, { status: 'planned', prior_status: 'prior_confirmed_same_source' }]
+  const codex = { run_status: 'in_progress', profile: 'standard', ending_reason: 'stopped_here' }
+  const report = { step: 'report', reason: 'stopped_here' }
+  assert.deepEqual(nextStep({ meta: codex, state, ledger: carried }), { step: 'consolidate' })
+  assert.deepEqual(nextStep({ meta: codex, state, ledger: carried.slice(1) }), { step: 'validate' })
+  assert.deepEqual(nextStep({ meta: codex, state, ledger: [{ status: 'deferred' }] }), report)
+  assert.deepEqual(nextStep({ meta: { run_status: 'incomplete', profile: 'standard', incomplete_reason: 'stopped_here' }, state, ledger: carried }), report)
+})
+
 await test('a Codex run whose findings could not be written goes to its report, which says why', () => {
   const state = { version: 1, last: 'write-findings', wave: 1, critic_kind: 'final-clean', write_failed: true }
   const meta = { run_status: 'in_progress', profile: 'standard', ending_reason: 'findings_validation_failed' }
