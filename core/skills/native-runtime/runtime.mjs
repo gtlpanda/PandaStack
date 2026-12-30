@@ -58,6 +58,9 @@ const PAUSE_BLOCKERS = Object.freeze(['paused_budget', 'paused_uncertain', 'paus
 function runScope({ deadlineMs, nowMs, signal, onEvent, cap }) {
   const controller = new AbortController(), operations = new Set(), providers = new Set(), leaves = new Set(), queue = []
   const lifetimes = new Map()
+  // Calls from just before their reservation until their result is saved or replayed, or the store answers a pause.
+  // Ending the run while a call is in here can leave it held.
+  const unsettled = new Set()
   let pauseError = null
   let fatal = null, blocked = false, closing = false, active = 0, timer
   const observe = event => { try { Promise.resolve(onEvent(event)).catch(() => {}) } catch {} }
@@ -74,12 +77,15 @@ function runScope({ deadlineMs, nowMs, signal, onEvent, cap }) {
     return fatal
   }
   function abort() { stop(operations.size ? 'CHECKPOINT_UNCERTAIN' : 'RUNTIME_ABORTED') }
-  function ensure() {
+  function ensure(onDeadline = abort) {
     if (fatal) throw fatal
     let remaining
     try { remaining = left() } catch { throw stop('INVALID_RUNTIME_INPUT') }
-    if (signal?.aborted || remaining <= 0) { abort(); throw fatal }
+    if (signal?.aborted || remaining <= 0) { onDeadline(); throw fatal }
   }
+  // The check after a checkpoint answered. A store that writes synchronously can carry the run past its deadline and
+  // still finish: that alone is not uncertain, but any call of this run that is still unsettled is, this one included.
+  function ensureAnswered() { ensure(() => unsettled.size ? stop('CHECKPOINT_UNCERTAIN') : abort()) }
   function arm() {
     let remaining
     try { remaining = left() } catch { stop('INVALID_RUNTIME_INPUT'); return }
@@ -117,6 +123,7 @@ function runScope({ deadlineMs, nowMs, signal, onEvent, cap }) {
     if (!cleanup) ensure()
     const remaining = left()
     if (remaining <= 0) { abort(); throw fatal }
+    if (kind === 'reserve') unsettled.add(callId)
     const op = new AbortController()
     let onAbort, timeout, expired = false
     const pending = new Promise((resolve, reject) => {
@@ -136,8 +143,8 @@ function runScope({ deadlineMs, nowMs, signal, onEvent, cap }) {
       try { Promise.resolve(callback(op.signal)).then(resolve, reject) } catch (e) { reject(e) }
     })
     try {
+      // The leaf checks the deadline next (ensureAnswered), once this finished operation is no longer counted as open.
       const value = await pending
-      if (!cleanup) ensure()
       // Keep ownership linked until the leaf validates the reply and finishes.
       // Reading state here would invoke unvalidated accessors/Proxy traps.
       // Non-dispatch replies release this listener in the same leaf finally.
@@ -182,8 +189,9 @@ function runScope({ deadlineMs, nowMs, signal, onEvent, cap }) {
       if (!joined) { fatal = error('CLEANUP_UNCONFIRMED'); controller.abort() }
     }
   }
-  return { ensure, stop, pause, acquire, release, checkpoint, dispatch, drain, leaves,
+  return { ensure, ensureAnswered, stop, pause, acquire, release, checkpoint, dispatch, drain, leaves,
     get pauseError() { return pauseError },
+    settled(callId) { unsettled.delete(callId) },
     finish(callId) { lifetimes.get(callId)?.(); lifetimes.delete(callId) },
     get fatal() { return fatal }, get blocked() { return blocked },
     close() { closing = true; abort(); for (const cancel of [...operations]) cancel() },
@@ -251,7 +259,8 @@ export function createNativeRuntime(options) {
             exact(reservation, reservation?.state === 'completed' ? ['state', 'completion'] : reservation?.state === 'paused' ? ['state', 'blockers'] : ['state'], 'CHECKPOINT_ERROR')
             if (!['dispatch', 'completed', 'uncertain', 'paused'].includes(reservation.state)) fail('CHECKPOINT_ERROR')
           } catch (e) { throw scope.stop(ownErrorCode(e) === 'CONFLICT' ? 'CONFLICT' : 'CHECKPOINT_ERROR') }
-          scope.ensure()
+          if (['completed', 'paused'].includes(reservation.state)) scope.settled(callId)
+          scope.ensureAnswered()
           if (reservation.state === 'paused') {
             let paused
             try { paused = scope.pause(reservation) }
@@ -277,10 +286,11 @@ export function createNativeRuntime(options) {
               const result = await scope.checkpoint('settle', callId,
                 opSignal => store.settle.call(checkpoints, callId, json(completion), { signal: opSignal }))
               settled = true
+              scope.settled(callId)
               if (result !== undefined) scope.pause(result)
             } catch { throw scope.stop('CHECKPOINT_ERROR') }
           }
-          scope.ensure()
+          scope.ensureAnswered()
           if (completion.outcome === 'failed') throw leafFailed(completion.code)
           // Semantic validation failure is ordinary graph-handled failure. Its
           // exact returned transport evidence has already been durably settled.

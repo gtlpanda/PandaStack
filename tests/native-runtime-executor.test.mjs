@@ -192,6 +192,92 @@ await test('native executor real deadline bounds pending reserve with sanitized 
   })
 })
 
+// A store that writes synchronously, as the audit journal does (fsync): the clock can pass the deadline while a save is
+// made, and the save has finished when the runtime looks at the clock again. `late(kind, id)` says at which save that happens.
+function lateStore(late) {
+  const rows = new Map(), clock = { now: 1 }
+  const jump = (kind, id) => { if (late(kind, id, rows)) clock.now = 101 }
+  const checkpoints = {
+    async reserve({ callId, agentType }) {
+      const old = rows.get(callId); jump('reserve', agentType)
+      if (old) return old.completion ? { state: 'completed', completion: old.completion } : { state: 'uncertain' }
+      rows.set(callId, { agentType }); return { state: 'dispatch' }
+    },
+    async settle(id, completion) { rows.get(id).completion = structuredClone(completion); jump('settle', rows.get(id).agentType) },
+    async uncertain(id) { rows.get(id).uncertain = true },
+  }
+  return { rows, options: { checkpoints, deadlineMs: 100, nowMs: () => clock.now }, again: (next = () => false) => { late = next; clock.now = 1 } }
+}
+const lateRun = f => f.runtime.run('harness-repair', args, { invocationId: 'late' })
+
+for (const [agentType, left] of [['checker', 2], ['qa-auditor', 0]]) {
+  await test(`native executor: a deadline passed while the ${agentType}'s result was saved is a plain abort, and the same invocation goes on from it`, async () => {
+    const store = lateStore((kind, type) => kind === 'settle' && type === agentType)
+    await using({ ...store.options, maxConcurrentSubagents: 1 }, f => assert.rejects(lateRun(f), coded('RUNTIME_ABORTED')))
+    assert.ok([...store.rows.values()].every(r => r.completion && !r.uncertain), 'nothing is held')
+    store.again()
+    await using(store.options, async f => { assert.equal((await lateRun(f)).status, 'done'); assert.equal(f.requests.length, left) })
+  })
+}
+
+await test('native executor: a deadline passed while a call was reserved is uncertain, because that call stays held', async () => {
+  const store = lateStore(kind => kind === 'reserve')
+  await using(store.options, async f => { await assert.rejects(lateRun(f), coded('CHECKPOINT_UNCERTAIN')); assert.equal(f.requests.length, 0) })
+  store.again(kind => kind === 'reserve')
+  await using(store.options, async f => { await assert.rejects(lateRun(f), coded('CHECKPOINT_UNCERTAIN')); assert.equal(f.requests.length, 0) })
+})
+
+await test('native executor: a deadline passed while a saved result was read back, or a pause was answered, is a plain abort', async () => {
+  const store = lateStore(() => false)
+  await using(store.options, async f => { assert.equal((await lateRun(f)).status, 'done') })
+  const replay = lateStore(kind => kind === 'reserve')
+  for (const [id, row] of store.rows) replay.rows.set(id, row)
+  await using(replay.options, f => assert.rejects(lateRun(f), coded('RUNTIME_ABORTED')))
+  let now = 1
+  await using({ deadlineMs: 100, nowMs: () => now, checkpoints: { async reserve() { now = 101; return { state: 'paused', blockers: ['paused_budget'] } } } },
+    f => assert.rejects(lateRun(f), coded('RUNTIME_ABORTED')))
+})
+
+// Research leaves run two at a time, so one can be under way while the other's save carries the clock past the deadline.
+const auditArgs = { stage: 'recon', part: 'facts', tree: '/inert', maxParallel: 2, execution: { capability: 'none', blockers: ['source only'] },
+  parts: { recon1a: 'inert', recon1b: 'inert', recon1c: 'inert', recon1d: 'inert' } }
+const lateAudit = f => f.runtime.run('security-audit-flow', auditArgs, { invocationId: 'late' })
+const facts = req => envelope(req, { agent: req.label.slice('recon-'.length), items: [{ text: 'inert fact', refs: ['src/app.js:1'] }], limits: [] })
+const auditOptions = store => ({ ...store.options, respond: facts,
+  resolveLeaf: () => ({ selection: { provider: 'codex', model: 'fixture', effort: 'high' }, profile: 'audit-source-only' }) })
+
+for (const under of ['provider', 'save']) {
+  await test(`native executor: a finished save is still uncertain when a sibling's ${under} is open at the deadline`, async () => {
+    const store = lateStore(() => false), { settle } = store.options.checkpoints, both = deferred(), order = []
+    store.options.checkpoints.settle = async (id, completion) => {
+      if (id !== order[0]) return new Promise(() => {})
+      await both.promise; await new Promise(r => setImmediate(r)); store.again(kind => kind === 'settle'); return settle(id, completion)
+    }
+    const respond = req => {
+      order.push(req.callId); if (order.length === 2) both.resolve()
+      return order.length === 2 && under === 'provider'
+        ? new Promise(r => req.signal.addEventListener('abort', () => r(facts(req)), { once: true })) : facts(req)
+    }
+    await using({ ...auditOptions(store), respond }, async f => {
+      await assert.rejects(lateAudit(f), coded('CHECKPOINT_UNCERTAIN'))
+      assert.equal(f.requests.length, 2)
+      assert.deepEqual([...store.rows.values()].map(r => Boolean(r.completion)), [true, false], 'the sibling is what stays held')
+    })
+  })
+}
+
+await test('native executor: a replayed result is still uncertain when a sibling was reserved in the same tick', async () => {
+  const store = lateStore(() => false)
+  await using(auditOptions(store), async f => { await lateAudit(f); assert.equal(f.requests.length, 4) })
+  const [first, second] = [...store.rows.keys()]
+  store.rows.delete(second)
+  // The first leaf's reply is a replay; the second leaf's reservation, made before that reply is read, passes the deadline.
+  store.again(kind => kind === 'reserve' && store.rows.size === 3 && ++seen === 2)
+  let seen = 0
+  await using(auditOptions(store), async f => { await assert.rejects(lateAudit(f), coded('CHECKPOINT_UNCERTAIN')); assert.equal(f.requests.length, 0) })
+  assert.ok(store.rows.get(first).completion); assert.equal(store.rows.get(second).completion, undefined, 'the reserved sibling stays held')
+})
+
 await test('native executor real deadline cancels cooperative active fake provider', async () => {
   let stopped = 0
   await using({ deadlineMs: Date.now() + 40, respond: req => new Promise((_, reject) => {
