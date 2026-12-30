@@ -11,7 +11,7 @@ import { planReplay, replayArgs, replayStateDir, SIDES } from './hunt-replay-pla
 import { replayProvider } from './hunt-replay-providers.mjs'
 
 export const EXIT = { eligibleForReview: 0, reject: 1, inconclusive: 2 }
-const NOT_RUN = 3
+const NOT_RUN = 3, BROKE_OFF = 4
 const HELP = `Replay the reproducer step of finished hunts with two PandaStack versions and compare them.
 
 Usage: node scripts/evals/hunt-replay.mjs --old <checkout> --new <checkout> --items <json> --out <new folder>
@@ -36,7 +36,8 @@ Claude gets no shell, so it cannot check its test before it is run; it was teste
 Reproductions run only on Linux with namespaces. Elsewhere, macOS included, the step still runs and its tokens and opened
 files are measured, but the result stays unknown, so the answer is inconclusive.
 
-Exit: 0 eligibleForReview (never a promotion), 1 reject, 2 inconclusive, 3 not run, 128 + signal when stopped.`
+Exit: 0 eligibleForReview (never a promotion), 1 reject, 2 inconclusive, 3 not run, 4 steps were sent but the replay
+ended with an error, 128 + signal when stopped.`
 
 const short = id => id.slice(0, 12)
 
@@ -120,5 +121,5 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   // A Git hook exports GIT_DIR and others, which would aim every step at that repository.
   for (const key of Object.keys(process.env)) if (key.startsWith('GIT_')) delete process.env[key]
   try { process.exitCode = await main(process.argv.slice(2)) }
-  catch (error) { console.error(`${plain(error.message)}\nSee --help.`); process.exitCode = NOT_RUN }
+  catch (error) { console.error(`${plain(error.message)}\nSee --help.`); process.exitCode = error.stepsSent ? BROKE_OFF : NOT_RUN }
 }

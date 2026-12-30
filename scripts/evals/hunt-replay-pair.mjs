@@ -1,6 +1,6 @@
 // Run a planned replay one version at a time. A step is admitted only after its hold is saved, and a decline ends its
 // item for both versions, now and in every later replay.
-import { cpSync, mkdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { SIDES, replayHold, replayHolds } from './hunt-replay-plan.mjs'
@@ -9,6 +9,20 @@ const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const makeFolder = (path, recursive = false) => mkdirSync(path, { recursive, mode: 0o700 })
 const notStarted = skipped => ({ finished: false, declined: false, unwritten: null, skipped })
 const OTHER = { declined: 'the other version was declined', unwritten: 'the other version wrote no test' }
+
+// A step may leave folders without write permission, whose files cannot be removed before it is given back. Links are not
+// followed: they lead to the shared packages.
+function makeRemovable(folder) {
+  chmodSync(folder, 0o700)
+  for (const entry of readdirSync(folder, { withFileTypes: true })) if (entry.isDirectory()) makeRemovable(join(folder, entry.name))
+}
+function removeFolder(folder) {
+  try { rmSync(folder, { force: true, recursive: true }) }
+  catch {
+    makeRemovable(folder)
+    rmSync(folder, { force: true, recursive: true })
+  }
+}
 
 // One replay at a time per user: two could start the two versions of one item blind of each other. The lock is also the
 // replay's private folder: the host runs the copied versions and reads the hunt's files there, so no step may write in it.
@@ -20,7 +34,7 @@ async function withLock(state, fn) {
     if (error.code !== 'EEXIST') throw error
     throw new Error(`Another replay is running, or one was killed. If none is running, remove ${lock} (its logs are in ${join(lock, 'out')})`)
   }
-  try { return await fn(lock) } finally { rmSync(lock, { recursive: true }) }
+  try { return await fn(lock) } finally { removeFolder(lock) }
 }
 
 // A step may be able to write in --out, so nothing is put there before the last one has ended.
@@ -101,7 +115,9 @@ async function replayItem(item, order, { store, steps, stopped, run, folders }) 
     let arm
     try { arm = await run(item, side, { workspace, logs, stopped, admit, retract, decline, leaveOut }) }
     catch (error) { arm = { error: error.message } }
-    finally { rmSync(workspace, { force: true, recursive: true }) }
+    // The answer stands without a clean-up, but the next step needs an empty folder.
+    try { removeFolder(workspace) }
+    catch (error) { arm = { ...arm, endRun: `a private copy cannot be removed: ${error.message}` } }
     await letSignalsIn()
     if (!admitted && stopped()) { arms[side] = notStarted('stopped'); continue }
     arms[side] = { ...arm, finished: arm.finished === true && admitted && !held, declined: held === 'declined', unwritten }
@@ -125,12 +141,14 @@ async function replayItem(item, order, { store, steps, stopped, run, folders }) 
  * answer is read `decline()` for a decline or `leaveOut(reason)` for one without a test. It returns `finished`, `answered`
  * (the provider's answer is known not to be a decline) and `endRun` (why nothing more can be sent, such as a usage limit).
  * `summary({results, steps, signal})` is what result.json holds. A stop before the first step leaves no --out behind.
+ * An error it throws has `stepsSent`.
  */
 export async function runReplayPairs(plan, run, prepare = () => {}, summary = outcome => outcome) {
   const { out, state, items, options } = plan
-  return withStopSignals(stoppedBy => withLock(state, async folder => {
+  const steps = { used: 0, max: options.maxSteps }
+  const replay = stoppedBy => withLock(state, async folder => {
     const stopped = () => stoppedBy() !== null
-    const store = holdStore(state), steps = { used: 0, max: options.maxSteps }, results = []
+    const store = holdStore(state), results = []
     // --out must be a folder that can be made, checked before anything is sent.
     makeFolder(out)
     rmdirSync(out)
@@ -170,5 +188,7 @@ export async function runReplayPairs(plan, run, prepare = () => {}, summary = ou
       write('result.json', summary(outcome))
       return outcome
     } finally { if (steps.used || (results.length && !stopped())) publish(saved, out, state) }
-  }))
+  })
+  try { return await withStopSignals(replay) }
+  catch (error) { throw Object.assign(error, { stepsSent: steps.used }) }
 }
