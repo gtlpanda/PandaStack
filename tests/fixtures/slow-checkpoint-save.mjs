@@ -1,4 +1,5 @@
-// A `node --import` preload for the native graph host: makes the save of a finished call outlast the run's deadline.
+// A `node --import` preload for a native host CLI (graph-host.mjs, or /dev's dev-host.mjs): makes the save of a finished
+// call outlast the run's deadline.
 // SLOW_SAVE_DIR holds the state: `hosts` counts the host processes, and each one listed in SLOW_SAVE_HOSTS (1-based)
 // is slow at its first save of a returned call. Every other process, and every other write, is left alone.
 import { appendFileSync, readFileSync } from 'node:fs'
@@ -6,7 +7,7 @@ import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 
-if (process.argv[1]?.endsWith('graph-host.mjs')) {
+if (/\/(graph|dev)-host\.mjs$/.test(process.argv[1] ?? '')) {
   const counter = join(process.env.SLOW_SAVE_DIR, 'hosts')
   appendFileSync(counter, '.')
   const slowHost = process.env.SLOW_SAVE_HOSTS.split(',').includes(String(readFileSync(counter, 'utf8').length))
