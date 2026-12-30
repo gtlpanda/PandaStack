@@ -8,6 +8,7 @@ import { dirname, join, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { test } from '../../../scripts/workflow-harness.mjs'
+import { safeGit } from '../skills/bughunt/git-env.mjs'
 import { chooseAssignments, OWNER_FILE } from '../skills/bughunt/lens-providers.mjs'
 import { publishNativeRefusal } from '../skills/bughunt/native-status.mjs'
 import { resolveIncident } from './owner-terminal.mjs'
@@ -15,9 +16,24 @@ import { resolveIncident } from './owner-terminal.mjs'
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'bughunt', 'native-cli.mjs')
 const SECURITY = '{"lensProviders":{"security":"claude"}}'
 const OFF = { elsewhere: {}, note: null }
-const temp = name => mkdtempSync(join(realpathSync(tmpdir()), name))
-const withHome = async (text, fn) => {
-  const home = temp('lens-default-'), file = join(home, OWNER_FILE)
+const temp = (name, parent = tmpdir()) => mkdtempSync(join(realpathSync(parent), name))
+function isOutsideGit(directory) {
+  const discovery = safeGit(directory, ['rev-parse', '--show-toplevel'])
+  return discovery.status === 128 && /not a git repository/.test(discovery.error ?? '')
+}
+function nonCheckoutHome(candidates = [tmpdir(), '/tmp', '/var/tmp']) {
+  for (const candidate of candidates) {
+    try {
+      const parent = realpathSync(candidate)
+      if (isOutsideGit(parent)) return temp('lens-default-', parent)
+    } catch (error) {
+      if (!['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EROFS'].includes(error.code)) throw error
+    }
+  }
+  throw new Error('The non-checkout fixture needs a writable temporary directory outside Git')
+}
+const withHome = async (text, fn, allocate = () => temp('lens-default-')) => {
+  const home = allocate(), file = join(home, OWNER_FILE)
   mkdirSync(dirname(file), { recursive: true })
   if (text !== null) writeFileSync(file, text)
   try { await fn({ home, file, choose: (own, mode = 'discover', provider = 'codex') => chooseAssignments(own, { env: { HOME: home }, provider, mode }) }) }
@@ -129,9 +145,49 @@ await test("a hunt started in a subdirectory reads the repository's own setting"
   const r = run(sub)
   assert.match(r.stdout, /^Native hunt: discover/m, r.stderr)
 }))
-await test('a folder that is not a git checkout is named in the error', () => withHome(null, ({ home }) => {
-  const r = spawnSync(process.execPath, [CLI, '--repo', home], { encoding: 'utf8' })
-  assert.equal(r.status, 12); assert.ok(r.stderr.includes(`${home} is not a git checkout`), r.stderr)
+const checkNonCheckout = () => withHome(null, ({ home }) => {
+  assert.ok(isOutsideGit(home))
+  const missingProvider = join(home, 'missing-provider')
+  const r = spawnSync(process.execPath, [CLI, '--repo', home, '--codex-bin', missingProvider], {
+    encoding: 'utf8', env: { ...process.env, HOME: home }
+  })
+  assert.ifError(r.error)
+  assert.equal(r.status, 12)
+  assert.ok(r.stderr.includes(`${home} is not a git checkout`), r.stderr)
+}, nonCheckoutHome)
+await test('a folder that is not a git checkout is named in the error', checkNonCheckout)
+
+await test('the non-checkout fixture uses a writable configured temp directory', () => withHome(null, async ({ home }) => {
+  assert.match(safeGit(home, ['rev-parse', '--show-toplevel']).error ?? '', /not a git repository/)
+  const previous = process.env.TMPDIR
+  const original = fs.mkdtempSync
+  let used = false
+  try {
+    process.env.TMPDIR = home
+    fs.mkdtempSync = (prefix, ...args) => {
+      if (dirname(prefix) !== home) throw Object.assign(new Error('only the configured temp directory is writable'), { code: 'EROFS' })
+      used = true
+      return original(prefix, ...args)
+    }
+    syncBuiltinESMExports()
+    await checkNonCheckout()
+    assert.equal(used, true)
+  } finally {
+    fs.mkdtempSync = original
+    syncBuiltinESMExports()
+    if (previous === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previous
+  }
+}))
+await test('the non-checkout fixture falls back from a Git directory', () => withHome(null, ({ home }) => {
+  const init = spawnSync('git', ['-C', home, 'init', '-q'], { encoding: 'utf8' })
+  assert.ifError(init.error)
+  assert.equal(init.status, 0, init.stderr)
+  const fallback = nonCheckoutHome([home, dirname(home)])
+  try {
+    assert.equal(dirname(fallback), dirname(home))
+    assert.ok(isOutsideGit(fallback))
+  } finally { rmSync(fallback, { recursive: true, force: true }) }
 }))
 await test("after the owner's decision on a decline, a hunt that would leave a needed lens out stops before any model runs", async () => {
   const decided = repo => {

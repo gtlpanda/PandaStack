@@ -140,7 +140,7 @@ done
 
 # ... and none of them lists Bash, said on its own so a failure names the tool (the exact-list check above would also catch it).
 for f in graphs/security-audit/agents/*.md; do
-  if fm_get "$f" tools | grep -qiE '(^|[ ,])bash([ ,]|$)'; then bad "$f: an audit agent must not have Bash (a hostile repository could make it run code)"; else ok "agent $(basename "$f" .md) has no Bash"; fi
+  if fm_get "$f" tools | grep -iE '(^|[ ,])bash([ ,]|$)' >/dev/null; then bad "$f: an audit agent must not have Bash (a hostile repository could make it run code)"; else ok "agent $(basename "$f" .md) has no Bash"; fi
 done
 
 # ---- Commands: a markdown prompt each, no frontmatter required ----
@@ -167,7 +167,7 @@ for f in install.sh scripts/*.sh .githooks/*; do [ -f "$f" ] && sh_files+=("$f")
 for r in "${roots[@]}"; do
   for f in "$r"/skills/*/* "$r"/bin/* "$r"/tool/bin/*; do
     [ -f "$f" ] || continue
-    case "$f" in *.sh) sh_files+=("$f") ;; *.*) ;; *) head -n 1 "$f" | grep -qE '^#!.*[/ ](ba)?sh$' && sh_files+=("$f") ;; esac
+    case "$f" in *.sh) sh_files+=("$f") ;; *.*) ;; *) head -n 1 "$f" | grep -E '^#!.*[/ ](ba)?sh$' >/dev/null && sh_files+=("$f") ;; esac
   done
 done
 for f in "${sh_files[@]}"; do
