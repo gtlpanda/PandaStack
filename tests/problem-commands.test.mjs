@@ -69,7 +69,9 @@ await test('tests/problem-commands.test.mjs — names Git subcommands and preser
   check('git diff --exit-code', 1, true, 'git diff', false)
   check('git diff HEAD', 1, false, 'git diff', true)
   check('git diff -- --quiet', 1, false, 'git diff', true)
-  check('git diff --no-index --stat a b', 1, true, 'git diff', false)
+  // A difference or a path that cannot be opened: both exit 1, also with --quiet.
+  for (const flags of ['--no-index', '--no-index --stat', '--quiet --no-index']) check('git diff ' + flags + ' a b', 1, true, 'git diff', null)
+  check('git diff --no-index a b', 0, false, 'git diff', false)
   check('git diff --no-index a', 129, true, 'git diff', true)
   check('git diff -- --no-index', 1, true, 'git diff', true)
   check('git merge-base --is-ancestor HEAD main', 128, true, 'git merge-base', true)

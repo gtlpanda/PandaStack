@@ -1,9 +1,8 @@
 # CP-07: build-app on Codex (driver dispatch, catalog flip, wiring proof)
 
 > **Superseded in part (2026-12-29).** The owner ordered: "Remove that safety rule."
-> No longer in force: in "No fallback", the second point. A declined slice stays open in the build ledger
-> (`declinedBy`) and is not sent to that provider again; other slices go on, and an existing
-> `provider-refusal.json` stops nothing.
+> In "No fallback", the second point was rewritten to say what the driver does now, and is in force as it stands
+> below. Its first version, which stopped the build until a person released it, is not.
 
 Part of the Codex parity completion matrix (spec/codex-parity-completion-matrix.md, batch
 CP-07): "Explicit provider dispatch and native probes/sessions throughout driver, including
