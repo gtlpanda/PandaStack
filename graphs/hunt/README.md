@@ -432,7 +432,8 @@ a hunter returns nothing → its lens is not_covered, and the disposition become
     rules. An area counts as read only when that step says so; the rest stay not examined, and the lens partial.
     There is never a second follow-up, and none after an empty or unusable answer, past the token budget, or when
     any hunter returned nothing without being declined (it may have met a limit). A declined follow-up is a declined
-    step: its whole lens is a gap that another provider may fill.
+    step: its whole lens is a gap that another provider may fill. One that fails or times out leaves its areas
+    unread and the hunt goes on; on Codex it gets at most half of the hunt's remaining time.
   - **pass:** otherwise.
 
 ## State

@@ -350,7 +350,9 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
     const stderr = readFileSync(`${logFile}.stderr`, 'utf8');
     return { code, stdout, stderr, output: stderr + (stderr && !stderr.endsWith('\n') ? '\n' : '') + stdout, logFile };
   };
-  const leaf = async (prompt, opts, index) => {
+  // followUp: the second step of a lens, for areas its first step left unread. The hunt can finish without it, so it gets
+  // at most half of the time left, and when it fails on its own those areas simply stay unread.
+  const leaf = async (prompt, opts, index, followUp) => {
     if (unavailable()) return null;
     if (opts.agentType === 'runner') {
       const match = opts.label.match(/^(run|repro|fix|adversarial|commit|revert): (F[1-9][0-9]*)$/);
@@ -369,7 +371,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
     const argv = nativeLeafArgs(config, opts, paths);
     const ran = await command(config.codexBin, argv, `${index}-${opts.agentType}`, {
       cwd, input, env: { ...env, PANDASTACK_HUNT_LABEL: opts.label, PANDASTACK_HUNT_ROLE: opts.agentType },
-      timeoutMs: Math.min(Math.max(1, deadline - Date.now()), config.codex.sessionTimeoutMinutes * 60_000),
+      timeoutMs: Math.min(Math.max(1, (deadline - Date.now()) / (followUp ? 2 : 1)), config.codex.sessionTimeoutMinutes * 60_000),
     });
     const protocol = readCodexResult(ran.logFile);
     if (protocol?.providerRefusal) {
@@ -380,8 +382,11 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
       if (!gap) noteFailure(12, `Native hunt ${opts.label} was declined; the hunt is open to another provider`);
       return null;
     }
+    const unread = why => { log(`The follow-up of ${opts.label} failed (${why}): its areas stay unread and the hunt goes on.`); return null; };
     if (ran.code !== 0 || protocol?.subtype !== 'success' || protocol.is_error) {
       const outcome = classifyOutcome({ result: protocol });
+      const ends = ['usage_limit', 'billing', 'auth'].includes(outcome.kind) || ran.code === 130;
+      if (followUp && !ends) return unread(`exit ${ran.code}; ${outcome.kind || 'missing result'}`);
       noteFailure(({ usage_limit: 8, billing: 9, auth: 10 })[outcome.kind] || (ran.code === 130 ? 130 : 12), `Native hunt ${opts.label} failed (exit ${ran.code}; ${outcome.kind || 'missing result'})`);
       return null;
     }
@@ -391,15 +396,21 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
       if (problems.length) throw new Error(problems.join('; '));
       chmodSync(paths.output, 0o600);
       return value;
-    } catch (e) { noteFailure(12, `Native hunt ${opts.label}: invalid structured result (${e.message})`); return null; }
+    } catch (e) {
+      if (followUp) return unread(`invalid structured result: ${e.message}`);
+      noteFailure(12, `Native hunt ${opts.label}: invalid structured result (${e.message})`); return null;
+    }
   };
   const gate = agentGate(config.maxConcurrentSubagents ?? readAgentConfig().maxConcurrentSubagents);
+  const hunted = new Set(); // the graph sends a hunter's label a second time only as a follow-up
   const agent = (prompt, opts) => {
     if (unavailable()) return Promise.resolve(null);
     if (seq >= 1000) { noteFailure(12, 'Native work inventory capacity exceeded'); return Promise.resolve(null); }
     const index = String(++seq).padStart(3, '0');
+    const followUp = opts.agentType === 'hunter' && hunted.has(opts.label);
+    if (opts.agentType === 'hunter') hunted.add(opts.label);
     return gate(async () => {
-      try { return await leaf(prompt, opts, index); }
+      try { return await leaf(prompt, opts, index, followUp); }
       catch (e) { noteFailure(12, `Native hunt ${opts.label} could not run: ${e.message}`); return null; }
     });
   };

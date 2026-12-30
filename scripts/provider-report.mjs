@@ -48,7 +48,7 @@ function nativeAssignments(result, leaves) {
   const first = firstAssignments(result, leaves, routed)
   if (!first.length) return first
   // Follow-ups start after every first hunter, security first.
-  const followed = result.history.filter(entry => entry?.node === 'hunt' && entry.follow_up && LENSES.includes(entry.lens)).map(entry => entry.lens)
+  const followed = result.history.filter(entry => entry?.node === 'follow-up' && LENSES.includes(entry.lens)).map(entry => entry.lens)
   return [...first, ...followed.filter(lens => lens === 'security'), ...followed.filter(lens => lens !== 'security')]
 }
 

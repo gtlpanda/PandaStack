@@ -512,7 +512,7 @@ ${fenced('untrusted-pr-description', IN.untrusted && IN.untrusted.description)}
 Hunt through the ${lens} lens following your instructions and the bug-lenses skill. Put lens_token, coverage, and every finding in the structured output. An empty findings list is a valid answer.`
 }
 
-const areaId = i => `U${i + 1}`
+const areaId = i => `UNREAD-${i + 1}`
 
 // The second and last step of a lens: the same prompt, narrowed to the areas the first step left unread.
 function followUpPrompt(lens, first, unread) {
@@ -525,7 +525,7 @@ ${fenced('unread-areas', json(unread.map((c, i) => ({ id: areaId(i), area: c.are
 Already covered, so not to be repeated:
 ${fenced('covered-areas', json(first.coverage.filter(c => !unexamined(c)).map(c => ({ area: c.area, status: c.status }))))}
 
-In coverage, give one entry per unread area, with its id alone as the area (${areaId(0)}). Use \`not_covered\` when any part of that area is still unread, and say which part in note.`
+In coverage, give one entry per unread area, with its id alone as the area (${areaId(0)}), and no other entry. Use \`not_covered\` when any part of that area is still unread, and say which part in note.`
 }
 
 // Model text kept on one line, so it cannot forge report lines.
@@ -550,15 +550,19 @@ const unexamined = c => c.status === 'not_covered' || (c.status === 'needs_run' 
 const openAreas = coverage => coverage.filter(c => unexamined(c) && !acceptanceArea(c.area))
 
 // The first step's answer with the follow-up's put in place of the areas it was asked about (`unread`), and nowhere
-// else. An area it leaves open, or does not answer, keeps its first entry. An open entry that names no asked area
-// could belong to any of them, so then none counts as read.
+// else. An area it leaves open, or does not answer, keeps its first entry. An entry answers an area by its id alone, or
+// by the id with that area's own name. Any other open entry could belong to any area, so then none counts as read.
 function withFollowUp(lens, first, unread, answer) {
   const usable = answer && answer.lens_token === LENS_TOKENS[lens] ? answer : { coverage: [], findings: [] }
   if (answer && usable !== answer) {
     for (const c of answer.findings) ledger.dropped.push({ source: `hunter:${lens}`, title: c.title, why: 'its follow-up hunter never read the lens reference' })
   }
-  const asked = c => { const m = /^[^A-Za-z0-9]*U([0-9]+)(?![A-Za-z0-9])/.exec(oneLine(c.area)); return m ? unread[Number(m[1]) - 1] : undefined }
-  const stray = openAreas(usable.coverage).some(c => !asked(c))
+  const asked = c => {
+    const m = /^[^A-Za-z0-9]*UNREAD-([0-9]+)(.*)$/.exec(oneLine(c.area))
+    const row = m ? unread[Number(m[1]) - 1] : undefined
+    return row && (!/[A-Za-z0-9]/.test(m[2]) || m[2].includes(oneLine(row.area))) ? row : undefined
+  }
+  const stray = usable.coverage.some(c => unexamined(c) && !asked(c) && oneLine(c.area) !== ACCEPTANCE_FILE)
   let read = 0
   const coverage = first.coverage.flatMap(row => {
     const entries = unread.includes(row) ? usable.coverage.filter(c => asked(c) === row) : []
@@ -566,7 +570,8 @@ function withFollowUp(lens, first, unread, answer) {
     read += 1
     return entries.map(c => ({ ...c, area: row.area }))
   })
-  return { ...first, coverage, findings: [...first.findings, ...usable.findings], followUp: { asked: unread.length, read } }
+  ledger.history.push({ node: 'follow-up', lens, asked: unread.length, read })
+  return { ...first, coverage, findings: [...first.findings, ...usable.findings], followedUp: read }
 }
 
 // The claim as the hunter froze it, without its reasoning (description), so
@@ -839,7 +844,7 @@ lenses.forEach((lens, i) => {
     open ? `${open} area(s) not examined` : empty ? 'the hunter listed no areas examined' : '',
     settled ? `${settled} area(s) settled by acceptance runs` : '',
     questions.length ? `${questions.length} area(s) need a run to confirm` : '',
-    h.followUp && h.followUp.read ? `${h.followUp.read} area(s) read in a follow-up step` : '',
+    h.followedUp ? `${h.followedUp} area(s) read in a follow-up step` : '',
   ].filter(Boolean).join('; ')
   ledger.coverage.push(stamped({ lens, status: open || empty ? 'partial' : 'covered', note, areas: h.coverage.length,
     ...(settled ? { settled } : {}), ...(questions.length ? { questions } : {}) }))
@@ -851,7 +856,7 @@ lenses.forEach((lens, i) => {
     candidates.push({ ...c, source_agent: `hunter:${lens}` })
     kept += 1
   }
-  ledger.history.push({ node: 'hunt', lens, findings: h.findings.length, kept, ...(h.followUp ? { follow_up: h.followUp } : {}) })
+  ledger.history.push({ node: 'hunt', lens, findings: h.findings.length, kept })
 })
 
 // ----- merge -----
