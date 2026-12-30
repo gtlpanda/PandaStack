@@ -25,13 +25,15 @@ This prints the plan and sends nothing. **`--run` starts real, paid model steps.
   example as a pull request. The two versions of an item run one after the other. A decline is
   saved the moment it is read, and ends that item for both versions and that hunt for every later replay, along with
   hunts of branches that build on it. The hunt's own records are read again before each step. An answer that cannot be
-  explained, or that is not in the asked form, is held the same way.
+  explained, or that is not in the asked form, is held the same way. **Not recognised:** a refusal in words inside an
+  answer that has the asked form, such as in its `reason`; it counts as an answer without a test.
 - **Limit:** `--max-steps` (default 40) counts both versions together and is checked before anything starts.
 - **Same settings:** each version has its own provider, model and effort. If they differ, or a version would send
   something else, nothing is sent.
 - **Same inputs:** the step gets the saved finding and the skeptic's or referee's saved reason. A finding on a change to
   documents only is replayed as if the impact map had asked for its hunter, as it did then.
-- **Sources are only read.** Work happens in private copies, removed at the end and on a stop signal. The exception is installed `node_modules`: they are shared with the source, as in a normal hunt, so a test
+- **Sources are only read.** Work happens in private copies, removed at the end and on a stop signal. A stop before
+  the first step leaves no `--out`, so the same command can run again. The exception is installed `node_modules`: they are shared with the source, as in a normal hunt, so a test
   tool that writes a cache there writes in the source's folder.
 
 - **The host runs nothing a model step can write to.** The copies and logs are in a private folder beside the holds, wherever

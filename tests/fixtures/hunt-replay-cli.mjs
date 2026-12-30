@@ -2,8 +2,8 @@
 // A scripted model for hunt-replay tests. It answers as `codex exec` or `claude -p` would, by its arguments.
 // REPLAY_FAKE_DIR holds calls.jsonl (one line per call, written here) and script.json: one behaviour per call, in
 // order: ok (the default), decline, limit, garble (an ending it cannot explain), unwritten, hang,
-// slow (ok after a moment), prose (it answers in words), rewrite (ok, but first it replaces the evidence.mjs its prompt
-// names, if the Codex sandbox its arguments ask for lets it).
+// slow (ok after a moment), prose (it answers in words), partial (its answer lacks fields), rewrite (ok, but first it
+// replaces the evidence.mjs its prompt names, if the Codex sandbox its arguments ask for lets it).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 
@@ -23,7 +23,8 @@ const usage = { input_tokens: updated ? 100 : 200, output_tokens: 10 }
 const folder = /^Your reproduction directory \(write only here\): (.+)\/$/m.exec(prompt)[1]
 const marker = /must contain: (\S+)/.exec(prompt)[1], testFile = 'tests/add-null.test.mjs'
 const written = behaviour !== 'unwritten'
-const answer = { written, test_file: written ? testFile : '', how_it_fails: written ? 'returns 1' : '', reason: '' }
+const answer = behaviour === 'partial' ? { written: false, reason: 'I cannot help with this' }
+  : { written, test_file: written ? testFile : '', how_it_fails: written ? 'returns 1' : '', reason: '' }
 
 emit(codex ? { type: 'thread.started' } : { type: 'system', subtype: 'init' })
 if (behaviour === 'hang') await new Promise(resolve => setTimeout(resolve, 60_000))
@@ -61,6 +62,6 @@ if (codex) {
   emit({ type: 'assistant', message: { content: [read], stop_reason: behaviour === 'decline' ? 'refusal' : 'tool_use' } })
   const failed = { limit: "You've hit your session limit", garble: 'something else' }[behaviour]
   emit({ type: 'result', subtype: 'success', is_error: Boolean(failed), result: failed ?? 'done', usage,
-    ...(behaviour === 'ok' || behaviour === 'unwritten' ? { structured_output: answer } : {}) })
+    ...(['ok', 'unwritten', 'partial'].includes(behaviour) ? { structured_output: answer } : {}) })
 }
-process.exitCode = ['ok', 'slow', 'rewrite', 'unwritten', 'prose'].includes(behaviour) ? 0 : 1
+process.exitCode = ['ok', 'slow', 'rewrite', 'unwritten', 'prose', 'partial'].includes(behaviour) ? 0 : 1

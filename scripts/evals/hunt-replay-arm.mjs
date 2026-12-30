@@ -92,7 +92,7 @@ function prepareHunted(version, item, workspace) {
 /** The `run` of runReplayPairs: one version of one item, through `provider`. */
 export async function replayArm(item, side, { version, settings, provider, target, workspace, logs, stopped, admit, retract, decline }) {
   const lines = []
-  let answer = null, stateDir, reportingLens
+  let answer = null, mismatch, stateDir, reportingLens
   const processRunner = async (bin, argv, options) => {
     if (bin !== MODEL_STEP) return runNativeProcess(bin, argv, options)
     const role = options.env.PANDASTACK_HUNT_ROLE
@@ -105,7 +105,7 @@ export async function replayArm(item, side, { version, settings, provider, targe
       writeFileSync(`${options.logFile}.stderr`, '')
       return 0
     }
-    checkSettings(argv, settings, side)
+    try { checkSettings(argv, settings, side) } catch (error) { mismatch = error.message; throw error }
     // Read again: another hunt may have been declined since the plan was made.
     const declined = declinedHistory(item.repo, item.key, item.target)
     if (declined) throw new Error(declined)
@@ -122,17 +122,18 @@ export async function replayArm(item, side, { version, settings, provider, targe
   }
   try {
     ({ stateDir, reportingLens } = prepareHunted(version, item, workspace))
-    const { code, ledger } = await version.runNativeHunt({ repo: workspace, tree: join(stateDir, 'tree'), stateDir, mode: 'discover',
+    // A version may also throw, which does not undo what the provider answered.
+    const { code, ledger, failure } = await version.runNativeHunt({ repo: workspace, tree: join(stateDir, 'tree'), stateDir, mode: 'discover',
       config: huntConfig(version.defaults, workspace, settings), stopped, processRunner, log: line => lines.push(line),
       // Ask for the test on every host. Where it cannot be run, evidence.mjs still refuses and the result is unknown.
-      isolationProbe: () => ({ pidns: true }) })
+      isolationProbe: () => ({ pidns: true }) }).catch(error => ({ failure: error.message }))
     const verdict = ledger?.findings?.[0]?.reproduction_artifact?.verdict ?? null
     const suffix = target?.startsWith('opened:') ? target.slice('opened:'.length) : null
     return { finished: answer?.outcome === 'finished' && code === 0, answered: ['finished', 'ended'].includes(answer?.outcome),
-      endRun: answer?.reason, settled: isolation().pidns ? SETTLED.includes(verdict) : null, verdict,
+      endRun: mismatch ?? answer?.reason, settled: isolation().pidns ? SETTLED.includes(verdict) : null, verdict,
       commands: answer?.commands.length ?? null, tokens: answer?.tokens ?? null,
       opened: answer && suffix ? answer.commands.some(command => opensFile(command, suffix)) : null,
-      ...(code === 0 ? {} : { error: ledger?.reason ?? lines.at(-1) }) }
+      ...(code === 0 ? {} : { error: failure ?? ledger?.reason ?? lines.at(-1) }) }
   } finally {
     writeFileSync(join(logs, 'hunt.log'), lines.map(line => `${line}\n`).join(''))
     for (const name of stateDir ? KEPT : []) {

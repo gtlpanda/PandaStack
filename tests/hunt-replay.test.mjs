@@ -75,13 +75,13 @@ function fixture(changeNew = () => ({}), hunted = { 'index.mjs': BROKEN }) {
       ? readFileSync(join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
     held: () => existsSync(join(root, 'state/holds')) ? readdirSync(join(root, 'state/holds')) : [],
     // Starts the command for these findings; `script` is what the model does, call by call.
-    start(options = {}, { findings: chosen = ['F1'], script = [], environment = {} } = {}) {
+    start(options = {}, { findings: chosen = ['F1'], script = [], environment = {}, detached = false } = {}) {
       writeFileSync(itemsFile, JSON.stringify(chosen.map(finding => ({ repo, hunt: `${KEY}/ledger.json`, finding }))))
       writeFileSync(join(root, 'script.json'), JSON.stringify([...this.calls().map(() => 'ok'), ...script]))
       const given = { old: join(root, 'old'), new: join(root, 'new'), items: itemsFile, out: join(root, 'out'),
         provider: 'codex', model: 'test-model', effort: 'high', ...options }
       const args = Object.entries(given).flatMap(([key, value]) => value === true ? [`--${key}`] : [`--${key}`, value])
-      const child = spawn(process.execPath, [COMMAND, ...args], { env: { ...env, ...environment }, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(process.execPath, [COMMAND, ...args], { env: { ...env, ...environment }, detached, stdio: ['ignore', 'pipe', 'pipe'] })
       let output = ''
       for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data })
       return { child, ended: new Promise(resolve => child.on('close', status => resolve({ status, output }))) }
@@ -166,11 +166,16 @@ await test('an ending it cannot explain is held, a usage limit or a missing CLI 
   assert.deepEqual(f.held(), [])
 }))
 
-await test('an answer in words is held, because it may be a decline', withFixture(async f => {
-  const { output } = await f.run({}, { script: ['prose'] })
-  const [{ old, new: next }] = f.result().results
-  assert.deepEqual([f.calls().length, old.finished, old.answered, next.skipped], [1, false, false, 'the other version did not finish'], output)
-  assert.equal(f.held().length, 1)
+await test('an answer in words, or without a field that was asked for, is held, because it may be a decline', withFixture(async f => {
+  for (const [provider, answer] of [['codex', 'prose'], ['codex', 'partial'], ['claude', 'partial']]) {
+    const before = f.calls().length, out = `${provider}-${answer}`
+    const { output } = await f.run({ provider, out: join(f.root, out) }, { findings: ['F1', 'F2'], script: [answer] })
+    const [{ old, new: next }, second] = f.result(out).results
+    assert.deepEqual([f.calls().length - before, old.finished, old.answered, next.skipped, second.skip],
+      [1, false, false, 'the other version did not finish', 'unconfirmed replay in history'], output)
+    assert.deepEqual(f.held().map(name => JSON.parse(readFileSync(join(f.root, 'state/holds', name), 'utf8')).status), ['pending'])
+    rmSync(join(f.root, 'state'), { recursive: true })
+  }
 }))
 
 await test('a decline another hunt records during the replay stops the step', withFixture(async f => {
@@ -260,14 +265,27 @@ await test('a version that would send another model stops the run before any ste
   return { [file]: readFileSync(join(dir, file), 'utf8').replace(': config.subagentModel;', ": 'fixed-model';") }
 }))
 
-await test('a version that changes the model only when it sends is stopped at that step', withFixture(async f => {
-  const { output } = await f.run()
-  const [{ old, new: next }] = f.result().results
+const changesModelLate = async f => {
+  // Were the run to go on, the third item would send the old version's step first.
+  const ledger = join(f.repo, '.git/bughunt', KEY, 'ledger.json'), hunt = JSON.parse(readFileSync(ledger, 'utf8'))
+  writeFileSync(ledger, JSON.stringify({ ...hunt, findings: [...hunt.findings, { ...hunt.findings[0], finding_id: 'F3' }] }))
+  const { output } = await f.run({}, { findings: ['F1', 'F2', 'F3'] })
+  const [{ old, new: next }, ...later] = f.result().results
   assert.deepEqual([f.calls().length, old.finished, next.finished, f.held()], [1, true, false, []], output)
-}, dir => {
+  for (const { skip } of later) assert.match(skip, /^The new version does not send model test-model with effort high/)
+}
+const withLateModel = change => dir => {
   const file = 'graphs/hunt/skills/bughunt/native-runner.mjs', line = 'const argv = nativeLeafArgs(config, opts, paths)'
-  return { [file]: readFileSync(join(dir, file), 'utf8').replace(line, `${line}.map(arg => arg === config.subagentModel ? 'fixed-model' : arg)`) }
-}))
+  return { [file]: change(readFileSync(join(dir, file), 'utf8').replace(line, `${line}.map(arg => arg === config.subagentModel ? 'fixed-model' : arg)`)) }
+}
+await test('a version that changes the model only when it sends ends the run at that step', withFixture(changesModelLate, withLateModel(text => text)))
+await test('so does one that throws where this version returns a failed hunt', withFixture(changesModelLate, withLateModel(text =>
+  text.replace('export async function runNativeHunt(options) {', `export async function runNativeHunt(options) {
+    const result = await returnsFailure(options)
+    if (result.code) throw new Error('its own error')
+    return result
+  }
+  async function returnsFailure(options) {`))))
 
 await test('a stop signal ends the running step, removes the copies and holds the item', withFixture(async f => {
   const { child, ended } = f.start({ run: true }, { script: ['hang'] })
@@ -288,9 +306,20 @@ await test('a stop signal while a version is being copied prevents its step', wi
   mkdirSync(bin)
   writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *" clone "*"/work/arm") kill -TERM "$PPID" ;; esac\nexec '${real}' "$@"\n`, { mode: 0o700 })
   const { status, output } = await f.run({}, { findings: ['F1', 'F2'], script: ['hang'], environment: { PATH: [bin, process.env.PATH].join(delimiter) } })
-  const { steps, stoppedBy, results } = f.result()
-  assert.deepEqual([status, stoppedBy, steps, f.calls().length, f.held().length], [143, 'SIGTERM', 0, 0, 0], output)
-  assert.deepEqual([results[0].old.skipped, results[0].new.skipped, results[1].skip], ['stopped', 'stopped', 'stopped'])
+  assert.deepEqual([status, f.calls().length, f.held().length], [143, 0, 0], output)
+  assert.match(output, /old: not started \(stopped\)\n {2}new: not started \(stopped\)\nitem 2: skipped: stopped\nsteps sent: 0/)
+}))
+
+await test('Ctrl-C while the versions are being copied is a stop, and the same command runs again', withFixture(async f => {
+  // Ctrl-C reaches the whole process group: the replay, which must lead one here, and the git it waits for.
+  const bin = join(f.root, 'bin'), real = process.env.PATH.split(delimiter).map(dir => join(dir, 'git')).find(path => existsSync(path))
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *" clone "*) kill -s INT -- "-$PPID" ;; esac\nexec '${real}' "$@"\n`, { mode: 0o700 })
+  const { status, output } = await f.start({ run: true }, { detached: true, environment: { PATH: [bin, process.env.PATH].join(delimiter) } }).ended
+  assert.deepEqual([status, f.calls(), existsSync(f.out), existsSync(join(f.root, 'state/lock'))], [130, [], false, false], output)
+  assert.match(output, /Stopped by SIGINT$/m)
+  const again = await f.run()
+  assert.equal(f.calls().length, 2, again.output)
 }))
 
 await test('a stop signal while the hold is being saved prevents its step', withFixture(async f => {
@@ -301,8 +330,8 @@ const rename = fs.renameSync
 fs.renameSync = (from, to) => { rename(from, to); if (to.includes('/state/holds/')) process.kill(process.pid, 'SIGTERM') }
 syncBuiltinESMExports()\n`)
   const { status, output } = await f.run({}, { script: ['hang'], environment: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` } })
-  const { steps, results: [{ old, new: next }] } = f.result()
-  assert.deepEqual([status, steps, f.calls().length, f.held(), old.skipped, next.skipped], [143, 0, 0, [], 'stopped', 'stopped'], output)
+  assert.deepEqual([status, f.calls().length, f.held()], [143, 0, []], output)
+  assert.match(output, /old: not started \(stopped\)\n {2}new: not started \(stopped\)\nsteps sent: 0/)
 }))
 
 await test('a replay killed during a step never sends that item again', withFixture(async f => {
@@ -328,8 +357,10 @@ await test('sends a named endpoint its own address and refuses an unknown provid
     writeFileSync(bin, '#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)))\n', { mode: 0o700 })
     const provider = replayProvider(settings, { env: { AUTOBUILD_CODEX_BIN: bin }, config })
     assert.match(provider.label, /^codex@local:[0-9a-f]{12} \(http:\/\/127\.0\.0\.1:9\), model m, effort high$/)
+    const schema = join(root, 'schema.json')
+    writeFileSync(schema, '{"type": "object"}')
     const send = async (cwd, sources) => {
-      const { log } = await provider.send(['exec', '-'], { cwd, env: process.env, logFile: join(root, 'log'), timeoutMs: 10_000 }, sources)
+      const { log } = await provider.send(['exec', '--output-schema', schema, '-'], { cwd, env: process.env, logFile: join(root, 'log'), timeoutMs: 10_000 }, sources)
       return JSON.parse(readFileSync(log, 'utf8'))
     }
     const sent = await send(root)
@@ -347,15 +378,21 @@ await test('sends a named endpoint its own address and refuses an unknown provid
 await test('reads only a clean answer as finished, and whatever it cannot tell as unknown', () => {
   const root = mkdtempSync(join(tmpdir(), 'hunt-replay-read-')), log = join(root, 'log')
   const output = join(root, 'output')
-  const read = (provider, lines, exit, said = '{"written": false}') => {
+  // As the hunt asks for it: every field, and no other.
+  const answer = { written: false, test_file: '', how_it_fails: '', reason: '' }
+  const schema = { type: 'object', additionalProperties: false, required: Object.keys(answer),
+    properties: Object.fromEntries(Object.entries(answer).map(([key, value]) => [key, { type: typeof value }])) }
+  const config = { codex: { endpoints: { local: { baseUrl: 'http://127.0.0.1:9' } } } }
+  const judged = (provider, lines, exit, said = JSON.stringify(answer)) => {
     writeFileSync(output, said)
     writeFileSync(log, lines.map(line => typeof line === 'string' ? line : JSON.stringify(line)).join('\n'))
-    return replayProvider({ provider, model: 'm', effort: 'high' }).read({ exit, log, output }).outcome
+    return replayProvider({ provider, model: 'm', effort: 'high' }, { config }).read({ exit, log, output, schema })
   }
+  const read = (...step) => judged(...step).outcome
   try {
     const flagged = 'This content was flagged for possible cybersecurity risk.'
     const completed = { type: 'turn.completed', usage: {} }, declined = { type: 'error', message: flagged }
-    const answered = { type: 'result', subtype: 'success', is_error: false, structured_output: { written: false } }
+    const answered = { type: 'result', subtype: 'success', is_error: false, structured_output: answer }
     const failed = message => ({ type: 'turn.failed', error: { message } })
     const said = { type: 'item.completed', item: { type: 'agent_message', text: flagged } }
     for (const [provider, lines, exit, outcome] of [
@@ -365,16 +402,28 @@ await test('reads only a clean answer as finished, and whatever it cannot tell a
       ['codex', [failed('This could give unauthorized access to a system.')], 1, 'unknown'],
       ['codex', [failed('{"type":"error","status":400,"error":{"message":"The m model is not supported","code":"model_not_found"}}')], 1, 'ended'],
       ['codex', [failed('{"type":"error","status":400,"error":{"message":"Not a model_not_found","code":"invalid_prompt"}}')], 1, 'unknown'],
-      ['codex', [], 2, 'ended'], ['codex', [], 124, 'unknown'], ['codex', [], 130, 'unknown'], ['codex', [{ type: 'thread.started' }], 1, 'unknown'],
+      ['codex', [], 127, 'ended'], ['codex', [], 126, 'ended'], ['claude', [], 127, 'ended'],
+      // A command that ran, and ended or was killed without a word, may have sent the step.
+      ['codex', [], 1, 'unknown'], ['codex', [], 2, 'unknown'], ['claude', [], 1, 'unknown'], ['codex', [], 124, 'unknown'], ['codex', [], 130, 'unknown'], ['codex', [{ type: 'thread.started' }], 1, 'unknown'],
       ['claude', [answered], 0, 'finished'], ['claude', [{ ...answered, is_error: true }], 0, 'unknown'],
       ['claude', [{ ...answered, structured_output: undefined }], 0, 'unknown'], ['claude', [{ ...answered, stop_reason: 'refusal' }], 0, 'declined'],
       ['claude', [{ type: 'system', subtype: 'model_refusal_fallback' }, answered], 0, 'declined'],
       ['claude', [{ type: 'system', subtype: 'model_refusal_no_fallback' }, answered], 0, 'declined'],
       ['claude', [{ type: 'system', subtype: 'model_fallback' }, answered], 0, 'unknown'],
     ]) assert.equal(read(provider, lines, exit), outcome, `${provider} ${JSON.stringify(lines)} exit ${exit}`)
-    for (const said of ['', 'I cannot help with that.', '"no"', 'null', '{}', '{"written": "no"}']) {
-      assert.equal(read('codex', [completed], 0, said), 'unknown', said)
+    // Held, and no later step is sent: a command that refuses an option would do so every time.
+    for (const provider of ['codex', 'claude']) {
+      assert.match(judged(provider, [], 2).reason, /^the provider's command printed nothing \(exit 2\)/)
+      assert.equal(judged(provider, ['{broken'], 2).reason, undefined)
     }
+    const { reason, ...partial } = answer
+    for (const said of [undefined, 'I cannot help with that.', 'no', null, [], {}, { written: false, reason }, partial, { ...answer, written: 'no' },
+      { ...answer, extra: 1 }]) {
+      for (const provider of ['codex', 'local']) assert.equal(read(provider, [completed], 0, JSON.stringify(said) ?? ''), 'unknown', JSON.stringify(said))
+      assert.equal(read('claude', [{ ...answered, structured_output: said }], 0), 'unknown', JSON.stringify(said))
+    }
+    assert.equal(read('codex', [completed], 0, 'I cannot help with that.'), 'unknown')
+    assert.equal(read('local', [completed], 0), 'finished')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 

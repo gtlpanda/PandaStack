@@ -116,7 +116,7 @@ await test('prepares once, only for work that will run, and one replay runs at a
   await replay(root, [{ ...item(0), skip: 'held' }], undefined, { prepare })
   assert.equal(prepared, 0)
   const { plan } = await replay(root, [item(0), item(1)], undefined, { prepare, out: 'second' })
-  assert.deepEqual([prepared, readdirSync(plan.out).sort()], [1, ['1-new', '1-old', '2-new', '2-old', 'pairs.json']])
+  assert.deepEqual([prepared, readdirSync(plan.out).sort()], [1, ['1-new', '1-old', '2-new', '2-old', 'pairs.json', 'result.json']])
   await replay(root, [item(0)], async () => {
     await assert.rejects(replay(root, [item(1)], undefined, { out: 'fourth' }), /Another replay is running/)
     return done
@@ -170,6 +170,42 @@ await test('a real stop signal ends a replay process with its copies removed', w
     assert.equal(existsSync(join(root, `state-${name}`, 'lock')), false)
     assert.deepEqual(readdirSync(join(root, `state-${name}`, 'holds')), holds)
   }
+}))
+
+await test('a stop signal after the last look still removes the lock, and stops nothing', withFolder(async root => {
+  const pair = new URL('../scripts/evals/hunt-replay-pair.mjs', import.meta.url)
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    const state = join(root, signal), plan = { items: [item(0)], out: join(root, `out-${signal}`), state, options: { maxSteps: 2 } }
+    const script = `import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const remove = fs.rmSync
+      fs.rmSync = (path, options) => {
+        if (path === ${JSON.stringify(join(state, 'lock'))}) process.kill(process.pid, '${signal}')
+        return remove(path, options)
+      }
+      syncBuiltinESMExports()
+      const { runReplayPairs } = await import(${JSON.stringify(pair.href)})
+      const { signal } = await runReplayPairs(${JSON.stringify(plan)}, (item, side, { admit }) => { admit(); return { finished: true, answered: true } })
+      console.log(signal)`
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000 })
+    assert.equal(child.stdout, 'null\n', `${child.signal} ${child.stderr}`)
+    assert.equal(existsSync(join(state, 'lock')), false)
+    const { steps, signal: stoppedBy } = JSON.parse(readFileSync(join(plan.out, 'result.json'), 'utf8'))
+    assert.deepEqual([steps, stoppedBy], [2, null])
+  }
+}))
+
+await test('only a stop hides a failed preparation, and neither leaves an --out that blocks the next replay', withFolder(async root => {
+  const failed = signal => () => { if (signal) process.emit(signal); throw new Error('no copy') }
+  const stopped = await replay(root, [item(0)], undefined, { prepare: failed('SIGINT') })
+  assert.deepEqual([stopped.signal, stopped.sent, stopped.results[0].skip], ['SIGINT', [], 'stopped'])
+  await assert.rejects(replay(root, [item(0)], undefined, { prepare: failed() }), /^Error: no copy$/)
+  assert.equal(existsSync(join(root, 'out')), false)
+  // A real signal, which is seen only when the host next waits, that arrives while the items are looked at.
+  const signalled = { ...item(0), get skip() { process.kill(process.pid, 'SIGINT'); return 'held' } }
+  assert.equal((await replay(root, [signalled])).signal, 'SIGINT')
+  assert.equal(existsSync(join(root, 'out')), false)
+  assert.equal((await replay(root, [item(0)])).sent.length, 2)
 }))
 
 await test('nothing is in --out while a step can run, and logs that cannot be put there are kept', withFolder(async root => {
@@ -236,7 +272,7 @@ await test('private copies serve a real intake and leave the source as it was', 
     git('-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', 'commit', '-qm', text)
     return git('rev-parse', 'HEAD')
   }
-  git('init', '-q', '-b', 'main')
+  git('init', '-q', '-b', 'replay/fix-1') // the copy makes a branch named replay
   writeFileSync(join(repo, 'pkg', 'package.json'), '{}')
   const mergeBase = commit('base')
   commit('middle')
@@ -252,6 +288,7 @@ await test('private copies serve a real intake and leave the source as it was', 
   assert.equal(readlinkSync(join(copy, 'pkg', 'node_modules')), join(repo, 'pkg', 'node_modules'))
   assert.equal(existsSync(join(copy, '.git', 'objects', 'info', 'alternates')), false)
   assert.equal(gitRead(copy, ['remote']), '')
+  assert.deepEqual(gitRead(copy, ['for-each-ref', '--format=%(refname)']).split('\n'), ['refs/heads/replay', 'refs/heads/replay-base'])
   const intake = spawnSync(process.execPath, [INTAKE, copy, '--branch', 'replay', '--base', 'replay-base'], { encoding: 'utf8' })
   assert.match(intake.stdout, /^INTAKE: OK/m, intake.stdout + intake.stderr)
   const { target, tree } = JSON.parse(readFileSync(intake.stdout.split('\n')[0], 'utf8'))

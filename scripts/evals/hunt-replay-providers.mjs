@@ -9,12 +9,13 @@ import { codexEndpoint } from '../../core/skills/native-runtime/codex-endpoints.
 import { endpointProviderArgs } from '../../core/skills/native-runtime/codex-exec.mjs'
 import { readCodexResult } from '../../core/skills/native-runtime/codex-result.mjs'
 import { classifyOutcome, errorResult } from '../../core/skills/native-runtime/limits.mjs'
-import { runNativeProcess } from '../../graphs/hunt/skills/bughunt/native-runner.mjs'
+import { runNativeProcess, schemaProblems } from '../../graphs/hunt/skills/bughunt/native-runner.mjs'
 import { readAgentConfig } from '../agent-config.mjs'
 
 // Endings that are known not to be a decline and that every later step would meet too.
 const ENDS_RUN = ['usage_limit', 'billing', 'auth', 'transient']
-const STOPPED_OR_TIMED_OUT = [124, 130]
+// The command is missing or cannot be run. With any other exit it may have sent the step before it ended.
+const NOT_STARTED = [126, 127]
 // The shared classifier reads any "unauthorized" as a login problem, and a decline could say "unauthorized access".
 const LOGIN = /\b401\b|not logged in|run \/login|failed to authenticate|refresh token/i
 const after = (argv, flag) => argv[argv.indexOf(flag) + 1]
@@ -30,12 +31,16 @@ function events(file) {
 // Codex's own code for a model name the account cannot use. Every step would end this way.
 const NO_MODEL = /"code":"model_not_found"/
 
-function isAnswer(file) {
-  try { return typeof JSON.parse(readFileSync(file, 'utf8'))?.written === 'boolean' } catch { return false }
+// The hunt runner's own check. A turn can complete with prose or with half an answer, either of which may be a decline.
+const inAskedForm = (value, schema) => !schemaProblems(value, schema).length
+// Read before the step is sent: without it no answer could be judged.
+const askedForm = argv => JSON.parse(readFileSync(after(argv, '--output-schema'), 'utf8'))
+function readAnswer(file) {
+  try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return undefined }
 }
 
-// {outcome: finished | declined | ended | unknown}. Only a clean answer counts as finished, and whatever cannot be told
-// is unknown, which holds the item like a decline.
+// {outcome: finished | declined | ended | unknown}. Only an answer in the asked form counts as finished, only a known
+// error of the account or service as ended, and whatever cannot be told is unknown, which holds the item like a decline.
 function judge({ declined, success, result, log, exit }) {
   if (declined) return { outcome: 'declined' }
   if (success && exit === 0) return { outcome: 'finished' }
@@ -43,8 +48,11 @@ function judge({ declined, success, result, log, exit }) {
   const { kind, message } = classifyOutcome({ result: errorResult(result) })
   if (ENDS_RUN.includes(kind) && (kind !== 'auth' || LOGIN.test(message))) return { outcome: 'ended', reason: `${kind}: ${message}` }
   if (NO_MODEL.test(errorResult(result)?.result)) return { outcome: 'ended', reason: 'the provider does not offer this model' }
-  if (!readFileSync(log, 'utf8').trim() && !STOPPED_OR_TIMED_OUT.includes(exit)) {
-    return { outcome: 'ended', reason: `the provider's command did not start (exit ${exit}); see the saved step log` }
+  // A command without a word, such as one that refuses an option, would do the same at every later step.
+  if (!readFileSync(log, 'utf8').trim()) {
+    const started = !NOT_STARTED.includes(exit)
+    return { outcome: started ? 'unknown' : 'ended',
+      reason: `the provider's command ${started ? 'printed nothing' : 'did not start'} (exit ${exit}); see the saved step log` }
   }
   return { outcome: 'unknown' }
 }
@@ -62,13 +70,14 @@ function sandboxArgs({ cwd, env }, sources) {
 const codex = {
   bin: env => env.AUTOBUILD_CODEX_BIN || 'codex',
   async send(bin, argv, options, { endpoint, sources }) {
+    const schema = askedForm(argv)
     const args = [...argv.slice(0, -1), ...sandboxArgs(options, sources), ...(endpoint ? endpointProviderArgs(endpoint) : []), ...argv.slice(-1)]
-    return { exit: await runNativeProcess(bin, args, options), log: options.logFile, output: after(argv, '--output-last-message') }
+    return { exit: await runNativeProcess(bin, args, options), log: options.logFile,
+      output: after(argv, '--output-last-message'), schema }
   },
-  read({ exit, log, output }) {
+  read({ exit, log, output, schema }) {
     const result = readCodexResult(log)
-    // A turn can complete with prose, which may be a decline in words, or with nothing.
-    const success = result?.subtype === 'success' && isAnswer(output)
+    const success = result?.subtype === 'success' && inAskedForm(readAnswer(output), schema)
     return { ...judge({ declined: Boolean(result?.providerRefusal), success, result, log, exit }),
       tokens: total(result?.usage, ['input_tokens', 'output_tokens']),
       commands: events(log).filter(({ type, item }) => type === 'item.completed' && item?.type === 'command_execution')
@@ -85,12 +94,12 @@ const claude = {
   // folder under .git, where Claude Code may refuse to write (not tested with the real CLI), so it writes in a temporary
   // one that is copied back. It gets no shell: a command such as `git diff --output` could write anywhere.
   async send(bin, argv, options, { model, effort }) {
-    const log = `${options.logFile}.claude`
+    const log = `${options.logFile}.claude`, schema = askedForm(argv)
     const folder = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-step-')))
     const args = [...claudeExecArgs({ prompt: options.input.replaceAll(options.cwd, folder), model, permissionMode: 'dontAsk', strictMcpConfig: true,
       allowedTools: ['Read', 'Grep', 'Glob', `Edit(/${folder}/**)`, `Write(/${folder}/**)`] }),
     '--tools', 'Read,Grep,Glob,Edit,Write', '--effort', effort, '--setting-sources', '', '--no-session-persistence',
-    '--json-schema', readFileSync(after(argv, '--output-schema'), 'utf8')]
+    '--json-schema', JSON.stringify(schema)]
     const env = { ...options.env, AUTOBUILD_BACKEND: 'claude', PANDASTACK_PROVIDER: 'claude',
       // A declined step must not be sent again, to this model or another one. The real CLI's use of these two is not
       // tested, so read() also looks for its fallback events.
@@ -101,19 +110,19 @@ const claude = {
       cpSync(folder, options.cwd, { recursive: true, verbatimSymlinks: true })
     } finally { rmSync(folder, { recursive: true, force: true }) }
     const result = readClaudeResult(log)
-    const success = exit === 0 && this.read({ exit, log }).outcome === 'finished'
+    const success = exit === 0 && this.read({ exit, log, schema }).outcome === 'finished'
     if (success) writeFileSync(after(argv, '--output-last-message'), JSON.stringify(result.structured_output))
     writeFileSync(options.logFile, `${JSON.stringify(success ? { type: 'turn.completed', usage: result.usage }
       : { type: 'turn.failed', error: { message: 'The step did not finish' } })}\n`)
     writeFileSync(`${options.logFile}.stderr`, '')
-    return { exit, log }
+    return { exit, log, schema }
   },
-  read({ exit, log }) {
+  read({ exit, log, schema }) {
     const result = readClaudeResult(log), seen = events(log)
     const declined = result?.stop_reason === 'refusal' || seen.some(({ message, subtype }) =>
       message?.stop_reason === 'refusal' || /^model_refusal/.test(subtype))
     const otherModel = seen.some(({ subtype }) => subtype === 'model_fallback')
-    const success = result?.subtype === 'success' && !result.is_error && Boolean(result.structured_output) && !otherModel
+    const success = result?.subtype === 'success' && !result.is_error && inAskedForm(result.structured_output, schema) && !otherModel
     return { ...judge({ declined, success, result, log, exit }), tokens: total(result?.usage, CLAUDE_USAGE),
       commands: seen.filter(({ type }) => type === 'assistant').flatMap(({ message }) => message?.content ?? [])
         .filter(({ type }) => type === 'tool_use').map(claudeCommand) }

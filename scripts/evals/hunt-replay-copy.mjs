@@ -33,13 +33,15 @@ export function copyVersion({ common, revision }, dir) {
 
 /**
  * The hunted repository, with a branch for the hunted commit and one for its merge-base. Nothing is checked out: the
- * hunt makes its own analysis tree. HEAD is at the merge-base, so an empty folder is not read as uncommitted work.
+ * hunt makes its own analysis tree. HEAD is at the merge-base, so an empty folder is not read as uncommitted work. The
+ * branch that came with the clone goes first: Git keeps no `replay` beside a `replay/fix`.
  */
 export function copyHunted({ root, common }, { head, mergeBase }, dir) {
   clone(common, dir)
+  git(dir, 'update-ref', '--no-deref', 'HEAD', mergeBase)
+  for (const ref of git(dir, 'for-each-ref', '--format=%(refname)').split('\n').filter(Boolean)) git(dir, 'update-ref', '-d', ref)
   git(dir, 'update-ref', `refs/heads/${REPLAY_BRANCH}`, head)
   git(dir, 'update-ref', `refs/heads/${REPLAY_BASE}`, mergeBase)
-  git(dir, 'update-ref', '--no-deref', 'HEAD', mergeBase)
   const manifests = git(dir, 'ls-tree', '-r', '-z', '--name-only', head).split('\0').filter(path => path.endsWith('/package.json'))
   for (const folder of new Set(['.', ...manifests.map(dirname)])) {
     const installed = join(root, folder, 'node_modules')

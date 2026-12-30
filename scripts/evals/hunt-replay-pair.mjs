@@ -41,15 +41,13 @@ export async function letSignalsIn() {
   await setImmediate()
 }
 
+// The one owner of a stop: its handlers are there before the first file is made and until the last one is gone.
 async function withStopSignals(fn) {
   let received = null
   const handlers = STOP_SIGNALS.map(signal => [signal, () => { received ??= signal }])
   for (const [signal, handler] of handlers) process.on(signal, handler)
-  try {
-    const result = await fn(() => received !== null)
-    await letSignalsIn()
-    return { ...result, signal: received }
-  } finally { for (const [signal, handler] of handlers) process.off(signal, handler) }
+  try { return await fn(() => received) }
+  finally { for (const [signal, handler] of handlers) process.off(signal, handler) }
 }
 
 // One file per branch and commit, which are its name, so a damaged one still says what it holds. `pending` is written
@@ -121,10 +119,12 @@ async function replayItem(item, order, { store, steps, stopped, run, folders }) 
  * is something to replay. `run(item, side, {workspace, logs, stopped, admit, retract, decline})` replays one version: it calls
  * `letSignalsIn()` and `admit()` right before the step is sent, `retract()` if it is then not sent, and `decline()` as soon as a decline is read. It returns `finished`, `answered`
  * (the provider's answer is known not to be a decline) and `endRun` (why nothing more can be sent, such as a usage limit).
+ * `summary({results, steps, signal})` is what result.json holds. A stop before the first step leaves no --out behind.
  */
-export async function runReplayPairs(plan, run, prepare = () => {}) {
+export async function runReplayPairs(plan, run, prepare = () => {}, summary = outcome => outcome) {
   const { out, state, items, options } = plan
-  return withLock(state, folder => withStopSignals(async stopped => {
+  return withStopSignals(stoppedBy => withLock(state, async folder => {
+    const stopped = () => stoppedBy() !== null
     const store = holdStore(state), steps = { used: 0, max: options.maxSteps }, results = []
     // --out must be a folder that can be made, checked before anything is sent.
     makeFolder(out)
@@ -132,8 +132,16 @@ export async function runReplayPairs(plan, run, prepare = () => {}) {
     const work = join(folder, 'work'), saved = join(folder, 'out')
     makeFolder(work)
     makeFolder(saved)
+    const write = (name, value) => writeFileSync(join(saved, name), JSON.stringify(value, null, 2), { mode: 0o600 })
     try {
-      if (items.some(item => !item.skip && !store.reason(item))) await prepare({ work, stopped })
+      if (items.some(item => !item.skip && !store.reason(item))) {
+        try { await prepare({ work, stopped }) }
+        catch (error) {
+          // Ctrl-C also ends the git process of a copy, which then looks like a failed copy.
+          await letSignalsIn()
+          if (!stopped()) throw error
+        }
+      }
       let started = 0, ended = null
       for (const [index, item] of items.entries()) {
         const skip = item.skip ?? store.reason(item) ?? (stopped() ? 'stopped' : ended)
@@ -149,9 +157,13 @@ export async function runReplayPairs(plan, run, prepare = () => {}) {
         if (!skip) started++
         ended ??= SIDES.map(side => arms[side].endRun).find(Boolean) ?? null
         results.push({ hunt: item.hunt, finding: item.findingId, skip, first: skip ? null : order[0], old: arms.old, new: arms.new })
-        writeFileSync(join(saved, 'pairs.json'), JSON.stringify(results, null, 2), { mode: 0o600 })
+        write('pairs.json', results)
       }
-      return { results, steps: steps.used }
-    } finally { publish(saved, out, state) }
+      // The last look at the signals: a later one has nothing left to stop, so the record, --out and exit code agree.
+      await letSignalsIn()
+      const outcome = { results, steps: steps.used, signal: stoppedBy() }
+      write('result.json', summary(outcome))
+      return outcome
+    } finally { if (steps.used || (results.length && !stopped())) publish(saved, out, state) }
   }))
 }

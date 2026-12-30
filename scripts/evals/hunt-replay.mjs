@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // Compare two PandaStack versions on the same past hunt steps. Prints the plan; sends nothing without --run.
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { constants } from 'node:os'
-import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isolation } from '../../graphs/hunt/skills/bughunt/evidence.mjs'
 import { loadVersions, replayArm } from './hunt-replay-arm.mjs'
@@ -93,18 +92,19 @@ export async function main(args, { env = process.env, print = console.log } = {}
   const canCheck = isolation().pidns
   planLines(plan, providers, canCheck).forEach(line => print(line))
   if (!options.run) { print('Nothing was sent. Add --run to replay.'); return 0 }
-  let versions
-  const outcome = await runReplayPairs(plan,
+  let versions, report
+  const { signal } = await runReplayPairs(plan,
     (item, side, context) => replayArm(item, side, { ...context, version: versions[side], settings: options.arms[side],
       provider: providers[side], target: options.target }),
-    async ({ work }) => { versions = await loadVersions(plan, work) })
-  const { lines, answer, declined } = replayReport(outcome, options.target)
-  const { results, steps, signal } = outcome
-  writeFileSync(join(plan.out, 'result.json'), JSON.stringify({ versions: { old: plan.versions.old.revision, new: plan.versions.new.revision },
-    arms: options.arms, target: options.target, steps, stoppedBy: signal, answer, declined, results }, null, 2), { mode: 0o600 })
-  lines.forEach(line => print(line))
+    async ({ work }) => { versions = await loadVersions(plan, work) },
+    outcome => {
+      report = replayReport(outcome, options.target)
+      return { versions: { old: plan.versions.old.revision, new: plan.versions.new.revision }, arms: options.arms, target: options.target,
+        steps: outcome.steps, stoppedBy: outcome.signal, answer: report.answer, declined: report.declined, results: outcome.results }
+    })
+  report.lines.forEach(line => print(line))
   if (signal) { print(`Stopped by ${signal}`); return 128 + constants.signals[signal] }
-  return EXIT[answer.decision]
+  return EXIT[report.answer.decision]
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
