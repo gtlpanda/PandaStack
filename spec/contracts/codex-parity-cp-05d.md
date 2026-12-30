@@ -15,7 +15,8 @@ certification.
 
 ## Owners
 
-- graphs/qa/tool/qa-loop.mjs (new): the CLI below. It pins no export. It runs as a
+- graphs/qa/tool/qa-loop.mjs (new): the CLI below. Its one export is `nothingHeld(runDir)`, for
+  /dev's driver (amended 2026-12-30; it had none). It runs as a
   CLI only when `realpathSync(process.argv[1])` is this file, so importing it has no
   effect.
 - New implementation tests under tests/ (scripts/workflow-harness.mjs `test()`),
@@ -41,7 +42,8 @@ It starts only these processes, each with `process.env` of qa-loop as its enviro
   --args-file <hostArgsFile>` (CP-02e). It never imports graph-host.mjs;
 - `bash <installationRoot>/core/skills/verify/verify.sh`, only on `done`;
 - (D134) `process.execPath <codeRoot>/core/skills/native-runtime/graph-reconcile.mjs list
-  --run-dir <runDir>`, read-only, only with `fresh` and an earlier inflight invocation.
+  --run-dir <runDir>`, read-only, only with `fresh` and an earlier inflight invocation
+  (amended 2026-12-30: and after a host exit 3 `CHECKPOINT_UNCERTAIN`).
 
 `<codeRoot>` is the realpath of the directory three levels above qa-loop.mjs (the tree
 qa-loop.mjs lives in). graph-host.mjs and graph-reconcile.mjs are always taken from
@@ -111,7 +113,7 @@ harness-loop` run in `<toplevel>` (loop.md step 3.1; `harness-loop` is CP-05c's
   `offeringId: 'dev'`, `invocationId`, `args` (the workflow args, below), `runDir`,
   `codexBin`, `cwd: <toplevel>`, `env` (the args file's, unchanged), `timeoutMs` and
   `maxConcurrentSubagents: 1`. It has no `graceMs` or `skipGitRepoCheck` (CP-02b
-  defaults). It is rewritten before every host spawn (temp file in the same directory,
+  defaults). It is rewritten once per iteration, before the host spawn (temp file in the same directory,
   0600, renamed into place) and kept afterwards. It holds the leaf environment the
   caller chose, so it is 0600 in a 0700 directory, never printed.
 
@@ -234,7 +236,8 @@ row flipped to partial). CP-06's freeze amends the refusal case.
 | host exit | qa-loop does | qa-loop exit |
 |---|---|---|
 | 0 | the done path below | 0, or 3 on a check failure listed there |
-| 4 `OWNER_BUSY`, or 3 `CHECKPOINT_UNCERTAIN` | keeps the inflight file; the ledger is unchanged | 4, with the hint |
+| 4 `OWNER_BUSY`, or 3 `CHECKPOINT_UNCERTAIN` unless nothing is held (next row) | keeps the inflight file; the ledger is unchanged | 4, with the hint |
+| 3 `CHECKPOINT_UNCERTAIN`, and `graph-reconcile list` shows no lock and no `prepared`, `uncertain` or `corrupt` row (amended 2026-12-30) | runs the host once more with the same host args file (saved leaves replay, `timeoutMs` counts anew) and takes that exit by this table; when it is this row again: keeps the inflight file; the ledger is unchanged | 4 `UNCERTAIN_NOTHING_HELD`, with its own hint |
 | 1, 2, or another 3 code | passes the host's code through; the ledger is unchanged | the host's exit |
 | 3 `USAGE_LIMIT_PAUSED` (D133) | passes it through; removes the inflight file even when `runDir` exists (nothing is held), so the next iteration starts a new invocation; the ledger is unchanged | 3 |
 | anything else (a signal, another exit, or stderr that is not one `{"error":<CODE>}` line) | `HOST_FAILED`; the ledger is unchanged | 3 |
@@ -252,6 +255,11 @@ held call is dropped instead; one that does is still refused, exit 4, as step 5 
 The hint is the command an operator runs first (CP-05b, "What the operator does after a
 crash"), exactly `node <codeRoot>/core/skills/native-runtime/graph-reconcile.mjs list
 --run-dir <runDir>`. Paths are inserted as they are, not shell-quoted.
+(Amended 2026-12-30: for `UNCERTAIN_NOTHING_HELD` there is nothing to settle, and the hint is
+`node <realpath of qa-loop.mjs> --args-file <this iteration's args file>`, which resumes the
+invocation. With `fresh` that command starts over (step 5), so the hint begins `rebuild the tree,
+then: `. A missing `checkpoints` directory, or a `list` that fails, counts as held. A host that a
+signal stopped ends with the same code as one past its deadline, so it is run once more too.)
 
 ### The done path (host exit 0)
 
@@ -333,7 +341,7 @@ The session reads everything else (`lastVerify`, `unconfirmed`, `noted`, `refute
 | 1 | bad input | `INVALID_LOOP_INPUT`; the host's `INVALID_HOST_INPUT` |
 | 2 | refused before anything ran | `NOT_A_REPO`, `INFLIGHT_INVALID`; the host's exit-2 codes (for example `OFFERING_UNSUPPORTED`) |
 | 3 | failed, or could not be recorded | `IO_ERROR`, `INVALID_RESULT`, `HOST_FAILED`, CP-05c's `LEDGER_IO_ERROR`; the host's exit-3 codes other than `CHECKPOINT_UNCERTAIN` |
-| 4 | an operator must act (CP-05b) | `OWNER_BUSY`, `CHECKPOINT_UNCERTAIN` |
+| 4 | an operator must act (CP-05b), or run the iteration again (`UNCERTAIN_NOTHING_HELD`) | `OWNER_BUSY`, `CHECKPOINT_UNCERTAIN`, `UNCERTAIN_NOTHING_HELD` |
 
 `INVALID_LOOP_INPUT`, `INFLIGHT_INVALID` and `HOST_FAILED` are new: they name
 conditions no existing code covers (decision 5). `NOT_A_REPO` is blueprint-state.mjs's

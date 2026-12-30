@@ -193,8 +193,10 @@ in-process wait keeps the tree, so it will resume.
     own.
   - `/blueprint` and `/release-pr` call the library in-process.
 - **Declared:**
-  - **/build-app** still kills its final-QA child after its session timeout (6 h by
-    default), wait included. It then brakes, and `/build-app resume` starts the final QA
+  - **/build-app** still kills its final-QA child, wait included, after twice its session
+    timeout plus 5 minutes (12 h 5 min by default; amended 2026-12-30, it was the session
+    timeout itself, which left the loop's one more host run no time). A session timeout over 24 h
+    counts as 24 h there, the most a host takes, but the limit is never below it. It then brakes, and `/build-app resume` starts the final QA
     over: since D134 the driver always passes `fresh`, so no earlier QA invocation is
     resumed on the rebuilt tree.
   - **`land`:** a usage-limited merger waits, then the re-sent merger is refused by the

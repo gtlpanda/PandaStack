@@ -8,7 +8,9 @@ import { tmpdir } from 'node:os'
 import { spawn, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { test, REPO } from '../scripts/workflow-harness.mjs'
-import { normalize, redactSecrets, scrub, signature, storeDir, summarize, validateFields } from '../core/skills/papercut/papercut.mjs'
+import {
+  normalize, readReports, redactSecrets, scrub, signature, storeDir, summarize, validateFields,
+} from '../core/skills/papercut/papercut.mjs'
 import { redactSecrets as blueprintRedact } from '../graphs/blueprint/skills/blueprint/blueprint-state.mjs'
 
 const CLI = join(REPO, 'core', 'skills', 'papercut', 'papercut.mjs')
@@ -256,6 +258,72 @@ await test('summary groups by tool and signature with counts, newest group first
     const list = JSON.parse(s.run(['list', '--json', '--limit', '2']).stdout)
     assert.deepEqual(list.reports.map(r => r.actual), ['RECHECK F3: ERROR', 'RECHECK F2: ERROR'])
     for (const bad of ['0', '-1', 'x', '1.5']) assert.equal(s.run(['list', '--limit', bad]).status, 2, bad)
+  } finally { s.done() }
+})
+
+await test('regroups old reports on specific failure markers without merging nearby failures', () => {
+  const stored = (tried, actual, id, tool = 'example') => ({ ...GOOD, tried, actual, tool, at: String(id), signature: String(id) })
+  const rows = [
+    stored('example scan --fast', 'Unknown option: --fast', 1),
+    stored('example scan --fast (during setup)', 'setup: unrecognized option "--fast"', 2),
+    stored('example scan --slow', 'unknown option --slow', 3),
+    stored('example export --fast', 'unknown option --fast', 4),
+    stored('example scan --fast', 'cannot connect after flag --fast', 5),
+    stored('cd ./one && example', 'helper: command not found', 6, 'bash profile (helper cd hook)'),
+    stored('cd ./two && example', 'Bash profile calls helper, but helper is not on PATH', 7, 'shell profile (helper cd hook)'),
+    stored('cd ./two && example', 'Bash profile calls helper, but another is not on PATH', 8, 'shell profile (helper cd hook)'),
+    stored('pwd', 'helper: command not found', 9, 'bash profile (helper cd hook)'),
+    stored('example scan --fast', 'Expected unknown option --fast but the command hung', 10),
+  ]
+  assert.deepEqual(summarize(rows).map(g => [g.latest.at, g.count]), [
+    ['9', 1], ['8', 1], ['7', 2], ['5', 1], ['4', 1], ['3', 1], ['2', 2], ['10', 1],
+  ])
+  assert.equal(signature(rows[0]), signature(rows[1]))
+  const withPath = (path, flag = '--fast') => signature({
+    ...GOOD, tool: 'example', tried: `example scan --input=${path} ${flag}`, actual: `Unknown option: ${flag}`,
+  })
+  assert.equal(withPath('"/tmp/run-a/input file"'), withPath('relative/run-b/input'))
+  assert.notEqual(withPath('/tmp/run-a/input'), withPath('/tmp/run-b/input', '--slow'))
+  const rejected = tried => signature({ ...GOOD, tool: 'example', tried: tried + ' --bad', actual: 'unknown flag: --bad' })
+  for (const [one, other] of [
+    ['gh pr view 123', 'gh pr view 456'], ['/home/a/x.sh', '/home/b/x.sh'], ['git show 1a2b3c4d', 'git show 9f8e7d6c5'],
+    ['example run job-12', 'example run job-7'], ['example scan --limit=5', 'example scan --limit=50'],
+    ['example scan "run 1"', 'example scan "run 2"'], ['node tool.mjs scan 1', 'node tool.mjs scan 2'],
+    ['git -C repo1 status', 'git -C repo2 status'], ['cd app1 && gh pr view', 'cd app2 && gh pr view'],
+    ['cd app1; gh pr view', 'cd app2; gh pr view'], ['example 12 name1', 'example 13 name2'],
+    ['example scan file1', 'example scan file2'], ['HOST=h1 example scan', 'HOST=h2 example scan'],
+    ['docker --debug logs web1', 'docker --debug logs web2'], ['cat notes1', 'cat notes2'], ['example scan1', 'example scan2'],
+  ]) assert.equal(rejected(one), rejected(other), one)
+  for (const [one, other] of [
+    ['example scan 1', 'example export 1'], ['example scan -a', 'example scan -A'], ['example scan 1', 'example scan'],
+  ]) assert.notEqual(rejected(one), rejected(other), one)
+  assert.equal(signature({ tool: 'example', tried: null, actual: '' }), signature({ tool: 'example', tried: '', actual: null }))
+})
+
+await test('keeps papercuts for tooling names that differ only by case separate', () => {
+  const rows = ['Codec', 'codec'].map(tool => ({ ...GOOD, tool, at: '2026-01-01', signature: 'same' }))
+  assert.deepEqual(summarize(rows).map(({ tool, count }) => [tool, count]), [['Codec', 1], ['codec', 1]])
+})
+
+await test('read-only reports keep permissions and bytes and retain physical line numbers', () => {
+  const s = sandbox()
+  try {
+    const missing = readReports({ env: s.env, readOnly: true })
+    assert.deepEqual(missing.lineNumbers, [])
+    assert.equal(lstatSync(s.store, { throwIfNoEntry: false }), undefined)
+    assert.equal(s.file().status, 0)
+    const path = join(s.store, 'papercuts.jsonl')
+    const good = readFileSync(path, 'utf8')
+    const damaged = Buffer.from(good.replace('ERROR', 'E!RROR'))
+    damaged[damaged.indexOf('!')] = 0xff
+    const wrongAgent = JSON.stringify({ ...JSON.parse(good), agent: { toString: 1 } }) + '\n'
+    const original = Buffer.concat([Buffer.from('\n{broken\n' + wrongAgent), damaged, Buffer.from(good)])
+    writeFileSync(path, original)
+    chmodSync(path, 0o644)
+    const result = readReports({ env: s.env, readOnly: true })
+    assert.deepEqual([result.lineNumbers, result.skipped, result.reports.length], [[5], 3, 1])
+    assert.equal(statSync(path).mode & 0o777, 0o644)
+    assert.deepEqual(readFileSync(path), original)
   } finally { s.done() }
 })
 

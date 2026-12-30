@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Dispatch PandaStack's command-line tools.
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +14,10 @@ export async function main(args) {
   if (args?.[0] === 'provider-report') {
     const { providerReportMain } = await import('./provider-report.mjs')
     return providerReportMain(args.slice(1))
+  }
+  if (args?.[0] === 'problems') {
+    const { problemsMain } = await import('./problems.mjs')
+    return problemsMain(args.slice(1))
   }
   if (args?.[0] === 'gc') {
     const { gcMain } = await import('./gc.mjs')

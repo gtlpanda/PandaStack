@@ -90,8 +90,9 @@ What differs from Claude:
   limit`, the raw `usage_limit_reached` code and `401 Unauthorized` are matched by the
   shared limits module and tested on recorded-shape logs, not on a live limit.
   The final QA (the native QA loop) waits for a usage limit to reset by itself,
-  trying again every 30 minutes, but only within the driver's session timeout (6 h by
-  default), which counts the wait. If that timeout or the 26 h wait cap ends it first,
+  trying again every 30 minutes, but only within the driver's limit for it, which counts
+  the wait: twice the session timeout plus 5 minutes (12 h 5 min by default), because
+  the loop may run its host a second time. If that limit or the 26 h wait cap ends it first,
   the driver brakes (`USAGE_LIMIT_PAUSED` or exit 124 in its message), and `/build-app
   resume` after the reset runs the final QA over (spec/contracts/g4-limit-pause.md).
 - Provider refusal. A declined slice is not an escalated attempt: it is recorded in
