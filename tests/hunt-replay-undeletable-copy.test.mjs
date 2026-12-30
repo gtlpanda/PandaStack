@@ -50,7 +50,8 @@ await test('a copy with a read-only folder in it is removed, and its answer and 
   }
 })
 
-await test('a copy that still cannot be removed keeps the answer it gave and ends the replay before the next item', async () => {
+const AS_ROOT = process.getuid?.() === 0 && 'root can remove files from a read-only folder'
+await test('a copy that still cannot be removed keeps the answer it gave and ends the replay before the next item', { skip: AS_ROOT }, async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-stuck-')))
   const repo = join(root, 'repo'), state = join(root, 'state'), out = join(root, 'out')
   const item = branch => ({ branchKey: `a${branch}`, target: { head: `${branch}`.repeat(40) }, repo: { root: repo },
