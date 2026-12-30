@@ -15,8 +15,9 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { REPORT_SCHEMA, INSTALL_ROOT, huntArgs, huntPrep, huntStateDir, readQaReport, readQaError, tokenUsage, codexVerdict, hostCommit, sliceRules, leafEnv } from '../skills/build-app/driver/codex-session.mjs'
+import { REPORT_SCHEMA, INSTALL_ROOT, huntArgs, huntPrep, huntStateDir, qaLoopTimeoutMs, readQaReport, readQaError, tokenUsage, codexVerdict, hostCommit, sliceRules, leafEnv } from '../skills/build-app/driver/codex-session.mjs'
 import { settingsFromEnv } from '../skills/build-app/driver/driver.mjs'
+import { prBody } from '../skills/build-app/driver/finish.mjs'
 import { emptyLedger, recordOutcome, unblock, writeLedger } from '../../../core/skills/backlog/backlog.mjs'
 import { emptyLedger as emptyHunt, saveRun, writeLedger as writeLedgerOfHunt } from '../../../core/skills/findings/findings.mjs'
 import { trackSession, stopSessions, probeUntilAvailable } from '../skills/build-app/driver/session.mjs'
@@ -245,6 +246,48 @@ await test('a declined slice stays open and is sent once: independent slices lan
   assert.equal(b.callsOf('S3').length, 0)
 })
 
+// Merges `id`'s files into `branch` as a session outside the driver does, and leaves the checkout on main.
+function landOutside(root, id, branch = INT) {
+  const git = (...argv) => execFileSync('git', argv, { cwd: root, stdio: 'pipe' })
+  git('switch', '-q', '-c', 'outside', branch)
+  for (const [path, text] of Object.entries(good(id).writes)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text) }
+  git('add', '-A'); git('commit', '-q', '-m', 'work'); git('switch', '-q', branch)
+  git('merge', '-q', '--no-ff', '-m', `${id}: slice`, 'outside'); git('branch', '-q', '-D', 'outside'); git('switch', '-q', 'main')
+}
+
+await test('a declined slice another provider landed on integration is recorded as landed, and the slices that need it are built', () => {
+  const b = box(DECLINING), root = repo(FOUR)
+  assert.equal(drive(b, root).code, 3, 'the declined slice brakes the build')
+  landOutside(root, 'S2')
+  const r = drive(b, root), { S2, S3 } = ledger(root).slices
+  assert.deepEqual([r.code, S2.status, S2.frozen, S3?.status], [0, 'done', ['tests/S2.test.js'], 'done'], status(root).message)
+  assert.match(driverLog(root), /S2: already on integration\/toy \(landed outside this build after codex declined it\); recorded as landed/)
+  assert.equal(b.callsOf('S2').length, 1, 'the declined slice is not sent to codex again')
+  const outside = of => prBody(FOUR, of, 'QA', null, 'codex').split('\n').filter(line => /outside this build/.test(line)).map(line => line.slice(0, 8))
+  assert.deepEqual([outside(ledger(root)), outside(emptyLedger())], [['A slice ', '- **S2**'], []], 'the PR says which slice the driver did not check')
+})
+
+await test('the commits of another app on the base branch land no slice of this one, declined or never built', () => {
+  const b = box(DECLINING), root = repo(FOUR)
+  for (const id of ['S1', 'S2']) landOutside(root, id, 'main')
+  execFileSync('git', ['switch', '-q', INT], { cwd: root })
+  execFileSync('git', ['merge', '-q', '--no-edit', 'main'], { cwd: root, stdio: 'pipe' })
+  b.script({ ...DECLINING, S1: reply('done', { 'src/own.js': 'own\n', 'tests/own.test.js': 'test own\n' }) })
+  for (const run of ['first', 'second']) {
+    assert.equal(drive(b, root).code, 3, run)
+    assert.deepEqual([b.callsOf('S1').length, ledger(root).slices.S2.status, ledger(root).slices.S2.declinedBy], [1, 'blocked', ['codex']], run)
+  }
+})
+
+await test('a slice blocked on a question stays blocked, also when its commits are on integration: only an answer reopens it', () => {
+  const b = box({ S1: good('S1'), S2: reply('needs-human', {}, { questions: ['which one?'] }) }), root = repo()
+  assert.equal(drive(b, root).code, 3)
+  landOutside(root, 'S2')
+  assert.equal(drive(b, root).code, 3)
+  assert.deepEqual([ledger(root).slices.S2.status, ledger(root).slices.S2.questions], ['blocked', ['which one?']])
+  assert.doesNotMatch(driverLog(root), /S2: already on/)
+})
+
 await test('a provider-refusal.json an older driver left does not stop a build: its slice stays open, the others go on', () => {
   const b = box({ ...DECLINING, S2: good('S2') })
   const root = repo(FOUR)
@@ -274,6 +317,11 @@ await test('the build ledger takes a declined outcome, rejects a malformed one a
   assert.deepEqual([declined.slices.S1.status, declined.slices.S1.declinedBy, declined.escalatedSinceLanding], ['blocked', ['codex'], []])
   for (const provider of [undefined, null, '', 5, [], {}]) assert.throws(() => recordOutcome(emptyLedger(), 'S1', { kind: 'declined', provider }), /declined outcome needs/)
   assert.throws(() => unblock(declined, 'S1', ['go on']), /S1 was declined by codex/)
+  // Only a landing closes it, and only once; a slice blocked for another reason takes no landing.
+  const landed = { kind: 'landed', frozen: [] }, done = recordOutcome(declined, 'S1', landed)
+  assert.equal(done.slices.S1.status, 'done')
+  const asked = recordOutcome(emptyLedger(), 'S1', { kind: 'needs-human', questions: ['which?'] })
+  for (const [from, outcome] of [[done, landed], [asked, landed], [declined, { kind: 'escalated', reason: 'x' }]]) assert.throws(() => recordOutcome(from, 'S1', outcome), /only a pending slice/)
   const file = join(mkdtempSync(join(tmpdir(), 'build-ledger-')), 'ledger.json')
   for (const declinedBy of ['codex', null, [5], {}]) assert.throws(() => writeLedger(file, { ...declined, slices: { S1: { status: 'blocked', declinedBy } } }), /declinedBy/)
   writeLedger(file, declined)
@@ -498,7 +546,7 @@ await test('the real QA loop accepts the driver\'s args file and, on the product
 // the production catalog. The one stand-in is verify.sh: the repository's own is out of bounds, so this runs a copy
 // of the tree whose core/skills/verify/verify.sh is an inert script (cp-05d does the same), and the driver is the copy's.
 const INERT_VERIFY = '# INERT: a test fixture, never the repository\'s verify.sh.\nbash scripts/test.sh\ncode=$?\nprintf \'  [%s] bash scripts/test.sh\\n\' "$code"\n[ "$code" -eq 0 ] && printf \'VERIFY: PASS\\n\' || printf \'VERIFY: FAIL\\n\'\nexit "$code"\n'
-await test('the final QA passes through the real QA loop now that dev is Codex-partial: every slice landed, the loop leaves ran, no OFFERING_UNSUPPORTED', async () => {
+async function finalQaThroughTheRealLoop(envFor = () => ({})) {
   // Match the driver's resolved installation root in role prompts (/var can alias /private/var).
   const copy = realpathSync(mkdtempSync(join(tmpdir(), 'build-codex-root-')))
   for (const dir of ['core', 'graphs', 'spec', 'scripts']) cpSync(join(INSTALL_ROOT, dir), join(copy, dir), { recursive: true, verbatimSymlinks: true })
@@ -527,13 +575,28 @@ await test('the final QA passes through the real QA loop now that dev is Codex-p
   writeFileSync(join(root, 'scripts', 'test.sh'), 'exit 0\n')
   execFileSync('git', ['add', '-A'], { cwd: root })
   execFileSync('git', ['commit', '-q', '-m', 'blueprint: test script'], { cwd: root })
-  const r = drive(b, root, { env: { HARNESS_BUILD_QA_LOOP: '' }, driver: join(copy, 'graphs', 'build', 'skills', 'build-app', 'driver', 'driver.mjs') })
+  const r = drive(b, root, { env: { HARNESS_BUILD_QA_LOOP: '', ...envFor(b) }, driver: join(copy, 'graphs', 'build', 'skills', 'build-app', 'driver', 'driver.mjs') })
   assert.equal(r.code, 0, `${r.out}\n${status(root).message}`)
   assert.equal(status(root).state, 'done')
   assert.doesNotMatch(driverLog(root), /OFFERING_UNSUPPORTED/)
   assert.match(driverLog(root), /final QA/i, 'the driver ran the final QA')
   assert.deepEqual(Object.values(ledger(root).slices).map(x => x.status).sort(), ['done', 'done'], 'every slice landed')
   assert.ok(b.callsOf('checker').length >= 1 && b.callsOf('reviewer').length >= 1 && b.callsOf('qa-auditor').length >= 1, 'the real loop ran its leaves on the fake codex')
+  return b
+}
+await test('the final QA passes through the real QA loop now that dev is Codex-partial: every slice landed, the loop leaves ran, no OFFERING_UNSUPPORTED', async () => {
+  await finalQaThroughTheRealLoop()
+})
+
+// The first host run lasts its whole limit, which is the driver's session timeout; the loop's one more run comes after it.
+await test('a final QA whose first host run ends uncertain with nothing held at its deadline still gets the loop\'s one more run', async () => {
+  const preload = join(INSTALL_ROOT, 'tests', 'fixtures', 'slow-checkpoint-save.mjs')
+  const b = await finalQaThroughTheRealLoop(box => ({ HARNESS_BUILD_SESSION_TIMEOUT_MS: '20000', SLOW_SAVE_DIR: box.dir, SLOW_SAVE_HOSTS: '1',
+    NODE_OPTIONS: `--import=${JSON.stringify(preload)}` }))
+  assert.equal(readFileSync(join(b.dir, 'hosts'), 'utf8').length, 2, 'the host ran twice')
+  assert.equal(b.callsOf('checker').length, 1, 'the saved call is not paid for again')
+  const hours = 3_600_000
+  assert.deepEqual([[6, 6], [24, 72]].map(([host, session]) => qaLoopTimeoutMs(host * hours, session * hours)), [12 * hours + 300_000, 72 * hours])
 })
 
 console.log('== build-app driver on Codex: the provider default')

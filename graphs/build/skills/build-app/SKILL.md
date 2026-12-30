@@ -90,8 +90,9 @@ What differs from Claude:
   limit`, the raw `usage_limit_reached` code and `401 Unauthorized` are matched by the
   shared limits module and tested on recorded-shape logs, not on a live limit.
   The final QA (the native QA loop) waits for a usage limit to reset by itself,
-  trying again every 30 minutes, but only within the driver's session timeout (6 h by
-  default), which counts the wait. If that timeout or the 26 h wait cap ends it first,
+  trying again every 30 minutes, but only within the driver's limit for it, which counts
+  the wait: twice the session timeout plus 5 minutes (12 h 5 min by default), because
+  the loop may run its host a second time. If that limit or the 26 h wait cap ends it first,
   the driver brakes (`USAGE_LIMIT_PAUSED` or exit 124 in its message), and `/build-app
   resume` after the reset runs the final QA over (spec/contracts/g4-limit-pause.md).
 - Provider refusal. A declined slice is not an escalated attempt: it is recorded in
@@ -206,7 +207,7 @@ message says why it stopped. `graphs/build/README.md` has the graph.
 
 | Exit | Fix |
 |---|---|
-| `3` and the message names a slice as declined | Every other slice that could land has landed. Report the slice as open, with the provider that declined it. `resume` never sends it there again, and `unblock` refuses it. |
+| `3` and the message names a slice as declined | Every other slice that could land has landed. Report the slice as open, with the provider that declined it. `resume` never sends it there again, and `unblock` refuses it. Once another provider's whole slice is merged into the integration branch as `S<n>: ` commits (not also on the base branch), the next run records it as landed, without the driver's checks, and builds the slices that need it. |
 | `3` any other brake, or a final QA or bug hunt that did not pass | Show the status message, then `/build-app resume` (section 5); landed slices and the final QA are kept. |
 | `6` preflight | Fix the first preflight failure the message names (section 2, step 1), then `start` again. |
 | `7` the API stayed overloaded | Wait for the outage to clear, then `/build-app resume`. |

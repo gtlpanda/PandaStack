@@ -32,7 +32,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  validateBacklog, ledgerPath, readLedger, writeLedger, nextSlice, frozenFiles, recordOutcome, brake, sliceState, resume, unblock,
+  validateBacklog, ledgerPath, readLedger, writeLedger, nextSlice, frozenFiles, mayLand, recordOutcome, brake, sliceState, resume, unblock,
 } from '../../../../../core/skills/backlog/backlog.mjs'
 import { defaultBase, finalQaPrompt, qaReport, prBody, pushAndOpenPr } from './finish.mjs'
 import { isPrFirstDelivery } from '../../../../hunt/skills/bughunt/gate.mjs'
@@ -44,7 +44,7 @@ import { sessionSettings, sliceArgs, runClaude, runChild, sessionVerdict, probeU
 import { sliceChecks, devReport, outcomeOf, TEST_FILE } from './checks.mjs'
 import {
   INSTALL_ROOT, QA_LOOP_CLI, HUNT_CLI, codexRunConfig, slicePrompt, sliceRules, runSliceSession, runProbeSession, codexVerdict, tokenUsage,
-  controlDigest, controlChanges, hostCommit, restoreFrozenTests, writeQaArgs, readQaReport, readQaError, huntArgs, huntStateDir, huntPrep,
+  controlDigest, controlChanges, hostCommit, restoreFrozenTests, writeQaArgs, qaLoopTimeoutMs, readQaReport, readQaError, huntArgs, huntStateDir, huntPrep,
 } from './codex-session.mjs'
 import { readCodexResult } from '../../../../autobuild/tool/lib/codex.mjs'
 import { detectHostProvider } from '../../../../../core/skills/native-runtime/host-provider.mjs'
@@ -108,17 +108,21 @@ function readPid(file) {
 
 // After a crash: a pending slice whose `S<n>: ` commits are already on
 // integration landed before the ledger was written. Record it, with the test
-// files those commits touched, instead of building it again.
+// files those commits touched, instead of building it again. The same for a
+// declined slice whose commits another provider's session put there. Commits
+// that are on the base branch too are not this app's: every app starts at S1.
 function reconcile(repo, integration, backlog, ledger, log) {
-  const subjects = git(repo, ['log', '--format=%H %s', integration]).stdout.split('\n').filter(Boolean)
+  const base = defaultBase(repo)
+  const subjects = git(repo, ['log', '--ignore-missing', '--format=%H %s', integration, `^refs/heads/${base}`, `^refs/remotes/origin/${base}`, '--']).stdout.split('\n').filter(Boolean)
   for (const sl of backlog.slices) {
-    if (sliceState(ledger, sl.id).status !== 'pending') continue
+    const state = sliceState(ledger, sl.id)
+    if (!mayLand(state)) continue
     const shas = subjects.filter(l => l.slice(41).startsWith(`${sl.id}: `)).map(l => l.slice(0, 40))
     if (!shas.length) continue
-    const files = shas.flatMap(sha => git(repo, ['show', '--name-only', '--no-renames', '--format=', sha]).stdout.split('\n').filter(Boolean))
-    const frozen = [...new Set(files)].filter(f => TEST_FILE.test(f) && existsSync(join(repo, f)))
+    const files = shas.flatMap(sha => git(repo, ['show', '-m', '--first-parent', '--name-only', '--no-renames', '--format=', sha]).stdout.split('\n').filter(Boolean))
+    const frozen = [...new Set(files)].filter(f => TEST_FILE.test(f) && git(repo, ['cat-file', '-e', `${integration}:${f}`]).ok)
     ledger = recordOutcome(ledger, sl.id, { kind: 'landed', frozen })
-    log(`${sl.id}: already on ${integration} (the driver stopped before recording it); recorded as landed`)
+    log(`${sl.id}: already on ${integration} (${state.declinedBy ? `landed outside this build after ${state.declinedBy.join(', ')} declined it` : 'the driver stopped before recording it'}); recorded as landed`)
   }
   return ledger
 }
@@ -350,9 +354,9 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     if (codex) {
       // The native QA loop (graphs/qa/tool/qa-loop.mjs) never commits: the driver commits what it touched.
       const argsFile = join(state, 'final-qa-args.json')
-      writeQaArgs(argsFile, { repo, base, codexBin: cfg.bin, timeoutMs: cfg.sessionTimeoutMs })
+      const { timeoutMs: hostTimeoutMs } = writeQaArgs(argsFile, { repo, base, codexBin: cfg.bin, timeoutMs: cfg.sessionTimeoutMs })
       const control = controlDigest(codexCfg)
-      code = await runChild({ bin: process.execPath, repo, logFile, timeoutMs: cfg.sessionTimeoutMs, pidFile: files.session, args: [cfg.qaLoopCli, '--args-file', argsFile], env: buildEnv() })
+      code = await runChild({ bin: process.execPath, repo, logFile, timeoutMs: qaLoopTimeoutMs(hostTimeoutMs, cfg.sessionTimeoutMs), pidFile: files.session, args: [cfg.qaLoopCli, '--args-file', argsFile], env: buildEnv() })
       qaCost = 'tokens not metered by the QA loop'
       // Before the host commit or any setAside: either would run a planted hook or config.
       const tampered = controlChanges(codexCfg, control)

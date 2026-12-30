@@ -99,7 +99,18 @@ try {
   })
   await test('split F2: a refutation in one leg never settles a report in the other', () => {
     const r = hunt(leg({ findings: [FINDING('F1', { verification_status: 'refuted' })] }), fill({ findings: [FINDING('F1')] }))
-    assert.deepEqual([r.disposition, r.because], ['manual_review', ['claude:F1']])
+    assert.deepEqual([r.disposition, r.because], ['manual_review', ['claude:F1 found but never checked']])
+  })
+  await test('a finding above LOW that no agent checked is manual review in either leg; one that a test could not reproduce, or a LOW one, is not', () => {
+    const found = (verification_status, severity) => ({ findings: [FINDING('F1', { verification_status, severity })] })
+    for (const status of ['candidate', 'contested']) {
+      const because = id => [`${id} found but never checked`]
+      const first = hunt(leg(found(status, 'MEDIUM')), fill()), second = hunt(leg(), fill(found(status, 'MEDIUM')))
+      assert.deepEqual([first.disposition, first.because, second.disposition, second.because], ['manual_review', because('F1'), 'manual_review', because('claude:F1')], status)
+      assert.equal(hunt(leg(found(status, 'LOW')), fill()).disposition, 'pass', status)
+    }
+    assert.equal(hunt(leg(found('not_reproduced', 'MEDIUM')), fill()).disposition, 'pass')
+    assert.deepEqual(hunt(leg(found('not_reproduced', 'HIGH')), fill()).because, ['F1'])
   })
   await test('split F3: a fill row that is not covered, or a fill ledger that is not sound, is never a pass', () => {
     assert.deepEqual(hunt(leg(), fill({ coverage: [row('security', { provider: 'claude', status: 'partial' })] })).because, ['security partly covered'])

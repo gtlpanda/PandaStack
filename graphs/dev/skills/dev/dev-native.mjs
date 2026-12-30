@@ -6,9 +6,9 @@
 // saved-plan rules say to). Preflight, /verify, the touched-files check, commits and
 // every question to the human stay with the session.
 //   node dev-native.mjs run --args-file <absolute path>
-// It starts only `git` (rev-parse) and the host CLI. Its one repository import is the run's
-// endpoint record (G5.2b), so the host's leaf rules (roles, sandboxes, models, refusals) are
-// never copied here.
+// It starts only `git` (rev-parse), the host CLI and, through the QA loop's nothingHeld, the read-only
+// `graph-reconcile list`. Its repository imports are that function and the run's endpoint record
+// (G5.2b), so the host's leaf rules (roles, sandboxes, models, refusals) are never copied here.
 // Wiring proof only (tests use the fake codex): not runtime certification.
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url'
 import { TextDecoder } from 'node:util'
 import { isEndpointName, runEndpointCall, runEndpointStep, writeRunEndpoint }
   from '../../../../core/skills/native-runtime/run-endpoint.mjs'
+import { nothingHeld } from '../../../qa/tool/qa-loop.mjs'
 
 const STATE_GIT_PATH = 'harness-dev'
 const MAX_ARGS_BYTES = 1048576
@@ -186,20 +187,47 @@ function hostErrorCode(stderr) {
   } catch { return null }
 }
 
-// Runs the host CLI to its end. SIGINT and SIGTERM go on to it, so its leaves stop cleanly.
-function runHost(file) {
+// Runs the host CLI to its end. `started` gets the child, so a signal can go on to it.
+function runHost(file, started) {
   return new Promise(done => {
     const child = spawn(process.execPath, [hostPath(), '--args-file', file], { stdio: ['ignore', 'ignore', 'pipe'] })
+    started(child)
     let stderr = ''
     child.stderr.on('data', chunk => { stderr += chunk })
-    const forward = signal => () => child.kill(signal)
-    const onInt = forward('SIGINT'), onTerm = forward('SIGTERM')
-    process.on('SIGINT', onInt)
-    process.on('SIGTERM', onTerm)
-    const finish = result => { process.off('SIGINT', onInt); process.off('SIGTERM', onTerm); done(result) }
-    child.on('error', () => finish({ status: null, stderr }))
-    child.on('close', status => finish({ status, stderr }))
+    child.on('error', () => done({ status: null, stderr }))
+    child.on('close', status => done({ status, stderr }))
   })
+}
+
+const uncertainWithNothingHeld = (host, runDir) =>
+  host.status === 3 && hostErrorCode(host.stderr) === 'CHECKPOINT_UNCERTAIN' && nothingHeld(runDir)
+
+// Runs the host. When it ends uncertain with nothing held, no person has anything to settle: the same invocation runs
+// once more (its saved calls replay with no provider call), unless a person stopped it. A second such end, or that
+// stop, is refused with what to run: without the invocation id the args file would start a new run.
+// SIGINT and SIGTERM go on to the host, so its leaves stop cleanly; one that comes while the store is asked counts too.
+async function runHostToAnEnd(file, { invocationId, runDir }, argsFile) {
+  let child, stopped = false
+  const onSignal = signal => { stopped = true; child.kill(signal) }
+  const runOnce = () => runHost(file, started => { child = started })
+  process.on('SIGINT', onSignal)
+  process.on('SIGTERM', onSignal)
+  try {
+    let host = await runOnce()
+    if (!uncertainWithNothingHeld(host, runDir)) return host
+    // Asking the store blocked this process, so a signal from then is delivered only when the event loop next reads its
+    // input. That is sure to lie between two immediates, not before the first.
+    for (let turn = 0; turn < 2; turn += 1) await new Promise(setImmediate)
+    if (!stopped) {
+      host = await runOnce()
+      if (!uncertainWithNothingHeld(host, runDir)) return host
+    }
+  } finally {
+    process.off('SIGINT', onSignal)
+    process.off('SIGTERM', onSignal)
+  }
+  throw refuse('UNCERTAIN_NOTHING_HELD', 3, { invocationId,
+    hint: `set "invocationId" to "${invocationId}" in the args file, then: node ${fileURLToPath(import.meta.url)} run --args-file ${argsFile}` })
 }
 
 // An invocation to start, or a held one to drive again (same run directory, so the
@@ -260,7 +288,7 @@ function saveResult(stateDir, ledger) {
   if (savable) writeFileAtomic(join(stateDir, 'plan.json'), prettyJson(ledger.plan), 0o600)
 }
 
-async function run(args) {
+async function run(args, argsFile) {
   const { top, stateDir } = locate(args.repo)
   // Every refusal (a missing saved plan, an endpoint the run did not record, an unknown invocation) comes before
   // anything is created.
@@ -272,7 +300,7 @@ async function run(args) {
   const file = join(invocation.runsDir, `${invocation.invocationId}.host-args.json`)
   // It holds the leaf environment the caller chose: 0600 in a 0700 directory, never printed.
   writeFileAtomic(file, JSON.stringify(hostArgs(args, top, invocation, workflow, endpoint.name)), 0o600)
-  const host = await runHost(file)
+  const host = await runHostToAnEnd(file, invocation, argsFile)
   if (host.status !== 0) {
     const code = host.status === null ? null : hostErrorCode(host.stderr)
     const exitCode = code !== null && [1, 2, 3, 4].includes(host.status) ? host.status : 3
@@ -287,7 +315,7 @@ async function run(args) {
 
 async function main(argv, out = process.stdout, err = process.stderr) {
   try {
-    const report = await run(parseInput(argv))
+    const report = await run(parseInput(argv), argv[2])
     out.write(JSON.stringify(report) + '\n')
     return 0
   } catch (e) {

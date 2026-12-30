@@ -59,7 +59,7 @@ const ARGS_KEYS = ['schemaVersion', 'repo', 'installationRoot', 'codexBin', 'env
 const WORKFLOW_OPTIONAL_KEYS = ['base', 'maxFixRounds']
 const OPTIONAL_ARGS_KEYS = [...WORKFLOW_OPTIONAL_KEYS, 'fresh']
 const INFLIGHT_KEYS = ['schemaVersion', 'invocationId', 'runDir']
-// graph-reconcile list's report, read only with `fresh` (D134).
+// graph-reconcile list's report, read with `fresh` (D134) and after a host exit CHECKPOINT_UNCERTAIN.
 const MAX_RECONCILE_BYTES = 16 * 1024 * 1024
 const LOCK_KEYS = ['schemaVersion', 'pid', 'token']
 const LOCK_ATTEMPTS = 3
@@ -517,9 +517,35 @@ function heldBy(runDir) {
   return held ? 'CHECKPOINT_UNCERTAIN' : null
 }
 
+const hostCode = r => r.error === undefined && r.signal === null ? hostErrorCode(r.stderr) : null
+
+// Whether a host that ended CHECKPOINT_UNCERTAIN left nothing held: a save still open at its deadline can finish
+// while the host closes its store, and only the store knows. A missing or unreadable store counts as held.
+// /dev's driver (dev-native.mjs) imports it, so both decide alike. It lives here because this file must run beside
+// qa-ledger.mjs alone and so imports nothing from core/.
+export function nothingHeld(runDir) {
+  try { return lstatOrUndefined(join(runDir, 'checkpoints')) !== undefined && heldBy(runDir) === null } catch { return false }
+}
+
+const uncertainWithNothingHeld = (r, runDir) => r.status === 3 && hostCode(r) === 'CHECKPOINT_UNCERTAIN' && nothingHeld(runDir)
+
+// Runs the host. When it ends uncertain with nothing held, no person has anything to settle: the same invocation runs
+// once more (its saved calls replay with no provider call). A second such end is refused with this iteration's own
+// command as the hint. That resumes the invocation; with `fresh` it starts over, which needs a rebuilt tree (D134).
+function runHostToAnEnd(hostArgsFile, invocation, argsFile, fresh) {
+  const first = runHost(hostArgsFile)
+  if (!uncertainWithNothingHeld(first, invocation.runDir)) return first
+  const second = runHost(hostArgsFile)
+  if (!uncertainWithNothingHeld(second, invocation.runDir)) return second
+  const refusal = new LoopError(4, 'UNCERTAIN_NOTHING_HELD')
+  refusal.invocationId = invocation.invocationId
+  refusal.hint = `${fresh ? 'rebuild the tree, then: ' : ''}node ${SELF} --args-file ${argsFile}`
+  throw refusal
+}
+
 // Maps a host exit other than 0 to qa-loop's refusal. Always throws.
 function hostRefusal(r, paths, invocation) {
-  const code = r.error === undefined && r.signal === null ? hostErrorCode(r.stderr) : null
+  const code = hostCode(r)
   const status = r.status
   let refusal
   if (code !== null && ((status === 4 && code === 'OWNER_BUSY') || (status === 3 && code === 'CHECKPOINT_UNCERTAIN'))) {
@@ -679,21 +705,22 @@ function recordHostRun(paths, input, toplevel, ledger, invocation, hostStdout, l
 }
 
 function iterate(argv) {
-  const input = loopInput(readArgsFile(argsFilePath(argv)))
+  const argsFile = argsFilePath(argv)
+  const input = loopInput(readArgsFile(argsFile))
   const { toplevel, ledgerDir } = locateRepository(input)
   const paths = { ledgerDir, ledgerFile: join(ledgerDir, LEDGER_FILE_NAME), inflight: join(ledgerDir, INFLIGHT_NAME),
     runsDir: join(ledgerDir, RUNS_DIR_NAME), lock: join(ledgerDir, LOCK_NAME), lockBreak: join(ledgerDir, LOCK_BREAK_NAME) }
   ensurePrivateDirectory(paths.ledgerDir)
   const mine = acquireLoopLock(paths)
   try {
-    return iterateLocked(input, toplevel, paths)
+    return iterateLocked(input, toplevel, paths, argsFile)
   } finally {
     releaseOwnFile(paths.lock, mine)
   }
 }
 
 // Steps 3 to 8, under the loop lock: the ledger is read only after the lock is held.
-function iterateLocked(input, toplevel, paths) {
+function iterateLocked(input, toplevel, paths, argsFile) {
   const { ledger, warning } = loadLedger(paths.ledgerFile)
   const args = workflowArgs(ledger, { repo: toplevel, ...input.options })
   // D134: a caller passes `fresh` when it rebuilt the tree since any earlier invocation ran (the /build-app
@@ -704,7 +731,7 @@ function iterateLocked(input, toplevel, paths) {
   const stored = invocation.resumed ? ledger.runs.find(run => run.invocationId === invocation.invocationId) : undefined
   if (stored !== undefined) return replayRecorded(paths, invocation, stored, warning)
   const hostArgsFile = writeHostArgs(paths, input, invocation, toplevel, args)
-  const r = runHost(hostArgsFile)
+  const r = runHostToAnEnd(hostArgsFile, invocation, argsFile, input.fresh)
   if (!succeeded(r)) hostRefusal(r, paths, invocation)
   return recordHostRun(paths, input, toplevel, ledger, invocation, r.stdout, warning)
 }
