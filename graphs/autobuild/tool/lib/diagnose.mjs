@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { request } from "./channel.mjs";
 import { sharedWait } from "./budget.mjs";
 import { git, buildEnv } from "./proc.mjs";
+import { providerDetails } from '../../../../core/skills/native-runtime/launch-settings.mjs'
 
 async function barrier(stage) {
   const start = performance.now();
@@ -89,7 +90,8 @@ export async function diagnose(config) {
   if (existsSync(login)) {
     try { accessSync(login, constants.W_OK); } catch { readOnly = true; }
   }
-  const auth = config.backend === "claude" ? [config.claudeBin, "auth", "status"] : [config.codexBin, "login", "status"];
+  const provider = providerDetails(config.backend, 'codex')
+  const auth = [config[provider.binKey], ...provider.loginStatusArgs]
   report(readOnly && command(auth), "read-only saved login and provider CLI status");
   report(command(["curl", "-fsS", "--max-time", "10", "-o", "/dev/null", "https://registry.npmjs.org/"]), "outbound HTTPS");
   const stable = await clock;

@@ -7,6 +7,25 @@ import { CODEX_EFFORTS, validateAgentConfig, validateConcurrency } from '../../.
 import { sanitizeSettings } from '../run-records/records.mjs'
 import { codexModel } from './codex-models.mjs'
 
+const providers = new Map([
+  ['claude', Object.freeze({
+    binKey: 'claudeBin',
+    loginStatusArgs: Object.freeze(['auth', 'status']),
+    resultFormat: 'stream-json'
+  })],
+  ['codex', Object.freeze({
+    binKey: 'codexBin',
+    loginStatusArgs: Object.freeze(['login', 'status']),
+    resultFormat: 'exec-jsonl',
+    installLayout: 'codex-cli'
+  })]
+])
+
+// An explicit default preserves the caller's existing selection for older inputs.
+export function providerDetails(backend, defaultBackend) {
+  return providers.get(backend) ?? providers.get(defaultBackend)
+}
+
 // The launch defaults; autobuild's DEFAULTS carry the same values.
 export const MANAGED_LAUNCH_DEFAULTS = Object.freeze({
   backend: 'claude',
