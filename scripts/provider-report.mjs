@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, writeSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { LENSES, PROVIDERS, ledgerProblems } from '../core/skills/findings/findings.mjs'
+import { isDeclineMessage } from '../core/skills/native-runtime/codex-result.mjs'
 import { schemaProblems } from '../graphs/hunt/skills/bughunt/native-runner.mjs'
 import {
   inspectRefusalInventoryAtCommon, nativeArtifactPath, nativeCommonDirectory, readNativeArtifact,
@@ -147,9 +148,7 @@ function readProtocol(common, path) {
       if (event?.type === 'turn.completed') terminal = 'success'
       if (event?.type === 'error' || event?.type === 'turn.failed') {
         const message = event.type === 'error' ? event.message : event.error?.message
-        if (typeof message === 'string' && message.startsWith('This content was flagged for possible cybersecurity risk.')) {
-          return 'declined'
-        }
+        if (isDeclineMessage(message)) return 'declined'
         terminal = 'failed'
       }
     }
