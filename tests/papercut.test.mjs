@@ -273,13 +273,15 @@ await test('regroups old reports on specific failure markers without merging nea
     stored('cd ./two && example', 'Bash profile calls helper, but helper is not on PATH', 7, 'shell profile (helper cd hook)'),
     stored('cd ./two && example', 'Bash profile calls helper, but another is not on PATH', 8, 'shell profile (helper cd hook)'),
     stored('pwd', 'helper: command not found', 9, 'bash profile (helper cd hook)'),
+    stored('example scan --fast', 'Expected unknown option --fast but the command hung', 10),
   ]
   assert.deepEqual(summarize(rows).map(g => [g.latest.at, g.count]), [
-    ['9', 1], ['8', 1], ['7', 2], ['5', 1], ['4', 1], ['3', 1], ['2', 2],
+    ['9', 1], ['8', 1], ['7', 2], ['5', 1], ['4', 1], ['3', 1], ['2', 2], ['10', 1],
   ])
   assert.equal(signature(rows[0]), signature(rows[1]))
   assert.notEqual(signature({ ...rows[0], tried: 'example scan1 --fast' }),
     signature({ ...rows[0], tried: 'example scan2 --fast' }))
+  assert.equal(signature({ tool: 'example', tried: null, actual: '' }), signature({ tool: 'example', tried: '', actual: null }))
 })
 
 await test('read-only reports keep permissions and bytes and retain physical line numbers', () => {
@@ -290,13 +292,17 @@ await test('read-only reports keep permissions and bytes and retain physical lin
     assert.equal(lstatSync(s.store, { throwIfNoEntry: false }), undefined)
     assert.equal(s.file().status, 0)
     const path = join(s.store, 'papercuts.jsonl')
-    const original = '\n{broken\n' + readFileSync(path, 'utf8')
+    const good = readFileSync(path, 'utf8')
+    const damaged = Buffer.from(good.replace('ERROR', 'E!RROR'))
+    damaged[damaged.indexOf('!')] = 0xff
+    const wrongAgent = JSON.stringify({ ...JSON.parse(good), agent: { toString: 1 } }) + '\n'
+    const original = Buffer.concat([Buffer.from('\n{broken\n' + wrongAgent), damaged, Buffer.from(good)])
     writeFileSync(path, original)
     chmodSync(path, 0o644)
     const result = readReports({ env: s.env, readOnly: true })
-    assert.deepEqual([result.lineNumbers, result.skipped, result.reports.length], [[3], 1, 1])
+    assert.deepEqual([result.lineNumbers, result.skipped, result.reports.length], [[5], 3, 1])
     assert.equal(statSync(path).mode & 0o777, 0o644)
-    assert.equal(readFileSync(path, 'utf8'), original)
+    assert.deepEqual(readFileSync(path), original)
   } finally { s.done() }
 })
 

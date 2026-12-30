@@ -1,3 +1,4 @@
+// Exercise provider-report and its retained-record reader on local fixtures.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
@@ -140,10 +141,15 @@ await test('the shared reader supplies native leaves, protocol records, and ledg
     put(path, '{"type":"item.completed","item":{"type":"command_execution","exit_code":2}}\n{\n{"type":"turn.failed"}\n')
     put(runDir + '/002-hunter.jsonl.stderr', '')
     put(runDir + '/result.json', '{')
+    put('bughunt/sample/ledger.json', '{')
     put('bughunt/claude/run.js', '')
     put('bughunt/claude/input.json', {})
     put('bughunt/claude/result.json', {
       head, status: 'done', coverage: [{ lens: 'logic', status: 'covered' }], findings: [], history: [],
+    })
+    put('bughunt/claude/ledger.json', {
+      version: 1, key: 'claude', findings: [], status: 'done', target: { head },
+      runs: [{ head, status: 'done' }], coverage: [{ lens: 'logic', status: 'covered' }],
     })
     const steps = [], events = [], issues = [], runs = []
     scanHuntRecords(join(repo, '.git'), {
@@ -152,15 +158,17 @@ await test('the shared reader supplies native leaves, protocol records, and ledg
     })
     assert.deepEqual(steps, [
       { provider: 'codex', step: 'advisor', outcome: 'ended', path },
-      { provider: 'codex', step: 'hunter', outcome: 'unknown', path: runDir + '/002-hunter.jsonl' },
+      { provider: 'codex', step: 'hunter', outcome: 'unknown', path: runDir + '/002-hunter.jsonl',
+        alternate: runDir + '/002-hunter.jsonl.stderr' },
     ])
     assert.deepEqual(events.map(row => [row.step, row.path, row.event.type]), [
       ['advisor', path, 'item.completed'], ['advisor', path, 'turn.failed'],
     ])
     assert.deepEqual(issues.map(row => [row.path, row.reason]), [
-      [runDir + '/result.json', 'unknown'], [path, 'damaged protocol'], [runDir + '/002-hunter.jsonl', 'unreadable protocol'],
+      ['bughunt/sample/ledger.json', 'unknown'], [runDir + '/result.json', 'unknown'], [path, 'damaged protocol'],
+      [runDir + '/002-hunter.jsonl', 'unreadable protocol'],
     ])
-    assert.ok(runs.some(row => row.provider === 'claude' && row.kind === 'workflow-result' && row.usable))
+    assert.ok(runs.some(row => row.provider === 'claude' && row.kind === 'ledger' && row.graph?.data.head === head && row.usable))
   })
 })
 

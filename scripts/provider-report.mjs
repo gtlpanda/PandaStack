@@ -138,7 +138,10 @@ function readProtocol(common, path, eventRead, damaged) {
   const fd = openSync(nativeArtifactPath(common, path), flags)
   try {
     const before = fstatSync(fd)
-    if (!before.isFile()) { damaged?.(); return 'unknown' }
+    if (!before.isFile()) {
+      damaged?.()
+      return 'unknown'
+    }
     if (before.size > protocolLimit) return 'truncated'
     const bytes = Buffer.allocUnsafe(before.size + 1)
     let used = 0, n
@@ -157,7 +160,10 @@ function readProtocol(common, path, eventRead, damaged) {
       if (end < 0) end = text.length
       const line = text.slice(start, end)
       let event
-      try { event = JSON.parse(line) } catch { if (line.trim()) damaged?.(); continue }
+      try { event = JSON.parse(line) } catch {
+        if (line.trim()) damaged?.()
+        continue
+      }
       if (event === null || typeof event !== 'object' || Array.isArray(event) || typeof event.type !== 'string') damaged?.()
       else eventRead?.(event)
       if (terminal === 'declined') continue
@@ -255,7 +261,9 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
     } catch {
       if (observer && !['pending', 'active'].includes(row?.state)) issue(logfile, 'unreadable protocol')
     }
-    count('codex', step, outcome, logfile)
+    const alternate = !names.has(id + '.jsonl') && (snapshot.present ? directory + '/status.json'
+      : names.has(id + '.jsonl.stderr') ? logfile + '.stderr' : undefined)
+    count('codex', step, outcome, logfile, alternate || undefined)
   }
 }
 
@@ -271,7 +279,8 @@ function inspectLedger(record, count, issue, observeRun) {
     if (!observeRun) return
     const providers = new Set(Array.isArray(data?.coverage)
       ? data.coverage.map(entry => entry?.provider).filter(value => PROVIDERS.includes(value)) : [])
-    observeRun({ ...record, provider: provider === 'unknown' && providers.size === 1 ? [...providers][0] : provider, usable })
+    observeRun({ ...record, provider: provider === 'unknown' && providers.size === 1 ? [...providers][0] : provider,
+      usable: usable || Boolean(record.graph) })
   }
   const invalid = () => {
     count(provider, 'ledger', 'unknown')
@@ -370,6 +379,7 @@ function addLedgerRecords(common, directory, filenames, workflow, native) {
     // of a separate Claude workflow is their summary, not a second run.
     if (!mirror && currentLedger && native.length && !explicitClaude &&
         (!workflow || (!run?.at && !data?.coverage?.length))) mirror = native.at(-1)
+    if (mirror && data === null) mirror.unreadableLedger = path
     const record = { path, kind: 'ledger', provider, data }
     if ((!key || !represented.has(key)) && !mirror) records.push(record)
     if (key) represented.add(key)
@@ -392,8 +402,9 @@ function addLedgerRecords(common, directory, filenames, workflow, native) {
     if (isGraphResult(data)) {
       const matches = run => run?.head === data.head &&
         (!run.startedAt || !data.startedAt || run.startedAt === data.startedAt)
-      const saved = records.some(record => matches(lastRun(record.data)))
-      if (!saved) {
+      const saved = records.find(record => matches(lastRun(record.data)))
+      if (saved) saved.graph = { path, data }
+      else {
         const record = { path, kind: 'workflow-result', provider: 'claude', data }
         records.push(record)
         current ??= record
@@ -458,12 +469,12 @@ function* runRecords(common) {
 
 export function scanHuntRecords(common, observer) {
   const rows = new Map()
-  const count = (provider, step, outcome, path) => {
+  const count = (provider, step, outcome, path, alternate) => {
     if (!PROVIDERS.includes(provider)) provider = 'unknown'
     const key = provider + '/' + step
     if (!rows.has(key)) rows.set(key, { provider, step, completed: 0, declined: 0, ended: 0, unknown: 0 })
     rows.get(key)[outcome]++
-    if (path) observer?.step?.({ provider, step, outcome, path })
+    if (path) observer?.step?.({ provider, step, outcome, path, ...(alternate && { alternate }) })
   }
   const diagnostics = new Set()
   const issue = (path, reason = 'unknown') => {
@@ -483,6 +494,7 @@ export function scanHuntRecords(common, observer) {
       issue(record.path)
     } else if (record.kind.startsWith('native-')) {
       try {
+        if (observer && record.unreadableLedger) issue(record.unreadableLedger)
         inspectNative(common, record, refusals.get(record.path) ?? new Set(), count, issue, observer)
         if (observer?.run) {
           const state = dirname(dirname(record.path))

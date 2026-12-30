@@ -247,7 +247,7 @@ export function normalize(text) {
     .trim()
 }
 
-const optionError = /\b(?:unknown|unrecognized|unsupported) (?:option|flag)\s*:?\s*["'`]?(-{1,2}[a-z][\w-]*)(?![\w-])/gi
+const optionError = /^[ \t]*(?:[\w./-]+:[ \t]*)*(?:unknown|unrecognized|unsupported) (?:option|flag)[ \t]*:?[ \t]*["'`]?(-{1,2}[a-z][\w-]*)(?![\w-])/gim
 const missingCommand = /\b([\w][\w.-]*)(?::\s+command not found\b|\s+(?:is|was) not (?:installed|on (?:the )?PATH)\b)/gi
 
 function groupTool(fields) {
@@ -257,6 +257,7 @@ function groupTool(fields) {
 }
 
 function failureKey(fields) {
+  if (typeof fields.tried !== 'string' || typeof fields.actual !== 'string') return null
   const tool = groupTool(fields)
   const command = fields.tried.trim().replace(/\s+\([^\n]*\)$/, '')
   const markers = new Set(Array.from(fields.actual.matchAll(optionError), match => match[1]))
@@ -347,7 +348,8 @@ export function fileReport(raw, { env = process.env, cwd = process.cwd(), now = 
 // or foreign line is skipped instead of breaking the whole store.
 const RECORD_TEXT = ['at', 'tool', 'signature', 'tried', 'expected', 'actual', 'fix']
 function isRecord(r) {
-  return r !== null && typeof r === 'object' && !Array.isArray(r) && RECORD_TEXT.every(k => typeof r[k] === 'string')
+  return r !== null && typeof r === 'object' && !Array.isArray(r) && RECORD_TEXT.every(k => typeof r[k] === 'string') &&
+    ['agent', 'repo'].every(k => r[k] == null || typeof r[k] === 'string')
 }
 
 /** Every readable report, oldest first, and how many lines could not be read. */
@@ -363,17 +365,21 @@ export function readReports({ env = process.env, readOnly = false } = {}) {
   if (st.isSymbolicLink()) throw storeError(`refusing a symlinked papercut store dir: ${dir}`)
   const fd = openStore(path, constants.O_RDONLY, { readOnly })
   if (fd === null) return empty()
-  let text
-  try { text = readFileSync(fd, 'utf8') } catch (e) { throw storeError(`cannot read ${path}: ${e.code || e.message}`) } finally { closeSync(fd) }
+  let bytes
+  try { bytes = readFileSync(fd) } catch (e) { throw storeError(`cannot read ${path}: ${e.code || e.message}`) } finally { closeSync(fd) }
   const reports = [], lineNumbers = []
+  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   let skipped = 0
-  for (const [index, line] of text.split('\n').entries()) {
-    if (!line.trim()) continue
+  for (let start = 0, end, number = 1; start < bytes.length; start = end + 1, number++) {
+    end = bytes.indexOf(10, start)
+    if (end === -1) end = bytes.length
     try {
+      const line = utf8.decode(bytes.subarray(start, end))
+      if (!line.trim()) continue
       const r = JSON.parse(line)
       if (isRecord(r)) {
         reports.push(r)
-        lineNumbers.push(index + 1)
+        lineNumbers.push(number)
       }
       else skipped++
     } catch { skipped++ }
