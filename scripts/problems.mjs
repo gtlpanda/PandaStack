@@ -1,0 +1,209 @@
+// Rank repeated problems in retained hunt and papercut records.
+import { basename, dirname, join, resolve } from 'node:path'
+import { AGENTS, printable, readReports, scrub, summarize } from '../core/skills/papercut/papercut.mjs'
+import { nativeCommonDirectory } from '../graphs/hunt/skills/bughunt/native-status.mjs'
+import { commandContext, commandFacts } from './problem-commands.mjs'
+import { scanHuntRecords } from './provider-report.mjs'
+
+const usage = 'Usage: pandastack problems [--repo PATH]... [--json]'
+const help = 'Reads saved hunt records and local papercuts. An empty rg or grep exit 1 is a normal search result.'
+const safe = value => printable(scrub(String(value)
+  .replace(/(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/g, '')
+  .replace(/\p{Cf}/gu, '').replace(/[\u2028\u2029]/g, '?')))
+const exampleLine = value => safe(value.split(/\r\n?|\n|[\u0085\u2028\u2029]/u)[0]).slice(0, 160)
+const example = path => ({ path: safe(path) })
+const order = (a, b) => a < b ? -1 : a > b ? 1 : 0
+const reproVerdicts = new Set(['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'ERROR'])
+
+function tally() {
+  const totals = new Map(), problems = new Map()
+  return {
+    count(kind, provider, step, known, path, hits) {
+      const scope = JSON.stringify([kind, provider, step])
+      const total = totals.get(scope) ?? { total: 0, unknown: 0 }
+      if (known) total.total++
+      else total.unknown++
+      totals.set(scope, total)
+      for (const { name, subject = name } of hits) {
+        const key = JSON.stringify([scope, subject])
+        const row = problems.get(key) ?? { kind, name, subject, provider, step, count: 0, example: example(path) }
+        row.count++
+        problems.set(key, row)
+      }
+    },
+    rows() {
+      return [...problems.values()].map(row => ({
+        ...row, ...totals.get(JSON.stringify([row.kind, row.provider, row.step])),
+      }))
+    },
+  }
+}
+
+function reproductionRows(record) {
+  if (!record.usable) return []
+  const rows = []
+  const findings = new Set()
+  const { history, findings: saved } = record.graph?.data ?? record.data
+  for (const entry of Array.isArray(history) ? history : []) {
+    if (entry?.node === 'run' && entry.kind === 'repro') {
+      rows.push(entry.verdict)
+      findings.add(entry.finding)
+    }
+  }
+  for (const finding of Array.isArray(saved) ? saved : []) {
+    const artifact = finding?.reproduction_artifact
+    if (!artifact || finding.stale === true || findings.has(finding.finding_id)) continue
+    if (artifact.written === true || artifact.verdict != null) rows.push(artifact.verdict)
+  }
+  return rows
+}
+
+function huntProblems(common, tally, diagnostic) {
+  const steps = [], commands = new Map(), runs = new Map(), contexts = new Map()
+  const note = (path, message, extra) => diagnostic(join(common, path), message, extra)
+  scanHuntRecords(common, {
+    step: row => steps.push(row),
+    run: row => {
+      const native = row.kind.startsWith('native-')
+      if (native) runs.set(row.path, row.intake)
+      if (row.provider === 'claude') note(row.path, 'no step records', { provider: row.provider })
+      const path = native ? row.path + '/result.json' : row.graph?.path ?? row.path
+      for (const verdict of reproductionRows(row)) {
+        const hits = verdict === 'ERROR' ? [{ name: 'Reproduction ended ERROR' }] : []
+        const known = reproVerdicts.has(verdict)
+        tally.count('reproduction-error', row.provider, 'reproduction', known, join(common, path), hits)
+        if (!known) note(path, 'unknown reproduction verdict')
+      }
+    },
+    issue: ({ path, reason }) => {
+      if (reason === 'superseded' || reason === 'current') return
+      note(path, reason === 'unknown' ? 'unreadable or unclassified record' : reason)
+    },
+    protocol: ({ path, event }) => {
+      if (!['item.started', 'item.completed'].includes(event.type) || event.item?.type !== 'command_execution') return
+      const item = event.item
+      if (typeof item.id !== 'string' || !item.id) return note(path, 'command identity missing')
+      if (!commands.has(path)) commands.set(path, new Map())
+      const leaf = commands.get(path)
+      if (event.type === 'item.started' && leaf.has(item.id)) return
+      leaf.set(item.id, {
+        command: item.command,
+        exit: event.type === 'item.completed' ? item.exit_code : null,
+        output: typeof item.aggregated_output === 'string' ? item.aggregated_output.length > 0 : null,
+      })
+    },
+  })
+  for (const { provider, step, outcome, path, alternate } of steps) {
+    const location = join(common, path)
+    const hits = outcome === 'completed' ? [] : [{ name: 'Step ' + outcome }]
+    tally.count('step-outcome', provider, step, true, alternate ? join(common, alternate) : location, hits)
+    const leaf = commands.get(path)
+    if (!leaf?.size) continue
+    const directory = dirname(path)
+    if (!contexts.has(directory)) contexts.set(directory, commandContext(common, directory, runs.get(directory)))
+    const files = new Set()
+    let hasUnknown = false
+    for (const cmd of leaf.values()) {
+      const { tool, failed, files: reads } = commandFacts(cmd, contexts.get(directory))
+      hasUnknown ||= failed === null
+      for (const read of reads) files.add(read)
+      const failure = failed ? [{ name: safe(tool) + ' exited ' + cmd.exit }] : []
+      tally.count('command-failure', provider, step, failed !== null, location, failure)
+    }
+    if (hasUnknown) note(path, 'command outcome unknown', { provider, step })
+    tally.count('harness-read', provider, step, true, location, [...files].map(subject => ({
+      subject: safe(subject), name: "Reads PandaStack's " + safe(basename(subject)),
+    })))
+  }
+}
+
+function papercuts(diagnostic) {
+  try {
+    const { reports, skipped, path, lineNumbers } = readReports({ readOnly: true })
+    if (skipped) diagnostic(path, 'unreadable papercut records', { count: skipped, total: reports.length + skipped })
+    const groups = summarize(reports)
+    const totals = new Map(), locations = new Map(reports.map((report, i) => [report, lineNumbers[i]]))
+    for (const group of groups) {
+      const tool = group.tool.toLowerCase()
+      totals.set(tool, (totals.get(tool) ?? 0) + group.count)
+    }
+    return groups.map(group => {
+      const providers = [...new Set(group.agents.map(value => AGENTS.includes(value) ? value : 'unknown'))]
+      if (!providers.length) providers.push('unknown')
+      return {
+        kind: 'papercut', name: 'Papercut', step: safe(group.tool), subject: safe(group.signature),
+        provider: providers.join(', '), providers, count: group.count, total: totals.get(group.tool.toLowerCase()),
+        unknown: skipped ? null : 0,
+        example: { ...example(path), line: locations.get(group.latest), text: exampleLine(group.latest.actual) },
+      }
+    })
+  } catch {
+    diagnostic('papercuts.jsonl', 'could not read the papercut store')
+    return []
+  }
+}
+
+function textReport({ ranked, tooFewToTell, diagnostics }) {
+  const line = row => {
+    const { path, line, text } = row.example
+    const locator = line ? path + ':' + line : path
+    const unknown = row.unknown === null ? ' (unreadable reports, tool unknown)'
+      : row.unknown ? ' (' + row.unknown + ' more unknown)' : ''
+    return `${row.count}/${row.total ?? 'unknown'}${unknown}  ${row.provider} / ${row.step}  ${row.name}` +
+      `\n  ${locator}${text ? '  ' + text : ''}`
+  }
+  const gaps = diagnostics.map(gap => {
+    const provider = gap.provider ? gap.provider + ' / ' : ''
+    const count = gap.count ? ' (' + gap.count + '/' + gap.total + ')' : ''
+    return `  ${provider}${gap.message}${count} — ${gap.path}`
+  })
+  return ['Repeated problems', ...ranked.map(line), '', 'Too few to tell', ...tooFewToTell.map(line),
+    ...(gaps.length ? ['', 'Record gaps', ...gaps] : [])].join('\n')
+}
+
+export function problemsMain(args) {
+  if (args.length === 1 && args[0] === '--help') {
+    console.log(usage + '\n' + help)
+    return 0
+  }
+  const repos = []
+  let json = false
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--json' && !json) json = true
+    else if (args[i] === '--repo' && args[i + 1] && !args[i + 1].startsWith('--')) repos.push(args[++i])
+    else {
+      console.error(usage)
+      return 1
+    }
+  }
+  const counts = tally(), diagnostics = new Map(), seen = new Set()
+  const diagnostic = (path, message, data) => {
+    const entry = { path: safe(path), message, total: null, ...data }
+    diagnostics.set(JSON.stringify(entry), entry)
+  }
+  for (const repo of repos.length ? repos : ['.']) {
+    try {
+      const common = nativeCommonDirectory(repo)
+      if (seen.has(common)) continue
+      seen.add(common)
+      huntProblems(common, counts, diagnostic)
+    } catch { diagnostic(resolve(repo), 'could not read the hunt store') }
+  }
+  const rows = [...counts.rows(), ...papercuts(diagnostic)]
+  const byName = (a, b) => order(a.name, b.name) || order(a.provider, b.provider) || order(a.step, b.step) ||
+    order(a.subject, b.subject)
+  const report = {
+    ranked: rows.filter(r => r.count >= 3)
+      .sort((a, b) => b.count - a.count || b.count / b.total - a.count / a.total || byName(a, b)),
+    tooFewToTell: rows.filter(r => r.count < 3).sort(byName),
+    diagnostics: [...diagnostics.values()].sort((a, b) => order(a.path, b.path) || order(a.message, b.message)),
+  }
+  process.stdout.on('error', error => {
+    if (error.code !== 'EPIPE') {
+      console.error('pandastack problems: could not write the report output')
+      process.exitCode = 1
+    }
+  })
+  console.log(json ? JSON.stringify(report, null, 2) : textReport(report))
+  return 0
+}

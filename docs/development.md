@@ -42,6 +42,11 @@ and all graphs, and `validate.sh` and `install.sh` both refuse duplicates.
 | Settings | `settings.json` | merged into your own `~/.claude/settings.json` | Your values win; `permissions` is untouched. |
 | Status line | `core/bin/statusline.sh` | `~/.claude/bin/statusline.sh` | none |
 
+Run `node scripts/pandastack.mjs problems [--repo PATH]... [--json]` to find repeated problems in saved hunts and
+papercuts. It ranks issues seen at least three times and gives the observed count, total, and one example record.
+Repeated repo paths sharing the same Git common directory count once. A Claude ledger without step logs shows
+“no step records.” File-read counts cover recognizable file operands in saved commands.
+
 ## How a change reaches `main`
 
 1. **Build and check.** Build the change and run the selected commit checks.

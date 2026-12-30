@@ -1,0 +1,107 @@
+// Exercise the problem list through saved synthetic hunt and papercut records.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test as nodeTest } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { test as workflowTest } from '../scripts/workflow-harness.mjs'
+
+const test = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url ? nodeTest : workflowTest
+const cli = fileURLToPath(new URL('../scripts/pandastack.mjs', import.meta.url))
+const put = (path, data) => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, typeof data === 'string' ? data : JSON.stringify(data))
+}
+const event = (id, command, exit_code, aggregated_output = '', type = 'item.completed') => ({
+  type, item: { id, type: 'command_execution', command, exit_code, aggregated_output },
+})
+
+await test('tests/problems.test.mjs — counts opportunities and gaps without changing the stores', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'problems-')))
+  try {
+    const repo = join(root, 'repository'), alias = join(root, 'alias'), second = join(root, 'second')
+    for (const dir of [repo, second]) {
+      const init = spawnSync('git', ['init', '-q', '--template=', dir], { encoding: 'utf8' })
+      assert.equal(init.status, 0, init.stderr)
+    }
+    symlinkSync(repo, alias)
+    const state = join(repo, '.git/bughunt/sample'), run = join(state, 'native/hunt-123')
+    const installed = join(root, 'toolkit'), name = 'graphs/check/skills/sample/reader.mjs'
+    const target = join(state, 'tree', name)
+    for (const marker of ['spec/offering-capabilities.json', 'scripts/pandastack.mjs', name]) {
+      put(join(installed, marker), '')
+    }
+    put(target, '')
+    put(join(state, 'intake.json'), { repo, tree: join(state, 'tree') })
+    mkdirSync(join(run, 'config/skills'), { recursive: true })
+    symlinkSync(dirname(join(installed, name)), join(run, 'config/skills/sample'))
+    mkdirSync(join(state, 'repro/F1'), { recursive: true })
+    const review = 'a'.repeat(40)
+    const outcome = { head: review, status: 'escalate', coverage: [], findings: [], history: [
+      { node: 'run', kind: 'repro', finding: 'F1', verdict: 'ERROR' },
+      { node: 'run', kind: 'repro', finding: 'F2', verdict: 'REPRODUCED' },
+    ] }
+    put(join(run, 'result.json'), outcome)
+    const unexpected = join(repo, 'unexpected-write')
+    for (let i = 1; i <= 5; i++) {
+      const read = i <= 3 ? 'sed -n 1p ../../native/hunt-123/config/skills/sample/reader.mjs' : 'cat ' + target
+      const commands = [event('r', "/bin/bash -lc '" + read + "'", 0), event('r2', read, 0),
+        event('n', "rg 'never found' ./code", 1), event('g', "grep 'never found' ./code", 1),
+        event('x', 'cat missing', i <= 3 ? 2 : 0, 'PRIVATE_COMMAND_OUTPUT'),
+        event('x', 'cat missing', null, '', 'item.started'), event('write', 'touch ' + unexpected, 0),
+        event('u', 'wc -l README.md', null, '', 'item.started')]
+      put(join(run, '00' + i + '-advisor.jsonl'), commands.map(row => JSON.stringify(row)).join('\n') +
+        '\n' + (i === 1 ? '{\n' : '') + '{"type":"turn.failed"}\n')
+    }
+    const claude = join(second, '.git/bughunt/claude')
+    put(join(claude, 'run.js'), '')
+    put(join(claude, 'input.json'), '{}')
+    put(join(claude, 'result.json'), outcome)
+    const store = join(root, 'papercuts.jsonl')
+    const reports = [1, 2, 3].map(i => JSON.stringify({
+      at: '2026-01-01T00:00:0' + i + 'Z', tool: 'fixture', signature: 'old',
+      agent: i === 2 ? 'claude' : 'codex', tried: 'fixture scan', expected: 'ok',
+      actual: 'Authorization: Bearer TestSecret12345\u001b[0m\nPRIVATE_SECOND_LINE', fix: 'describe error',
+    }))
+    const bytes = '{\n' + reports.join('\n') + '\n'
+    put(store, bytes)
+    chmodSync(store, 0o644)
+    const call = (...args) => spawnSync(process.execPath, [cli, 'problems', ...args], {
+      cwd: repo, encoding: 'utf8', timeout: 10000, env: { ...process.env, PANDASTACK_PAPERCUT_DIR: root },
+    })
+    const args = ['--repo', repo, '--repo', alias, '--repo', second, '--repo', join(root, 'absent')]
+    const result = call(...args, '--json')
+    assert.equal(result.status, 0, result.stderr)
+    assert.doesNotMatch(result.stdout, /PRIVATE_|TestSecret12345|\\u001b/)
+    const { ranked, tooFewToTell, diagnostics } = JSON.parse(result.stdout)
+    assert.deepEqual(ranked.map(r => r.count), [5, 3, 3, 3])
+    const file = ranked.find(row => row.kind === 'harness-read')
+    assert.deepEqual([file.count, file.total, file.provider, file.step, file.subject], [3, 5, 'codex', 'advisor', name])
+    const command = ranked.find(row => row.kind === 'command-failure')
+    assert.deepEqual([command.count, command.total, command.unknown], [3, 30, 5])
+    assert.match(command.name, /cat/)
+    const reproductionErrors = tooFewToTell.filter(r => r.kind === 'reproduction-error')
+    assert.deepEqual(reproductionErrors.map(r => [r.count, r.total]), [[1, 2], [1, 2]])
+    assert.ok(reproductionErrors.every(r => existsSync(r.example.path)))
+    const papercut = ranked.find(row => row.kind === 'papercut')
+    assert.deepEqual([papercut.count, papercut.total, papercut.providers], [3, 3, ['claude', 'codex']])
+    assert.equal(papercut.example.path, store)
+    assert.equal(papercut.example.line, 4)
+    assert.equal(papercut.example.text, 'Authorization: Bearer <redacted: credential>')
+    assert.ok(diagnostics.some(d => d.provider === 'claude' && d.total === null && d.message === 'no step records'))
+    assert.ok(diagnostics.some(d => d.message === 'damaged protocol'))
+    assert.ok(diagnostics.some(d => d.message.includes('unreadable papercut')))
+    assert.ok(diagnostics.some(d => d.message.includes('hunt store')))
+    assert.equal(readFileSync(store, 'utf8'), bytes)
+    assert.equal(statSync(store).mode & 0o777, 0o644)
+    assert.equal(existsSync(unexpected), false)
+    assert.match(call(...args).stdout, /Too few to tell/)
+    assert.match(call('--help').stdout, /grep.*exit 1/)
+    assert.equal(call('--repo').status, 1)
+    assert.equal(call('--json', '--json').status, 1)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
