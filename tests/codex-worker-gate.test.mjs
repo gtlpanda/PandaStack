@@ -129,7 +129,7 @@ await test('a gate that is untrusted, changed, unlisted, missing on disk or swit
   await refused(c => { unlinkSync(c.gate) }, /gate\.mjs/)
   await refused(c => { writeFileSync(c.hooksFile, '{}') }, /missing/)
   await refused(c => { unlinkSync(c.hooksFile) }, /missing/)
-  await refused(c => { writeFileSync(c.hooksFile, readFileSync(c.hooksFile, 'utf8').replace('30', '1')) }, /not exactly/)
+  await refused(c => { writeFileSync(c.hooksFile, readFileSync(c.hooksFile, 'utf8').replace('"timeout":30', '"timeout":1')) }, /not exactly/)
   await refused(() => ({ PANDASTACK_REVIEW_GATE: '0' }), /PANDASTACK_REVIEW_GATE/)
   await refused(() => ({ PANDASTACK_GATE_GH: '/x/gh' }), /PANDASTACK_GATE_GH/)
   await refused(() => ({ HOME: '' }), /HOME/)
