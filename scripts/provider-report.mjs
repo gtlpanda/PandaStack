@@ -2,6 +2,7 @@
 import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, writeSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { LENSES, PROVIDERS, ledgerProblems } from '../core/skills/findings/findings.mjs'
+import { isDeclineMessage } from '../core/skills/native-runtime/codex-result.mjs'
 import { processGone, schemaProblems } from '../graphs/hunt/skills/bughunt/native-runner.mjs'
 import { nativeArtifactPath, nativeCommonDirectory, readNativeArtifact } from '../graphs/hunt/skills/bughunt/native-status.mjs'
 
@@ -110,9 +111,17 @@ function countDeclined(run, count) {
   return lenses
 }
 
+// How many of these bytes are finished lines. A whole event without its line break counts as one.
+function finishedLength(bytes) {
+  const lastLine = bytes.lastIndexOf(10) + 1
+  try { JSON.parse(decoder.decode(bytes.subarray(lastLine))) } catch { return lastLine }
+  return bytes.length
+}
+
 // Read at most the log limit and one sentinel byte on the same descriptor.
-// A changing or oversized snapshot never supplies a terminal event.
-function readProtocol(common, path, eventRead, damaged) {
+// A changing or oversized snapshot never supplies a terminal event. Only while its hunt may still run (`open`) can a log get
+// longer, or end in a line that is not finished: its step is writing it, and the finished lines count.
+function readProtocol(common, path, eventRead, damaged, open) {
   const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
   const fd = openSync(nativeArtifactPath(common, path), flags)
   try {
@@ -127,12 +136,13 @@ function readProtocol(common, path, eventRead, damaged) {
     while (used < bytes.length && (n = readSync(fd, bytes, used, bytes.length - used, null))) used += n
     const after = fstatSync(fd)
     if (used > protocolLimit || after.size > protocolLimit) return 'truncated'
-    if (used !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+    const grew = open && after.size > before.size
+    if (!grew && (used !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs)) {
       damaged?.()
       return 'unknown'
     }
 
-    const text = decoder.decode(bytes.subarray(0, used))
+    const text = decoder.decode(bytes.subarray(0, open ? finishedLength(bytes.subarray(0, used)) : used))
     let terminal = 'unknown'
     for (let start = 0, end; start < text.length; start = end + 1) {
       end = text.indexOf('\n', start)
@@ -149,21 +159,21 @@ function readProtocol(common, path, eventRead, damaged) {
       if (event?.type === 'turn.completed') terminal = 'success'
       if (event?.type === 'error' || event?.type === 'turn.failed') {
         const message = event.type === 'error' ? event.message : event.error?.message
-        if (typeof message === 'string' && message.startsWith('This content was flagged for possible cybersecurity risk.')) {
-          if (!eventRead) return 'declined'
+        if (isDeclineMessage(message)) {
           terminal = 'declined'
+          if (!eventRead) break
           continue
         }
         terminal = 'failed'
       }
     }
-    return terminal
+    return grew ? 'unknown' : terminal
   } finally { closeSync(fd) }
 }
 
-function readStepProtocol(common, path, observer, issue) {
+function readStepProtocol(common, path, observer, issue, open) {
   return readProtocol(common, path, observer?.protocol && (event => observer.protocol({ path, event })),
-    observer && (() => issue(path, 'damaged protocol')))
+    observer && (() => issue(path, 'damaged protocol')), open)
 }
 
 function readStatus(common, directory) {
@@ -224,7 +234,7 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
   for (const leaf of observed) {
     leaf.step = leafStep(leaf.id, leaf.row?.label, assignments[hunterSlot(leaf.id)])
     leaf.logfile = directory + '/' + leaf.id + '.jsonl'
-    try { leaf.protocol = readStepProtocol(common, leaf.logfile, observer, issue) }
+    try { leaf.protocol = readStepProtocol(common, leaf.logfile, observer, issue, state !== 'ended') }
     catch { // It stays unknown.
       if (observer && !['pending', 'active'].includes(leaf.row?.state)) issue(leaf.logfile, 'unreadable protocol')
     }
