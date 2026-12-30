@@ -1,12 +1,12 @@
 // Replay one saved finding with one PandaStack version. That version's own hunt runs, with every step before the
 // reproducer answered from the saved record, so only the reproducer reaches a model.
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isolation } from '../../graphs/hunt/skills/bughunt/evidence.mjs'
 import { runNativeProcess } from '../../graphs/hunt/skills/bughunt/native-runner.mjs'
-import { copyHunted, copyVersion, REPLAY_BASE, REPLAY_BRANCH } from './hunt-replay-copy.mjs'
+import { copyHunted, copyVersion, REPLAY_BASE, REPLAY_BRANCH, saveFiles } from './hunt-replay-copy.mjs'
 import { letSignalsIn } from './hunt-replay-pair.mjs'
 import { declinedHistory, SIDES } from './hunt-replay-plan.mjs'
 import { opensFile } from './hunt-replay-providers.mjs'
@@ -15,9 +15,12 @@ const HUNT = 'graphs/hunt/skills/bughunt'
 // Never a real program: a model step that escapes the seam below fails instead of being sent.
 const MODEL_STEP = 'hunt-replay-model-step'
 const SETTLED = ['REPRODUCED', 'PREEXISTING']
-// This host could not run the test: a tool is not installed, or the commit could not be exported. Not a file type that has
-// no runner, which the step chose.
-const NOT_RUN = /^the (?:(?:run|recheck) failed|test could not run at the (?:head|merge-base)): (?!no runner for )/
+// What evidence.mjs says when this host could not run the test: a tool is not installed or does not start, the commit could
+// not be exported, or the disk is full. Any other error is one the step's own test can cause, and counts against it.
+const HOST_ERROR = [
+  /^the test could not run at the (?:head|merge-base): (?:.* is not installed\b|reading \w+ failed: |checking out \w+ failed: |the runner could not start |spawnSync )/,
+  /^the (?:run|recheck) failed: (?:spawnSync |E(?:ACCES|AGAIN|DQUOT|IO|MFILE|NFILE|NOMEM|NOSPC|ROFS)\b)/,
+]
 const KEPT = ['repro', 'evidence', 'ledger.json', 'report.md']
 const after = (argv, flag) => argv[argv.indexOf(flag) + 1]
 
@@ -94,14 +97,16 @@ function prepareHunted(version, item, workspace) {
 
 /** Whether the finding is settled, or null when this host could not tell. A test that ended badly or in time out does not settle it. */
 export function settledBy({ verdict, reason } = {}) {
-  if (!isolation().pidns || !verdict || (verdict === 'ERROR' && NOT_RUN.test(reason))) return null
+  if (!isolation().pidns || !verdict || (verdict === 'ERROR' && HOST_ERROR.some(error => error.test(reason)))) return null
   return SETTLED.includes(verdict)
 }
 
 /** The `run` of runReplayPairs: one version of one item, through `provider`. */
-export async function replayArm(item, side, { version, settings, provider, target, workspace, logs, stopped, admit, retract, decline, leaveOut }) {
-  const lines = []
-  let answer = null, mismatch, stateDir, reportingLens
+export async function replayArm(item, side, { version, settings, provider, target, sources, workspace, logs, stopped, admit, retract, decline, leaveOut }) {
+  const lines = [], unsaved = []
+  // The logs are for people. One that cannot be saved, because the disk is full for example, changes no answer.
+  const save = async (name, copy) => { try { await copy() } catch (error) { unsaved.push(`${name}: ${error.message}`) } }
+  let answer = null, arm, mismatch, stateDir, reportingLens
   const processRunner = async (bin, argv, options) => {
     if (bin !== MODEL_STEP) return runNativeProcess(bin, argv, options)
     const role = options.env.PANDASTACK_HUNT_ROLE
@@ -122,12 +127,12 @@ export async function replayArm(item, side, { version, settings, provider, targe
     admit()
     await letSignalsIn()
     if (stopped()) { retract(); throw new Error('stopped before the step was sent') }
-    const sent = await provider.send(argv, options, [item.repo.root, item.repo.common])
+    const sent = await provider.send(argv, options, sources)
     answer = provider.read(sent)
     if (answer.outcome === 'declined') decline()
     if (answer.outcome === 'unwritten') leaveOut(answer.unwritten)
-    copyFileSync(sent.log, join(logs, 'step.jsonl'))
-    copyFileSync(`${sent.log}.stderr`, join(logs, 'step.stderr'))
+    await save('step.jsonl', () => copyFileSync(sent.log, join(logs, 'step.jsonl')))
+    await save('step.stderr', () => copyFileSync(`${sent.log}.stderr`, join(logs, 'step.stderr')))
     return sent.exit
   }
   try {
@@ -139,15 +144,16 @@ export async function replayArm(item, side, { version, settings, provider, targe
       isolationProbe: () => ({ pidns: true }) }).catch(error => ({ failure: error.message }))
     const artifact = ledger?.findings?.[0]?.reproduction_artifact ?? {}
     const suffix = target?.startsWith('opened:') ? target.slice('opened:'.length) : null
-    return { finished: answer?.outcome === 'finished' && code === 0, answered: ['finished', 'ended'].includes(answer?.outcome),
+    arm = { finished: answer?.outcome === 'finished' && code === 0, answered: ['finished', 'ended'].includes(answer?.outcome),
       endRun: mismatch ?? answer?.reason, settled: settledBy(artifact), verdict: artifact.verdict ?? null,
       commands: answer?.commands.length ?? null, tokens: answer?.tokens ?? null,
       opened: answer && suffix ? answer.commands.some(command => opensFile(command, suffix)) : null,
       ...(code === 0 ? {} : { error: failure ?? ledger?.reason ?? lines.at(-1) }) }
   } finally {
-    writeFileSync(join(logs, 'hunt.log'), lines.map(line => `${line}\n`).join(''))
-    for (const name of stateDir ? KEPT : []) {
-      if (existsSync(join(stateDir, name))) cpSync(join(stateDir, name), join(logs, name), { recursive: true, verbatimSymlinks: true })
+    await save('hunt.log', () => writeFileSync(join(logs, 'hunt.log'), lines.map(line => `${line}\n`).join('')))
+    for (const name of stateDir ? KEPT.filter(name => existsSync(join(stateDir, name))) : []) {
+      await save(name, () => saveFiles(join(stateDir, name), join(logs, name)))
     }
   }
+  return unsaved.length ? { ...arm, unsaved } : arm
 }

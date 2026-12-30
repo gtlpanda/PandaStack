@@ -76,12 +76,12 @@ function judge({ declined, success, answer, result, log, exit }) {
 }
 
 // Codex lets a step write in its own folder, in the temporary folders and in those the user's config adds. The host later
-// runs the version's code from beside the step's folder, and the hunted repository's installed packages (`sources`). So
+// runs the version's code from beside the step's folder, and the installed packages of every repository in the replay (`sources`). So
 // the added ones are dropped, and the temporary ones too when any of these is in one.
 function sandboxArgs({ cwd, env }, sources) {
   const set = value => ['-c', `sandbox_workspace_write.${value}`]
   const roots = ['/tmp', env.TMPDIR].filter(dir => dir && existsSync(dir)).map(dir => realpathSync(dir) + sep)
-  const temporary = [cwd, ...sources].some(path => roots.some(root => realpathSync(path).startsWith(root)))
+  const temporary = [cwd, ...sources].some(path => existsSync(path) && roots.some(root => realpathSync(path).startsWith(root)))
   return [...set('writable_roots=[]'), ...(temporary ? [...set('exclude_slash_tmp=true'), ...set('exclude_tmpdir_env_var=true')] : [])]
 }
 

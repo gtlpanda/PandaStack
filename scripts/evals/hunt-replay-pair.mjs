@@ -1,8 +1,9 @@
 // Run a planned replay one version at a time. A step is admitted only after its hold is saved, and a decline ends its
 // item for both versions, now and in every later replay.
-import { chmodSync, cpSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
+import { unlock } from './hunt-replay-copy.mjs'
 import { SIDES, replayHold, replayHolds } from './hunt-replay-plan.mjs'
 
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
@@ -10,16 +11,11 @@ const makeFolder = (path, recursive = false) => mkdirSync(path, { recursive, mod
 const notStarted = skipped => ({ finished: false, declined: false, unwritten: null, skipped })
 const OTHER = { declined: 'the other version was declined', unwritten: 'the other version wrote no test' }
 
-// A step may leave folders without write permission, whose files cannot be removed before it is given back. Links are not
-// followed: they lead to the shared packages.
-function makeRemovable(folder) {
-  chmodSync(folder, 0o700)
-  for (const entry of readdirSync(folder, { withFileTypes: true })) if (entry.isDirectory()) makeRemovable(join(folder, entry.name))
-}
+// A step may leave folders without write permission, whose files cannot be removed before it is given back.
 function removeFolder(folder) {
   try { rmSync(folder, { force: true, recursive: true }) }
   catch {
-    makeRemovable(folder)
+    unlock(folder)
     rmSync(folder, { force: true, recursive: true })
   }
 }

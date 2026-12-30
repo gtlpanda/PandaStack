@@ -219,5 +219,5 @@ export function planReplay(options, rows, stateDir) {
   for (const item of items) item.skip ??= replayHold(item, holds)
   const steps = 2 * items.filter(item => !item.skip).length
   if (steps > options.maxSteps) throw new Error(`${steps} model steps exceeds the limit of ${options.maxSteps}`)
-  return { items, steps, versions, strayHolds: holds.filter(({ branchKey, head }) => !branchKey && !head).map(({ file }) => file), out: outsideSources(options.out, sources), state, options }
+  return { items, steps, versions, strayHolds: holds.filter(({ branchKey, head }) => !branchKey && !head).map(({ file }) => file), out: outsideSources(options.out, sources), state, sources, options }
 }

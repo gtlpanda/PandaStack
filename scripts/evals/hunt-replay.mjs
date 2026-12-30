@@ -69,6 +69,7 @@ function armText(arm) {
   const settled = arm.settled === null ? 'result unknown' : arm.settled ? 'settled' : 'not settled'
   return `${settled}, ${arm.verdict ?? 'no verdict'}, ${arm.commands} commands, ${shown(arm.tokens)} tokens`
     + (arm.opened === null ? '' : arm.opened ? ', opened the target file' : ', did not open the target file')
+    + (arm.unsaved ? `, logs not saved (${arm.unsaved.join('; ')})` : '')
 }
 
 // The text and the numbers of a finished replay. Declines and answers without a test stand beside the decision and are no
@@ -105,7 +106,7 @@ export async function main(args, { env = process.env, print = console.log } = {}
   let versions, report
   const { signal } = await runReplayPairs(plan,
     (item, side, context) => replayArm(item, side, { ...context, version: versions[side], settings: options.arms[side],
-      provider: providers[side], target: options.target }),
+      provider: providers[side], target: options.target, sources: plan.sources }),
     async ({ work }) => { versions = await loadVersions(plan, work) },
     outcome => {
       report = replayReport(outcome, options.target)

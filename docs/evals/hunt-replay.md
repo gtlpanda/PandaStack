@@ -39,7 +39,7 @@ This prints the plan and sends nothing. **`--run` starts real, paid model steps.
 
 - **The host runs nothing a model step can write to.** The copies and logs are in a private folder beside the holds, wherever
   `--out` is, and are put in `--out` only after the last step. Codex steps get no extra writable folders from your Codex
-  settings. They lose the temporary folders too if the holds or the hunted repository are in one.
+  settings. They lose the temporary folders too if the holds, a version or any hunted repository of the replay is in one.
   **Not covered:** the test a model wrote, when `evidence.mjs` runs it. As in every hunt, it has no network but can
   write wherever you can, also in the copies.
 
@@ -51,8 +51,8 @@ A hold is one file in `~/.local/state/pandastack/hunt-replay/holds`, named after
 
 `scripts/evals/hunt-replay-decision.mjs` holds the whole rule. A pair counts when both versions wrote a test,
 neither was declined and this host could run both tests. When it could not, for example because pytest is not installed,
-the result is unknown and the pair is left out. A test that ran and failed for another reason, that ran out of time, or whose
-file type has no runner counts as not settled.
+the result is unknown and the pair is left out. Anything the test itself can cause counts
+as not settled: it failed for another reason, ran out of time, left a process behind, or has a file type without a runner.
 
 | Answer | When |
 |---|---|

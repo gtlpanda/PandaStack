@@ -1,7 +1,8 @@
 // Private copies for a hunt replay. The sources are only read: each copy has its own objects, refs and index, and only
 // installed packages are linked, as a normal hunt links them.
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, symlinkSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync } from 'node:fs'
+import { cp } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { gitEnv } from '../../graphs/hunt/skills/bughunt/git-env.mjs'
 
@@ -51,4 +52,20 @@ export function copyHunted({ root, common }, { head, mergeBase }, dir) {
     mkdirSync(join(dir, folder), { recursive: true })
     symlinkSync(installed, join(dir, folder, 'node_modules'))
   }
+}
+
+/** Gives back the permissions a step took from its own files and folders. Links are not followed: they lead to the shared packages. */
+export function unlock(path) {
+  const stat = lstatSync(path), needed = stat.isDirectory() ? 0o700 : stat.isFile() ? 0o400 : 0
+  if ((stat.mode & needed) !== needed) chmodSync(path, stat.mode | needed)
+  if (stat.isDirectory()) for (const name of readdirSync(path)) unlock(join(path, name))
+}
+
+/** Saves what a step left. A pipe or a socket has nothing to save. Not cpSync: it ends the process at a folder it cannot read. */
+export async function saveFiles(from, to) {
+  unlock(from)
+  await cp(from, to, { recursive: true, verbatimSymlinks: true, filter: path => {
+    const stat = lstatSync(path)
+    return stat.isFile() || stat.isDirectory() || stat.isSymbolicLink()
+  } })
 }
