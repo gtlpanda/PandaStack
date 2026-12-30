@@ -7,7 +7,7 @@ task, or a whole app idea, and it returns a change that has been:
 - planned;
 - built tests-first;
 - reviewed, QA'd and hunted for bugs;
-- released on your approval.
+- released, with production merges left to you.
 
 **How the work is organised.** *Graphs* do the work. A graph is a program in which
 code picks each next step; agents are leaves that do one bounded job and return
@@ -31,8 +31,8 @@ git clone https://github.com/gtlpanda/PandaStack.git && cd PandaStack && ./insta
 | [build](graphs/build/README.md) | `/build-app` | **Builds the approved backlog, unattended.** One fresh `/dev` session per slice, and a slice lands only after the driver's own checks. Then one QA pass over the whole branch and `/bughunt --fix`, then one PR for you. |
 | [dev](graphs/dev/README.md) | `/dev <task>` | **Builds one task, then commits it.** It plans the task (the advisor approves the plan; `--review` makes it wait for yours), builds it tests-first, and proves each acceptance criterion with a passing test. Then it runs the QA graph. |
 | [qa](graphs/qa/README.md) | `/loop` | **Keeps a branch green:** verify, fix, review, QA audit, until it passes or needs you. When the PR's head changes, it runs a fresh `/bughunt`. |
-| [release](graphs/release/README.md) | `/release-pr [PR#]` | **Releases a PR.** Writes the docs into the PR and checks readiness on the exact head. It merges once, after you approve that commit, then looks for deploy evidence for the merge commit. |
-| [hunt](graphs/hunt/README.md) | `/bughunt [PR# \| branch \| a..b]` | **Hunts a change for bugs.** Maps the change's impact, runs the specialist hunters it calls for, and has a blind skeptic challenge every finding, with the advisor refereeing. Each confirmed bug gets a reproduction test, run in a sandbox at the head and at the merge-base. `--fix` repairs reproduced bugs on their own branch, and an independent verifier checks each repair. |
+| [release](graphs/release/README.md) | `/release-pr [PR#]` | **Releases a PR.** Writes the docs into the PR and checks readiness on the exact head. It merges once, after you approve that commit or the repo's [merge policy](#how-it-decides) does, then looks for deploy evidence for the merge commit. |
+| [hunt](graphs/hunt/README.md) | `/bughunt [PR# \| branch \| a..b]` | **Hunts a change for bugs.** Maps the change's impact, runs the specialist hunters it calls for, and has a blind skeptic challenge every finding, with the advisor refereeing. Each confirmed bug gets a reproduction test, run in a sandbox at the head and at the merge-base. Areas a hunter left unread get one follow-up step, and the report names whatever is still unread. `--fix` repairs reproduced bugs on their own branch, and an independent verifier checks each repair. |
 | [autobuild](graphs/autobuild/README.md) | `autobuild run` | **Builds a feature list.** Takes a `features.json` whose acceptance tests are frozen and runs one fresh agent session per feature. A feature counts as done only when the gates pass. On Codex the host commits it; on Claude Code the session commits it, under a hook that reruns the gate. A final bug hunt closes the run (in PR-first mode, the hunt moves to the PR). `/autobuild` sets a project up. |
 | [security-audit](graphs/security-audit/README.md) | `/security-audit --full` | **Audits a whole repository's source**, with [Cloudflare's security-audit method](https://github.com/cloudflare/security-audit-skill). Read-only agents work over a snapshot of `HEAD`, a fresh verifier checks every candidate, and code writes the reports. It runs only on an explicit request. |
 
@@ -52,8 +52,17 @@ It stays outside the default install and release gates.
   - **`/loop`:** has no Codex entry point. On Codex, the QA graph runs through
     `graphs/qa/tool/qa-loop.mjs`, which `/build-app`'s driver uses for its final
     QA.
+  - **Sandbox:** the workers that edit files run in Codex's sandbox by default. You
+    can turn that off for your machine, and `/dev` then starts one
+    [only with the review gate in place](graphs/dev/README.md#native-codex-sandbox).
 - **Models:** the graphs' agents take each role's model from
   [`agent-config.json`](docs/configuration.md).
+
+**On each system.** Every PandaStack pull request is checked on Linux and macOS.
+- **Linux and WSL2:** the full set. A hunt's reproduction tests need a non-root user
+  and Linux's process isolation.
+- **macOS:** the graphs run, but a hunt there cannot reproduce a bug with a test. The
+  local run records and the decision queue also need Linux.
 
 ```
 /blueprint   interview → design → backlog                 ← you approve the design and the backlog
@@ -124,14 +133,24 @@ queue, credentials and Git history. Export committed work with
   - **PR-first projects:** a project can opt in to
     [PR-first delivery](docs/pr-first-delivery.md), which lets a draft PR open
     before the broad checks and the hunt. Its merge still needs a passing hunt.
+- **A declined step is a gap, never a pass.** A provider's safety filter sometimes
+  declines a hunt step. The report names it and the other steps still count. Another
+  provider can cover a declined hunter with `/bughunt --fill`, or you can assign that
+  kind of hunting to it up front
+  ([`bughuntLensProviders`](graphs/hunt/README.md)).
 - **You keep the irreversible steps.**
   - You approve the design and the backlog.
-  - `/release-pr` merges only the exact commit you approved.
+  - `/release-pr` asks you before it merges, and merges only that exact commit. It
+    skips the question only when the repo's merge policy passes: the PR goes into a
+    branch that is not production, its required checks are green, its hunt passed, it
+    touches no guarded files, and every code commit traces to a plan you approved. The default branch counts as production unless
+    `.pandastack/merge-policy.json` says otherwise, and `"autoMerge": false` there
+    turns this off.
   - Production deploys are never autonomous, and a rollback is only ever
     recommended.
 - **Models are fixed before a run starts.** They come from config and never
-  switch partway through. A failure stops and reports; it never retries on
-  another provider.
+  switch partway through. A failure stops and reports; PandaStack never moves the
+  work to another provider by itself.
 
 ## What has run for real
 
@@ -204,6 +223,9 @@ Records are in [`docs/evidence/`](docs/evidence/).
 
   Phases 1 and 2 are done: run records with a configuration doctor, and a shared
   decision queue ([`docs/managed-runs.md`](docs/managed-runs.md)).
+- **Browser checks in the normal flow.** The building blocks exist (the site QA
+  preview, a journey contract, a record of what a browser check saw, and slow-save
+  measurement), but no graph uses them yet.
 - **Running the code it audits.** `/security-audit` is source-only: no target code
   runs, so no finding is ever `confirmed`, and a report with none is not a clean
   bill of health.
@@ -282,9 +304,19 @@ this table.
   - `CLAUDE.md`, the global rules, kept to 200 lines;
   - `loop.md`, which `/loop` follows;
   - a status line.
+- **The `pandastack` command**, run from your checkout as
+  `node scripts/pandastack.mjs <command>`:
+  - `doctor`: checks a project's setup before a run;
+  - `gc`: shows the disk space finished hunts still use, and frees it with `--apply`
+    ([guide](docs/self-clean.md));
+  - `provider-report`: counts the hunt steps each provider completed or declined;
+  - `agent start --prepare`: prepares a Codex worker in its own clone and prints the
+    command that starts it;
+  - `decision` and `approve`: answer a queued question, or approve a plan.
 - **Shared skills:**
   - `/verify`: runs the project's tests, lint and typecheck, and ends with
     `VERIFY: PASS` or `VERIFY: FAIL`;
+  - `/seo-check`: checks a built site's HTML for missing or broken SEO tags;
   - `papercut`: agents file their own friction reports, kept on your machine.
 
 ## Documentation
@@ -295,6 +327,7 @@ this table.
 | [`docs/configuration.md`](docs/configuration.md) | models, concurrency, Codex endpoints, `/goal`, `/verify`, `/loop` |
 | [`docs/pr-first-delivery.md`](docs/pr-first-delivery.md) | opening a draft PR before broad review |
 | [`docs/managed-runs.md`](docs/managed-runs.md) | the configuration doctor, run records, decision waiting |
+| [`docs/self-clean.md`](docs/self-clean.md) | finding and removing what finished hunts leave on disk |
 | [`docs/development.md`](docs/development.md) | layout, where state lives, repo checks, CI, how a change reaches `main` |
 | [`graphs/autobuild/tool/README.md`](graphs/autobuild/tool/README.md) | every autobuild option, and how the Codex backend differs |
 | [`DECISIONS.md`](DECISIONS.md), [`retro.md`](retro.md) | why things are the way they are, and what shipped when |
