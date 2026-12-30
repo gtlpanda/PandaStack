@@ -84,9 +84,9 @@ function fchmodDir(dir) {
 }
 
 // Opens the store file without following a symlink at its name. 0600, this user's.
-function openStore(path, flags) {
+function openStore(path, flags, { readOnly = false } = {}) {
   let fd
-  try { fd = openSync(path, flags | constants.O_NOFOLLOW, 0o600) } catch (e) {
+  try { fd = openSync(path, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600) } catch (e) {
     if (e.code === 'ELOOP' || e.code === 'EMLINK') throw storeError(`refusing a symlinked papercut store: ${path}`)
     if (e.code === 'ENOENT') return null
     throw storeError(`cannot open ${path}: ${e.code || e.message}`)
@@ -95,7 +95,7 @@ function openStore(path, flags) {
     const st = fstatSync(fd)
     if (!st.isFile()) throw storeError(`papercut store is not a regular file: ${path}`)
     if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw storeError(`papercut store is not yours: ${path}`)
-    if ((st.mode & 0o077) !== 0) fchmodSync(fd, 0o600)
+    if (!readOnly && (st.mode & 0o077) !== 0) fchmodSync(fd, 0o600)
     return fd
   } catch (e) {
     closeSync(fd)
@@ -247,9 +247,50 @@ export function normalize(text) {
     .trim()
 }
 
-/** The grouping key: the same tool, the same command shape and the same failure. */
+const optionError = /^[ \t]*(?:[\w./-]+:[ \t]*)*(?:unknown|unrecognized|unsupported) (?:option|flag)[ \t]*:?[ \t]*["'`]?(-{1,2}[a-z][\w-]*)(?![\w-])/gim
+const missingCommand = /\b([\w][\w.-]*)(?::\s+command not found\b|\s+(?:is|was) not (?:installed|on (?:the )?PATH)\b)/gi
+
+function groupTool(fields) {
+  const tool = fields.tool.trim()
+  return /^shell profile \([\w.-]+ [\w.-]+ hook\)$/i.test(tool) && /\bbash\b/i.test(fields.actual)
+    ? tool.replace(/^shell/i, 'bash') : tool
+}
+
+// One word of a command as the key of a rejected option holds it: without the paths, numbers and ids that vary. Which
+// word is a subcommand cannot be told for every program, so scan1 and scan2 are one group, as they are elsewhere.
+function optionWord(word) {
+  const prefix = /^-{1,2}[\w-]+=/.exec(word)?.[0] ?? ''
+  const value = word.slice(prefix.length).replace(/^(['"])(.*)\1$/, '$2')
+  if (value.includes('/') && !value.startsWith('-')) return prefix + '<path>'
+  const folded = normalize(value)
+  return folded === value.toLowerCase() ? word : prefix + folded
+}
+
+function failureKey(fields) {
+  if (typeof fields.tried !== 'string' || typeof fields.actual !== 'string') return null
+  const tool = groupTool(fields)
+  const command = fields.tried.trim().replace(/\s+\([^\n]*\)$/, '')
+  const markers = new Set(Array.from(fields.actual.matchAll(optionError), match => match[1]))
+  if (markers.size === 1) {
+    const [flag] = markers
+    const words = command.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? []
+    if (words.some(word => word === flag || word.startsWith(flag + '='))) {
+      return ['unsupported option', tool, words.map(optionWord).join(' '), flag]
+    }
+  }
+  const hook = /^bash profile \(([\w.-]+) ([\w.-]+) hook\)$/i.exec(tool)
+  if (hook && command.split(/\s+/)[0] === hook[2] &&
+      Array.from(fields.actual.matchAll(missingCommand)).some(match => match[1] === hook[1])) {
+    return ['missing hook command', tool.toLowerCase()]
+  }
+  return null
+}
+
+const digest = parts => createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16)
+
+/** Group stable diagnostics when identifiable, with the legacy key as a fallback. */
 export function signature(fields) {
-  return createHash('sha256').update([fields.tool.toLowerCase(), normalize(fields.tried), normalize(fields.actual)].join('\n')).digest('hex').slice(0, 16)
+  return digest(failureKey(fields) ?? [fields.tool.toLowerCase(), normalize(fields.tried), normalize(fields.actual)])
 }
 
 // The repository the agent is working in: its top-level directory name only.
@@ -318,42 +359,54 @@ export function fileReport(raw, { env = process.env, cwd = process.cwd(), now = 
 // or foreign line is skipped instead of breaking the whole store.
 const RECORD_TEXT = ['at', 'tool', 'signature', 'tried', 'expected', 'actual', 'fix']
 function isRecord(r) {
-  return r !== null && typeof r === 'object' && !Array.isArray(r) && RECORD_TEXT.every(k => typeof r[k] === 'string')
+  return r !== null && typeof r === 'object' && !Array.isArray(r) && RECORD_TEXT.every(k => typeof r[k] === 'string') &&
+    ['agent', 'repo'].every(k => r[k] == null || typeof r[k] === 'string')
 }
 
 /** Every readable report, oldest first, and how many lines could not be read. */
-export function readReports({ env = process.env } = {}) {
+export function readReports({ env = process.env, readOnly = false } = {}) {
   const dir = storeDir(env)
+  const path = join(dir, STORE_FILE)
+  const empty = () => ({ reports: [], skipped: 0, path, lineNumbers: [] })
   let st
   try { st = lstatSync(dir) } catch (e) {
-    if (e.code === 'ENOENT') return { reports: [], skipped: 0, path: join(dir, STORE_FILE) }
+    if (e.code === 'ENOENT') return empty()
     throw storeError(`cannot read ${dir}: ${e.code || e.message}`)
   }
   if (st.isSymbolicLink()) throw storeError(`refusing a symlinked papercut store dir: ${dir}`)
-  const path = join(dir, STORE_FILE)
-  const fd = openStore(path, constants.O_RDONLY)
-  if (fd === null) return { reports: [], skipped: 0, path }
-  let text
-  try { text = readFileSync(fd, 'utf8') } catch (e) { throw storeError(`cannot read ${path}: ${e.code || e.message}`) } finally { closeSync(fd) }
-  const reports = []
+  const fd = openStore(path, constants.O_RDONLY, { readOnly })
+  if (fd === null) return empty()
+  let bytes
+  try { bytes = readFileSync(fd) } catch (e) { throw storeError(`cannot read ${path}: ${e.code || e.message}`) } finally { closeSync(fd) }
+  const reports = [], lineNumbers = []
+  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   let skipped = 0
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue
+  for (let start = 0, end, number = 1; start < bytes.length; start = end + 1, number++) {
+    end = bytes.indexOf(10, start)
+    if (end === -1) end = bytes.length
     try {
+      const line = utf8.decode(bytes.subarray(start, end))
+      if (!line.trim()) continue
       const r = JSON.parse(line)
-      if (isRecord(r)) reports.push(r)
+      if (isRecord(r)) {
+        reports.push(r)
+        lineNumbers.push(number)
+      }
       else skipped++
     } catch { skipped++ }
   }
-  return { reports, skipped, path }
+  return { reports, skipped, path, lineNumbers }
 }
 
 /** Groups reports by tool, then by signature; newest group first. */
 export function summarize(reports) {
   const groups = new Map()
   for (const r of reports) {
-    const key = `${r.tool}\u0000${r.signature}`
-    const g = groups.get(key) ?? { tool: r.tool, signature: r.signature, count: 0, first: r.at, last: r.at, agents: new Set(), repos: new Set(), latest: r }
+    const diagnosis = failureKey(r)
+    const tool = groupTool(r)
+    const sig = diagnosis ? digest(diagnosis) : r.signature
+    const key = JSON.stringify([tool, sig])
+    const g = groups.get(key) ?? { tool, signature: sig, count: 0, first: r.at, last: r.at, agents: new Set(), repos: new Set(), latest: r }
     g.count++
     if (r.at < g.first) g.first = r.at
     if (r.at >= g.last) { g.last = r.at; g.latest = r }

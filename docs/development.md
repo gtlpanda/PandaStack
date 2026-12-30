@@ -42,6 +42,16 @@ and all graphs, and `validate.sh` and `install.sh` both refuse duplicates.
 | Settings | `settings.json` | merged into your own `~/.claude/settings.json` | Your values win; `permissions` is untouched. |
 | Status line | `core/bin/statusline.sh` | `~/.claude/bin/statusline.sh` | none |
 
+Run `node scripts/pandastack.mjs problems [--repo PATH]... [--json]` to find repeated problems in saved hunts and
+papercuts. Issues seen at least three times are ranked within work lost, agent reports, detours, and failed commands.
+File reads in at least 90% of a role's steps with commands are treated as routine. Repeated repo paths sharing the
+same Git common directory count once. A Claude ledger without step logs shows “no step records.” A declined step
+counts once, from its step log or, without a readable log, from the list the hunt saved. When no step log of that hunt
+is left, the total is unknown. While a hunt runs, a step counts only when it was declined or has saved its own valid result, and a line under “Record gaps” says so.
+It counts as running while its lock is at most a day old and names a live process, on the machine that runs the hunt.
+A failed command is ranked under the program it ran only when its text can be read with certainty. Command substitution,
+a program named by a variable, or a launcher such as `timeout` cannot. One line under “Record gaps” counts those.
+
 ## How a change reaches `main`
 
 1. **Build and check.** Build the change and run the selected commit checks.
