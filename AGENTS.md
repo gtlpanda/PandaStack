@@ -49,10 +49,11 @@ remains compatible. Draft PR creation may precede review; merge/deploy still
 require their checks and authorization. No automatic push/merge/deploy in this
 hotfix. Do not alter the immutable pinned host.
 
-Work a provider declined stays open. No tool sends it to that provider again by
-itself, rewords it or switches provider. A hunt step, an autobuild feature or a
-/build-app slice may go to another configured provider from any session; no person
-has to release it first. This does NOT authorize any previously blocked
+Work a provider declined stays open. A hunt, autobuild and /build-app do not by
+themselves send it to that provider again, reword it or switch provider. A hunt step,
+an autobuild feature or a /build-app slice may go to another configured provider from
+any session; no person has to release it first. The security audit has no such rule:
+it can ask the same provider again. This does NOT authorize any previously blocked
 reproduction. Preserve the F2 shared-repository
 Git ownership/trust restriction, nested-capture orphan/overflow and filesystem-
 race restrictions. No safety-filter bypass, provider fallback, target audit,
