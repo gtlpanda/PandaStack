@@ -215,6 +215,10 @@ export function frozenFiles(ledger) {
   return [...new Set(Object.values(ledger.slices).flatMap(s => (s && s.status === 'done' && Array.isArray(s.frozen) ? s.frozen : [])))].sort()
 }
 
+// Whether commits on the integration branch may close the slice: a pending one, and a declined one, which another
+// provider may build outside the driver. A slice blocked for any other reason waits for a human's answer.
+export const mayLand = slice => slice.status === 'pending' || (slice.status === 'blocked' && slice.declinedBy !== undefined)
+
 // Applies one slice outcome and returns a new ledger (the input is not changed).
 //   {kind: 'landed', frozen: [test files]}   the slice merged; its tests freeze
 //   {kind: 'escalated', reason}              /dev or the driver's own checks failed
@@ -223,8 +227,8 @@ export function frozenFiles(ledger) {
 export function recordOutcome(ledger, id, outcome) {
   const next = JSON.parse(JSON.stringify(ledger))
   const s = sliceState(next, id)
-  if (s.status !== 'pending') throw new Error(`${id} is ${s.status}; only a pending slice takes an outcome`)
   const kind = outcome && outcome.kind
+  if (s.status !== 'pending' && !(kind === 'landed' && mayLand(s))) throw new Error(`${id} is ${s.status}; only a pending slice takes an outcome`)
   if (kind === 'landed') {
     if (!Array.isArray(outcome.frozen) || !outcome.frozen.every(f => typeof f === 'string' && f.trim())) throw new Error('a landed outcome needs frozen: [test files]')
     next.slices[id] = { ...s, status: 'done', replan: false, frozen: [...outcome.frozen].sort() }

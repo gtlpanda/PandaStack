@@ -106,7 +106,9 @@ re-plans, reasons, questions, and the test files it froze when it landed.
   that depends on a blocked slice is blocked too. The rest keep building.
 - **Declined:** a slice its provider declined is blocked too (`declinedBy` names
   the provider). It is never sent to that provider again, `unblock` refuses it,
-  and it stays open to another provider.
+  and it stays open to another provider. Merge the whole slice into the
+  integration branch at once, as `S<n>: ` commits that are not on the base branch: the
+  driver's next run records it as landed, without its own checks.
 - **Frozen tests:** when a slice lands, its test files freeze. A later slice
   that changes one does not land.
 - **Brakes:** the build stops and pings the human on the first of
@@ -115,6 +117,6 @@ re-plans, reasons, questions, and the test files it froze when it landed.
     (something shared is broken),
   - every remaining slice blocked.
 - **The way back in:** after a brake, `resume` starts the first two counters
-  over (the human has looked). A blocked slice stays blocked until `unblock`
+  over (the human has looked). A blocked slice that was not declined stays blocked until `unblock`
   gives it the human's answers; it then starts from a fresh plan with fresh
   counts, and keeps its earlier reasons and every earlier answer.
