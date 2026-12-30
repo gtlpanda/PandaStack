@@ -35,7 +35,7 @@
 // committed. Every git call in the fix worktree runs without hooks or
 // fsmonitor, in the sandbox environment.
 // Exit 0 when it ran, 1 on an error it could not run past, 2 on usage.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync, copyFileSync } from 'node:fs'
 import { join, dirname, extname, normalize, relative, basename, resolve, isAbsolute, delimiter } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -299,13 +299,37 @@ function captureResult(capture,result){
 }
 const CAPTURE_JS=join(dirname(VERIFY_SH),'retention.mjs')
 
-// Installed dependencies are not in git: link the repo's own, at the root and
-// for the test's package.
+// Installed dependencies are not in git: link the repo's own packages into the
+// export. The folder that holds the links is private to the run, so a tool that
+// keeps a cache in node_modules (.vite, .vitest-cache, .vite-temp) does not
+// write into the user's installed dependencies. A hidden folder is linked only
+// when it holds packages: the scripts of .bin can start one in .pnpm by its path.
+// Hidden files are the package manager's own records, so the run gets copies.
+const PACKAGE_FOLDERS = new Set(['.bin', '.pnpm', '.store', '.bun', '.prisma'])
+function linkPackages(entries, from, to) {
+  mkdirSync(to)
+  for (const entry of entries) {
+    const source = join(from, entry.name), target = join(to, entry.name)
+    if (!entry.name.startsWith('.') || PACKAGE_FOLDERS.has(entry.name)) symlinkSync(source, target)
+    else if (entry.isFile()) copyFileSync(source, target)
+  }
+}
+// What a node_modules path holds, or null when there is no folder that can be read.
+function installedEntries(path) {
+  try { return readdirSync(path, { withFileTypes: true }) }
+  catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES'].includes(error.code)) return null
+    throw error
+  }
+}
+
+// For one test: the packages at the root and those of the test's package.
 function linkDeps(repo, dir, pkgDir) {
   for (const d of new Set(['.', pkgDir])) {
     const from = join(repo, d, 'node_modules')
     const to = join(dir, d, 'node_modules')
-    if (existsSync(from) && existsSync(join(dir, d)) && !existsSync(to)) symlinkSync(from, to)
+    const entries = installedEntries(from)
+    if (entries && existsSync(join(dir, d)) && !existsSync(to)) linkPackages(entries, from, to)
   }
 }
 
@@ -315,15 +339,10 @@ function linkSuiteDeps(repo, dir) {
   for (const pkg of ['.', ...packageDirs(dir)]) {
     const from = join(repo, pkg, 'node_modules')
     const to = join(dir, pkg, 'node_modules')
-    if (!existsSync(from)) continue
+    const entries = installedEntries(from)
+    if (!entries) continue
     if (existsSync(to)) throw new Error(`suite dependency directory already exists: ${pkg}/node_modules`)
-    // Keep the container private so config bundlers/cache writers cannot write
-    // through a node_modules symlink into the user's installed dependencies.
-    mkdirSync(to)
-    for (const name of readdirSync(from)) {
-      if (name.startsWith('.') && name !== '.bin') continue
-      symlinkSync(join(from, name), join(to, name))
-    }
+    linkPackages(entries, from, to)
   }
 }
 

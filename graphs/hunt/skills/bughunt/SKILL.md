@@ -169,7 +169,7 @@ Before launching, tell the human:
   of each commit, with only an allowlist of the environment (no credentials),
   a timeout, and, where `unshare` works, no outside network (loopback stays up)
   and a process namespace that dies with the run. The tests can still read and
-  write files your user can, including the repo's linked `node_modules`, so run
+  write files your user can, including the installed packages it links to, so run
   `/bughunt` only on changes you are willing to execute locally.
 
 Note the start time first: `STARTED="$(date -u +%FT%TZ)"`. Then call the
