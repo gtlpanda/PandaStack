@@ -211,6 +211,27 @@ await test('when the run that was declined a reproduction saved no finding for i
   assert.equal(status(f).disposition, 'changes_requested')
 }))
 
+await test('a declined reproduction is not asked for again at its commit after later commits moved the finding', withFixture(async f => {
+  const quote = 'export const add = (a, b) => Number(a) + Number(b);'
+  const at = (line, title = BUG.title) => ({ logic: [{ ...BUG, title, line_range: [line, line], evidence: [{ file: 'index.mjs', line, quote }] }] })
+  // Prepared by intake alone, as a discover hunt is, so the branch keeps its ledger.
+  const discover = async options => {
+    f.prep.stateDir = intake({ repo: f.repo, branch: 'feature/test', base: 'main' }, '2026-01-01T00:00:00.000Z').doc.stateDir
+    const r = await hunt(f, options)
+    return { findings: r.ledger.findings, asked: r.sent.filter(label => label.startsWith('reproduce: ')) }
+  }
+  const move = line => commitCode(f, `${'// note\n'.repeat(line - 1)}${quote}\n`)
+  const first = move(10)
+  assert.deepEqual((await discover({ bugs: at(10), decline: ['reproduce: F1'] })).asked, ['reproduce: F1'])
+  for (const line of [15, 20]) {
+    const head = move(line), { findings, asked } = await discover({ bugs: at(line) })
+    assert.deepEqual([findings.map(x => [x.finding_id, x.line_range[0], x.head]), asked], [[['F1', line, head]], ['reproduce: F1']], 'the same finding, moved; a new commit is a new question')
+  }
+  f.git('reset', '-q', '--hard', first)
+  const again = await discover({ bugs: at(10, 'missing operand check accepts an empty argument') })
+  assert.deepEqual(again.findings.filter(x => x.head === first).map(x => [x.line_range[0], x.verification_status]), [[10, 'confirmed']])
+  assert.deepEqual(again.asked, [], 'codex declined it at this commit')
+}))
 await test('two declines are both recorded', withFixture(async f => {
   const r = await hunt(f, { decline: ['hunt: security', 'hunt: regression'] })
   assert.deepEqual(declinedIn(r.ledger), ['hunt: regression', 'hunt: security'])

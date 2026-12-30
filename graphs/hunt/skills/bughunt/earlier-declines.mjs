@@ -23,8 +23,9 @@ function ledgerFiles(common, skipped) {
 }
 
 // {lenses, reproductions, stops, repairs, unreadable}. reproductions is the declined findings, or 'all' when a run ended
-// before it saved the finding it was declined on. stops are steps a hunt cannot go on without; repairs are steps of a
-// repair hunt only. unreadable names what may hide a decline: the caller says so and goes on.
+// before it saved the finding it was declined on, or a later commit's hunt moved that finding. stops are steps a hunt
+// cannot go on without; repairs are steps of a repair hunt only. unreadable names what may hide a decline: the caller says
+// so and goes on.
 export function earlierDeclines(common, head, provider) {
   const lenses = new Set(), findings = [], stops = new Set(), repairs = new Set(), unreadable = new Set()
   let unknownFinding = false
@@ -33,7 +34,8 @@ export function earlierDeclines(common, head, provider) {
     const lens = LENSES.find(name => text === `hunt: ${name}`), id = /^reproduce: (F[1-9][0-9]*)$/.exec(text)?.[1]
     if (lens) return lenses.add(lens)
     if (id) {
-      const found = run.status === 'done' && Array.isArray(ledger.findings) ? ledger.findings.find(f => f?.finding_id === id) : null
+      // A later hunt that finds the bug again moves the finding to its own commit, so it no longer says where it was here.
+      const found = run.status === 'done' && Array.isArray(ledger.findings) ? ledger.findings.find(f => f?.finding_id === id && f.head === run.head) : null
       return found ? findings.push(found) : (unknownFinding = true)
     }
     if (/^(impact map$|skeptic: |referee: )/.test(text)) return stops.add(text)
