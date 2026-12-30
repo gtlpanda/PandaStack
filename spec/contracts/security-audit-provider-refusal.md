@@ -40,12 +40,13 @@ The first version of this section specified a repository-wide receipt that stopp
 
 **Native hunt.** A declined step is a gap in that one hunt. It is saved in the hunt's ledger (`declined`) before anything else happens; when that ledger cannot take it, it goes into a `ledger-declined-*.json` beside it. After a declined hunter or reproducer the other steps go on. After any other declined step the hunt ends unfinished. Before its first step a hunt reads the saved ledgers and does not send a step they name as declined to that provider again at the same commit. Another provider or another commit is not affected, and no person has to release anything. A lens nobody covered is still not a pass.
 
-**Security-audit graph (`audit-native.mjs`).** It has no rule of its own for a decline, and no receipt. A declined leaf is a failed leaf like any other (`LEAF_FAILED`, without the reason), and the same provider can be asked again:
+**Security-audit graph (`audit-native.mjs`).** It has the same rule. The journal saves a declined leaf before anything else happens, and the run keeps the step's name in `declined.json`. A step declined in this run, or in another run it finds at the same commit, is not sent to that provider again: not in a retry, not on `resume`, not by a new audit. The other work goes on, the report lists the step as declined, and the run ends `incomplete` (exit 5), never `complete`:
 
-- Reconnaissance, coverage critic, synthesis of new units and consolidation, or a validation or verification round in which every leaf fails: the stage is rejected and planned again, with the same prompts. After the third rejection in a row the command ends with `AUDIT: FAIL` and exit 1. `resume` starts three more attempts.
-- Hunter: its units go to a hunter of the next wave. Units that fail twice are `deferred` in the report, and the run can still end `complete`.
-- One validator or verifier of a round: its candidate or record goes to a new one in the next round.
-- A new audit at the same commit asks for everything again.
+- One reconnaissance researcher: the others are used and its area is a gap. All of them, or the synthesizer: nothing can be hunted, and the run ends with its report.
+- Hunter: its units are `deferred` at once. Validator: its candidate stays unvalidated. Verifier: its record is removed.
+- Coverage critic or minter: hunting stops, and what was found is still validated. Consolidation: each candidate is validated as it stands.
+
+A unit that a later audit cuts under another canonical ID counts as a new step. A run kept outside the repository's audit directory and not named with `--prior`, or deleted, is not known. Another run's journal that cannot be read is named in the report. A run by Claude keeps no such record and is not held back by one.
 
 ## 3. Honest saved status and partial report
 
