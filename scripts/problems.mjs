@@ -3,11 +3,12 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { AGENTS, printable, readReports, scrub, summarize } from '../core/skills/papercut/papercut.mjs'
 import { nativeCommonDirectory } from '../graphs/hunt/skills/bughunt/native-status.mjs'
 import { commandContext, commandFacts } from './problem-commands.mjs'
-import { readIntake, scanHuntRecords } from './provider-report.mjs'
+import { readIntake, scanHuntRecords, writeReport } from './provider-report.mjs'
 
 const usage = 'Usage: pandastack problems [--repo PATH]... [--json]'
 const help = 'Reads saved hunt records and local papercuts. An empty rg or grep exit 1 is a normal search result.\n' +
-  'Git exit 1 can also be a result for grep, show-ref, diff with --quiet or --exit-code, and merge-base --is-ancestor.'
+  'Git exit 1 can also be a result for grep, show-ref, diff with --quiet or --exit-code, and merge-base --is-ancestor.\n' +
+  'A failed command that cannot be read with certainty gets no name. One line under "Record gaps" counts these.'
 const ROUTINE_READ_SHARE = 0.9
 const groups = [
   ['Work lost', ['step-outcome', 'reproduction-error']],
@@ -69,7 +70,7 @@ function reproductionRows(record, unassigned) {
   return attempts.map(artifact => artifact.verdict)
 }
 
-function huntProblems(common, tally, diagnostic) {
+function huntProblems(common, tally, badExits, diagnostic) {
   const steps = [], commands = new Map(), contexts = new Map(), unfinished = new Set()
   const note = (path, message, extra) => diagnostic(join(common, path), message, extra)
   const contextOf = directory => {
@@ -111,18 +112,24 @@ function huntProblems(common, tally, diagnostic) {
       leaf.set(item.id, { exit, ...commandFacts({ command: item.command, exit, output }, contextOf(dirname(path))) })
     },
   })
-  for (const { provider, step, outcome, path, alternate, othersUnknown } of steps) {
+  for (const { provider, step, outcome, path, alternate, othersUnknown, saved } of steps) {
     const location = join(common, path)
-    // A step of a hunt that still runs is not lost: its outcome is not known yet.
-    const known = outcome !== 'unknown' || !unfinished.has(dirname(path))
-    const hits = outcome === 'completed' || !known ? [] : [{ name: 'Step ' + outcome }]
+    // While its hunt runs, a step can recover from any other end, such as an error event it logs when it reconnects.
+    const open = unfinished.has(dirname(path)) && outcome !== 'declined'
+    const known = !open || saved === true
+    const hits = open || outcome === 'completed' ? [] : [{ name: 'Step ' + outcome }]
     tally.count('step-outcome', provider, step, known, alternate ? join(common, alternate) : location, hits, othersUnknown)
     const leaf = commands.get(path)
     if (!leaf?.size) continue
     const files = new Set()
     let hasUnknown = false
-    for (const { tool, exit, failed, files: reads } of leaf.values()) {
-      hasUnknown ||= failed === null
+    for (const { tool, exit, failed, unread, files: reads } of leaf.values()) {
+      if (failed || unread) badExits.total++
+      if (unread) {
+        badExits.unread++
+        badExits.path ??= location
+      }
+      hasUnknown ||= failed === null && !unread
       for (const read of reads) files.add(read)
       const failure = failed ? [{ name: safe(tool) + ' exited ' + exit }] : []
       tally.count('command-failure', provider, step, failed !== null, location, failure)
@@ -202,6 +209,8 @@ export function problemsMain(args) {
     }
   }
   const counts = tally(), diagnostics = new Map(), seen = new Set()
+  // Over every hunt: the commands that failed, and those among them that have no name to rank.
+  const badExits = { total: 0, unread: 0, path: null }
   const diagnostic = (path, message, data) => {
     const entry = { path: safe(path), message, total: null, ...data }
     diagnostics.set(JSON.stringify(entry), entry)
@@ -211,9 +220,10 @@ export function problemsMain(args) {
       const common = nativeCommonDirectory(repo)
       if (seen.has(common)) continue
       seen.add(common)
-      huntProblems(common, counts, diagnostic)
+      huntProblems(common, counts, badExits, diagnostic)
     } catch { diagnostic(resolve(repo), 'could not read the hunt store') }
   }
+  if (badExits.unread) diagnostic(badExits.path, 'command could not be read', { count: badExits.unread, total: badExits.total })
   const rows = [...counts.rows(), ...papercuts(diagnostic)]
   const byName = (a, b) => order(a.name, b.name) || order(a.provider, b.provider) || order(a.step, b.step) ||
     order(a.subject, b.subject)
@@ -227,12 +237,5 @@ export function problemsMain(args) {
     tooFewToTell: rows.filter(r => r.count < 3).sort(byName),
     diagnostics: [...diagnostics.values()].sort((a, b) => order(a.path, b.path) || order(a.message, b.message)),
   }
-  process.stdout.on('error', error => {
-    if (error.code !== 'EPIPE') {
-      console.error('pandastack problems: could not write the report output')
-      process.exitCode = 1
-    }
-  })
-  console.log(json ? JSON.stringify(report, null, 2) : textReport(report))
-  return 0
+  return writeReport('problems', json ? JSON.stringify(report, null, 2) : textReport(report))
 }

@@ -1,39 +1,41 @@
 // Classify saved shell command metadata and recognize explicit reads of PandaStack files.
 import { readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { shellWords } from '../graphs/autobuild/tool/lib/shell-words.mjs'
+import { readSavedCommand } from './saved-command.mjs'
 
 const search = new Set(['grep', 'rg'])
 const readers = new Set(['cat', 'head', 'tail', 'nl', 'wc', 'sed', ...search])
-const shell = /(?:^|\/)(?:bash|sh|zsh)$/
-const shellFlags = /^-[a-z]*c[a-z]*$/i
-const shellOperators = new Set(['&&', '||', ';', '|', '&', '\n', '(', ')'])
 const plainPath = value => typeof value === 'string' && value.length > 0 && !/[\p{Cc}$`*?\[\]{}<>~]/u.test(value)
 const below = (root, path) => root === '/' || path.startsWith(root + '/')
 const physical = path => { try { return realpathSync(path) } catch { return null } }
 const isFile = path => { try { return statSync(path).isFile() } catch { return false } }
 const toolWord = /^[a-zA-Z0-9_][\w.-]{0,47}$/
 const gitOptionValue = /^--(?:config-env|git-dir|work-tree|namespace|super-prefix)$/
-const gitOption = /^--(?:no-pager|paginate|no-replace-objects|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|no-optional-locks|bare)$/
+const gitOption = /^(?:-[pP]|--(?:no-pager|paginate|no-replace-objects|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|no-optional-locks|bare))$/
 
+// {subcommand, args} of a git command, or null when its options leave the subcommand uncertain.
 function gitCommand(words) {
   for (let i = 1; i < words.length; i++) {
-    const word = words[i], option = word.split('=', 1)[0]
-    if (toolWord.test(word)) return { subcommand: word, args: words.slice(i + 1) }
-    if (word === '-C' || word === '-c' || gitOptionValue.test(word)) i++
-    else if (!gitOption.test(word) && !(word.includes('=') && gitOptionValue.test(option))) return null
+    const { text, splits } = words[i], option = text.split('=', 1)[0]
+    if (splits) return null
+    if (text === '-C' || text === '-c' || gitOptionValue.test(text)) {
+      if (words[++i]?.splits) return null
+    } else if (text.includes('=') && gitOptionValue.test(option)) continue
+    else if (toolWord.test(text)) return { subcommand: text, args: words.slice(i + 1) }
+    else if (!gitOption.test(text)) return null
   }
   return null
 }
 
-function gitExitIsAnswer(git, output) {
-  if (!git) return false
-  const { subcommand, args } = git
-  const separator = args.indexOf('--')
-  const flags = separator === -1 ? args : args.slice(0, separator)
+// Whether exit 1 is an answer: true, false, or null when an argument the shell fills in could make it one.
+function gitExitIsAnswer({ subcommand, args }, output) {
   if (subcommand === 'grep' || subcommand === 'show-ref') return output === false
-  if (subcommand === 'diff') return flags.includes('--quiet') || flags.includes('--exit-code')
-  return subcommand === 'merge-base' && flags.includes('--is-ancestor')
+  const asks = { diff: ['--quiet', '--exit-code'], 'merge-base': ['--is-ancestor'] }[subcommand]
+  if (!asks) return false
+  const separator = args.findIndex(({ text }) => text === '--')
+  const flags = separator === -1 ? args : args.slice(0, separator)
+  if (flags.some(({ text, literal }) => literal && asks.includes(text))) return true
+  return flags.every(({ literal }) => literal) ? false : null
 }
 
 export function commandContext(common, directory, intake) {
@@ -69,7 +71,6 @@ function operands(tool, args) {
   const paths = []
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
-    if (/^(?:[012]?>|[012]?<)/.test(arg)) break
     if (flags && arg === '--') {
       flags = false
       continue
@@ -102,14 +103,13 @@ function pandaFile(cwd, operand, context) {
 }
 
 // A successful straight chain establishes which literal readers ran and where.
-function readChain(tokens) {
+function readChain({ commands, operators }) {
+  if (operators.some((found, i) => found !== '&&' && !(i === commands.length - 1 && /^[;\n]$/.test(found)))) return []
   const reads = []
   let cwd = '.'
-  for (let start = 0; start < tokens.length;) {
-    const next = tokens.indexOf('&&', start)
-    const words = tokens.slice(start, next === -1 ? tokens.length : next)
-    if (words.some(word => shellOperators.has(word))) return []
-    const [bin, ...args] = words[0] === 'builtin' ? words.slice(1) : words
+  for (const words of commands) {
+    const texts = words.map(({ text }) => text)
+    const [bin, ...args] = texts[0] === 'builtin' ? texts.slice(1) : texts
     if (bin === 'cd') {
       const [dir] = args
       if (args.length !== 1 || !plainPath(dir) || dir.startsWith('-')) return []
@@ -117,48 +117,43 @@ function readChain(tokens) {
       cwd = isAbsolute(dir) ? resolve(dir) : join(cwd, dir)
     } else if (bin && readers.has(basename(bin))) reads.push({ cwd, bin: basename(bin), args })
     else return []
-    if (next === -1) break
-    start = next + 1
   }
   return reads
 }
 
-// shellWords splits at every & and |, also inside a redirection such as 2>&1, &>file, or >|file. Only their own
-// & or | is dropped here: quoted text and escapes stay as they are.
-const redirection = /\\[^]|'[^']*'|"(?:\\[^]|[^"\\])*"|(&>>?|[<>]&|>\|)/g
-const plainRedirections = text => text.replace(redirection, (match, operator) =>
-  !operator ? match : operator[0] === '&' ? ' >' : operator[0])
-
-// The words of a saved command, without the `bash -lc` around it.
-function commandWords(command) {
-  // shellWords puts the script of a bash or sh in place of its quoted word. Named zsh, it stays one word.
-  const words = shellWords(command.trimStart().replace(/^(['"]?)((?:[^\s'"]*\/)?)(?:ba)?sh\1(?=\s)/, '$1$2zsh$1'))
-  const wrapped = words.length > 2 && shell.test(words[0]) && shellFlags.test(words.at(-2)) &&
-    words.slice(1, -2).every(word => /^-[a-z]+$/i.test(word))
-  return shellWords(plainRedirections(wrapped ? words.at(-1) : command))
+// The name of what ran and whether exit 1 is its answer, or null when the command cannot be read with certainty.
+function commandName(command, output) {
+  if (!command) return null
+  const { program, commands: [words] } = command
+  if (!program) return { tool: 'shell command', answers: false }
+  // Exit 1 can also come from the shell, when it could not open a file and did not start the program.
+  const certain = answers => answers && command.opensFile ? null : answers
+  // Without its output, an empty search cannot be told from a failed one.
+  if (search.has(program)) return { tool: program, answers: output === null ? null : certain(!output) }
+  if (program !== 'git') return { tool: program, answers: false }
+  const git = gitCommand(words)
+  return git && { tool: 'git ' + git.subcommand, answers: certain(gitExitIsAnswer(git, output)) }
 }
 
+/**
+ * {tool, failed, unread, files} of a saved command. `failed` is null when that is not known. `unread` marks an exit other
+ * than 0 of a command that cannot be read with certainty, so what it means is not known. Its `tool` is null.
+ */
 export function commandFacts({ command, exit, output }, context) {
-  let tokens = []
-  if (typeof command === 'string' && command.length <= 32768) {
-    try { tokens = commandWords(command) } catch { /* Unparsed shell text supplies no file or command name. */ }
-  }
-  const compound = tokens.some(word => shellOperators.has(word))
-  const bin = compound ? '' : basename(tokens[0] ?? '')
-  const git = bin === 'git' ? gitCommand(tokens) : null
-  const tool = compound ? 'shell command' : git ? 'git ' + git.subcommand : toolWord.test(bin) ? bin : 'command'
-  const noMatch = search.has(bin) && output === false
-  const answer = exit === 1 && (noMatch || gitExitIsAnswer(git, output))
-  const failed = !Number.isInteger(exit) || exit < 0 || (search.has(bin) && exit === 1 && output === null)
-    ? null : exit !== 0 && !answer
+  const read = readSavedCommand(command)
+  const name = commandName(read, output)
+  const known = Number.isInteger(exit) && exit >= 0
+  let failed = null
+  if (known && exit === 0) failed = false
+  else if (known && name) failed = exit !== 1 ? true : name.answers === null ? null : !name.answers
   const files = new Set()
-  if (failed === false && context) {
-    for (const { cwd, bin, args } of readChain(tokens)) {
+  if (failed === false && context && read) {
+    for (const { cwd, bin, args } of readChain(read)) {
       for (const operand of operands(bin, args)) {
         const path = pandaFile(cwd, operand, context)
         if (path) files.add(path)
       }
     }
   }
-  return { tool, failed, files }
+  return { tool: name?.tool ?? null, failed, unread: !name && known && exit !== 0, files }
 }

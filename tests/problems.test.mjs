@@ -280,3 +280,125 @@ await test('tests/problems.test.mjs — open steps are lost work only when their
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+await test('tests/problems.test.mjs — in a hunt that still runs only a decline or a saved result is final', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'problems-reconnect-')))
+  const now = Date.now(), minute = 60_000
+  const failed = { type: 'turn.failed', error: { message: 'stream disconnected' } }, done = { type: 'turn.completed', usage: {} }
+  const leaf = (id, state) => ({ id, role: id.slice(4), label: id.endsWith('hunter') ? 'hunt: logic' : 'verify: F1', state })
+  try {
+    // One step per id. A provider logs `error` when it reconnects, and then goes on.
+    const steps = {
+      '002-skeptic': [{ type: 'error', message: 'Reconnecting... 1/5' }],
+      '003-skeptic': [failed],
+      '004-skeptic': [done],
+      '005-skeptic': [{ type: 'error', message: 'Reconnecting... 1/5' }, done],
+      '006-skeptic': [done],
+      '007-skeptic': [{ type: 'error', message: 'This content was flagged for possible cybersecurity risk.' }],
+      '008-skeptic': [],
+      '009-hunter': [done],
+      '010-hunter': [{ type: 'error', message: 'This content was flagged for possible cybersecurity risk.' }],
+    }
+    const states = ['active', 'failed', 'active', 'active', 'completed', 'blocked', 'failed', 'completed', 'blocked']
+    for (const [name, status] of [['with a status', true], ['without a status', false]]) {
+      for (const running of [true, false]) {
+        const repo = join(root, name.replaceAll(' ', '-') + running), state = join(repo, '.git/bughunt/sample')
+        const run = join(state, 'native/hunt-' + (now - minute))
+        assert.equal(spawnSync('git', ['init', '-q', '--template=', repo]).status, 0)
+        for (const [id, events] of Object.entries(steps)) put(join(run, id + '.jsonl'), events.map(value => JSON.stringify(value)).join('\n'))
+        // 002 has not finished its turn. The hunter's result has no lens token, so it does not answer what was asked.
+        for (const id of ['002', '006', '009']) {
+          put(join(run, id + '.schema.json'), { type: 'object', required: ['verdict'], properties: { verdict: { type: 'string' } } })
+          put(join(run, id + '.result.json'), { verdict: 'confirmed' })
+        }
+        if (status) put(join(run, 'status.json'), { version: 1, state: 'blocked', run: { id: 'hunt-' + (now - minute), head: 'a'.repeat(40) },
+          leaves: Object.keys(steps).map((id, i) => leaf(id, states[i])) })
+        if (running) put(join(state, 'native.lock/owner.json'), { pid: process.pid, at: new Date(now - 2 * minute).toISOString() })
+        const result = spawnSync(process.execPath, [cli, 'problems', '--repo', repo, '--json'],
+          { encoding: 'utf8', env: { ...process.env, PANDASTACK_PAPERCUT_DIR: root } })
+        assert.equal(result.status, 0, result.stderr)
+        const { ranked, tooFewToTell, diagnostics } = JSON.parse(result.stdout)
+        const all = [...ranked, ...tooFewToTell].filter(row => row.kind === 'step-outcome')
+        const rows = all.filter(row => row.step === 'skeptic')
+        const hunters = all.filter(row => row.step !== 'skeptic').map(row => [row.name, row.total, row.unknown]).sort()
+        assert.deepEqual(hunters, running ? [['Step declined', 1, 1]] : [['Step declined', 2, 0], ['Step unknown', 2, 0]], name)
+        if (running) assert.ok(!diagnostics.some(row => /invalid step result/.test(row.message)), name)
+        const names = rows.map(row => row.name).sort(), [{ total, unknown }] = rows
+        if (running) assert.deepEqual([names, total, unknown], [['Step declined'], 2, 5], name)
+        else assert.deepEqual([names, total, unknown], [['Step declined', 'Step ended', 'Step unknown'], 7, 0], name)
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await test('tests/problems.test.mjs — failed commands that cannot be read are one line, apart from the ranking', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'problems-unread-')))
+  try {
+    const repos = ['one', 'two'].map(name => join(root, name))
+    for (const repo of repos) {
+      assert.equal(spawnSync('git', ['init', '-q', '--template=', repo]).status, 0)
+      put(join(repo, '.git/bughunt/sample/native/hunt-1/002-skeptic.jsonl'), [
+        event('a', 'TOKEN=/very/secret $RUN', 1), event('b', 'TOKEN=/very/secret', 2), event('c', 'rg "$(cat words)"', 1),
+        event('d', 'rg "$(cat words)"', 0), event('e', 'TOKEN=/very/secret npm test', 1), event('f', 'LC_ALL=C rg nothing', 1),
+      ].map(value => JSON.stringify(value)).join('\n'))
+    }
+    const run = (...args) => {
+      const result = spawnSync(process.execPath, [cli, 'problems', ...repos.flatMap(repo => ['--repo', repo]), ...args],
+        { encoding: 'utf8', env: { ...process.env, PANDASTACK_PAPERCUT_DIR: root } })
+      assert.equal(result.status, 0, result.stderr)
+      assert.doesNotMatch(result.stdout, /secret|TOKEN/)
+      return result.stdout
+    }
+    const { ranked, tooFewToTell, diagnostics } = JSON.parse(run('--json'))
+    const rows = [...ranked, ...tooFewToTell].filter(row => row.kind === 'command-failure')
+    assert.deepEqual(rows.map(row => [row.name, row.count, row.total, row.unknown]), [['npm exited 1', 2, 6, 6]])
+    assert.deepEqual(diagnostics.filter(row => /command/.test(row.message)), [{
+      path: join(repos[0], '.git/bughunt/sample/native/hunt-1/002-skeptic.jsonl'), message: 'command could not be read', count: 6, total: 8 }])
+    assert.match(run(), /\nRecord gaps\n(?: .*\n)* {2}command could not be read \(6\/8\) — /)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await test('tests/problems.test.mjs — a report that is cut short is an error, a reader that stops is not', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'problems-output-')))
+  try {
+    // Each absent repository adds one line. Together they are longer than what a pipe holds.
+    const deep = join(root, ...Array.from({ length: 8 }, () => 'a'.repeat(200)))
+    const args = [cli, 'problems', ...Array.from({ length: 60 }, (_, i) => ['--repo', join(deep, 'absent-' + i)]).flat(), '--json']
+    const env = { ...process.env, PANDASTACK_PAPERCUT_DIR: root }
+    const file = join(root, 'report.json')
+    const shell = script => spawnSync('sh', ['-c', script, 'sh', process.execPath, ...args], { encoding: 'utf8', timeout: 20000, env: { ...env, REPORT: file } })
+    const full = shell('exec "$@" > "$REPORT"')
+    assert.equal(full.status, 0, full.stderr)
+    const size = statSync(file).size
+    assert.ok(size > 65536, `${size} bytes`)
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).diagnostics.length, 60)
+    // One block is 512 or 1024 bytes, depending on the shell.
+    const short = shell('ulimit -f 1 || exit 97; exec "$@" > "$REPORT"')
+    assert.ok(statSync(file).size < size, 'the file size limit had no effect')
+    assert.equal(short.status, 1)
+    assert.match(short.stderr, /pandastack problems: could not write the report output/)
+    const closed = shell('{ "$@"; echo "exit $?" >&2; } | head -c 1')
+    assert.match(closed.stderr, /^exit 0$/m)
+    // A pipe that does not block is full until its reader catches up.
+    const hook = join(root, 'hook.mjs')
+    writeFileSync(hook, `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const write = fs.writeSync
+let calls = 0
+fs.writeSync = (fd, bytes, at, length) => {
+  if (fd !== 1) return write(fd, bytes, at, length)
+  if (++calls % 2) throw Object.assign(new Error('fixture pipe full'), { code: 'EAGAIN' })
+  return write(fd, bytes, at, Math.min(length, 1000))
+}
+syncBuiltinESMExports()
+`)
+    const slow = spawnSync(process.execPath, ['--import', hook, ...args], { encoding: 'utf8', timeout: 20000, env })
+    assert.deepEqual([slow.status, slow.stderr, JSON.parse(slow.stdout).diagnostics.length], [0, '', 60])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

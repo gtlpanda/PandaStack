@@ -248,7 +248,7 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
   const refusedAnswer = id =>
     followUps(graph ?? { history: [] })[hunterSlot(id) - (graph?.routing?.lenses?.length ?? 0)]?.answered === false
   for (const { id, index, row, output, step, logfile, protocol } of observed) {
-    let outcome = row?.state === 'failed' || refusedAnswer(id) ? 'ended' : 'unknown'
+    let outcome = row?.state === 'failed' || refusedAnswer(id) ? 'ended' : 'unknown', saved = false
     try {
       if (protocol === 'truncated') issue(logfile, 'truncated')
       if (protocol === 'declined') outcome = 'declined'
@@ -256,22 +256,22 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
       // The protocol event alone does not prove that the worker exited zero.
       const hostAccepted = row ? row.state === 'completed' : (hostSucceeded && !refusedAnswer(id)) || (id === '001-impact-mapper' && mapperAccepted)
       const tokenAccepted = !id.endsWith('-hunter') || (lensTokens[step] && output?.lens_token === lensTokens[step])
-      if (protocol === 'success' && hostAccepted && tokenAccepted) {
+      if (protocol === 'success' && tokenAccepted) {
         const schema = readJson(common, directory + '/' + index + '.schema.json')
-        if (output && schema?.type === 'object' && schema.required?.length && !schemaProblems(output, schema).length) {
-          outcome = 'completed'
-        } else if (observer) issue(directory + '/' + index + '.result.json', 'invalid step result or schema')
+        saved = Boolean(output && schema?.type === 'object' && schema.required?.length && !schemaProblems(output, schema).length)
+        if (saved && hostAccepted) outcome = 'completed'
+        if (!saved && hostAccepted && observer) issue(directory + '/' + index + '.result.json', 'invalid step result or schema')
       }
     } catch { /* An unreadable or incomplete step stays unknown. */ }
     const alternate = !names.has(id + '.jsonl') && (snapshot.present ? directory + '/status.json'
       : names.has(id + '.jsonl.stderr') ? logfile + '.stderr' : undefined)
     // Only a step without a readable end can be the one that a listed decline is about.
     const listed = ['success', 'declined', 'failed'].includes(protocol) ? null : settle(step)
-    count('codex', listed ?? step, listed ? 'declined' : outcome, logfile, alternate || undefined)
+    count('codex', listed ?? step, listed ? 'declined' : outcome, logfile, alternate || undefined, saved ? { saved } : undefined)
   }
   for (const step of unlogged) {
     const path = saved === graph ? directory + '/result.json' : directory
-    count('codex', step, 'declined', path, undefined, !observed.length)
+    count('codex', step, 'declined', path, undefined, observed.length ? undefined : { othersUnknown: true })
     if (observer) issue(path, 'declined step without its log')
   }
 }
@@ -356,8 +356,8 @@ function nativeRecord(common, directory, entry) {
   if (!name && !isGraphResult(data) && status.data?.run?.id !== entry.name) return unknownRun(path)
   const kind = !name ? 'native-legacy' : name[1] === 'hunt' ? 'native-standalone' : 'native-autobuild'
   return { path, kind, provider: 'codex', time: name ? Number(name[2]) : NaN, status, data,
-    // A result that cannot be read may be one that is being written.
-    state: data == null && !status.present ? state : 'ended' }
+    // A result that cannot be read may be one that is being written. A folder without a time is from an old, ended run.
+    state: data == null && name ? state : 'ended' }
 }
 
 function lastRun(data) {
@@ -515,13 +515,14 @@ export const readIntake = (common, directory) => readJson(common, dirname(dirnam
 
 export function scanHuntRecords(common, observer) {
   const rows = new Map()
-  // othersUnknown: the hunt's other steps left no record, so this step is no part of a known total.
-  const count = (provider, step, outcome, path, alternate, othersUnknown) => {
+  // `more` is for the observer. othersUnknown: the hunt's other steps left no record, so this step is no part of a known
+  // total. saved: the step has its own valid result, whether or not the host has accepted it yet.
+  const count = (provider, step, outcome, path, alternate, more) => {
     if (!PROVIDERS.includes(provider)) provider = 'unknown'
     const key = provider + '/' + step
     if (!rows.has(key)) rows.set(key, { provider, step, completed: 0, declined: 0, ended: 0, unknown: 0 })
     rows.get(key)[outcome]++
-    if (path) observer?.step?.({ provider, step, outcome, path, ...(alternate && { alternate }), ...(othersUnknown && { othersUnknown }) })
+    if (path) observer?.step?.({ provider, step, outcome, path, ...(alternate && { alternate }), ...more })
   }
   const diagnostics = new Set()
   const issue = (path, reason = 'unknown') => {
@@ -530,7 +531,7 @@ export function scanHuntRecords(common, observer) {
     diagnostics.add(key)
   }
   const ledgerDeclines = (run, path) => countDeclined(run, (provider, step, outcome) => {
-    count(provider, step, outcome, path, undefined, true)
+    count(provider, step, outcome, path, undefined, { othersUnknown: true })
     if (observer) issue(path, 'listed in the ledger, no step records')
   })
   for (const record of runRecords(common)) {
@@ -555,6 +556,36 @@ export function scanHuntRecords(common, observer) {
   return { rows: [...rows.keys()].sort().map(key => rows.get(key)), diagnostics: [...diagnostics].sort() }
 }
 
+// What one write took. A pipe that does not block is full until its reader catches up.
+function writeSome(bytes, sent) {
+  for (;;) {
+    try { return writeSync(1, bytes, sent, bytes.length - sent) }
+    catch (error) {
+      if (error.code !== 'EAGAIN') throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
+    }
+  }
+}
+
+// Writes a report to standard output and returns the exit code. A file that takes only part of it is an error, which
+// console.log does not notice. A reader that has seen enough, such as head, is none.
+export function writeReport(command, text) {
+  try {
+    const bytes = Buffer.from(text + '\n')
+    let sent = 0
+    while (sent < bytes.length) {
+      const written = writeSome(bytes, sent)
+      if (written <= 0) throw Error('report output made no progress')
+      sent += written
+    }
+    return 0
+  } catch (error) {
+    if (error.code === 'EPIPE') return 0
+    console.error(`pandastack ${command}: could not write the report output`)
+    return 1
+  }
+}
+
 export function providerReportMain(args) {
   let repo = '.', json = false
   const seen = new Set()
@@ -575,25 +606,11 @@ export function providerReportMain(args) {
     console.error('pandastack provider-report: could not read the repository hunt store')
     return 1
   }
-  try {
-    const { rows, diagnostics } = report
-    for (const line of diagnostics) console.error(line)
-    const fields = ['provider', 'step', ...outcomes]
-    const output = json ? JSON.stringify(rows, null, 2)
-      : [fields.join('\t'), ...rows.map(row => fields.map(field => row[field]).join('\t'))].join('\n')
-    const bytes = Buffer.from(output + '\n')
-    let sent = 0
-    while (sent < bytes.length) {
-      const written = writeSync(1, bytes, sent, bytes.length - sent)
-      if (written <= 0) throw Error('report output made no progress')
-      sent += written
-    }
-    return 0
-  } catch (error) {
-    if (error.code === 'EPIPE') return 0
-    console.error('pandastack provider-report: could not write the report output')
-    return 1
-  }
+  const { rows, diagnostics } = report
+  for (const line of diagnostics) console.error(line)
+  const fields = ['provider', 'step', ...outcomes]
+  return writeReport('provider-report', json ? JSON.stringify(rows, null, 2)
+    : [fields.join('\t'), ...rows.map(row => fields.map(field => row[field]).join('\t'))].join('\n'))
 }
 
 function usage() {
