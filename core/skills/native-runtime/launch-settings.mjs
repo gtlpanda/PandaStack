@@ -11,11 +11,13 @@ const providers = new Map([
   ['claude', Object.freeze({
     binKey: 'claudeBin',
     loginStatusArgs: Object.freeze(['auth', 'status']),
+    launchProtocol: 'claude-cli',
     resultFormat: 'stream-json'
   })],
   ['codex', Object.freeze({
     binKey: 'codexBin',
     loginStatusArgs: Object.freeze(['login', 'status']),
+    launchProtocol: 'codex-cli',
     resultFormat: 'exec-jsonl',
     installLayout: 'codex-cli'
   })]
