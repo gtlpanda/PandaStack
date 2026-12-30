@@ -120,6 +120,8 @@ function runHelper(step, runDir, log) {
   return r.status === 0 && /^AUDIT: OK /.test(last)
 }
 
+const helperRefused = (step, runDir) => ({ code: 1, line: `AUDIT: FAIL the ${step} helper refused; run ${runDir} is left as it is` })
+
 function openJournal(runDir, native, grant, log) {
   const journal = openAuditJournal({ runDir, invocationLimit: native.maxBudget })
   // A refusal below must not leave the journal open (the owner lock would block the next open in this process).
@@ -157,7 +159,9 @@ function finished(runDir) {
 async function drive(runDir, own, log) {
   const native = readJson(join(runDir, NATIVE_DIR, NATIVE_RUN_FILE))
   if (!native || !Number.isSafeInteger(native.maxBudget) || !Number.isSafeInteger(native.grant)) throw Object.assign(new Error(`${runDir} is not a native run (no ${NATIVE_RUN_FILE})`), { name: 'NativeRefusal' })
-  // A finished run needs no journal, no Codex and no preflight: report where it ended.
+  // A finished run needs no journal, no Codex and no preflight: write its reports, if it was interrupted right before them, and report where it ended. Its journal would refuse to open.
+  const run = loadRun(runDir)
+  if (run.meta.run_status !== 'in_progress' && nextStep(run).step === 'report' && !runHelper('report', runDir, log)) return helperRefused('report', runDir)
   if (nextStep(loadRun(runDir)).step === 'done') return finished(runDir)
   const registry = loadRegistry()
   const host = createNativeCodexHost({ runDir, codexBin: findCodex(own.codexBin), authFile: findAuthFile(own.authFile) })
@@ -185,7 +189,7 @@ async function drive(runDir, own, log) {
       projectDeclines(runDir)   // before every step, a helper's too: no unit declined here or in another run at this commit is planned again
       if (stopRequested || controller.signal.aborted) return { code: 3, line: `AUDIT: PAUSED interrupted between stages; resume with: audit-native.mjs resume ${runDir}` }
       if (Object.hasOwn(HELPER_COMMANDS, next.step)) {
-        if (!runHelper(next.step, runDir, log)) return { code: 1, line: `AUDIT: FAIL the ${next.step} helper refused; run ${runDir} is left as it is` }
+        if (!runHelper(next.step, runDir, log)) return helperRefused(next.step, runDir)
         // A helper that said OK must have moved the run on; one that did not would be asked again forever.
         if (JSON.stringify(nextStep(loadRun(runDir))) === JSON.stringify(next)) return { code: 1, line: `AUDIT: FAIL the ${next.step} helper did not advance the run; run ${runDir} is left as it is` }
         continue
