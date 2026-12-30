@@ -10,6 +10,7 @@ import { settle } from '../scripts/workflow-pool.mjs'
 
 const summary = () => import('../scripts/ci-macos-summary.mjs')
 const workflow = () => readFileSync(new URL('../.github/workflows/test-macos.yml', import.meta.url), 'utf8')
+  .replaceAll('\r\n', '\n')
 const native = ({ reporter, passed, failed, cancelled, skipped, todo }) => [
   ['tests', passed + failed + cancelled + skipped + todo], ['suites', 0], ['pass', passed],
   ['fail', failed], ['cancelled', cancelled], ['skipped', skipped], ['todo', todo]
@@ -133,7 +134,7 @@ await test('fails the summary for missing totals or inconsistent success', async
 })
 
 await test('publishes the readable suites when a log read fails', () => {
-  const cli = fileURLToPath(new URL('../scripts/ci-macos-summary.mjs', import.meta.url))
+  const cli = new URL('../scripts/ci-macos-summary.mjs', import.meta.url)
   const directory = mkdtempSync(join(tmpdir(), 'mac-summary-'))
   try {
     const workflowLog = join(directory, 'mac-workflow.log')
@@ -146,7 +147,7 @@ await test('publishes the readable suites when a log read fails', () => {
     ].join('\n'))
     const run = (target, args = []) => {
       const result = spawnSync(process.execPath, [
-        ...args, cli, directory, target, 'success', 'success', 'success'
+        ...args, fileURLToPath(cli), directory, target, 'success', 'success', 'success'
       ], { encoding: 'utf8', timeout: 5000 })
       assert.ifError(result.error)
       assert.equal(result.signal, null)
@@ -154,6 +155,17 @@ await test('publishes the readable suites when a log read fails', () => {
     }
     assert.equal(run(destination).status, 0)
     assert.match(readFileSync(destination, 'utf8'), /\| Workflow \| 3 \| 3 \| 0 \| 0 \| success \|/)
+    const legacy = join(directory, 'legacy.md')
+    const legacyHook = `import { registerHooks } from 'node:module'
+      registerHooks({ load(url, context, nextLoad) {
+        const loaded = nextLoad(url, context)
+        if (url !== ${JSON.stringify(cli.href)}) return loaded
+        return { ...loaded, source: 'delete import.meta.main;\\n' + Buffer.from(loaded.source).toString('utf8') }
+      } })`
+    const legacyArgs = 'main' in import.meta
+      ? ['--import', 'data:text/javascript,' + encodeURIComponent(legacyHook)] : []
+    assert.equal(run(legacy, legacyArgs).status, 0)
+    assert.equal(readFileSync(legacy, 'utf8'), readFileSync(destination, 'utf8'))
     writeFileSync(destination, '')
     const receipt = join(directory, 'read-error.txt')
     const hook = `import fs from 'node:fs'
@@ -220,6 +232,34 @@ await test('lists crashes and stays red when native and fallback failures are am
   const crash = summarize([{ id: 'workflow', outcome: 'failure',
     log: '  FAIL tests/crash.test.mjs reported no test counts (exit SIGABRT)' }])
   assert.match(crash.text, /### Failures[\s\S]*tests\/crash\.test\.mjs/)
+})
+
+await test('lists workflow pool failures after a partial output line', async () => {
+  const { summarize } = await summary()
+  const counts = '{"pass":1,"fail":0,"skipped":0}'
+  const files = [
+    { label: 'tests/exit.test.mjs', code: 4, signal: null, countsText: counts, output: 'progress\r' },
+    { label: 'tests/crash.test.mjs', code: null, signal: 'SIGABRT', countsText: '' },
+    { label: 'tests/timeout.test.mjs', code: null, signal: 'SIGTERM', countsText: '', timedOutMs: 500 }
+  ].map(file => settle({ output: 'partial output', ...file }))
+  const log = files.map(file => file.text).join('') +
+    'TEST-WORKFLOW: 1 passed, 3 failed\n'
+  const { text, ok } = summarize([{ id: 'workflow', outcome: 'failure', log }])
+  assert.equal(ok, false)
+  assert.match(text, /\| Workflow \| 4 \| 1 \| 3 \| 0 \| failure \|/)
+  assert.match(text, /tests\/exit\.test\.mjs exited 4/)
+  assert.match(text, /tests\/crash\.test\.mjs reported no test counts \(exit SIGABRT\)/)
+  assert.match(text, /tests\/timeout\.test\.mjs still running after 500 ms/)
+  assert.doesNotMatch(text, /progress|partial output/)
+})
+
+await test('ignores a quoted workflow pool diagnostic in passing output', async () => {
+  const { summarize } = await summary()
+  const log = 'info:  FAIL tests/noise.test.mjs exited 9 after its tests passed\nTEST-WORKFLOW: 1 passed, 0 failed\n'
+  const { text, ok } = summarize([{ id: 'workflow', outcome: 'success', log }])
+  assert.equal(ok, true)
+  assert.match(text, /\| Workflow \| 1 \| 1 \| 0 \| 0 \| success \|/)
+  assert.doesNotMatch(text, /### Failures|noise\.test\.mjs/)
 })
 
 await test('caps the escaped failure list at 50 entries', async () => {

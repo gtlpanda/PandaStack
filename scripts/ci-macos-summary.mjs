@@ -1,6 +1,7 @@
 // Summarize captured macOS CI suite output and reject incomplete reports.
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const suites = { validation: 'Validation', workflow: 'Workflow', autobuild: 'Autobuild' }
 const failureLimit = 50
@@ -178,4 +179,9 @@ function main() {
   process.exitCode = ok ? 0 : 1
 }
 
-if (import.meta.main) main()
+function legacyMain() {
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) }
+  catch { return false }
+}
+
+if (import.meta.main ?? (process.argv[1] && legacyMain())) main()

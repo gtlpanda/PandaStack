@@ -132,6 +132,23 @@ await test('settle: malformed or missing counts never count as passing', () => {
   assert.deepEqual([ok.pass, ok.fail, ok.skipped, ok.text], [3, 0, 1, 'out\n'])
 })
 
+await test('settle: each pool diagnostic starts on a fresh line', () => {
+  const countsText = '{"pass":1,"fail":0,"skipped":0}'
+  const failures = [
+    [{ code: 4, countsText }, 'exited 4 after its tests passed'],
+    [{ code: null, signal: 'SIGABRT' }, 'reported no test counts (exit SIGABRT)'],
+    [{ timedOutMs: 500 }, 'still running after 500 ms (PANDASTACK_TEST_FILE_TIMEOUT_MS); killed']
+  ]
+  const endings = [['partial', 'partial\n'], ['done\n', 'done\n'], ['progress\r', 'progress\r\n'], ['', '']]
+  for (const [failure, diagnostic] of failures) {
+    for (const [output, prefix] of endings) {
+      const { text } = settle({ ...failure, output, label: 'sample.test.mjs' })
+      assert.equal(text, `${prefix}  FAIL sample.test.mjs ${diagnostic}\n`)
+    }
+  }
+  assert.equal(settle({ countsText, code: 0, output: 'partial', label: 'sample.test.mjs' }).text, 'partial')
+})
+
 await test('pool: "alone" files run first, one at a time, before any other file starts', async () => {
   const log = join(mkdtempSync(join(tmpdir(), 'workflow-pool-alone-')), 'spans')
   const span = name => `import { appendFileSync } from 'node:fs'
