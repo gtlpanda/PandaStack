@@ -125,8 +125,8 @@ await test('an earlier run of the hunt can be replayed at the commit it hunted',
   }
 }))
 
-await test('skips every hunt with a decline in its records, resolved, archived, on a finding or unreadable', () =>
-  withHunt(({ plan, item, ledger, save, hunts, repo, base, first, second, commit }) => {
+await test('skips every hunt with a decline in its records, by either provider, archived, on a finding or unreadable', () =>
+  withHunt(({ plan, item, ledger, save, hunts, base, first, second, commit }) => {
     const skipOf = () => plan([item()]).items[0].skip
     const other = declined => ({ ...ledger, key: 'other', findings: [], runs: [declined] })
     assert.equal(skipOf(), null)
@@ -134,6 +134,10 @@ await test('skips every hunt with a decline in its records, resolved, archived, 
       ['an archived run of the same branch', `${KEY}/ledger-earlier.json`, { ...ledger, runs: [{ head: base, declined: ['reproduce: F21'] }] }],
       ['a fill of the same branch', `${KEY}/fills/x-claude/ledger.json`, { ...ledger, runs: [{ head: base, declined: ['hunt: errors'] }] }],
       ['another branch at the same commit', 'other/ledger.json', other({ head: second, declined: ['hunt: errors'] })],
+      ['a decline by Claude', 'other/ledger.json', other({ head: second, declined: ['hunt: errors'], fill: { lenses: ['errors'], provider: 'claude' } })],
+      ['a declined skeptic', 'other/ledger.json', other({ head: second, declined: ['skeptic: F3'] })],
+      ['a declined repair', 'other/ledger.json', other({ head: second, declined: ['repair: F3 #1'] })],
+      ['a declined reproduction', 'other/ledger.json', other({ head: second, declined: ['reproduce: F3'] })],
       ['another branch at a commit under this one', 'other/ledger.json', other({ head: first, declined: ['hunt: errors'] })],
     ]
     for (const [name, file, value] of cases) {
@@ -146,23 +150,15 @@ await test('skips every hunt with a decline in its records, resolved, archived, 
     assert.equal(skipOf(), null, 'a decline already in the base is not part of this change')
     save('other/ledger.json', other({ head: commit('later'), declined: ['hunt: errors'] }))
     assert.equal(skipOf(), null, 'a decline on later work is not part of this change')
-    save('other/ledger.json', { ...other({ head: commit('elsewhere'), declined: ['hunt: errors'] }),
-      target: { ...ledger.target, kind: 'pr', pr: 7 } })
-    save(`${KEY}/ledger.json`, { ...ledger, target: { ...ledger.target, kind: 'pr', label: 'PR #7: title', pr: 7 } })
-    assert.equal(skipOf(), 'recorded decline in hunt history', 'the same pull request')
-    save('other/ledger.json', { ...other({ head: second, status: 'done' }) })
-    assert.equal(skipOf(), null, 'a pull request with no decline')
-    save('other/ledger.json', { ...other({ head: base, declined: ['hunt: errors'] }), target: { kind: 'pr' } })
-    assert.equal(skipOf(), 'uncertain refusal history', 'a decline on a pull request it does not name')
+    save('other/ledger.json', other({ head: second, declined: ['a step nobody knows'] }))
+    assert.equal(skipOf(), 'uncertain refusal history', 'a decline it cannot place')
     save('other/ledger.json', null)
     assert.equal(skipOf(), 'uncertain refusal history', 'an unreadable ledger')
     rmSync(join(hunts, 'other'), { recursive: true })
-    writeFileSync(join(repo, '.git', 'native-hunt-refusal.json'), '{}')
-    assert.equal(skipOf(), 'uncertain refusal history', 'an unreadable receipt')
-    rmSync(join(repo, '.git', 'native-hunt-refusal.json'))
-    save(`${KEY}/ledger.json`, { ...ledger, findings: [ledger.findings[0],
-      findingAt(second, 2, { reproduction_artifact: { written: false, reason: DECLINED_NOTE } })] })
-    assert.equal(skipOf(), 'recorded decline on a finding')
+    for (const mark of [{ reason: DECLINED_NOTE }, { reason: 'provider declined', declinedBy: 'codex' }]) {
+      save(`${KEY}/ledger.json`, { ...ledger, findings: [ledger.findings[0], findingAt(second, 2, { reproduction_artifact: { written: false, ...mark } })] })
+      assert.equal(skipOf(), 'recorded decline on a finding')
+    }
   }))
 
 await test('skips what an earlier replay left held, and stops on a hold it cannot read', () => withHunt(({ root, repo, base, first, second, plan, item }) => {

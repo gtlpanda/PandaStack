@@ -35,6 +35,17 @@ function row(provider, step, completed = 0, declined = 0, ended = 0, unknown = 0
   return { provider, step, completed, declined, ended, unknown }
 }
 
+const failedLog = JSON.stringify({ type: 'turn.failed', error: { message: privateText } })
+const declinedLog = JSON.stringify({ type: 'error', message: 'This content was flagged for possible cybersecurity risk.' })
+const goodLog = '{"type":"turn.completed"}'
+
+const runAt = (hour, head) => ({ head, at: `2026-12-26T${hour}:00:00.000Z`, mode: 'fix', status: 'done' })
+const logicCoverage = [{ lens: 'logic', status: 'covered' }]
+function logicLedger(runs, fields = {}) {
+  return { version: 1, key: 'sample', findings: [], runs, status: 'done',
+    target: { head: runs.at(-1).head }, coverage: logicCoverage, ...fields }
+}
+
 await test('reports step outcomes once and prints only fixed labels and counts', () => fixture(({ dir, repo, put }) => {
   const leaf = { id: '002-hunter', role: 'hunter', label: 'hunt: security' }
   const receipt = {
@@ -45,6 +56,7 @@ await test('reports step outcomes once and prints only fixed labels and counts',
     protocol: { path: runDir + '/002-hunter.jsonl', event: 'error', line: 1, bytes: 10, sha256: 'a'.repeat(64) },
     statusPath: runDir + '/status.json',
   }
+  // Receipts an older version kept are not read: the step's own log is the one record.
   put('bughunt/incidents/archived.json', receipt)
   put('native-hunt-refusal.json', receipt)
   put(runDir + '/status.json', {
@@ -63,6 +75,7 @@ await test('reports step outcomes once and prints only fixed labels and counts',
     put(runDir + '/' + id + '.result.json', result)
   }
   put(runDir + '/001-impact-mapper.jsonl', '{"type":"turn.completed"}\n')
+  put(runDir + '/002-hunter.jsonl', declinedLog)
   put(runDir + '/003-skeptic.jsonl', JSON.stringify({ type: 'turn.failed', error: { message: privateText } }) + '\n')
   put(runDir + '/006-advisor.jsonl', '{"type":"turn.completed"}\n')
   put('bughunt/sample/fills/fill/ledger.json', {
@@ -102,7 +115,6 @@ await test('treats absent, corrupt and symlinked records as unknown', () => fixt
   assert.deepEqual(JSON.parse(result.stdout), [
     row('claude', 'logic', 1),
     row('unknown', 'ledger', 0, 0, 0, 3),
-    row('unknown', 'refusal', 0, 0, 0, 1),
   ])
 }))
 
@@ -129,9 +141,6 @@ function receiptFor(repo, directory, leaf) {
   }
 }
 
-const failedLog = JSON.stringify({ type: 'turn.failed', error: { message: privateText } })
-const declinedLog = JSON.stringify({ type: 'error', message: 'This content was flagged for possible cybersecurity risk.' })
-const goodLog = '{"type":"turn.completed"}'
 const graphResult = (status, coverage = []) => ({ head, status, coverage, findings: [], history: [] })
 
 await test('counts autobuild native runs and ordinary Claude results independently of fill markers', () => fixture(({ repo, put }) => {
@@ -168,7 +177,7 @@ await test('attributes a standalone unstamped Claude ledger to the documented wo
   assert.deepEqual(JSON.parse(result.stdout), [row('claude', 'logic', 1)])
 }))
 
-await test('counts each declined leaf once when a run saves only the first receipt', () => fixture(({ repo, put }) => {
+await test('counts each declined step once from its log, beside an old receipt for only one of them', () => fixture(({ repo, put }) => {
   const first = { id: '001-hunter', role: 'hunter', label: 'hunt: security' }
   const second = { id: '002-hunter', role: 'hunter', label: 'hunt: contract' }
   put('bughunt/incidents/first.json', receiptFor(repo, runDir, first))
@@ -183,34 +192,21 @@ await test('counts each declined leaf once when a run saves only the first recei
   assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'contract', 0, 1), row('codex', 'security', 0, 1)])
 }))
 
-await test('picks up a receipt published just before the blocked status is read', () => fixture(({ dir, repo, put }) => {
-  const leaf = { id: '001-hunter', role: 'hunter', label: 'hunt: logic' }
-  put('pending-receipt.json', receiptFor(repo, runDir, leaf))
-  put(runDir + '/status.json', {
-    version: 1, state: 'blocked', run: { id: 'hunt-123', head }, leaves: [{ ...leaf, state: 'blocked' }],
-  })
-  const hook = join(dir, 'publish-receipt.mjs')
-  writeFileSync(hook, `import fs from 'node:fs'
-import { syncBuiltinESMExports } from 'node:module'
-const open = fs.openSync
-fs.openSync = function(file, ...rest) {
-  if (file === process.env.FIXTURE_STATUS) {
-    fs.copyFileSync(process.env.FIXTURE_PENDING, process.env.FIXTURE_RECEIPT)
+await test('counts the declines a ledger lists when no step log is left, and a malformed list as one unknown step', () => fixture(({ repo, put }) => {
+  const declined = ['hunt: security', 'reproduce: F1', privateText, 5]
+  put('bughunt/a/ledger.json', logicLedger([{ ...runAt(11, head), declined: ['skeptic: F2'] }, { ...runAt(12, 'b'.repeat(40)), declined }], {
+    coverage: [{ lens: 'logic', status: 'covered', provider: 'codex' }, { lens: 'security', status: 'not_covered', declinedBy: 'codex' }],
+  }))
+  for (const [name, bad] of [['b', 'hunt: logic'], ['c', null], ['d', {}]]) {
+    put('bughunt/' + name + '/ledger.json', logicLedger([{ ...runAt(13, head), declined: bad }], { coverage: [{ lens: 'logic', status: 'covered', provider: 'codex' }] }))
   }
-  return open(file, ...rest)
-}
-syncBuiltinESMExports()
-`)
-  const result = spawnSync(process.execPath, ['--import', hook, cli, 'provider-report', '--json'], {
-    cwd: repo, encoding: 'utf8', timeout: 15000,
-    env: {
-      ...process.env, FIXTURE_STATUS: join(repo, '.git', runDir, 'status.json'),
-      FIXTURE_PENDING: join(repo, '.git/pending-receipt.json'),
-      FIXTURE_RECEIPT: join(repo, '.git/native-hunt-refusal.json'),
-    },
-  })
+  const result = report(repo, '--json')
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'logic', 0, 1)])
+  assert.equal((result.stdout + result.stderr).includes(privateText), false)
+  assert.deepEqual(JSON.parse(result.stdout), [
+    row('codex', 'logic', 4), row('codex', 'reproducer', 0, 1), row('codex', 'security', 0, 1), row('codex', 'skeptic', 0, 1),
+    row('codex', 'step', 0, 1, 0, 4), row('unknown', 'run', 0, 0, 0, 1),
+  ])
 }))
 
 await test('requires host success evidence for a schema-valid successful protocol event', () => fixture(({ repo, put }) => {
@@ -245,13 +241,6 @@ function callWithHook({ dir, repo }, source, env = {}) {
   return spawnSync(process.execPath, ['--import', file, cli, 'provider-report', '--json'], {
     cwd: repo, encoding: 'utf8', timeout: 15000, env: { ...process.env, ...env },
   })
-}
-
-const runAt = (hour, head) => ({ head, at: `2026-12-26T${hour}:00:00.000Z`, mode: 'fix', status: 'done' })
-const logicCoverage = [{ lens: 'logic', status: 'covered' }]
-function logicLedger(runs, fields = {}) {
-  return { version: 1, key: 'sample', findings: [], runs, status: 'done',
-    target: { head: runs.at(-1).head }, coverage: logicCoverage, ...fields }
 }
 
 await test('counts retained Claude snapshots once and identifies the current ledger', () => fixture(({ repo, put }) => {
@@ -358,23 +347,15 @@ await test('uses host routing and token validation to separate hunter outcome ro
   ])
 }))
 
-await test('counts a valid refusal with a legacy native directory name', () => fixture(({ repo, put }) => {
+await test('counts a declined step in a native directory with an older name', () => fixture(({ repo, put }) => {
   const leaf = { id: '001-hunter', role: 'hunter', label: 'legacy hunter' }
-  put('native-hunt-refusal.json', receiptFor(repo, 'bughunt/sample/native/run', leaf))
+  put('bughunt/sample/native/run/status.json', {
+    version: 1, state: 'blocked', run: { id: 'run', head }, leaves: [{ ...leaf, state: 'blocked' }],
+  })
+  put('bughunt/sample/native/run/001-hunter.jsonl', declinedLog)
   const result = report(repo, '--json')
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'hunter', 0, 1)])
-}))
-
-await test('keeps a valid archive entry after a malformed receipt', () => fixture(({ repo, put }) => {
-  const leaf = { id: '001-hunter', role: 'hunter', label: 'hunt: logic' }
-  const valid = receiptFor(repo, runDir, leaf)
-  put('bughunt/incidents/00-bad.json', { ...valid, target: { ...valid.target, head: { toString: null } } })
-  put('bughunt/incidents/01-valid.json', valid)
-  const result = report(repo, '--json')
-  assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'logic', 0, 1), row('unknown', 'refusal', 0, 0, 0, 1)])
-  assert.match(result.stderr, /bughunt\/incidents\/00-bad\.json/)
 }))
 
 await test('keeps readable fills when the native directory is unavailable', () => fixture(({ repo, put }) => {
@@ -403,7 +384,7 @@ await test('uses successful host impact history even after a later failure', () 
 
 await test('counts a failure in saved host status even when protocol stdout is empty', () => fixture(({ repo, put }) => {
   const leaf = { id: '001-hunter', role: 'hunter', label: 'hunt: logic' }
-  put('native-hunt-refusal.json', receiptFor(repo, runDir, leaf))
+  put(runDir + '/001-hunter.jsonl', declinedLog)
   put(runDir + '/status.json', {
     version: 1, state: 'blocked', run: { id: 'hunt-123', head },
     leaves: [{ ...leaf, state: 'blocked' }, { id: '002-skeptic', role: 'skeptic', label: 'verify: F1', state: 'failed' }],
@@ -432,7 +413,6 @@ syncBuiltinESMExports()
 await test('does not diagnose a status that appears after its absent snapshot', () => fixture(f => {
   const { repo, put } = f
   const leaf = { id: '001-hunter', role: 'hunter', label: 'hunt: logic' }
-  put('native-hunt-refusal.json', receiptFor(repo, runDir, leaf))
   put(runDir + '/001-hunter.jsonl', declinedLog)
   put('staged-status.json', {
     version: 1, state: 'blocked', run: { id: 'hunt-123', head }, leaves: [{ ...leaf, state: 'blocked' }],
@@ -447,7 +427,7 @@ fs.readdirSync = (file, ...args) => {
 syncBuiltinESMExports()
 `, { FIXTURE_RUN: join(repo, '.git', runDir), FIXTURE_STAGED: join(repo, '.git/staged-status.json') })
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'logic', 0, 1)])
+  assert.deepEqual(JSON.parse(result.stdout), [row('codex', 'hunter', 0, 1)])
   assert.doesNotMatch(result.stderr, /unknown.*status\.json/)
 }))
 

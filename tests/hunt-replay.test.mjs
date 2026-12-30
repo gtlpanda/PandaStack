@@ -170,10 +170,12 @@ await test('an answer in words is held, because it may be a decline', withFixtur
 await test('a decline another hunt records during the replay stops the step', withFixture(async f => {
   const { child, ended } = f.start({ run: true }, { findings: ['F1', 'F2'], script: ['slow'] })
   while (!f.calls().length && child.exitCode === null) await new Promise(resolve => setTimeout(resolve, 20))
-  writeFileSync(join(f.repo, '.git/native-hunt-refusal.json'), '{}')
+  const other = join(f.repo, '.git/bughunt/other')
+  mkdirSync(other)
+  writeFileSync(join(other, 'ledger.json'), JSON.stringify({ runs: [{ head: gitRead(f.repo, ['rev-parse', 'HEAD']), declined: ['hunt: errors'] }] }))
   const { output } = await ended
   assert.equal(f.calls().length, 1, output)
-  assert.match(output, /new: not finished \(.*uncertain refusal history\)/)
+  assert.match(output, /new: not finished \(.*recorded decline in hunt history\)/)
 }))
 
 await test('a change to tests only is replayed through the lens that hunts it', withFixture(async f => {

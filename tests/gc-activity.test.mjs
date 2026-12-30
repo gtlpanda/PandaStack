@@ -102,12 +102,8 @@ await test('activity retains uncertain or active evidence and clears a complete 
     ['repo alias', 'binding-unavailable', f => { f.repo += '/.'; }], ['metadata denied', 'binding-unavailable', f => { f.denied = join(f.common, 'worktrees'); }], ['publication', 'binding-unavailable', f => put(join(f.state, 'report.md'), '')],    ...['native-hunt.lock', 'bughunt/foreign/native.lock'].flatMap(name => ['empty', 'owner', 'link'].map(type => [name + type, 'hunt-lock', f => {
       const p = join(f.common, name); fs.mkdirSync(dirname(p), { recursive: true }); if (type === 'link') fs.symlinkSync('absent', p); else if (type === 'owner') put(join(p, 'owner.json'), { pid: process.pid, secret: sentinel }); else fs.mkdirSync(p);
     }])),
-    ...[false, true].map(valid => ['receipt ' + valid, 'refusal-retained', f => {
-      const directory = 'bughunt/' + key + '/native/retained', leaf = { id: '001-hunter', role: 'hunter', label: sentinel };
-      put(join(f.common, 'native-hunt-refusal.json'), !valid ? sentinel : { version: 1, kind: 'provider_refusal', retryable: false, repository: f.common, run: { id: 'retained', directory },
-        target: { kind: 'branch', label: sentinel, base: 'main', head: f.candidate.head }, leaf, protocol: { path: directory + '/001-hunter.jsonl', sha256: '0'.repeat(64), bytes: 1, event: 'error', line: 1 }, observedAt: time('.000'), statusPath: directory + '/status.json' });
-    }]),
-    ['declined step, no receipt', 'refusal-retained', f => { const target = { head: 'a'.repeat(40) }; put(join(f.common, 'bughunt/foreign/ledger.json'),
+    ['old receipt', idle, f => put(join(f.common, 'native-hunt-refusal.json'), sentinel)],
+    ['declined step', idle, f => { const target = { head: 'a'.repeat(40) }; put(join(f.common, 'bughunt/foreign/ledger.json'),
       saveRun(emptyLedger('foreign'), { target }, { status: 'done', findings: [], declined: ['hunt: security'] }, time())); }],
     ...['.git/harness-dev/scope-active', '.git/harness-build/app/driver.pid', '.git/harness-build/app/session.pid', '.harness/loop.pid'].map(name => [name, 'local-marker', f => put(join(f.repo, name), sentinel)]),
     ['bad config', 'local-unavailable', f => put(join(f.repo, 'autobuild.json'), sentinel)], ['configured loop', 'local-marker', f => { put(join(f.repo, 'autobuild.json'), { stateDir: 'custom' }); put(join(f.repo, 'custom/loop.pid'), sentinel); }],

@@ -94,10 +94,11 @@ What differs from Claude:
   default), which counts the wait. If that timeout or the 26 h wait cap ends it first,
   the driver brakes (`USAGE_LIMIT_PAUSED` or exit 124 in its message), and `/build-app
   resume` after the reset runs the final QA over (spec/contracts/g4-limit-pause.md).
-- Provider refusal. A refused slice is not an escalated attempt: the run brakes
-  at once, `provider-refusal.json` is written in `STATE`, and every later run
-  refuses to start until a person removes that file. Refused work is never
-  retried, translated or rerouted.
+- Provider refusal. A declined slice is not an escalated attempt: it is recorded in
+  the ledger (`declinedBy`), it and its dependents wait, and the other slices go on.
+  It is never sent to that provider again and never reworded; it stays open to
+  another provider. The driver cannot hand one slice over yet: a build stays on the
+  provider it started on. A `provider-refusal.json` an older driver left stops nothing.
 
 Live proof: one live `--backend codex --no-pr` run built a one-slice backlog, ran the
 final QA and the fix-mode hunt on Codex, and pushed nothing
@@ -193,7 +194,8 @@ Blocked slices stay blocked: list them and point at `unblock`.
 Show the slice's `questions` from the ledger first. Redact the answer as
 `/blueprint` does (never a secret value), then
 `driver.mjs unblock --repo REPO --app <app> --slice S<n> --answer "<answer>"`
-(one `--answer` per answer). It fails unless `S<n>` is blocked, and refuses
+(one `--answer` per answer). It fails unless `S<n>` is blocked on a question or
+stuck (a declined slice has no question to answer), and refuses
 (exit 11) while a driver runs. The slice then starts from a fresh plan with
 every answer it was ever given. Then offer `resume`.
 
@@ -204,8 +206,8 @@ message says why it stopped. `graphs/build/README.md` has the graph.
 
 | Exit | Fix |
 |---|---|
-| `3` with a Codex provider refusal (`provider-refusal.json` in `STATE`) | `resume` cannot clear it: every run brakes again while the file exists. Report the message and stop; a person decides, and only they remove that file to try again. |
-| `3` any other brake (no `provider-refusal.json`), or a final QA or bug hunt that did not pass | Show the status message, then `/build-app resume` (section 5); landed slices and the final QA are kept. |
+| `3` and the message names a slice as declined | Every other slice that could land has landed. Report the slice as open, with the provider that declined it. `resume` never sends it there again, and `unblock` refuses it. |
+| `3` any other brake, or a final QA or bug hunt that did not pass | Show the status message, then `/build-app resume` (section 5); landed slices and the final QA are kept. |
 | `6` preflight | Fix the first preflight failure the message names (section 2, step 1), then `start` again. |
 | `7` the API stayed overloaded | Wait for the outage to clear, then `/build-app resume`. |
 | `8` a usage limit past the wait cap | Wait for the limit to reset, then `/build-app resume`. |

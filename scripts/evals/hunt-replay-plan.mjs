@@ -3,10 +3,10 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import { ledgerProblems, readRegularFile, DECLINED_NOTE } from '../../core/skills/findings/findings.mjs'
+import { ledgerProblems, readRegularFile, DECLINED_NOTE, PROVIDERS } from '../../core/skills/findings/findings.mjs'
+import { earlierDeclines } from '../../graphs/hunt/skills/bughunt/earlier-declines.mjs'
 import { safeGit } from '../../graphs/hunt/skills/bughunt/git-env.mjs'
-import { refusalCommon, refusalInventory } from '../../graphs/hunt/skills/bughunt/refusal-resolution.mjs'
-import { recordedDeclines, scopedRefusals } from '../../graphs/hunt/skills/bughunt/review-status.mjs'
+import { nativeCommonDirectory } from '../../graphs/hunt/skills/bughunt/native-status.mjs'
 
 export const SIDES = ['old', 'new']
 const SETTINGS = ['provider', 'model', 'effort']
@@ -92,7 +92,7 @@ function source(repo) {
   // Every checkout of the repository, so output cannot land in another one.
   const checkouts = gitRead(root, ['worktree', 'list', '--porcelain']).split('\n')
     .filter(line => line.startsWith('worktree ')).map(line => line.slice('worktree '.length))
-  return { root, common: refusalCommon(root), checkouts, revision: gitRead(root, ['rev-parse', '--verify', 'HEAD^{commit}']) }
+  return { root, common: nativeCommonDirectory(root), checkouts, revision: gitRead(root, ['rev-parse', '--verify', 'HEAD^{commit}']) }
 }
 
 function version(repo) {
@@ -106,21 +106,27 @@ function contains(root, ancestor, tip) {
   return status === 0
 }
 
-// The hunt's own rule: declined work is part of what `target` changes.
+// Whether the commit `head` is part of what `target` changes.
 const changes = (root, target, head) => contains(root, head, target.head) && !contains(root, head, target.mergeBase)
 
-// Why a past hunt may not be sent again, or null. The only reader of the hunt's own decline records: resolved
-// declines count too, and a record that cannot be read holds the item.
-export function declinedHistory({ root, common }, key, target) {
+// Every commit this branch was hunted at, from its own ledgers: the latest, those set aside, and its fills'.
+function huntedHeads(common, key) {
+  const own = join(common, 'bughunt', key), fills = join(own, 'fills')
+  const folders = [own, ...(existsSync(fills) ? readdirSync(fills).map(name => join(fills, name)) : [])]
+  return folders.flatMap(folder => readdirSync(folder).filter(name => /^ledger(?:-.+)?\.json$/.test(name))
+    .flatMap(name => JSON.parse(readRegularFile(join(folder, name))).runs.map(({ head }) => head)))
+}
+
+// Why a past hunt may not be sent again, or null. A hunt itself asks only about its own commit and provider. A replay
+// asks about both providers, every commit of the change, and every commit the branch was hunted at. A record that
+// cannot be read holds the item.
+export function declinedHistory({ root, common }, key, { mergeBase, head }) {
   try {
-    const history = recordedDeclines(common)
-    if (history.some(decline => decline.problem)) return 'uncertain refusal history'
-    const matches = ({ head, pr, file }) => file.startsWith(`bughunt/${key}/`) || (pr && Number(target.pr) === pr) ||
-      changes(root, target, head)
-    if (history.some(matches) || scopedRefusals(root, refusalInventory(common), () => target).length) {
-      return 'recorded decline in hunt history'
-    }
-    return null
+    const heads = new Set([...gitRead(root, ['rev-list', `${mergeBase}..${head}`]).split('\n'), ...huntedHeads(common, key)])
+    const found = [...heads].flatMap(commit => PROVIDERS.map(provider => earlierDeclines(common, commit, provider)))
+    if (found.some(({ unreadable }) => unreadable.length)) return 'uncertain refusal history'
+    const declined = ({ lenses, reproductions, stops, repairs }) => [lenses, reproductions, stops, repairs].some(steps => steps.length)
+    return found.some(declined) ? 'recorded decline in hunt history' : null
   } catch { return 'uncertain refusal history' }
 }
 
@@ -170,8 +176,9 @@ function planItem(row, number, repoOf) {
   }
   const repo = repoOf(row.repo)
   const { key, ledger, saved, target, finished } = savedHunt(repo, row.hunt)
-  const declined = [ledger, saved].some(({ findings }) =>
-    findings?.some?.(finding => finding?.reproduction_artifact?.reason === DECLINED_NOTE))
+  // declinedBy, or the note an older version left.
+  const declined = [ledger, saved].some(({ findings }) => findings?.some?.(finding =>
+    finding?.reproduction_artifact?.declinedBy || finding?.reproduction_artifact?.reason === DECLINED_NOTE))
   const skip = declinedHistory(repo, key, target) ?? (declined ? 'recorded decline on a finding' : null)
   const finding = saved.findings?.find?.(candidate => candidate?.finding_id === row.finding)
   if (!skip && (ledgerProblems(ledger).length || !finished || !finding || finding.head !== target.head || finding.stale ||

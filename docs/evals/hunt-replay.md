@@ -18,10 +18,12 @@ This prints the plan and sends nothing. **`--run` starts real, paid model steps.
 
 ## What it keeps
 
-- **Declined work is never sent again.** A hunt with a decline anywhere in its records is skipped. The two versions of
-  an item run one after the other. A decline is saved the moment it is read, and ends that item for both versions and
-  that hunt for every later replay, along with hunts of branches that build on it. The hunt's own records are read again
-  before each step. An answer that cannot be explained, or that is not in the asked form, is held the same way.
+- **Declined work is never sent again.** A hunt with a decline in its records is skipped, whichever provider
+  declined, at any commit of the change or any commit that branch was hunted at. This is stricter than a hunt, which
+  asks only about its own commit and provider. The two versions of an item run one after the other. A decline is
+  saved the moment it is read, and ends that item for both versions and that hunt for every later replay, along with
+  hunts of branches that build on it. The hunt's own records are read again before each step. An answer that cannot be
+  explained, or that is not in the asked form, is held the same way.
 - **Limit:** `--max-steps` (default 40) counts both versions together and is checked before anything starts.
 - **Same settings:** each version has its own provider, model and effort. If they differ, or a version would send
   something else, nothing is sent.

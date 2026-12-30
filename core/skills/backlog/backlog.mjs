@@ -154,7 +154,7 @@ function ledgerProblem(ledger) {
     if (s.status !== undefined && !['pending', 'done', 'blocked'].includes(s.status)) return `${id} has status ${JSON.stringify(s.status)}`
     for (const k of ['escalations', 'replans']) if (s[k] !== undefined && !count(s[k])) return `${id}.${k} must be a count`
     for (const k of ['replan', 'stuck']) if (s[k] !== undefined && typeof s[k] !== 'boolean') return `${id}.${k} must be true or false`
-    for (const k of ['reasons', 'questions', 'answers', 'frozen']) if (s[k] !== undefined && !strings(s[k])) return `${id}.${k} must be a list of text`
+    for (const k of ['reasons', 'questions', 'answers', 'frozen', 'declinedBy']) if (s[k] !== undefined && !strings(s[k])) return `${id}.${k} must be a list of text`
   }
   return null
 }
@@ -184,6 +184,7 @@ export function sliceState(ledger, id) {
     answers: Array.isArray(s.answers) ? s.answers : [],
     frozen: Array.isArray(s.frozen) ? s.frozen : [],
     stuck: s.stuck === true,
+    ...(Array.isArray(s.declinedBy) && s.declinedBy.length ? { declinedBy: s.declinedBy } : {}), // only a declined slice
   }
 }
 
@@ -218,6 +219,7 @@ export function frozenFiles(ledger) {
 //   {kind: 'landed', frozen: [test files]}   the slice merged; its tests freeze
 //   {kind: 'escalated', reason}              /dev or the driver's own checks failed
 //   {kind: 'needs-human', questions: [...]}  only a human can unblock it
+//   {kind: 'declined', provider}             the provider declined it: open to another provider, never sent to that one again
 export function recordOutcome(ledger, id, outcome) {
   const next = JSON.parse(JSON.stringify(ledger))
   const s = sliceState(next, id)
@@ -245,6 +247,9 @@ export function recordOutcome(ledger, id, outcome) {
   } else if (kind === 'needs-human') {
     if (!Array.isArray(outcome.questions) || !outcome.questions.length || !outcome.questions.every(q => typeof q === 'string' && q.trim())) throw new Error('a needs-human outcome needs questions')
     next.slices[id] = { ...s, status: 'blocked', replan: false, questions: outcome.questions }
+  } else if (kind === 'declined') {
+    if (typeof outcome.provider !== 'string' || !outcome.provider.trim()) throw new Error('a declined outcome needs the provider that declined it')
+    next.slices[id] = { ...s, status: 'blocked', replan: false, declinedBy: [...(s.declinedBy ?? []), outcome.provider] }
   } else {
     throw new Error(`unknown outcome kind ${JSON.stringify(kind)}`)
   }
@@ -253,10 +258,12 @@ export function recordOutcome(ledger, id, outcome) {
 
 // The human's way back in. Unblocks one slice: it starts over with a fresh
 // count, and every answer the human ever gave it, oldest first, so a second
-// unblock never drops the first decision. Throws unless the slice is blocked.
+// unblock never drops the first decision. Throws unless the slice is blocked. A declined slice asked no
+// question, and an answer would send it back reworded to the provider that declined it: that throws too.
 export function unblock(ledger, id, answers) {
   const s = sliceState(ledger, id)
   if (s.status !== 'blocked') throw new Error(`${id} is ${s.status}; only a blocked slice can be unblocked`)
+  if (s.declinedBy) throw new Error(`${id} was declined by ${s.declinedBy.join(', ')}; it stays open to another provider, and an answer does not reopen it`)
   if (!Array.isArray(answers) || !answers.length || !answers.every(a => typeof a === 'string' && a.trim())) {
     throw new Error('unblocking needs the human\'s answers: a non-empty list of text')
   }
@@ -278,7 +285,11 @@ export function brake(backlog, ledger) {
   if (escalated.length >= MAX_ESCALATED_SLICES) return `${escalated.length} different slices escalated with none landing in between (${escalated.join(', ')}): something shared is broken`
   const remaining = backlog.slices.filter(s => sliceState(ledger, s.id).status !== 'done')
   if (remaining.length && !nextSlice(backlog, ledger)) {
-    return `every remaining slice is blocked: ${remaining.map(s => s.id).join(', ')}`
+    const named = remaining.map(({ id }) => {
+      const { declinedBy } = sliceState(ledger, id)
+      return declinedBy ? `${id} (declined by ${declinedBy.join(', ')}; open to another provider)` : id
+    })
+    return `every remaining slice is blocked: ${named.join(', ')}`
   }
   return null
 }
