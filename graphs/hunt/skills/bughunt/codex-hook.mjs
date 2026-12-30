@@ -25,7 +25,7 @@
 //
 // --codex-home defaults to $CODEX_HOME, then $HOME/.codex. PANDASTACK_CODEX_BIN names the
 // codex binary (default: codex on PATH). Exit 0 on success, 1 on any failure, 2 on bad usage.
-import { readFileSync, writeFileSync, renameSync, rmSync, existsSync, realpathSync, statSync, lstatSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, isAbsolute } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
@@ -34,6 +34,7 @@ import { fileURLToPath } from 'node:url'
 export const MATCHER = 'Bash'
 export const TIMEOUT_SECONDS = 30
 const APP_SERVER_TIMEOUT_MS = 20_000
+const APP_SERVER_STOP_MS = 300
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 export class HookFileError extends Error {}
@@ -104,10 +105,18 @@ export function unmergeHooks(config, gate) {
   return { config: out, removed, shifted }
 }
 
+// The hooks file parsed, or null when there is none. Opened without blocking: a plain read of a named pipe would wait for a
+// writer and stop the whole process, its deadline included.
 function readHooksFile(file) {
-  if (!existsSync(file)) return null
-  let text
-  try { text = readFileSync(file, 'utf8') } catch (e) { throw new HookFileError(`cannot read ${file}: ${e.message}`) }
+  let fd, text
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK)
+    if (!fstatSync(fd).isFile()) throw new Error('not a regular file')
+    text = readFileSync(fd, 'utf8')
+  } catch (e) {
+    if (e.code === 'ENOENT') return null
+    throw new HookFileError(`cannot read ${file}: ${e.message}`)
+  } finally { if (fd !== undefined) closeSync(fd) }
   return parseHooksFile(text)
 }
 
@@ -139,9 +148,21 @@ export function writeHooksFile(file, config, fs = { writeFileSync, renameSync, r
 
 // ------------------------------------------------------------------ codex app-server
 
-// Runs one session of `codex app-server` (JSON-RPC over stdio) and hands `work` a `call`.
-export async function withAppServer(codexHome, work, { bin = process.env.PANDASTACK_CODEX_BIN || 'codex', timeoutMs = APP_SERVER_TIMEOUT_MS } = {}) {
-  const child = spawn(bin, ['app-server'], { cwd: codexHome, env: { ...process.env, CODEX_HOME: codexHome }, stdio: ['pipe', 'pipe', 'pipe'] })
+// Ends the app-server and waits until it is gone: asked first, then killed.
+async function stopServer(child) {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
+  const gone = new Promise(resolve => child.once('exit', resolve))
+  child.kill()
+  const force = setTimeout(() => child.kill('SIGKILL'), APP_SERVER_STOP_MS)
+  await gone
+  clearTimeout(force)
+}
+
+// Runs one session of `codex app-server` (JSON-RPC over stdio) and hands `work` a `call`. It ends, and the server with it,
+// when `work` does, at the timeout, or when `signal` aborts.
+export async function withAppServer(codexHome, work, { bin = process.env.PANDASTACK_CODEX_BIN || 'codex', timeoutMs = APP_SERVER_TIMEOUT_MS, env = process.env, args = [], signal } = {}) {
+  if (signal?.aborted) throw new Error(`${bin} app-server was cancelled`)
+  const child = spawn(bin, ['app-server', ...args], { cwd: codexHome, env: { ...env, CODEX_HOME: codexHome }, stdio: ['pipe', 'pipe', 'pipe'] })
   const pending = new Map()
   let nextId = 1
   let stderr = ''
@@ -171,29 +192,33 @@ export async function withAppServer(codexHome, work, { bin = process.env.PANDAST
     pending.set(id, msg => (msg instanceof Error ? reject(msg) : isObject(msg.error) ? reject(new Error(`${method}: ${msg.error.message || JSON.stringify(msg.error)}`)) : resolve(msg.result)))
     send({ id, method, params })
   })
-  let timer
+  let timer, cancel
+  const cancelled = new Promise((_, reject) => { cancel = () => reject(new Error(`${bin} app-server was cancelled`)) })
+  signal?.addEventListener('abort', cancel, { once: true })
   const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${bin} app-server did not answer within ${timeoutMs / 1000}s`)), timeoutMs) })
   try {
     return await Promise.race([(async () => {
       await call('initialize', { clientInfo: { name: 'pandastack-install', version: '1' } })
       send({ method: 'initialized' })
       return await work(call)
-    })(), timeout])
+    })(), timeout, cancelled])
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
     child.removeAllListeners('exit')
-    child.kill()
+    await stopServer(child)
   }
 }
+
+const listedHooks = listResult => (Array.isArray(listResult?.data) ? listResult.data : [])
+  .flatMap(e => (Array.isArray(e?.hooks) ? e.hooks : [])).filter(isObject)
 
 // Our user-level hook as hooks/list reports it, or null. Only a hook from the user layer whose
 // key names this hooks.json and whose command is exactly ours counts: a project-level hook
 // with the same command is not ours.
 export function findOurHook(listResult, hooksFiles, command) {
   const files = [].concat(hooksFiles)
-  const entries = isObject(listResult) && Array.isArray(listResult.data) ? listResult.data : []
-  const hooks = entries.flatMap(e => (isObject(e) && Array.isArray(e.hooks) ? e.hooks : []))
-  return hooks.find(h => isObject(h) && h.source === 'user' && h.command === command
+  return listedHooks(listResult).find(h => h.source === 'user' && h.command === command
     && typeof h.key === 'string' && files.some(f => h.key.startsWith(`${f}:`))) || null
 }
 
@@ -218,6 +243,62 @@ function hooksFileNames(codexHome) {
 
 async function listOurs(call, codexHome, command) {
   return findOurHook(await call('hooks/list', { cwds: [codexHome] }), hooksFileNames(codexHome), command)
+}
+
+// The gate files that hooks.json registers the way install does, whatever skills directory install was given.
+function registeredGates(config) {
+  const groups = Array.isArray(config?.hooks?.PreToolUse) ? config.hooks.PreToolUse : []
+  const commands = groups.flatMap(g => (Array.isArray(g?.hooks) ? g.hooks : [])).map(h => h?.command)
+  return commands.flatMap(c => /^node "(\/[^"$`\\\n\r]*\/bughunt\/gate\.mjs)"$/.exec(typeof c === 'string' ? c : '')?.[1] ?? [])
+}
+
+// The gate a session about to run in `env` must carry on its command line, as {key, command, hash}, only when Codex itself
+// reports an installed one trusted and it is exactly the entry install adds. Throws the reason otherwise: the caller must
+// not start that session. The session never reads hooks.json for it, so an uninstall after this check cannot take the gate
+// away; once the gate file is gone, the carried hook blocks every command. `gateArgs` is core's reviewGateArgs
+// (codex-exec.mjs), which the session's own arguments are built with too; the caller passes it, because this skill does not
+// declare core's native-runtime as an install dependency.
+export async function trustedReviewGate({ codexBin, env, gateArgs, signal, timeoutMs = APP_SERVER_TIMEOUT_MS }) {
+  for (const name of ['PANDASTACK_REVIEW_GATE', 'PANDASTACK_GATE_GH']) {
+    if (env[name] !== undefined) throw new Error(`the review gate cannot be relied on: the session's environment sets ${name}`)
+  }
+  const home = typeof env.HOME === 'string' && isAbsolute(env.HOME) ? env.HOME : null
+  if (!env.CODEX_HOME && home === null) throw new Error('the review gate cannot be found: the session has no CODEX_HOME and no absolute HOME')
+  const codexHome = env.CODEX_HOME || join(home, '.codex')
+  if (!isAbsolute(codexHome)) throw new Error(`CODEX_HOME must be an absolute path: ${codexHome}`)
+  // An install in another directory leaves the earlier entry in place, so one that cannot be used does not end the search.
+  const ends = Date.now() + Math.min(timeoutMs, APP_SERVER_TIMEOUT_MS)
+  const refused = []
+  for (const gate of gatesInOrder(readHooksFile(join(codexHome, 'hooks.json')), env, home)) {
+    const checked = await checkGate({ gate, codexHome, codexBin, env, gateArgs, signal, timeoutMs: Math.max(1, ends - Date.now()) })
+    if (checked.refused === undefined) return checked
+    refused.push(checked.refused)
+  }
+  throw new Error(refused.join(' Also: ') || `the review gate is missing in ${codexHome}. Run ./install.sh --codex`)
+}
+
+// The registered gates, each once: the one in the usual skills directory first, then the latest added.
+function gatesInOrder(config, env, home) {
+  const skills = env.PANDASTACK_CODEX_SKILLS_DIR || (home === null ? null : join(home, '.agents', 'skills'))
+  const usual = skills === null ? null : join(skills, 'bughunt', 'gate.mjs')
+  const gates = [...new Set(registeredGates(config).reverse())]
+  return [...gates.filter(g => g === usual), ...gates.filter(g => g !== usual)]
+}
+
+// One registered gate: what the session must carry, or {refused: the reason}. Throws when Codex could not be asked.
+async function checkGate({ gate, codexHome, codexBin, env, gateArgs, signal, timeoutMs }) {
+  if (!statSync(gate, { throwIfNoEntry: false })?.isFile()) return { refused: `the review gate is not installed: no file at ${gate}. Run ./install.sh --codex` }
+  const carried = `${gateCommand(gate)} || exit 2`
+  const listed = await withAppServer(codexHome, call => call('hooks/list', { cwds: [codexHome] }),
+    { bin: codexBin, env, signal, timeoutMs, args: gateArgs({ command: carried }) })
+  const hook = findOurHook(listed, hooksFileNames(codexHome), gateCommand(gate))
+  if (hook?.trustStatus !== 'trusted') return { refused: `the review gate is ${hook ? hook.trustStatus : 'missing'} in ${codexHome}. Run ./install.sh --codex` }
+  if (!entryIsExactlyOurs(readHooksFile(join(codexHome, 'hooks.json')), hook.key, hooksFileNames(codexHome), gate)) {
+    return { refused: `the review gate at ${hook.key} is not exactly the entry install adds` }
+  }
+  const own = listedHooks(listed).find(h => h.source === 'sessionFlags' && h.command === carried && h.matcher === MATCHER)
+  if (typeof own?.currentHash !== 'string' || !own.currentHash) return { refused: 'Codex did not accept the review gate as a hook of the session' }
+  return { key: own.key, command: carried, hash: own.currentHash }
 }
 
 // ------------------------------------------------------------------ CLI

@@ -5726,6 +5726,28 @@ before the merger dispatch). release-pr's codex row is `partial` via `codex-grap
   new findings.
 - **Tests:** 3 new in `declined-step.test.mjs`.
 
+## 133. An unsandboxed Codex worker carries its review gate, so an uninstall cannot take it away (2026-12-27)
+
+- **Bug (critical, hunt):** `/dev` checked the installed gate, then the worker read `hooks.json` again by itself. An
+  uninstall in between left a worker with no sandbox and no gate. The same gap covered the gate file: when a hook
+  cannot run, Codex lets the command through.
+- **Fix:** the worker gets the whole hook on its command line, with the hash Codex gave for exactly that hook in the
+  same call that reported the installed gate trusted. The hook is `node "<gate>" || exit 2`, so a gate that is gone or
+  crashes blocks. `codexExecArgs` refuses every unsandboxed launch without it, whoever the caller is.
+- **Also fixed:** a gate installed in a custom skills directory was not found (it is now read from `hooks.json`), and a
+  stalled check ignored the worker's deadline and cancel (its app-server is now stopped, by force if needed).
+- **Second hunt round:** a `hooks.json` that is a named pipe stopped the whole process, its deadline included (it is now
+  opened without blocking, and only a regular file is read); an older gate entry that cannot be used hid the trusted one;
+  an explicit `CODEX_HOME` was refused without a `HOME`; a cancel during a check that succeeded reported the token count
+  of an earlier attempt, on the audit launcher's path too; a warning that could not be saved stopped a sandboxed worker.
+  None of them let a worker run without its gate.
+- **Checked on the real Codex 0.180.0** with a stand-in for the model: with the hook entry removed after the check, and
+  with the entry and the gate file removed, the worker's command was blocked. Without `|| exit 2` it ran.
+- **Limits:** Codex skips a hook that runs past its 30-second timeout and runs the command (tested); the gate answers
+  within 25 seconds (entry 129). The gate covers shell commands only, as before.
+- **Tests:** 15 in `codex-worker-gate.test.mjs`, 2 in `native-codex-provider.test.mjs`, 1 in
+  `native-codex-source-only-provider.test.mjs`.
+
 ## 135. The review gate's off switch always works, and a cancelled gate leaves nothing running (2026-12-27)
 
 - **Bug (off switch):** the gate checks a `gh` or `git` command in a process of its own, and only that process read

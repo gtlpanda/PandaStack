@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MODE_FILE, readBuilderSandbox } from '../core/skills/native-runtime/codex-mode.mjs'
-import { codexExecArgs } from '../core/skills/native-runtime/codex-exec.mjs'
+import { codexExecArgs, reviewGateArgs } from '../core/skills/native-runtime/codex-exec.mjs'
 
 const MODE_URL = new URL('../core/skills/native-runtime/codex-mode.mjs', import.meta.url).href
 const BYPASS = '--dangerously-bypass-approvals-and-sandbox'
@@ -92,10 +92,11 @@ await test('a broken machine file is still named when the repository forces the 
   withHome('{', ({ env }) => keptOn(readBuilderSandbox({ env, repoValue: 'on' }), 'repository', /must be exactly/))
 })
 
-await test('unsandboxed swaps the sandbox flag for the bypass flag and changes nothing else', () => {
-  const plain = codexExecArgs(BASE), open = codexExecArgs({ ...BASE, unsandboxed: true })
+const reviewGate = { key: '/<session-flags>/config.toml:pre_tool_use:0:0', command: 'node "/h/bughunt/gate.mjs" || exit 2', hash: `sha256:${'a'.repeat(64)}` }
+await test('unsandboxed swaps the sandbox flag for the bypass flag, adds the review gate and changes nothing else', () => {
+  const plain = codexExecArgs(BASE), open = codexExecArgs({ ...BASE, unsandboxed: true, reviewGate })
   const at = plain.indexOf('--sandbox')
-  assert.deepEqual(open, [...plain.slice(0, at), BYPASS, ...plain.slice(at + 2)])
+  assert.deepEqual(open, [...plain.slice(0, at), BYPASS, ...plain.slice(at + 2, -1), ...reviewGateArgs(reviewGate), '-'])
   assert.equal(open.includes('--sandbox'), false)
 })
 await test('without the option, or with false, the arguments are what they were', () => {
@@ -106,9 +107,9 @@ await test('without the option, or with false, the arguments are what they were'
 })
 await test('a read-only or network step can never be unsandboxed', () => {
   for (const extra of [{ sandbox: 'read-only' }, { networkAccess: true }]) {
-    assert.throws(() => codexExecArgs({ ...BASE, ...extra, unsandboxed: true }), { code: 'INVALID_CODEX_EXEC_INPUT' })
+    assert.throws(() => codexExecArgs({ ...BASE, reviewGate, ...extra, unsandboxed: true }), { code: 'INVALID_CODEX_EXEC_INPUT' })
   }
   for (const unsandboxed of ['true', 1, null, 'off', {}]) {
-    assert.throws(() => codexExecArgs({ ...BASE, unsandboxed }), { code: 'INVALID_CODEX_EXEC_INPUT' }, JSON.stringify(unsandboxed))
+    assert.throws(() => codexExecArgs({ ...BASE, unsandboxed, reviewGate }), { code: 'INVALID_CODEX_EXEC_INPUT' }, JSON.stringify(unsandboxed))
   }
 })
