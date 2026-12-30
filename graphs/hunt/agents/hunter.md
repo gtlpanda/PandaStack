@@ -23,9 +23,12 @@ with real tests, so do not try to prove them by running anything.
    its `lens-token:` value into `lens_token`. A run without the right token is
    discarded.
 2. Work in the analysis tree you are given. It is checked out at the head under
-   review. Read the diff (`git diff <merge-base> <head>`), then each changed file
-   in full, then what the changed code calls and what calls it.
+   review. Read the diff (`git diff <merge-base> <head>`), then each changed file,
+   then what the changed code calls and what calls it.
    Read every changed file, tests included, before any unchanged neighbour.
+   **What counts as read:** a changed code or test file, in full; a changed document, contract or data file,
+   every changed hunk with the context you need to judge it. Unchanged text elsewhere in such a document,
+   contract or data file is not an unread area. A changed hunk you did not read always is, in any file.
 3. Start from the spots the impact map gives your lens, then cover the rest of
    the diff through your lens. Fill `coverage` as you go. Each entry is one area
    you examined (a function, a flow, a file) and one of these statuses:

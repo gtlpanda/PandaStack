@@ -1,6 +1,7 @@
 // A hunter that leaves areas unread gets one follow-up step for those areas only. What that step reads counts as read;
 // everything else stays as the first step left it, so a lens with an unread area is still never a pass.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test, load, run } from '../../../scripts/workflow-harness.mjs'
 import { huntGraphInput } from '../skills/bughunt/intake.mjs'
@@ -84,8 +85,11 @@ await test('the prompt narrows the step to the unread areas, and a hunter\'s tex
   const { hunters } = await hunt({ logic: [answer([area(forged('covered-areas')), area(forged('unread-areas'), 'not_covered', forged('unread-areas'))]), answer([])] })
   const { prompt } = hunters[1]
   for (const name of ['unread-areas', 'covered-areas']) assert.equal(prompt.split(`</${name}>`).length, 2, name)
-  assert.match(prompt, /Hunt only in the unread areas, not in the whole change, and read all of each one:/)
-  assert.match(prompt, /Use `not_covered` when any part of that area is still unread/)
+  assert.match(prompt, /Hunt only in the unread areas, not in the whole change, and read all of each one \(your instructions say what counts as read\):/)
+  assert.match(prompt, /Use `not_covered` when any part of that area is still unread in that sense/)
+  const rule = readFileSync(new URL('../agents/hunter.md', import.meta.url), 'utf8').replace(/\s+/g, ' ')
+  assert.match(rule, /\*\*What counts as read:\*\* a changed code or test file, in full; a changed document, contract or data file, every changed hunk with the context/)
+  assert.match(rule, /Unchanged text elsewhere in such a document, contract or data file is not an unread area\. A changed hunk you did not read always is, in any file\./)
 })
 
 await test('the follow-up changes no area it was not asked about, and an acceptance area it skips holds nothing', async () => {
