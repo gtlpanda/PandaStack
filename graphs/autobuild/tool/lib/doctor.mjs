@@ -6,8 +6,8 @@ import { readFileSync, statSync, accessSync, constants, existsSync } from 'node:
 import { join, isAbsolute, delimiter } from 'node:path'
 import { readAgentConfig } from '../../../../scripts/agent-config.mjs'
 import { renderAgentConfig, ROOT } from '../../../../scripts/configure-agents.mjs'
-import { resolveSettings } from '../../../../core/skills/native-runtime/launch-settings.mjs'
-import { findInstalls, assessInstalls } from '../../../../core/skills/native-runtime/codex-installs.mjs'
+import { providerDetails, resolveSettings } from '../../../../core/skills/native-runtime/launch-settings.mjs'
+import { installChecks } from '../../../../core/skills/native-runtime/codex-installs.mjs'
 import { resolveManagedConfig } from './config.mjs'
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -53,6 +53,7 @@ function locateBinary(bin, path, repo) {
   return null
 }
 export async function inspectDoctor({ repo, backend = 'codex', pandaRoot = ROOT, env = process.env, overrides = {}, capabilityProbe } = {}) {
+  const provider = providerDetails(backend)
   const result = { schemaVersion: 1, status: 'blocked', backend, settings: { values: {}, sources: {} },
     runtime: unknownRuntime(capabilityProbe ? undefined : 'Provider execution was not performed; native control support is unknown.'), checks: [] }
   const check = (id, status, message) => result.checks.push({ id, status, message })
@@ -67,7 +68,7 @@ export async function inspectDoctor({ repo, backend = 'codex', pandaRoot = ROOT,
     const config = resolveManagedConfig({ project, env, overrides: { ...overrides, backend }, central })
     result.settings = settings
     path = effectivePath(config, env, pandaRoot, repo)
-    bin = config[`${backend}Bin`]
+    bin = config[provider.binKey]
     check('configuration', 'pass', 'Managed launch configuration is valid.')
     const rendered = renderAgentConfig(pandaRoot, central)
     const drift = [...rendered].some(([file, text]) => readFileSync(join(pandaRoot, file), 'utf8') !== text)
@@ -94,10 +95,8 @@ export async function inspectDoctor({ repo, backend = 'codex', pandaRoot = ROOT,
   } catch { check('binary', 'fail', 'Managed provider probe failed.') }
   // Informational only, so readiness never depends on what else this machine has
   // installed. autobuild's preflight is what refuses an older Codex shadowing a newer one.
-  if (backend === 'codex') {
-    const installs = findInstalls(bin, path, repo)
-    if (installs.length) check('codex-cli', 'pass', assessInstalls(installs).message)
-  }
+  const install = installChecks(provider.installLayout)?.describe(bin, path, repo)
+  if (install) check(provider.installLayout, 'pass', install)
   for (const key of controls) {
     const control = result.runtime.controls[key]
     check(`control-${key}`, control.status === 'supported' ? 'pass' : control.status === 'unsupported' ? 'fail' : 'unknown', control.evidence)
