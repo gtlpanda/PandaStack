@@ -90,12 +90,25 @@ await test('the rules name the command each kind of test file really runs with',
   assert.deepEqual(run('plain/tests/a.test.mjs'), { argv: [process.execPath, '--test', 'tests/a.test.mjs'], cwd: join(dir, 'plain') })
   assert.deepEqual(run('v/a.test.ts').argv, ['v/node_modules/.bin/vitest', 'run', 'a.test.ts'], 'vitest comes before jest')
   assert.deepEqual(run('j/a.test.js').argv, ['j/node_modules/.bin/jest', '--runTestsByPath', 'a.test.js'])
-  assert.match(rules, /nearest folder with a package\.json: vitest\s+if that package\.json lists it, else jest if it lists it, else `node --test <file>`/)
+  assert.match(rules, /nearest folder with a\s+package\.json: vitest if that package\.json lists it, else jest if it lists it, else `node --test <file>`/)
   for (const [file, words] of [['tests/test_a.py', /`python3 -m pytest <file>`/], ['pkg/a_test.go', /`go test` on the test's folder/]]) {
     const r = runnerFor(file, dir)
     if (r.argv) assert.equal(r.cwd, dir, `${file} runs from the repository root`)
     else assert.match(r.error, /is not installed/)
     assert.match(rules, words)
+  }
+}))
+
+await test('the rules name every extension that has a runner, and say that .tsx and .jsx have none', within(async dir => {
+  put(dir, { 'package.json': '{"devDependencies":{"vitest":"1"}}', 'node_modules/.bin/vitest': '' })
+  const [, listed, none] = reproductionRules().match(/extension\. (.*?) run from[^]*Nothing else runs: a (.*?) test is an ERROR/) ?? []
+  for (const ext of ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts']) {
+    assert.ok(runnerFor(`src/a.test.${ext}`, dir).argv, ext)
+    assert.match(listed, new RegExp(`\\.${ext}\\b`), ext)
+  }
+  for (const ext of ['tsx', 'jsx']) {
+    assert.equal(runnerFor(`src/a.test.${ext}`, dir).error, `no runner for .${ext}`)
+    assert.match(none, new RegExp(`\\.${ext}\\b`), ext)
   }
 }))
 

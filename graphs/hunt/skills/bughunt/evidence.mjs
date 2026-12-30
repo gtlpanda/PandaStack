@@ -452,9 +452,10 @@ export function reproductionRules({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     marker, one at the merge-base.
   - Packages: node_modules in each copy has links to the packages installed at the repository's root and in the test's
     own package. Nothing is installed for a run.
-  - Command, chosen from the test file. JavaScript and TypeScript run from the nearest folder with a package.json: vitest
-    if that package.json lists it, else jest if it lists it, else \`node --test <file>\`. Python runs
-    \`python3 -m pytest <file>\` and Go runs \`go test\` on the test's folder, both from the repository root.
+  - Command, chosen from the test file's extension. .js, .mjs, .cjs, .ts, .mts and .cts run from the nearest folder with a
+    package.json: vitest if that package.json lists it, else jest if it lists it, else \`node --test <file>\`. .py runs
+    \`python3 -m pytest <file>\` and _test.go runs \`go test\` on the test's folder, both from the repository root.
+    Nothing else runs: a .tsx or .jsx test is an ERROR, so write a component's test without JSX, in a .ts or .js file.
   - Time: ${timeoutMs / 1000} seconds for each run.
   - Environment: basic variables only, such as PATH, HOME and TMPDIR. The project's own, such as a database URL, are not set.
 How the result is judged:
