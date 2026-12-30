@@ -50,7 +50,8 @@ await test('the areas a hunter left unread are read by one follow-up step, and t
   assert.deepEqual(row('logic'), { lens: 'logic', status: 'covered', areas: 4, settled: 1, questions: [{ area: 'src/b.mjs', question: 'does it still build?' }],
     note: '1 area(s) settled by acceptance runs; 1 area(s) need a run to confirm; 2 area(s) read in a follow-up step' })
   assert.equal(verdict(result), 'pass')
-  assert.deepEqual(result.history.filter(h => h.lens).map(h => [h.node, h.lens, h.read]), [['follow-up', 'logic', 2], ['hunt', 'logic', undefined], ['hunt', 'regression', undefined]])
+  assert.deepEqual(result.history.filter(h => h.lens).map(h => [h.node, h.lens, h.read, h.answered]),
+    [['follow-up', 'logic', 2, true], ['hunt', 'logic', undefined, undefined], ['hunt', 'regression', undefined, undefined]])
 })
 
 await test('an area the follow-up did not clearly read stays unread, and there is no second follow-up', async () => {
@@ -63,7 +64,9 @@ await test('an area the follow-up did not clearly read stays unread, and there i
     [2, [area('UNREAD-1'), area('UNREAD-2'), area('UNREAD-3', 'not_covered')]],
     [2, [area('changed test files'), area('src/b.mjs')]],
     [2, [area('UNREAD-0'), area('UNREAD-11'), area('UNREAD-1x'), area('XUNREAD-2'), area('UNREAD-')]],
-    [1, [area('UNREAD-1: one of the files'), area('UNREAD-2')]],
+    [1, [area('UNREAD-1: changed test files except tests/b.test.mjs'), area('UNREAD-2')]],
+    [1, [area('UNREAD-1'), area('UNREAD-2: src/b.mjs, first half only')]],
+    [1, [area('UNREAD-1: только половина'), area('UNREAD-2')]],
     [2, [area('UNREAD-1'), area('UNREAD-2'), area(`the other changed files (${FLIPS}, tests/b.test.mjs)`, 'not_covered')]],
     [2, []],
   ]) {

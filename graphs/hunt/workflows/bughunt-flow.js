@@ -549,18 +549,21 @@ const unexamined = c => c.status === 'not_covered' || (c.status === 'needs_run' 
 // The areas that keep a lens partial: unexamined, and not settled by the acceptance runs.
 const openAreas = coverage => coverage.filter(c => unexamined(c) && !acceptanceArea(c.area))
 
+// Text without the punctuation around it.
+const bare = text => text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+
 // The first step's answer with the follow-up's put in place of the areas it was asked about (`unread`), and nowhere
 // else. An area it leaves open, or does not answer, keeps its first entry. An entry answers an area by its id alone, or
-// by the id with that area's own name. Any other open entry could belong to any area, so then none counts as read.
+// by the id with exactly that area's name. Any other open entry could belong to any area, so then none counts as read.
 function withFollowUp(lens, first, unread, answer) {
   const usable = answer && answer.lens_token === LENS_TOKENS[lens] ? answer : { coverage: [], findings: [] }
   if (answer && usable !== answer) {
     for (const c of answer.findings) ledger.dropped.push({ source: `hunter:${lens}`, title: c.title, why: 'its follow-up hunter never read the lens reference' })
   }
   const asked = c => {
-    const m = /^[^A-Za-z0-9]*UNREAD-([0-9]+)(.*)$/.exec(oneLine(c.area))
+    const m = /^UNREAD-([0-9]+)(.*)$/.exec(bare(oneLine(c.area)))
     const row = m ? unread[Number(m[1]) - 1] : undefined
-    return row && (!/[A-Za-z0-9]/.test(m[2]) || m[2].includes(oneLine(row.area))) ? row : undefined
+    return row && ['', bare(oneLine(row.area))].includes(bare(m[2])) ? row : undefined
   }
   const stray = usable.coverage.some(c => unexamined(c) && !asked(c) && oneLine(c.area) !== ACCEPTANCE_FILE)
   let read = 0
@@ -570,7 +573,7 @@ function withFollowUp(lens, first, unread, answer) {
     read += 1
     return entries.map(c => ({ ...c, area: row.area }))
   })
-  ledger.history.push({ node: 'follow-up', lens, asked: unread.length, read })
+  ledger.history.push({ node: 'follow-up', lens, asked: unread.length, read, answered: usable === answer })
   return { ...first, coverage, findings: [...first.findings, ...usable.findings], followedUp: read }
 }
 
