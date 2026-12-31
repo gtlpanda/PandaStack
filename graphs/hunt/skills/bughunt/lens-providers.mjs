@@ -171,11 +171,13 @@ export function addedByFill(findings, fill) {
 
 const sameLenses = (a, b) => a.length === b.length && a.every(lens => b.includes(lens))
 const lensesOf = steps => steps.filter(step => step !== REPRODUCE)
-// What a saved fill took, as {lenses, owed, unusable: settlesNothing}, or null when its ledger cannot say; review-status then gives the reason.
+// What a saved fill took of the hunt in `ledger`, as {lenses, owed, unusable: settlesNothing}, or null when its ledger cannot say; review-status then gives
+// the reason. `owed` leaves out a finding whose claim is another one by now (a later hunt raised it, or used its id again): step 1 does not settle that.
 function taken(path, ledger) {
   try {
     const saved = readLedger(path, ledger.key), { fill } = saved
-    return fill ? { lenses: lensesOf(fill.lenses), owed: fill.owed ?? [], unusable: settlesNothing(ledger, saved) } : null
+    const sameNow = id => saved.findings.some(copy => copy.finding_id === id && ledger.findings.some(f => f.finding_id === id && sameClaim(f, copy)))
+    return fill ? { lenses: lensesOf(fill.lenses), owed: (fill.owed ?? []).filter(sameNow), unusable: settlesNothing(ledger, saved) } : null
   } catch { return null }
 }
 
@@ -196,9 +198,10 @@ export function awaitingFill(ledger, stateDir, started = [], installed = huntIns
     const left = lensesOf(lenses), otherLenses = filled && left.length > 0 && !sameLenses(filled.lenses, left)
     if (filled?.unusable && !left.length) return `HUNT: ${tests.join(',')} without a test: the fill on ${to} at this head `
       + `(${relative(stateDir, saved)}) ${filled.unusable}, and there is one fill per head`
+    const took = filled && [...filled.lenses, ...filled.owed].join(',')
     const late = filled ? tests.filter(id => !filled.owed.includes(id)) : []
     if (late.length && !otherLenses) return `HUNT: ${late.join(',')} without a test: the fill on ${to} at this head `
-      + `(${relative(stateDir, saved)}) took ${[...filled.lenses, ...filled.owed].join(',')} only, and there is one fill per head; review-status reads what it took`
+      + `(${relative(stateDir, saved)}) took ${took ? `${took} only` : 'no test of a finding as it is now'}, and there is one fill per head; review-status reads what it took`
     if (otherLenses) return `HUNT: ${lenses.join(',')} stay not covered: the fill on ${to} at this head `
       + `(${relative(stateDir, saved)}) hunted ${filled.lenses.join(',') || 'no lens'}, and there is one fill per head; a new full hunt can cover them`
     if (existsSync(saved)) return `HUNT: ${lenses.join(',')} on ${to}: its fill is saved (${relative(stateDir, saved)}); review-status reads it with this hunt`

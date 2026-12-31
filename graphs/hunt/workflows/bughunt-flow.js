@@ -722,6 +722,12 @@ async function runEvidence(f, kind) {
 const INSTALL_HINT = ' (run install.sh; the agent types load in a new session)'
 const installHintFor = error => error.includes('not found') ? INSTALL_HINT : ''
 const firstRecordedError = node => ledger.history.find(h => h.node === node && typeof h.error === 'string')
+// Why no step of `node` gave a result, for an escalation: `who` was asked once for each of `names`.
+function everyStepFailed(node, who, what, names) {
+  const error = firstRecordedError(node)
+  return error ? `${who} failed for every ${what} (${names.join(', ')}): ${error.error}${installHintFor(error.error)}`
+    : `${who} returned no result for every ${what} (${names.join(', ')})`
+}
 // Why the impact mapper gave no map, for an escalation.
 function mapperFailure() {
   const error = firstRecordedError('impact')
@@ -810,10 +816,7 @@ const beforeHunt = budget && budget.total ? budget.remaining() : null
 const hunts = await huntLenses(lenses, huntPrompt)
 // A lens the provider declined is a gap another provider may fill, so a hunt where every hunter was declined still finishes.
 if (hunts.every(h => !h) && !lenses.every(lens => declinedNow(`hunt: ${lens}`))) {
-  const error = firstRecordedError('hunt')
-  return finish('escalate', error
-    ? `hunter failed for every lens (${lenses.join(', ')}): ${error.error}${installHintFor(error.error)}`
-    : `hunter returned no result for every lens (${lenses.join(', ')})`)
+  return finish('escalate', everyStepFailed('hunt', 'hunter', 'lens', lenses))
 }
 
 // ----- follow-up -----
@@ -1038,6 +1041,10 @@ if (toRepro.length && !overBudget('Reproduce')) {
     f => reviewNode('reproduce', `reproduce: ${f.finding_id}`, reproPrompt(f), REPRO_SCHEMA),
     (r, f) => (r && r.written ? reviewNode('run', `run: ${f.finding_id}`, runPrompt(f), RUN_SCHEMA).then(out => ({ r, out, ran: true })) : { r, out: null, ran: false }),
   )
+  // A fill that only writes tests did nothing when no reproducer answered: like a hunt whose every hunter failed, it is not finished.
+  if (!lenses.length && outcomes.every(o => !o?.r) && !toRepro.every(f => declinedNow(`reproduce: ${f.finding_id}`))) {
+    return finish('escalate', everyStepFailed('reproduce', 'reproducer', 'finding', toRepro.map(f => f.finding_id)))
+  }
   toRepro.forEach((f, i) => {
     const o = outcomes[i]
     const id = f.finding_id
