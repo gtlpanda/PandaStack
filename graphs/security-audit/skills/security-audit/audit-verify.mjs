@@ -17,6 +17,7 @@ import { FINDINGS_FAILED } from './audit-run.mjs'
 import { HISTORY_FILE, MAX_REPLACEMENT_ROUNDS, MAX_TRIES, RECORD_UNRESOLVED, agentId, commitFindings, decisionsOf, finalRecords, finishRun, historyOf, materialChanges, needsPhase5, recordAgent, recordProblems, retained, saveDecisions, transitionProblem } from './audit-findings.mjs'
 import { parts } from './blocks.mjs'
 import { bounded, syncLedger } from './audit-verdicts.mjs'
+import { STEPS, declinedBy, declinedWithin, endWithout, isDeclined, markLost } from './declined-steps.mjs'
 
 const isObj = v => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isText = v => typeof v === 'string' && v.trim() !== ''
@@ -34,11 +35,14 @@ const FRESH = () => ({ state: 'pending', verifier_id: null, attempts: [], replac
 const slotOf = e => (e.phase5.replacement ? 'replacement' : 'phase5')
 const triesIn = e => e.phase5.attempts.filter(a => a.slot === slotOf(e) && (slotOf(e) === 'phase5' || a.round === e.phase5.replacement.round)).length
 const idOf = e => (slotOf(e) === 'phase5' ? agentId('r', e.n, { attempt: triesIn(e) + 1 }) : agentId('x', e.n, { round: e.phase5.replacement.round, attempt: triesIn(e) + 1 }))
+const stepOf = e => (slotOf(e) === 'phase5' ? STEPS.verify : STEPS.replacement)(e.fingerprint)   // its name in declined-steps.mjs
 const subjectOf = e => (slotOf(e) === 'phase5' ? e.record : e.phase5.replacement.record)
 
+const markRemovedLost = (runDir, entries) => markLost(runDir, entries.filter(e => e.phase5?.state === 'removed').map(e => ({ step: stepOf(e), reason: e.phase5.reason })))
 export function verifyInput(runDir, run) {
   let decisions = decisionsOf(runDir)
   if (!decisions) refuse('decisions.json is missing: write-findings ran without validation')
+  markRemovedLost(runDir, decisions.entries)
   // findings.json is derived from decisions.json. It lags when a write after a saved decision failed (a rename, a validator timeout, a crash): rebuild it from the
   // decisions instead of refusing forever. A rebuild that fails again throws, and the next plan tries again.
   if (!isDeepStrictEqual(finalRecords(decisions), run.findings)) {
@@ -47,8 +51,15 @@ export function verifyInput(runDir, run) {
     run = { ...run, findings: finalRecords(decisions) }
   }
   decisions = { ...decisions, entries: decisions.entries.map(e => (retained(e) && needsPhase5(e.record) && e.phase5 === null ? { ...e, phase5: FRESH() } : e)) }
-  const pending = decisions.entries.filter(e => retained(e) && needsPhase5(e.record) && e.phase5.state === 'pending')
+  const waiting = () => decisions.entries.filter(e => retained(e) && needsPhase5(e.record) && e.phase5.state === 'pending')
+  // A record whose verifier the provider declined, by this run or an earlier one at this commit, is given to no other verifier of that provider: it cannot be verified, so it is removed.
   const left = run.meta.budget === null ? Infinity : Math.max(0, run.meta.budget - run.meta.agents_spent)
+  const declined = declinedWithin(runDir, waiting(), left, stepOf)
+  if (declined.length) {
+    const why = endWithout(runDir, declined.map(stepOf)), ids = new Set(declined.map(e => e.fingerprint))
+    decisions = { ...decisions, entries: decisions.entries.map(e => (ids.has(e.fingerprint) ? { ...e, phase5: { ...e.phase5, state: 'removed', reason: why } } : e)) }
+  }
+  const pending = waiting()
   // Strict budget: a record whose verifier it cannot fund is removed, as upstream says of a record that cannot be independently verified, and the run is incomplete.
   const unfunded = pending.slice(left)
   if (unfunded.length) {
@@ -58,13 +69,13 @@ export function verifyInput(runDir, run) {
   }
   saveDecisions(runDir, decisions)
   const funded = pending.slice(0, left).slice(0, MAX_VERIFY_ITEMS)
-  if (unfunded.length || !funded.length) {
-    const changed = unfunded.length > 0
+  if (unfunded.length || declined.length || !funded.length) {
+    const changed = unfunded.length + declined.length > 0
     if (changed) commitRemoval(runDir, run, decisions, 'plan')
     if (!funded.length) {
       closeVerify(runDir)
-      appendEvent(runDir, { cmd: 'plan', stage: 'verify', result: 'refused', reason: changed ? REASONS.validation : 'nothing is pending', counts: { removed: unfunded.length } })
-      refuse(changed ? `${REASONS.validation}: ${left} agent(s) are left of the budget (--budget ${run.meta.budget}, ${run.meta.agents_spent} spent) and ${unfunded.length} record(s) need a verifier; none was launched, they are removed from findings.json, stay unresolved candidates in the ledger, and the run is marked incomplete`
+      appendEvent(runDir, { cmd: 'plan', stage: 'verify', result: 'refused', reason: unfunded.length ? REASONS.validation : 'nothing is pending', counts: { removed: unfunded.length + declined.length } })
+      refuse(unfunded.length ? `${REASONS.validation}: ${left} agent(s) are left of the budget (--budget ${run.meta.budget}, ${run.meta.agents_spent} spent) and ${unfunded.length} record(s) need a verifier; none was launched, they are removed from findings.json, stay unresolved candidates in the ledger, and the run is marked incomplete`
         : 'every record is already verified or removed; the step is closed. `audit-run.mjs next` says what is next')
     }
   }
@@ -133,7 +144,10 @@ export function applyVerify({ runDir, run, stage, input, result, event, notes, r
   const decisions = decisionsOf(runDir)
   if (!decisions) refuse('decisions.json is missing: plan the stage again')
   const fresh = input.items.every(i => { const e = decisions.entries.find(x => x.fingerprint === i.fingerprint); return e?.phase5 && e.phase5.attempts.length === 0 && e.phase5.state === 'pending' && !e.phase5.replacement })
-  if (fresh && ids.every(id => got[id] === null)) {   // the environment, not any record: no try is used (as in validate)
+  const declinedItem = i => { const e = decisions.entries.find(x => x.fingerprint === i.fingerprint); return got[i.agent_id] === null && e?.phase5?.state === 'pending' && isDeclined(runDir, stepOf(e)) }
+  const declined = new Set(input.items.filter(declinedItem).map(i => i.fingerprint))
+  const others = input.items.filter(i => !declined.has(i.fingerprint))
+  if (fresh && others.length && others.every(i => got[i.agent_id] === null)) {   // the environment, not any record: no try is used (as in validate)
     recordSpend(runDir, stage.name, result.budgetSpent)
     writeJson(join(stage.dir, 'result.json'), result)
     event('escalated', {}, 'every verifier returned nothing')
@@ -162,6 +176,11 @@ export function applyVerify({ runDir, run, stage, input, result, event, notes, r
       tally.queued += 1
       return { ...e, phase5: { ...base, replacement: { record: judged.replace, round: next, proposer_id: item.agent_id, changes: judged.material } } }
     }
+    if (declined.has(e.fingerprint)) {
+      tally.removed += 1
+      const attempt = { id: item.agent_id, stage: stage.name, slot, ...(round && { round }), kind: 'declined', problems: [declinedBy(runDir)] }
+      return { ...e, phase5: { ...base, attempts: [...e.phase5.attempts, attempt], state: 'removed', reason: declinedBy(runDir) } }
+    }
     const attempts = [...e.phase5.attempts, { id: item.agent_id, stage: stage.name, slot, ...(round && { round }), kind: judged.kind, problems: judged.problems }]
     const tries = attempts.filter(a => a.slot === slot && (slot === 'phase5' || a.round === round)).length
     if (tries < MAX_TRIES) { tally.retried += 1; return { ...e, phase5: { ...base, attempts } } }
@@ -172,7 +191,7 @@ export function applyVerify({ runDir, run, stage, input, result, event, notes, r
   saveDecisions(runDir, out)
   writeJson(join(runDir, HISTORY_FILE), history)
   const removed = entries.filter(e => e.phase5?.state === 'removed' && input.items.some(i => i.fingerprint === e.fingerprint))
-  for (const e of removed) markIncomplete(runDir, e.phase5.reason)
+  markRemovedLost(runDir, removed)
   // A replacement applied or a record removed changes the final records: the ledger says which candidate is unresolved, findings.json is rewritten through both validators.
   // Compared with the file on disk, not with the decisions as they were: an apply that is run again after a crash finds its decisions already saved and findings.json not.
   let writeFailed = false

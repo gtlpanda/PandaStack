@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { planCriticBatch } from './critic-partitions.mjs'
 import { architectureOf, baseInput, blockText, profilePart } from './audit-inputs.mjs'
+import { waveBeforeCritic } from './audit-ledger.mjs'
 import { readJson, refuse } from './audit-run.mjs'
 
 export const CRITIC_SECTION = 'HUNTING.md#Coverage-critic waves'
@@ -62,9 +63,9 @@ function criticItems(runDir, run) {
  * lead in full: nothing is clipped. Throws that module's STAGE_INPUT_TOO_LARGE when one unit's bundle cannot fit a script.
  */
 export function planCriticManifest(runDir, run, next, workflowSource) {
-  const { meta } = run
+  const { meta } = run, { idle_wave } = waveBeforeCritic(runDir, run, next.wave)
   return planCriticBatch({
-    identity: { runId: meta.run_id, sourceRef: { commit: meta.source_ref.commit, tree: meta.source_ref.tree }, kind: next.kind, wave: next.wave, profile: meta.profile },
+    identity: { runId: meta.run_id, sourceRef: { commit: meta.source_ref.commit, tree: meta.source_ref.tree }, kind: next.kind, wave: next.wave, profile: meta.profile, ...(idle_wave && { idle_wave }) },
     shared: { architecture_md: architectureOf(runDir), parts: { criticSection: blockText(CRITIC_SECTION), ...profilePart(meta) },
       execution: baseInput(runDir, meta, 'critic').execution, tree: join(runDir, 'tree') },
     items: criticItems(runDir, run),
