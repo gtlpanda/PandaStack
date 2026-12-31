@@ -428,10 +428,13 @@ const filesFields = files => files.args ? { files: 'export-only' } : { files: 'n
 const notLimited = runs => runs.filter(run => run?.files === 'not limited').slice(0, 1)
   .map(run => `FILES: not limited. The code of this run could write wherever your user can (${run.files_problem}).`)
 
-// Writes down, for the report, that a run at this head is not limited. Before its code starts, so nothing that fails later
-// can lose it, and again after it, because that code could have removed the file.
-function noteFiles(stateDir, files) {
-  if (!files.args) addFilesNotLimited(join(stateDir, 'evidence'), readIntake(stateDir).target.head, files.problem)
+// Returns what writes down, for the report, that a run at this head is not limited. Call it before the code of the run
+// starts, so nothing that fails later can lose it, and again after it, because that code could have removed the file. The
+// head is read only once: that code could have changed the intake too.
+function fileNote(stateDir, files) {
+  if (files.args) return () => {}
+  const { head } = readIntake(stateDir).target
+  return () => addFilesNotLimited(join(stateDir, 'evidence'), head, files.problem)
 }
 
 // Puts a run on record before its code starts: whatever fails later, the record still says that it ran and what it could
@@ -450,7 +453,8 @@ function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker, runs, f
   const capture=armCapture(workDir,name),outFile=capture.path
   const files = limitFiles([dir, capture.dir], repo)
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--',...runner.argv],seconds,files.args)
-  noteFiles(capture.stateDir, files)
+  const noteFiles = fileNote(capture.stateDir, files)
+  noteFiles()
   const fd = openSync(outFile, 'wx',0o600)
   const run = startRecord(runs, { ...fields, ...filesFields(files) })
   const started = Date.now()
@@ -459,7 +463,7 @@ function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker, runs, f
     r = spawnSync(argv[0], argv.slice(1), { cwd: runner.cwd, env: packagesEnv(files), stdio: ['ignore', fd, fd], timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs, killSignal: 'SIGKILL' })
   } finally {
     closeSync(fd)
-    noteFiles(capture.stateDir, files)
+    noteFiles()
   }
   const captured=captureResult(capture,r)
   const out = readFileSync(outFile, 'utf8')
@@ -846,9 +850,10 @@ function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   const files=limitFiles([dir,capture.dir],repo)
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds,files.args)
   mkdirSync(verifyRoot,{mode:0o700})
-  noteFiles(capture.stateDir,files)
+  const noteFiles=fileNote(capture.stateDir,files)
+  noteFiles()
   const fd=openSync(outFile,'wx',0o600),run=startRecord(runs,{...fields,...filesFields(files)}),started=Date.now();let r
-  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd);noteFiles(capture.stateDir,files)}
+  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd);noteFiles()}
   const lines=readFileSync(outFile,'utf8').trimEnd().split('\n'),last=lines.at(-1)||''
   const failing=lines.map(l=>l.match(/^  \[(\d+)\] (.+)$/)).filter(m=>m&&m[1]!=='0').map(m=>m[2])
   const timedOut=Boolean(r.error?.code==='ETIMEDOUT'||((r.signal==='SIGKILL'||r.status===137||r.status===124)&&Date.now()-started>=seconds*1000-100))

@@ -493,7 +493,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   completed.runs[completed.runs.length - 1].status = result.status;
   completed.runs[completed.runs.length - 1].reason = result.reason;
   try {
-    const report = renderReport(completed, readEvidence(join(stateDir, 'evidence')), filesNotLimited(join(stateDir, 'evidence'), completed.target?.head));
+    const report = renderReport(completed, readEvidence(join(stateDir, 'evidence')), filesNotLimited(join(stateDir, 'evidence'), completed));
     writeFileSync(join(stateDir, 'report.md'), report);
     // Final atomic publication is LAST: no PR can see done before rechecks/report.
     writeLedger(ledgerFile, completed);

@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
-import { addFilesNotLimited, emptyLedger, filesNotLimited, mergeFindings, writeLedger } from '../../../core/skills/findings/findings.mjs'
+import { addFilesNotLimited, emptyLedger, filesNotLimited, mergeFindings, readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { NO_ISOLATION } from './isolation.mjs'
 
 const skill = join(REPO, 'graphs/hunt/skills/bughunt')
@@ -96,28 +96,54 @@ await test('the report says that files were not limited in a reproduction, after
   assert.ok(says.test(text), `BUGHUNT-F10 the report does not say that the reproduction ran with files not limited:\n${text}`)
 }))
 
-await test('the report says so when the code of the run removed every record of the hunt', { skip: NO_ISOLATION }, () => hunt(({ state, evidence, report, found }) => {
+await test('the report says so when the code of the run removed every record of the hunt', { skip: NO_ISOLATION }, () => hunt(({ state, intake, evidence, report, found }) => {
   const file = 'tests/sum.test.mjs', id = found({ verification_status: 'confirmed' })
   put(join(state, 'repro', id, 'repro.json'), JSON.stringify({ test_file: file }))
-  put(join(state, 'repro', id, 'files', file), `import fs from 'node:fs'\nfs.rmSync(${JSON.stringify(join(state, 'evidence'))}, { recursive: true })\n`)
-  const output = evidence('repro', state, id)
-  assert.equal(last(output), `EVIDENCE: ERROR ${id}`, output)
-  assert.match(report(), says)
+  const other = { ...intake, target: { ...intake.target, head: '0'.repeat(40) } }, intakeFile = join(state, 'intake.json')
+  // Not limited, the code can write there. It must not decide under which head the record goes back.
+  for (const [then, verdict] of [['', 'ERROR'], [`fs.rmSync(${JSON.stringify(intakeFile)})`, 'ERROR'],
+    [`fs.writeFileSync(${JSON.stringify(intakeFile)}, ${JSON.stringify(JSON.stringify(other))})\nthrow Error('BUGHUNT-${id}')`, null]]) {
+    fs.rmSync(join(state, 'evidence'), { recursive: true, force: true })
+    put(join(state, 'repro', id, 'files', file), `import fs from 'node:fs'\nfs.rmSync(${JSON.stringify(join(state, 'evidence'))}, { recursive: true })\n${then}\n`)
+    const output = evidence('repro', state, id)
+    if (verdict) assert.equal(last(output), `EVIDENCE: ${verdict} ${id}`, output)
+    assert.match(report(), says, then)
+    put(intakeFile, JSON.stringify(intake))
+  }
+}))
+
+await test('the report says so for a later hunt that stopped early at a new head', { skip: NO_ISOLATION }, () => hunt(({ git, state, intake, evidence, report, found }) => {
+  const file = 'tests/sum.test.mjs', id = found({ verification_status: 'confirmed' })
+  git('commit', '-q', '--allow-empty', '-m', 'later')
+  const later = dirname(command(process.execPath, [join(skill, 'intake.mjs'), git('rev-parse', '--show-toplevel')]).split('\n')[0])
+  assert.equal(later, state)
+  const next = JSON.parse(fs.readFileSync(join(state, 'intake.json'), 'utf8'))
+  assert.notEqual(next.target.head, intake.target.head)
+  put(join(state, 'repro', id, 'repro.json'), JSON.stringify({ test_file: file }))
+  put(join(state, 'repro', id, 'files', file), `throw Error('BUGHUNT-${id}')\n`)
+  assert.match(evidence('repro', state, id), notice)
+  const ledger = join(state, 'ledger.json')
+  writeLedger(ledger, saveRun(readLedger(ledger, intake.key), next, { status: 'escalate', reason: 'budget', findings: [] }, new Date().toISOString()))
+  const text = report()
+  assert.match(text, /The last run stopped early/, text)
+  assert.match(text, says, text)
 }))
 
 await test('that files were not limited is only ever added, for its own head, and counts also when it cannot be read', () => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'files-not-limited-')), evidence = join(dir, 'evidence'), [one, two] = ['1', '2'].map(digit => digit.repeat(40))
   try {
-    assert.equal(filesNotLimited(evidence, one), null)
+    const says = head => filesNotLimited(evidence, { target: { head }, runs: [] })
+    assert.equal(says(one), null)
     addFilesNotLimited(evidence, one, 'first reason')
     addFilesNotLimited(evidence, one, 'second reason')
-    assert.deepEqual([filesNotLimited(evidence, one), filesNotLimited(evidence, two)], ['first reason', null])
+    assert.deepEqual([says(one), says(two)], ['first reason', null])
     assert.deepEqual(fs.readdirSync(evidence), [`files-not-limited-${one}.json`])
     for (const text of ['', '{', 'null', '[]', '{"problem":""}']) {
       fs.writeFileSync(join(evidence, `files-not-limited-${one}.json`), text)
-      assert.ok(filesNotLimited(evidence, one), JSON.stringify(text))
+      assert.ok(says(one), JSON.stringify(text))
     }
     for (const head of ['../x', 'main', one.slice(1), 7]) assert.throws(() => addFilesNotLimited(evidence, head, 'reason'), /full commit id/)
-    for (const head of [null, undefined, '']) assert.equal(filesNotLimited(evidence, head), null)
+    for (const head of [null, undefined, '']) assert.equal(says(head), null)
+    for (const ledger of [{}, { target: null, runs: null }, { runs: [{ head: null }] }]) assert.equal(filesNotLimited(evidence, ledger), null)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })

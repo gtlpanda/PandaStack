@@ -550,7 +550,7 @@ export function metrics(ledger, truth) {
 // evidence.mjs wrote ({finding_id: {head, test_file, runs}}), never from the
 // run's own claims, and only from files written at this head for the test this
 // finding's reproduction declared.
-// `filesProblem`: what filesNotLimited says for this head.
+// `filesProblem`: what filesNotLimited says for this ledger.
 export function renderReport(ledger, evidence = {}, filesProblem = null) {
   const t = ledger.target || {}
   const short = s => (typeof s === 'string' ? s.slice(0, 7) : '?')
@@ -673,11 +673,13 @@ export function addFilesNotLimited(dir, head, problem) {
   writeFileSync(own, JSON.stringify({ head, problem }) + '\n')
   renameSync(own, path)
 }
-// Why files were not limited at this head, or null when no run says so. A file that cannot be read still counts.
-export function filesNotLimited(dir, head) {
-  if (!dir || !head) return null
-  const path = notLimitedFile(dir, head)
-  if (!existsSync(path)) return null
+// Why files were not limited, or null when no run says so. A hunt that stops early at a new head leaves the ledger at the
+// old one, so the head of the last hunt counts too. A file that cannot be read still counts.
+export function filesNotLimited(dir, ledger) {
+  if (!dir) return null
+  const heads = [ledger.target?.head, ledger.runs?.at(-1)?.head].filter(Boolean)
+  const path = heads.map(head => notLimitedFile(dir, head)).find(file => existsSync(file))
+  if (!path) return null
   try { return String(JSON.parse(readRegularFile(path)).problem || 'no reason was recorded') } catch { return 'the recorded reason cannot be read' }
 }
 
@@ -729,7 +731,7 @@ function main(argv) {
     if (cmd === 'report' && (rest.length === 1 || rest.length === 2)) {
       if (!existsSync(rest[0])) throw new Error(`no ledger at ${rest[0]}: nothing has been saved for this target yet`)
       const l = readLedger(rest[0], 'unknown')
-      process.stdout.write(renderReport(l, readEvidence(rest[1]), filesNotLimited(rest[1], l.target?.head)))
+      process.stdout.write(renderReport(l, readEvidence(rest[1]), filesNotLimited(rest[1], l)))
       return 0
     }
   } catch (e) {
