@@ -1,4 +1,4 @@
-// A stop request that arrives while a gate, a feature's tests or a hunt block the loop must be honoured: exit 130, nothing
+// A stop request that arrives during a session, a gate, a feature's tests or a hunt must be honoured: exit 130, nothing
 // accepted that was not checked, nothing hidden that was found, no lock left, and a next run that starts and goes on.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -217,6 +217,110 @@ for (const { how, signal, registry, ctrlC = false } of STOPS) {
     assert.equal(code, 130, log);
     assert.throws(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0), { code: "ESRCH" }, "the session still runs");
     await nextRunGoesOn(root, [], HUNT);
+  });
+
+  // A session that acts out its step and then stays, as one that still writes its last message. A Codex one answers the
+  // stop with exit 0, so only the stop itself says that its work is not to be accepted.
+  const staying = (root, backend) => {
+    const session = state(root, "staying.sh"), pidFile = state(root, "session.pid");
+    writeFileSync(session, `#!/bin/bash\n"${process.execPath}" "${path.join(KIT, "test-fixtures", `fake-${backend}.mjs`)}" "$@" || exit\n[ -e "${state(root, "armed")}" ] || exit 0\nrm "${state(root, "armed")}"\necho $$ > "${pidFile}.new"; mv "${pidFile}.new" "${pidFile}"\n${backend === "codex" ? "trap 'kill $!; exit 0' TERM INT; sleep 300 & wait" : "exec sleep 300"}\n`);
+    chmodSync(session, 0o755);
+    return {
+      env: { ...(backend === "codex" ? CODEX : {}), [`AUTOBUILD_${backend.toUpperCase()}_BIN`]: session },
+      stopIt: async (loop) => {
+        while (!existsSync(pidFile) && loop.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 20));
+        if (ctrlC) process.kill(-loop.pid, "SIGINT"); else execFileSync("bash", ["-c", signal(loop.pid)], { env: { ...process.env, HOME: homeOf(root) }, stdio: "ignore" });
+      },
+      assertEnded: () => assert.throws(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0), { code: "ESRCH" }, "the session still runs"),
+    };
+  };
+  const later = (root) => [{ name: "later gate", command: `touch "${state(root, "gate-ran")}"` }];
+
+  stopTest("a session that has committed its feature leaves no feature passed without a gate", async (root) => {
+    // Its own tests run before the commit in the session, after it in the loop.
+    writeFileSync(path.join(root, "runner.sh"), `! git log -1 --format=%s | grep -q '^feat(F-1)' || touch "${state(root, "own-tests-ran")}"\n`);
+    git(root, "add", "runner.sh");
+    configure(root, { claudeGate: "host", gate: later(root), runners: { unit: { group: "unit", command: `bash "${root}/runner.sh"` } } });
+    const { env, stopIt, assertEnded } = staying(root, "claude");
+    const { code, log } = await runLoop(root, [{ build: "F-1" }], env, stopIt);
+    assert.equal(code, 130, log);
+    assertEnded();
+    assert.equal(existsSync(state(root, "gate-ran")), false, "no gate starts after the stop");
+    assert.equal(existsSync(state(root, "own-tests-ran")), false, "no test run starts after the stop");
+    assert.equal(passes(root), false);
+    assert.match(subjects(root), /^chore\(autobuild\): F-1 was not gated, the run was stopped; passes reverted\nfeat\(F-1\): built\n/);
+    assert.equal(feedback(root), "");
+    assert.equal(git(root, "status", "--porcelain"), "");
+    assert.deepEqual(readdirSync(path.join(homeOf(root), ".local/state/pandastack/autobuild/host")), [], "the run is still listed");
+    await nextRunGoesOn(root);
+    assert.ok(existsSync(state(root, "gate-ran")), "the next run gates it");
+  });
+
+  stopTest("a session whose Stop hook has gated its feature", async (root) => {
+    configure(root, { gate: later(root) });
+    const { env, stopIt } = staying(root, "claude");
+    const { code, log } = await runLoop(root, [{ build: "F-1", stopHook: true }], env, stopIt);
+    assert.equal(code, 130, log);
+    assert.ok(existsSync(state(root, "gate-ran")), "the hook's gate ran");
+    // Ctrl-C reaches a hook's gate as well, so what that one says does not count then.
+    assert.equal(passes(root), !ctrlC);
+    await nextRunGoesOn(root);
+  });
+
+  stopTest("a session that marked its feature and did not commit it", async (root) => {
+    configure(root, {});
+    const { env, stopIt } = staying(root, "claude");
+    const session = env.AUTOBUILD_CLAUDE_BIN;
+    writeFileSync(session, readFileSync(session, "utf8").replace("[ -e", `[ ! -e "${state(root, "armed")}" ] || git reset -q --soft HEAD~1\n[ -e`));
+    const { code, log } = await runLoop(root, [{ build: "F-1" }], env, stopIt);
+    assert.equal(code, 130, log);
+    assert.equal(passes(root), false);
+    assert.ok(existsSync(path.join(root, "F-1.done")), "the work is kept");
+    await nextRunGoesOn(root);
+  });
+
+  stopTest("a Codex session accepts nothing and starts no gate", async (root) => {
+    configure(root, { gate: later(root) });
+    const { env, stopIt, assertEnded } = staying(root, "codex");
+    const { code, log } = await runLoop(root, [{ build: "F-1" }], env, stopIt);
+    assert.equal(code, 130, log);
+    assertEnded();
+    assert.equal(existsSync(state(root, "gate-ran")), false);
+    assert.equal(passes(root), false);
+    assert.doesNotMatch(subjects(root), /feat\(F-1\)/);
+    assert.ok(existsSync(path.join(root, "F-1.done")), "the work is kept");
+    await nextRunGoesOn(root, undefined, CODEX);
+  });
+
+  for (const backend of ["claude", "codex"]) stopTest(`a ${backend} review session starts nothing more`, async (root) => {
+    configure(root, { ...reviewing, ...(backend === "claude" ? { claudeGate: "host" } : {}), gate: later(root) });
+    await runLoop(root, [{ build: "F-1" }], { ...(backend === "codex" ? CODEX : {}), AUTOBUILD_MAX_SLEEP_MS: "0" });
+    const { env, stopIt, assertEnded } = staying(root, backend);
+    rmSync(state(root, "gate-ran"));
+    const { code, log } = await runLoop(root, [{ review: true }], env, stopIt);
+    assert.equal(code, 130, log);
+    assertEnded();
+    assert.equal(existsSync(state(root, "gate-ran")), false, "no gate starts after the stop");
+    assert.match(log, /review: comparing/);
+    assert.doesNotMatch(log, /Done\.|final full gate/);
+    await nextRunGoesOn(root, [{ review: true }], backend === "codex" ? CODEX : {});
+  });
+
+  for (const backend of ["claude", "codex"]) for (const [what, step, found] of [
+    ["Git control files", { plant: ".git/hooks/pre-commit", files: { ".git/hooks/pre-commit": "#!/bin/sh\n" } }, /GIT CONTROL FILES CHANGED[\s\S]*pre-commit/],
+    ["frozen files", { build: "F-1", files: { "tests/F-1.test": "weakened\n" } }, /FROZEN FILES CHANGED[\s\S]*tests\/F-1\.test/],
+    ["Git control files in a review", { review: true, plant: ".git/hooks/pre-commit", files: { ".git/hooks/pre-commit": "#!/bin/sh\n" } }, /review: GIT CONTROL FILES CHANGED[\s\S]*pre-commit/],
+  ]) stopTest(`a ${backend} session does not hide that it changed ${what}`, async (root) => {
+    if (step.review) {
+      configure(root, { ...reviewing, ...(backend === "claude" ? { claudeGate: "host" } : {}) });
+      await runLoop(root, [{ build: "F-1" }], { ...(backend === "codex" ? CODEX : {}), AUTOBUILD_MAX_SLEEP_MS: "0" });
+    }
+    const { env, stopIt, assertEnded } = staying(root, backend);
+    const { code, log } = await runLoop(root, [step], env, stopIt);
+    assert.equal(code, 4, log);
+    assert.match(log, found);
+    assertEnded();
+    assert.equal(existsSync(state(root, "loop.pid")), false);
   });
 
   // The next run would take a planted hook for the normal state, so a stop must not hide one.

@@ -281,10 +281,10 @@ async function runLoopWork(config, options, decisionTrace) {
         }
         const control = gitControlDigest(config);
         const cacheBefore = cacheDigest(config);
-        const review = await runReview(config, { since: lastReviewSha, iteration, runId, log, cacheBefore, stopRequested: stop.check });
+        const review = await stop.unwinds(() => runReview(config, { since: lastReviewSha, iteration, runId, log, cacheBefore, stopRequested: stop.check }));
         if (controlTampered(config, control, "review", log)) return 4;
-        if (await stop.check()) return 0;
         if (review.code === 15) return 15;
+        if (await stop.check()) return 0;
         const { verdict } = review;
         // A review that committed its findings and then hit the provider is done: running it again
         // would review the same range twice.
@@ -434,7 +434,7 @@ async function runLoopWork(config, options, decisionTrace) {
         log(`iteration ${iteration + 1}: ${feature.id} — ${feature.title} (base ${base.slice(0, 8)}, ${passingBefore} passing)`);
         started = Date.now();
         control = gitControlDigest(config);
-        exitCode = await runProviderSession(config, {
+        exitCode = await stop.unwinds(() => runProviderSession(config, {
           role: "builder",
           prompt: decisionGate ? config.prompt + decisionGate.context : config.prompt,
           beforeLaunch: decisionGate ? () => {
@@ -448,13 +448,14 @@ async function runLoopWork(config, options, decisionTrace) {
           maxBudgetUsd: limits.maxBudgetUsd,
           allowedTools: config.allowedTools,
           logFile: iterLog,
-        });
+        }));
       } catch (error) {
         if (error !== gateFailure) throw error;
         log(decisionStopMessage(error));
         return stop.requested ? 130 : 14;
       } finally { decisionGate?.close(); }
-      if (stop.requested) return 130;
+      // A stop ended the session, but what it left is still checked below: the next run would take it for the normal state.
+      const stoppedInSession = await stop.check();
       const elapsed = Math.round((Date.now() - started) / 1000);
       const result = readProviderResult(config.backend, iterLog, 'claude')
       if (config.backend === "codex") countCodexTokens(codexTokens, result);
@@ -470,7 +471,7 @@ async function runLoopWork(config, options, decisionTrace) {
       let hostGate = null; // the gate summary when the host ran one for this feature
       if (config.backend === "codex") {
         keepOwnGateMemory(config, cacheBefore, `iteration ${iteration + 1}`, log);
-        if (options.budget && exitCode === 0 && result?.subtype === "success") await overlap(config, true);
+        if (!stoppedInSession && options.budget && exitCode === 0 && result?.subtype === "success") await overlap(config, true);
         const finished = await finishCodexBuilder(config, { feature, base, docBefore: doc, exitCode, result, log, scope: gateScope, stopRequested: stop.check });
         if (finished === 4) return 4;
         if (stop.requested) return 130;
@@ -496,10 +497,12 @@ async function runLoopWork(config, options, decisionTrace) {
         // finished, passed, and ran on the tree that was committed. A hook that timed out, was cut off, or (claudeGate
         // "host") ran only the feature's own test leaves the gate to the host, which has no time limit.
         const hookCovered = () => {
+          // Ctrl-C reached that gate too, and a step can answer it with exit 0.
+          if (stoppedInSession === "SIGINT") return false;
           const lastGate = readSession(config)?.lastGate;
           return config.claudeGate !== "host" && lastGate?.ok === true && lastGate.focused !== true && typeof lastGate.tree === "string" && lastGate.tree === treeDigest(config);
         };
-        const check = runFeatureTests(config, [feature]);
+        const check = stoppedInSession ? [] : runFeatureTests(config, [feature]);
         const requested = await stop.check();
         const gated = config.backend === "codex" || hookCovered();
         // The commit says passes, so without a gate the next run would never build the feature again. A stopped run takes
