@@ -5,6 +5,8 @@
 //   capitals and at digits, so a private name in an unusual spelling is mostly an unknown word too;
 // - as it is written: a secret, a long random value, a name or a text the caller gives, an email address, or a path in a home folder (below
 //   /home, /Users, /root, C:\Users, ~/ or $HOME/), unless the base has it.
+// Some public text is refused too: what looks like a secret, unless the base has that whole line, and a home path with ?, !, * or |
+// right behind it. What is not valid UTF-8 cannot be read and is refused.
 // NOT promised: private text made only of words that the base has, in an unusual spelling, as `person@company\.test`. A person
 // reads the draft. The price: of the 183 commits of 12 days with at most 40 changed lines and 300 in tests, 63 % would pass.
 // 56 are refused only for new words, 29 of them for a single one.
@@ -199,7 +201,8 @@ function textRefusal(path, lines, { names, reported, shown }) {
   const named = names.filter(name => !isPublic(name)).map(name => new RegExp(`(?<= )${[...wordsIn(name).join('')].join(' ?')}(?= )`, 'gu')).flatMap(name => said.match(name) ?? [])
   const homes = read.flatMap(line => line.match(HOME) ?? []).filter(path => !namesNobody(path)).map(path => path.replace(/[/.]+$/, ''))
   const found = new Set([...homes, ...read.flatMap(line => line.match(EMAIL) ?? [])])
-  if (newWords(words, shown.words).length || read.some(line => scrub(line) !== line || randomValues(line).some(value => !shown.random.has(value))) || [...found].some(one => !isPublic(one)) ||
+  const secret = line => scrub(line) !== line && !shown.text.includes(`\n${line}\n`), random = line => randomValues(line).some(value => !shown.random.has(value))
+  if (newWords(words, shown.words).length || read.some(line => secret(line) || random(line)) || [...found].some(one => !isPublic(one)) ||
     named.some(name => !isPublicName(name.split(' ')))) return 'it adds private text'
   const repeated = reported.filter(row => said.includes(row))
   if (repeated.length > MAX_REPEATED || repeated.some(row => !shown.row.includes(row))) return 'it repeats the text of a report'
@@ -229,7 +232,9 @@ export function guardChange({ repo, base, commit, names = [], reports = [], own 
     const lines = diff.slice(diff.search(/^@@ /m)).split('\n').filter(line => line.startsWith('+')).map(line => line.slice(1))
     const text = [file.path, ...lines]
     if (file.path !== CATALOG) for (const word of newWords(wordsIn(text.join('\n')), shown.words)) unknown.add(word)
-    const why = fileRefusal(repo, base, commit, file, frozen) ?? (file.path === CATALOG ? null : textRefusal(file.path, text, priv))
+    // Node reads bytes that are not valid UTF-8 as this sign.
+    const unreadable = text.some(line => line.includes('\uFFFD')) ? 'not a text file' : null
+    const why = unreadable ?? fileRefusal(repo, base, commit, file, frozen) ?? (file.path === CATALOG ? null : textRefusal(file.path, text, priv))
     if (why) refusals.push(`${textRefusal('', [file.path], priv) ? `changed file ${i + 1}` : file.path}: ${why}`)
   }
   const show = ({ path, status, added, removed }) => ({ path, status, added, removed })

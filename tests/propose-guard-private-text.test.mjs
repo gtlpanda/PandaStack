@@ -1,6 +1,7 @@
 // What the propose guard promises about private text: a word that the base does not have is refused in every spelling, and text
 // of public words is refused as it is written. The cases outside the promise are here too.
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
 import { test as nodeTest } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { test as workflowTest } from '../scripts/workflow-harness.mjs'
@@ -105,6 +106,32 @@ await test('a random value is private in every usual form, unless the base shows
   for (const text of [hex.toUpperCase(), `sha384-${hex}`, '8f3a1b2c-9d4e-4f60-8182-93a4b5c6d7e8-description']) assert.deepEqual(again(text).refusals, [])
   for (const text of [hex.slice(0, 24), `${hex.slice(0, 40)}77`, hex.slice(8, 48)]) refused(again(text), /private text/)
 }))
+await test('what looks like a secret passes only in a line that the base has as a whole', () => repository(({ put, made, guardWritten }) => {
+  const line = "  id: 'dev-20261122T010203Z-0123abcd', path: 'x'", value = 'dev-20261122T010203Z-0123abcd'
+  const start = made(() => put('docs/more.md', `${line}\nMore.\n`)), add = text => guardWritten(start, made(() => { put('docs/more.md', `${line}\nMore.\n`); put('docs/new.md', text + '\n') }))
+  assert.deepEqual(add(`One.\n${line}\nTwo.`).refusals, [])
+  // The value is public, but not in this line. The same for a line that says more or less, or that has another value.
+  for (const text of [`id: '${value}'`, line.trim(), line.slice(0, -1), `${line} x`, `x ${line}`, line.replace('abcd', 'abce'), `${line}\nid: '${value.replace('0123', '3210')}'`]) refused(add(text), /new\.md: it adds private text/)
+}))
+
+await test('a public home path with a sign right behind it is refused, as the header of the guard says', () => repository(({ put, changeWritten: change }) => {
+  const add = text => change(() => put('docs/new.md', text + '\n'))
+  assert.deepEqual(add('Is it /home/shown/path.txt, or not').refusals, [])
+  for (const sign of ['?', '!', '*', '|']) refused(add(`Is it /home/shown/path.txt${sign} Or not`), /private text/)
+}))
+
+await test('what is not valid UTF-8 cannot be read, so it is refused', () => repository(({ root, put, change }) => {
+  const word = [0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2], bad = Buffer.from([...word, 0x0a])
+  for (const path of ['docs/new.md', 'docs/shown.md', TOOL]) refused(change(() => put(path, bad)), /\.(?:md|mjs): not a text file$/)
+  refused(change(() => { put(TOOL, 'one\n'); put('tests/new.test.mjs', bad) }), /^tests\/new\.test\.mjs: not a text file$/)
+  // macOS allows no such name.
+  if (process.platform === 'darwin') return
+  for (const end of ['.md', '.test.mjs', '']) {
+    const name = Buffer.concat([Buffer.from(`${root}/${end === '.md' ? 'docs' : 'tests'}/`), Buffer.from(word), Buffer.from(end)])
+    refused(change(() => { put(TOOL, 'one\n'); writeFileSync(name, 'one\n') }), /: not a text file$/)
+  }
+}))
+
 await test('what only looks private passes', () => repository(({ put, commit, made, guardWritten }) => {
   const shown = made(() => put('docs/more.md', 'Ask desk@public.test. See src/index.js and usr/bin/env.\nIn /home/public/notes\u2014v2.txt and /home/public/\u{1f680}.log\n'))
   const innocent = [
