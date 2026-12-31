@@ -74,19 +74,40 @@ path.
 
 **Placement rules.**
 - **Refused:** managed tracking rejects a store inside the project or the runner's
-  working tree, ignored directories included, before creating any path. A rejected
+  working tree, ignored directories included, before creating any path. So is a store
+  whose own `runs` or `events` folder is the project or the runner. A rejected
   placement emits the usual tracking warning, and the work runs unrecorded.
+- **Another spelling of the path:** folders are compared by device and inode as well as
+  by path, so another letter case, or a second mount of the project folder, is refused
+  too. A second mount of only a subfolder of the project is not recognised.
 - **Allowed:** the exact Git metadata `pandastack-runs` namespace and its
   descendants, including in linked worktrees.
+- **Unknown folder:** if the device or inode of a folder cannot be read, the store is
+  refused and the warning says `cannot identify the store folder`.
 - **Outside Git:** the supplied canonical directories are protected.
 - **Recommended:** choose an external shared store.
 - **The direct API:** `createRunStore` has no placement restriction.
 
 **Platform and durability.**
-- **Linux or WSL only:** store operations need `/proc/self/fd` directory anchors,
-  and they fail closed when those anchors are unavailable.
+- **Where it works:** run records work on macOS, Linux and WSL. Linux and WSL use
+  `/proc/self/fd` directory anchors; macOS runs each operation in a short child
+  process that checks every directory it enters. Both fail closed if a check fails.
+- **What is weaker on macOS:**
+  - **Moved folders:** Linux holds each folder open and keeps using it even if another
+    process moves it. macOS enters a folder by name and then checks that it is the same
+    one. If it was swapped in between, the record is refused, not written elsewhere.
+  - **Letter case:** most macOS volumes treat `Run-1` and `run-1` as one name. The store
+    refuses a run or event id whose file is stored in another letter case.
+  - **Speed:** every operation starts a Node process, so it costs more than on Linux.
+- **Linked folders:** a store path that goes through a symbolic link is refused on every
+  system. On macOS `/tmp` and `/var` are such links: use `/private/tmp`, or a folder in
+  your home directory.
+- **Not on macOS yet:** the decision queue, and the security audit's journal and
+  partial reports, need Linux or WSL.
 - **Syncing:** writes synchronize the directory parents and the publication
   directory. An immutable replay retries the publication sync.
+- **Other processes:** only the store may change its directory. If another process
+  renames or moves part of it during a write, later reads may refuse the record.
 
 **What is stored.** Only allowlisted settings, never prompts, commands, output or
 credentials.
