@@ -228,7 +228,7 @@ if (live === '1') assert.equal(selected.length, 4)
 await runCases(selected, undefined, { offline: live === undefined })
 
 // DIAGNOSTIC, taken out again
-if (process.env.SITE_QA_FIXTURE_LIVE) {
+if (process.env.SITE_QA_FIXTURE_LIVE && process.env.PLAYWRIGHT_BROWSERS_PATH?.includes('/site-qa.')) {
   const { spawnSync } = await import('node:child_process')
   const sh = (program, args, options) => { const r = spawnSync(program, args, { encoding: 'utf8', timeout: 240000, ...options }); return `${program} exit ${r.status} ${r.signal ?? ''} ${r.error ?? ''}\n${r.stdout}${r.stderr}` }
   console.error('DIAG host\n' + sh('sh', ['-c', 'uname -a; id; unshare --version; mount --version; echo "HOME=$HOME TMPDIR=$TMPDIR"; echo "PATH=$PATH"; cat /proc/self/mountinfo; ls -ld / /tmp /home /home/runner /run/user/* ; sysctl kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns user.max_mnt_namespaces']))
