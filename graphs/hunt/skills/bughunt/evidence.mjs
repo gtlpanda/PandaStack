@@ -480,6 +480,28 @@ export function verdictOf(head, base) {
   return ['PREEXISTING', 'fails with its marker at the merge-base too: this change did not introduce it']
 }
 
+// How a reproduction is run and judged, in words, for a reproducer that cannot run it: in a native hunt the host does.
+// It sits beside linkDeps, runnerFor, captureRun and verdictOf because it describes them; tests/reproduction-rules.test.mjs
+// checks it against them.
+export function reproductionRules({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  return `The host runs your test after you finish, so you have no check command. How it runs:
+  - Where: a fresh copy of the repository at the head with your test file added, then, if the test fails there with your
+    marker, one at the merge-base.
+  - Packages: node_modules in each copy has links to the packages installed at the repository's root and in the test's
+    own package. Nothing is installed for a run.
+  - Command, chosen from the test file's extension. .js, .mjs, .cjs, .ts, .mts and .cts run from the nearest folder with a
+    package.json: vitest if that package.json lists it, else jest if it lists it, else \`node --test <file>\`. .py runs
+    \`python3 -m pytest <file>\` and _test.go runs \`go test\` on the test's folder, both from the repository root.
+    Nothing else runs: a .tsx or .jsx test is an ERROR, so write a component's test without JSX, in a .ts or .js file.
+  - Time: ${timeoutMs / 1000} seconds for each run.
+  - Environment: basic variables only, such as PATH, HOME and TMPDIR. The project's own, such as a database URL, are not set.
+How the result is judged:
+  - REPRODUCED: it fails at the head with your marker in the output, and at the merge-base it passes or fails without it.
+  - PREEXISTING: it fails with your marker at both.
+  - NOT_REPRODUCED: it passes at the head.
+  - ERROR, which proves nothing: it times out, cannot start, or fails at the head without your marker.`
+}
+
 export function acceptanceVerdictOf(run) {
   if (!run || typeof run !== 'object' || Array.isArray(run) || ![Object.prototype, null].includes(Object.getPrototypeOf(run))) {
     return ['ERROR', 'the acceptance test could not run at the head: no run']
