@@ -1,0 +1,71 @@
+// A repair is judged by the repo's own suite, in an export with one commit. The suite can read the older commits of its repo
+// by name, and when it is red without the repair too, the check says which tests are.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test, REPO } from '../../../scripts/workflow-harness.mjs'
+import { NO_ISOLATION } from './isolation.mjs'
+
+const BUGHUNT = join(REPO, 'graphs/hunt/skills/bughunt')
+const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+const git = (cwd, ...args) => {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env })
+  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`)
+  return r.stdout.trim()
+}
+const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text) }
+
+// Repairs nothing real: changes one file in the fix worktree of a hunt and returns what the check says. `suite` makes the
+// repo's test from the id of its first commit. `worktree`: the hunt runs in a linked worktree of the repo.
+function checked(suite, { worktree = false } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'suite-history-'))), main = join(root, 'main'), repo = worktree ? join(root, 'linked') : main
+  try {
+    mkdirSync(main)
+    git(main, 'init', '-q', '-b', 'main')
+    put(join(main, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test' } }))
+    put(join(main, 'value.mjs'), 'export const value = "of the first commit"\n')
+    git(main, 'add', '.'); git(main, 'commit', '-qm', 'first')
+    const first = git(main, 'rev-parse', 'HEAD')
+    if (worktree) git(main, 'worktree', 'add', '-q', '-b', 'feature', repo); else git(main, 'checkout', '-q', '-b', 'feature')
+    put(join(repo, 'value.mjs'), 'export const value = "of the feature"\n')
+    put(join(repo, 'tests/suite.test.mjs'), suite(first))
+    git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'feature')
+    const intake = spawnSync(process.execPath, [join(BUGHUNT, 'intake.mjs'), repo], { encoding: 'utf8', env })
+    assert.equal(intake.status, 0, intake.stderr + intake.stdout)
+    const state = dirname(intake.stdout.split('\n')[0])
+    git(repo, 'worktree', 'add', '-q', '-b', 'bughunt/' + JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')).key, join(state, 'fix'), 'feature')
+    put(join(state, 'fix/value.mjs'), 'export const value = "of the repair"\n')
+    return spawnSync(process.execPath, [join(BUGHUNT, 'evidence.mjs'), 'fix', state, 'F1'], { encoding: 'utf8', env }).stdout
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+const HEADER = `import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+const git = (...args) => { const r = spawnSync('git', args, { encoding: 'utf8' }); return [r.status, r.stdout + r.stderr] }
+`
+
+await test('the suite reads an older commit of its repo, and its own history is still one commit', { skip: NO_ISOLATION }, () => {
+  const out = checked(first => `${HEADER}test('history', () => {
+  assert.deepEqual(git('show', '${first}:value.mjs'), [0, 'export const value = "of the first commit"\\n'])
+  assert.deepEqual(git('rev-list', '--all', '--count'), [0, '1\\n'])
+  assert.deepEqual(git('status', '--porcelain'), [0, ''])
+})\n`)
+  assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
+})
+
+await test('where the run does not see the objects of the repo, Git works as before and says nothing', { skip: NO_ISOLATION }, () => {
+  const out = checked(first => `${HEADER}test('no history', () => {
+  assert.notEqual(git('cat-file', '-e', '${first}')[0], 0)
+  assert.deepEqual(git('status', '--porcelain'), [0, ''])
+})\n`, { worktree: true })
+  assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
+})
+
+await test('a suite that is red without the repair too is BLOCKED, with the names of its red tests', { skip: NO_ISOLATION }, () => {
+  const out = checked(() => `${HEADER}test('works', () => {})
+test('needs a "root" folder', () => assert.fail('old'))
+test('needs git 99', () => assert.fail('old'))\n`)
+  assert.match(out, /the suite already fails without the repair, at npm run test, so this machine cannot judge a repair with it \(red without the repair: "needs a \\"root\\" folder", "needs git 99"\); a regression inside those steps cannot be told apart, so this repair is left for a human\nFIX: BLOCKED F1\n$/, out)
+})

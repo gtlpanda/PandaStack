@@ -47,6 +47,7 @@ import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
 import { addFilesNotLimited, readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
 import { CHECK_FILES, PRIVATE_FILES, pnpmStore, privateFilesArgs, temporaryFolder } from './private-files.mjs'
+import { listed, redTests } from './red-tests.mjs'
 import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
 export const VERDICTS = ['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'ERROR']
@@ -127,7 +128,8 @@ export function isolation() {
 // The mounts that let a run write only in its `own` folders and a private temporary folder: { args }, or { problem } when
 // this machine cannot make them. They are tried once with a program that looks at the result, so a run is never thought
 // to be limited when it is not. `repo` is what the run reads its packages from. With `args` come `store`, pnpm's store or
-// null, `storeView`: whether the run can write in its view of it, `env`, for the environment of the run, and `root`:
+// null, `storeView`: whether the run can write in its view of it, `env`, for the environment of the run, `hidden`: the shared
+// folders, of which a run sees only what was put back, and `root`:
 // 'own' when the run gets a "/" of its own, else 'machine' and in `rootProblem` why not. `roots`: what to try, in order.
 export function limitFiles(own, repo, roots = ['own', 'machine']) {
   if (!isolation().pidns) return { args: null, problem: 'this machine has no user namespaces' }
@@ -149,7 +151,7 @@ function tryFiles(own, repo, ownRoot) {
   const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: { ...sandboxEnv(), ...files.env } })
   let writable = null
   try { writable = tried.status === 0 ? JSON.parse(tried.stdout) : null } catch { /* a trial without an answer shows nothing */ }
-  if (Array.isArray(writable)) return { args: files.args, env: files.env, store, storeView: store !== null && writable.includes(asked[0]) }
+  if (Array.isArray(writable)) return { args: files.args, env: files.env, hidden: files.shared, store, storeView: store !== null && writable.includes(asked[0]) }
   return { args: null, problem: String(tried.stderr || '').trim().split('\n').pop() || tried.error?.message || `the trial ended with exit ${tried.status}` }
 }
 export function wrapIsolation(argv, timeoutMs, files = null) {
@@ -252,6 +254,14 @@ function privateTempDir(prefix, what, repo) {
   return directory
 }
 
+function objectDirectory(repo,env) {
+  const objects=git(repo,['rev-parse','--path-format=absolute','--git-path','objects'],{env,timeoutMs:30000});if(!objects.ok)throw new Error('Suite source object directory is unavailable')
+  return objects.stdout.replace(/\n$/, '')
+}
+// Git parses this as a path list. C-quote one element so literal colons,
+// quotes and backslashes cannot change its meaning; controls use octal.
+const quotedPath=path=>'"'+path.replace(/["\\\x00-\x1f\x7f]/g, c=>'\\'+c.charCodeAt(0).toString(8).padStart(3,'0'))+'"'
+
 export function createSuiteExport({repo,tree}) {
   if(typeof repo!=='string'||typeof tree!=='string'||! /^[0-9a-f]{40,64}$/.test(tree))throw new Error('Invalid suite export source')
   const directory=privateTempDir('bughunt-suite-','Suite',repo)
@@ -268,12 +278,7 @@ export function createSuiteExport({repo,tree}) {
     const format=formatResult.stdout.replace(/\n$/, '')
     if(!formatResult.ok||!['sha1','sha256'].includes(format))throw new Error('Suite source object format is unavailable')
     call(['init','-q','--template=',`--object-format=${format}`])
-    const objects=git(repo,['rev-parse','--path-format=absolute','--git-path','objects'],{env,timeoutMs:30000});if(!objects.ok)throw new Error('Suite source object directory is unavailable')
-    // Git parses this as a path list. C-quote one element so literal colons,
-    // quotes and backslashes cannot change its meaning; controls use octal.
-    const objectDirectory=objects.stdout.replace(/\n$/, '')
-    const quotedDirectory=objectDirectory.replace(/["\\\x00-\x1f\x7f]/g, c=>'\\'+c.charCodeAt(0).toString(8).padStart(3,'0'))
-    env.GIT_ALTERNATE_OBJECT_DIRECTORIES='"'+quotedDirectory+'"'
+    env.GIT_ALTERNATE_OBJECT_DIRECTORIES=quotedPath(objectDirectory(repo,env))
     call(['read-tree',tree])
     const entries=call(['ls-files','--stage','-z']).split('\0').filter(Boolean).map(e=>{const m=/^(\d+) ([0-9a-f]+) 0\t([\s\S]+)$/.exec(e);if(!m||m[3].split('/').some(p=>!p||p==='.'||p==='..'||p.toLowerCase()==='.git')||!['100644','100755','120000'].includes(m[1]))throw new Error('Unsupported suite tree entry');return {mode:m[1],sha:m[2],path:m[3]}})
     // Restore literal object bytes, bypassing checkout conversions/attributes.
@@ -897,10 +902,19 @@ function runSuite(repo, sha, arm, workDir, name, timeLeft, runs) {
     return runSuiteIn(exported.directory,repo,workDir,name,timeLeft(),runs,{arm,sha})
   }finally{exported.cleanup()}
 }
+// A suite can test with older commits of its repo. The export has one commit; with this it can also read what the repo
+// holds, by name. Its own history stays that one commit. Not where the run does not see the repo's objects (a worktree of a
+// repo in a shared folder): Git would then complain at each command.
+function linkHistory(repo, dir, hidden) {
+  const objects = realpathSync(objectDirectory(repo, sandboxEnv())), within = (folder, path) => path.startsWith(folder + '/')
+  if (hidden.some(folder => within(folder, objects)) && !within(realpathSync(repo), objects)) return
+  writeFileSync(join(dir, '.git', 'objects', 'info', 'alternates'), quotedPath(objects) + '\n', { flag: 'wx' })
+}
 function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
   const capture=armCapture(workDir,name),outFile=capture.path,verifyRoot=join(capture.dir,'verify')
   const files=limitFiles([dir,capture.dir],repo)
+  linkHistory(repo,dir,files.hidden??[])
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds,files.args)
   mkdirSync(verifyRoot,{mode:0o700})
   const noteFiles=fileNote(capture.stateDir,files)
@@ -921,6 +935,14 @@ function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   }catch{error='Verification evidence manifest or capture is invalid'}
   Object.assign(run,{exit:r.status,failing,timedOut,error,log,verification,tail:lines.slice(-TAIL_LINES).join('\n')})
   return {...run,pass:!timedOut&&!error&&r.status===0&&last==='VERIFY: PASS'}
+}
+
+// What the steps of a suite that ended red have printed, from the logs that its check kept.
+function redOutput(stateDir, run) {
+  if (!run.verification) return ''
+  const manifest = join(stateDir, run.verification.path)
+  return JSON.parse(readFileSync(manifest, 'utf8')).steps.filter(step => step.exitCode !== 0)
+    .map(step => readFileSync(join(dirname(manifest), step.log.path), 'utf8')).join('\n')
 }
 
 // Prints `<KIND> F<n>: <reason>` then `<KIND>: <verdict> F<n>[ <extra>]`.
@@ -1012,7 +1034,8 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
     if(base.error)return out('ERROR',base.error,{tree},runs)
     const worse = withFix.failing.filter(step => !base.failing.includes(step))
     if (base.pass || worse.length) return out('FAIL', `the repair breaks the suite: ${worse.length ? worse.join('; ') : 'it passes without the repair and fails with it'}`, { tree }, runs)
-    return out('BLOCKED', `the suite already fails without the repair, at ${base.failing.join('; ') || 'a step it could not name (no stack detected?)'}; a regression inside those steps cannot be told apart, so this repair is left for a human`, { tree }, runs)
+    const red = redTests(redOutput(stateDir, base))
+    return out('BLOCKED', `the suite already fails without the repair, at ${base.failing.join('; ') || 'a step it could not name (no stack detected?)'}, so this machine cannot judge a repair with it${red.length ? ` (red without the repair: ${listed(red)})` : ''}; a regression inside those steps cannot be told apart, so this repair is left for a human`, { tree }, runs)
   } catch (e) {
     return out('ERROR', `the check failed: ${e.message}`, {}, runs)
   } finally {

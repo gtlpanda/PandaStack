@@ -390,11 +390,15 @@ a hunter returns nothing → its lens is not_covered, and the disposition become
   - **It BLOCKs a repair** (no retry; the finding is unresolved for a human)
     when no attempt could pass as things stand:
     - the suite already fails without the repair, so a regression inside it
-      cannot be told apart;
+      cannot be told apart. This machine cannot judge a repair with that suite:
+      the check names the red tests and leaves the repair to you;
     - an earlier fix already committed a test at the reproduction's path;
     - the reproduction that proved the finding is unreadable (it fails closed,
       never into a suite-only check);
     - the suite does not fit the time the check allows.
+  - **What the suite sees of Git:** its export is a repo with one commit. It can
+    also read the older commits of your repo by their id, unless your repo is a
+    worktree whose main repo lies in a shared folder, such as the temporary one.
   - **A 9-minute budget.** One `fix` call has 9 minutes of wall clock in all,
     because the runner agent's Bash call allows 10. A repo whose suite takes
     longer than about 4 minutes cannot be repaired by `/bughunt`; the finding is
