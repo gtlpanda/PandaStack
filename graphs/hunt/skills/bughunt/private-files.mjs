@@ -81,7 +81,7 @@ export function privateFilesArgs(writable, repo) {
   const routes = paths => paths.filter(isFolder).map(folder => follow(folder, untrusted)).filter(Boolean)
 
   const temporary = temporaryFolder(repo), [route] = routes([temporary])
-  const shared = realFolders([...SHARED, ...inHome('.local', 'state'), temporary])
+  const shared = realFolders([...SHARED, ...routes(inHome('.local', 'state')).map(route => route.real), temporary])
   const chosen = routes([repo, PANDASTACK, ...inHome()])
   // A tool in <folder>/bin finds the rest of itself in <folder>.
   const tools = routes([...path, ...TOOLCHAIN.flatMap(name => (process.env[name] ?? '').split(delimiter)), dirname(process.execPath)]
