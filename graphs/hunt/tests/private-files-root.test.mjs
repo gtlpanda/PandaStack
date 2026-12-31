@@ -7,6 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import { limitFiles, sandboxEnv, wrapIsolation } from '../skills/bughunt/evidence.mjs'
+import { CHECK_FILES, privateFilesArgs } from '../skills/bughunt/private-files.mjs'
 import { NO_LIMIT, NO_OWN_ROOT, ROOTS } from './file-limit.mjs'
 
 const EVIDENCE = join(REPO, 'graphs/hunt/skills/bughunt/evidence.mjs')
@@ -146,6 +147,23 @@ await test('first a root of its own, then the limit on that of the machine, then
     const says = expected ? rootProblem : problem
     if (typeof reason === 'string') assert.equal(says, reason, name); else assert.match(says, reason, name)
   }
+}, { ownHome: true }))
+
+await test('the trial refuses a root of another user, a home folder that is no view, and a run that starts elsewhere', { skip: NO_OWN_ROOT }, () => within(({ home, own, repo }) => {
+  const config = join(home, '.config')
+  fs.mkdirSync(config)
+  // What the trial says in the root of the machine or the own one, when it is told to expect `root`.
+  const trial = (ownRoot, root, folder) => {
+    const { args, env, open, views } = privateFilesArgs([own], repo, ownRoot)
+    const { status, stderr } = run({ args, env }, ['sh', '-c', 'cd "$1" && shift && exec "$@"', 'sh', folder, process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open, views, root, asked: [] })], own)
+    return [status, stderr.trim()]
+  }
+  const real = { run: '/work/suite', home }
+  assert.deepEqual([trial(false, null, own), trial(true, real, '/work/suite')], [[0, ''], [0, '']])
+  // On the machine's "/" all is in order but its owner, root, whom nobody in the namespace is. A view there is ~/.config.
+  assert.deepEqual(trial(false, { run: own, home: config }, own), [1, 'the new root belongs to another user'])
+  assert.deepEqual(trial(true, { ...real, home: own }, '/work/suite'), [1, `the run got no view of ${own}`])
+  assert.deepEqual(trial(true, real, '/'), [1, 'the run does not start in /work/suite'])
 }, { ownHome: true }))
 
 await test('a home folder that cannot be a view as a whole gives no root of its own', { skip: NO_LIMIT }, () => within(({ root, own, repo }) => {
