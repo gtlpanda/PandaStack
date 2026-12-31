@@ -8,7 +8,7 @@ import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gitRead } from '../scripts/evals/hunt-replay-plan.mjs'
 import { test as workflowTest } from '../scripts/workflow-harness.mjs'
-import { replayEnv, replayFolder } from './hunt-replay-folder.mjs'
+import { ONLY_TMP, replayEnv, replayFolder } from './hunt-replay-folder.mjs'
 
 const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
 const test = direct ? nodeTest : workflowTest
@@ -69,7 +69,7 @@ const { status } = spawnSync(process.execPath, [${JSON.stringify(CLI)}, ...args]
 process.exitCode = status ?? 1
 `
 
-await test('a Codex step cannot change the packages of another item whose repository is in /tmp', () => {
+await test('a Codex step cannot change the packages of another item whose repository is in /tmp', { skip: ONLY_TMP }, () => {
   // The first item is in no folder that Codex opens to a step. The second one is in /tmp.
   const root = replayFolder('home')
   const temporary = realpathSync(mkdtempSync('/tmp/hunt-replay-other-item-'))

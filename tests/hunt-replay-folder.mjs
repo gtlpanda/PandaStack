@@ -17,6 +17,8 @@ function canStartPrograms(place) {
   } catch { return false } finally { if (probe) rmSync(probe, { recursive: true, force: true }) }
 }
 const place = PLACES.find(canStartPrograms)
+// For a test that needs its fixture where Codex lets no step write.
+export const ONLY_TMP = Boolean(place) && `${realpathSync(place)}/`.startsWith(`${realpathSync('/tmp')}/`) && 'this machine has no folder for the fixture outside /tmp'
 
 export function replayFolder(name) {
   if (!place) throw new Error(`no folder for the replay fixtures: ${PLACES.join(', ')} cannot be used`)
