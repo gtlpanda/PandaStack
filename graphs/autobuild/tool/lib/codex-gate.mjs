@@ -30,7 +30,8 @@ function gateFeedback(config, summary, log) {
   log(`Codex host gate: FAIL (${gateLine(summary)})\n${feedback}`);
 }
 
-export function finishCodexBuilder(config, { feature, base, docBefore, exitCode, result, log, scope = "full" }) {
+/** Gates a builder session's work and commits it as passed. After a stop during the gate nothing is accepted: the work stays uncommitted. */
+export async function finishCodexBuilder(config, { feature, base, docBefore, exitCode, result, log, scope = "full", stopRequested = async () => false }) {
   // The model must never mark another feature passing or commit around the host gate.
   const now = readFeatures(config);
   if (head(config) !== base || JSON.stringify(now) !== JSON.stringify(docBefore)) {
@@ -46,6 +47,7 @@ export function finishCodexBuilder(config, { feature, base, docBefore, exitCode,
   if (!protectedUnchanged(config, base, featuresBefore, control)) {
     log("Codex gate commands changed protected files or HEAD; work kept for inspection"); return 4;
   }
+  if (await stopRequested()) return;
   if (!summary.ok) { gateFeedback(config, summary, log); return; }
   if (!readProgress(config).split("\n").some((line) => line.startsWith(`## ${feature.id} `))) {
     gateFeedback(config, { steps: [{ name: "progress", ok: false, tail: `Append a ## ${feature.id} — … entry to ${config.progressFile}.` }] }, log);
@@ -65,7 +67,8 @@ export function finishCodexBuilder(config, { feature, base, docBefore, exitCode,
   return summary;
 }
 
-export function finishCodexReview(config, { base, exitCode, result, log }) {
+/** Gates a review session's notes and commits them, or leaves them uncommitted after a stop during the gate. */
+export async function finishCodexReview(config, { base, exitCode, result, log, stopRequested = async () => false }) {
   const changes = changedFiles(config, base);
   if (head(config) !== base || changes.some((file) => file !== config.progressFile)) {
     throw new Error("Codex review changed files beyond the progress file or changed HEAD; work kept for inspection");
@@ -78,6 +81,7 @@ export function finishCodexReview(config, { base, exitCode, result, log }) {
   if (!protectedUnchanged(config, base, featuresBefore, control) || changedFiles(config, base).some((file) => file !== config.progressFile)) {
     throw new Error("Codex review gate changed protected files or implementation files; work kept for inspection");
   }
+  if (await stopRequested()) return;
   if (!gate.ok) { gateFeedback(config, gate, log); return; }
   if (!commit(config, "chore(review): Codex drift and defect review", [config.progressFile])) log("Codex review commit failed");
 }

@@ -40,7 +40,7 @@ import { appendTiming, gateTotals, readTimings, timingLine } from "./gate-timing
 import { huntEnabled, runBughunt, stopHunt } from "./bughunt.mjs";
 import { sharedWait } from "./budget.mjs";
 import { classifyOutcome, errorResult, parseResetTime, planLimitWait, waitUntilAvailable } from "./limits.mjs";
-import { buildEnv, evidencePromptLine, sessionConfigEnv, git, sh, quote } from "./proc.mjs";
+import { buildEnv, deliverSignals, evidencePromptLine, sessionConfigEnv, git, sh, quote } from "./proc.mjs";
 import { evidenceDirProblem } from "./evidence.mjs";
 import { isOurs } from "../../../build/skills/build-app/driver/proc.mjs";
 import { clearStopFailure, readSession, readStopFailure, writeSession } from "./session.mjs";
@@ -230,11 +230,18 @@ async function runLoopWork(config, options, decisionTrace) {
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  // Whether a stop was asked for, also while a gate, a test run or a commit blocked this process. Ask after each of them,
+  // but first check what it left behind and take back what failed: once the handler has run, this process ends.
+  const stopRequested = async () => {
+    await deliverSignals();
+    return interrupted;
+  };
 
   try {
     // A previous handoff cannot describe a new attempt or a changed head.
     rmSync(statePath(config, "delivery-status.json"), { force: true });
     const pre = preflight(config, log);
+    if (await stopRequested()) return 130;
     if (pre !== 0) return pre;
     if (config.deliveryMode === "pr-first") log("PR-FIRST: focused acceptance and commit checks run locally; full regressions, broad review and hunt are deferred to the PR. No merge or review clearance is granted.");
     if (config.backend === "codex") {
@@ -290,9 +297,9 @@ async function runLoopWork(config, options, decisionTrace) {
         }
         const control = gitControlDigest(config);
         const cacheBefore = cacheDigest(config);
-        const review = await runReview(config, { since: lastReviewSha, iteration, runId, log, cacheBefore });
-        if (interrupted) return 0;
+        const review = await runReview(config, { since: lastReviewSha, iteration, runId, log, cacheBefore, stopRequested });
         if (controlTampered(config, control, "review", log)) return 4;
+        if (await stopRequested()) return 0;
         if (review.code === 15) return 15;
         const { verdict } = review;
         // A review that committed its findings and then hit the provider is done: running it again
@@ -328,7 +335,7 @@ async function runLoopWork(config, options, decisionTrace) {
     if (completedSinceReview > 0) log(`review: ${completedSinceReview} features passed since ${lastReviewSha.slice(0, 8)} without a review`);
     { const code = await reviewIfDue(); if (code !== 0) return code; }
 
-    while (!interrupted && (iteration < limits.maxIterations || (config.deliveryMode === "pr-first" && readFeatures(config).features.every(feature => feature.passes)))) {
+    while (!(await stopRequested()) && (iteration < limits.maxIterations || (config.deliveryMode === "pr-first" && readFeatures(config).features.every(feature => feature.passes)))) {
       const doc = readFeatures(config);
       const blockers = readBlockers(readProgress(config));
       const feature = nextFeature(doc, blockers);
@@ -345,6 +352,7 @@ async function runLoopWork(config, options, decisionTrace) {
             const beforeControl = gitControlDigest(config);
             const checked = runGate(config, { phase: "commit", failFast: true });
             if (controlTampered(config, beforeControl, "PR handoff", log)) return 4;
+            if (await stopRequested()) return 130;
             if (!checked.ok) {
               log(`PR handoff checks failed: ${checked.steps.filter(step => !step.ok).map(step => `${step.name}: ${step.tail}`).join("\n")}`);
               return 2;
@@ -385,7 +393,8 @@ async function runLoopWork(config, options, decisionTrace) {
               if (!pause.retry) return pause.code;
             }
             const hunted = await runBughunt(config, { log, runId, stopped: () => interrupted });
-            if (interrupted) return 130;
+            // 4 is a change of protected files: no later run would notice it, so a stop must not hide it.
+            if (hunted !== 4 && (await stopRequested())) return 130;
             if (hunted !== 0) {
               if (options.budget && [8, 10].includes(hunted))
                 await shared(limits.maxLimitWaitHours * 3_600_000, { kind: hunted === 8 ? "usage_limit" : "auth", message: "" });
@@ -398,9 +407,7 @@ async function runLoopWork(config, options, decisionTrace) {
           if (interrupted) return 130;
           const final = runGate(config, { phase: "full", failFast: true, caller: "final" });
           for (const line of reuseLines(final)) log(`final full gate: ${line}`);
-          // runGate is synchronous: let a signal that arrived meanwhile reach its handler.
-          await new Promise((resolve) => setImmediate(resolve));
-          if (interrupted) return 130;
+          if (await stopRequested()) return 130;
           if (!final.ok) {
             const failed = final.steps.filter((step) => !step.ok);
             log(`every feature is flagged passing, but the final full gate failed (${failed.map((step) => step.name).join(", ")}); not done:\n${failed.map((step) => step.tail).join("\n").slice(-4000)}`);
@@ -480,8 +487,9 @@ async function runLoopWork(config, options, decisionTrace) {
       if (config.backend === "codex") {
         keepOwnGateMemory(config, cacheBefore, `iteration ${iteration + 1}`, log);
         if (options.budget && exitCode === 0 && result?.subtype === "success") await overlap(config, true);
-        const finished = finishCodexBuilder(config, { feature, base, docBefore: doc, exitCode, result, log, scope: gateScope });
+        const finished = await finishCodexBuilder(config, { feature, base, docBefore: doc, exitCode, result, log, scope: gateScope, stopRequested });
         if (finished === 4) return 4;
+        if (interrupted) return 130;
         if (finished && typeof finished === "object") hostGate = finished;
       }
       if (classifyOutcome({ result }).kind === 'provider_refusal') {
@@ -502,6 +510,7 @@ async function runLoopWork(config, options, decisionTrace) {
         };
         const check = runFeatureTests(config, [feature]);
         if (!check.every((step) => step.ok)) revert("test fails");
+        else if (await stopRequested()) return 130;
         else if (config.backend === "codex") outcome = "PASSED"; // gated and committed by the host (finishCodexBuilder)
         else {
           // Claude: the Stop hook's gate counts only when it finished, passed, and ran on the tree
@@ -517,8 +526,6 @@ async function runLoopWork(config, options, decisionTrace) {
             const controlBefore = gitControlDigest(config);
             // "host" runs CI parity like the Codex host gate; the fallback runs what the hook would have.
             hostGate = runGate(config, { featureId: feature.id, baseSha: base, failFast: true, phase, scope: gateScope, ciParity: config.claudeGate === "host", caller: "claude-host" });
-            await new Promise((resolve) => setImmediate(resolve));
-            if (interrupted) return 130;
             if (controlTampered(config, controlBefore, `iteration ${iteration + 1} host gate`, log)) return 4;
             if (git(config, ["rev-parse", "HEAD"]).output.trim() !== headBefore) {
               log(`iteration ${iteration + 1}: the gate's commands moved HEAD; stopping for a human`);
@@ -549,6 +556,7 @@ async function runLoopWork(config, options, decisionTrace) {
         writeFeatures(config, fresh);
         log(`iteration ${iteration + 1}: ${feature.id} was marked passing but has no feat(${feature.id}) commit; passes reset`);
       }
+      if (await stopRequested()) return 130;
 
       const summary = config.backend === "codex" ? `${result?.subtype ?? "no_result"}, ${JSON.stringify(result?.usage ?? {})} tokens, ${elapsed}s` : `${result?.subtype ?? "no_result"}, ${result?.num_turns ?? 0} turns, $${Number(result?.total_cost_usd ?? 0).toFixed(2)} est, ${(result?.permission_denials ?? []).length} permission denials, ${elapsed}s`;
 
@@ -836,7 +844,7 @@ function keepOwnGateMemory(config, before, who, log) {
   dropCache(config);
 }
 
-async function runReview(config, { since, iteration, runId, log, cacheBefore }) {
+async function runReview(config, { since, iteration, runId, log, cacheBefore, stopRequested }) {
   const base = git(config, ["rev-parse", "HEAD"]).output.trim();
   // A retried review keeps the earlier attempt's log: it is the evidence of why it was retried.
   const reviewStem = path.join(config.root, config.logsDir, `${runId}-review-after-iter-${String(iteration).padStart(2, "0")}`);
@@ -865,7 +873,7 @@ async function runReview(config, { since, iteration, runId, log, cacheBefore }) 
   });
   const result = readProviderResult(config.backend, reviewLog, 'claude')
   keepOwnGateMemory(config, cacheBefore, "review", log);
-  if (config.backend === "codex") finishCodexReview(config, { base, exitCode, result, log });
+  if (config.backend === "codex") await finishCodexReview(config, { base, exitCode, result, log, stopRequested });
   if (classifyOutcome({ result }).kind === 'provider_refusal') {
     log('review: provider_refusal/nonretryable; Provider declined this work; automatic retry is blocked.');
     return { code: 15 };

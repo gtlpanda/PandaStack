@@ -1,7 +1,7 @@
 // A throwaway git project for autobuild's end-to-end tests, and a loop run against the fake
 // `claude` (test-fixtures/fake-claude.mjs). Shared by test/loop.test.mjs and test/bughunt.test.mjs.
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -53,11 +53,26 @@ export function run(root, script, env = {}) {
   return { code: result.status, out: `${result.stdout}${result.stderr}`, calls, loopLog };
 }
 
+/** The home folder of the loops run in the project at `root`, so no test reads or changes the state in the user's own. Git ignores it. */
+export function homeOf(root) {
+  const home = path.join(root, ".harness", "home");
+  mkdirSync(home, { recursive: true });
+  return home;
+}
+
+/** Leaves the registry of an earlier sandboxed run in that home folder. On Linux the CLI then starts its clean-up first, and
+ * the loop goes on from the end of that process: another phase of the event loop than without it. */
+export function leaveRunRegistry(root) {
+  const state = path.join(homeOf(root), ".local/state/pandastack/autobuild");
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  writeFileSync(path.join(state, "runs.db"), "");
+}
+
 // The bug hunt is off unless a test turns it on (test/bughunt.test.mjs).
 export function loopEnv(scriptFile) {
   // PANDASTACK_PROVIDER pins the Claude path: `autobuild run` with no --backend takes the host app, and these loops run
   // the fake claude whatever app launched the test.
-  return { ...process.env, PANDASTACK_PROVIDER: "claude", AUTOBUILD_CLAUDE_BIN: FAKE, FAKE_CLAUDE_SCRIPT: scriptFile, AUTOBUILD_CLI: CLI, AUTOBUILD_MAX_SLEEP_MS: "300", AUTOBUILD_BUGHUNT: "0" };
+  return { ...process.env, HOME: homeOf(path.dirname(scriptFile)), PANDASTACK_PROVIDER: "claude", AUTOBUILD_CLAUDE_BIN: FAKE, FAKE_CLAUDE_SCRIPT: scriptFile, AUTOBUILD_CLI: CLI, AUTOBUILD_MAX_SLEEP_MS: "300", AUTOBUILD_BUGHUNT: "0" };
 }
 
 export function head(root) {

@@ -59,6 +59,15 @@ export function shSpec(config, command, options = {}) {
   return { argv: ["bash", "-c", command], cwd: config.root, cwdRel: ".", env: options.env ?? buildEnv(config), timeoutMs: options.timeoutMs ?? SH_TIMEOUT_MS };
 }
 
+/**
+ * Lets a signal that came while this process was blocked (a gate, a test run, a commit) reach its handler, which happens
+ * only in the poll phase of the event loop. Two immediates have one whole poll phase between them, whatever phase the
+ * caller came from. One has not: after a callback of the poll phase it runs before the next poll.
+ */
+export async function deliverSignals() {
+  for (let turn = 0; turn < 2; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
 /** Runs a spec ({argv, cwd, env, timeoutMs, notes?}) to completion; never throws. */
 export function runSpec(spec, options = {}) {
   const started = Date.now();
