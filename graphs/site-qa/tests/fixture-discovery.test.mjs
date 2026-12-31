@@ -126,6 +126,16 @@ await test('rejects invalid inputs and cleans up on setup failure or consumer re
     }
   })
   const nodeModules = install(root)
+  await t.test('waits for a Git command that takes six seconds', async () => {
+    const bin = join(root, 'slow-bin'), slowed = join(root, 'slowed'), PATH = process.env.PATH
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" init "*) sleep 6; : > '${slowed}';; esac\nexec '${realGit}' "$@"\n`, { mode: 0o700 })
+    process.env.PATH = bin + ':' + PATH
+    try { assert.equal(await withFixtureDiscovery({ mode: 'healthy', nodeModules }, () => 'handed off'), 'handed off') }
+    finally { process.env.PATH = PATH }
+    assert.equal(existsSync(slowed), true, 'the slow Git was not used')
+  })
   await t.test('rejects failed Git setup and committed source drift', async () => {
     for (const [source, message] of [[base, 'Fixture Git failed'], [regression, 'Fixture Git drift']]) {
       const write = t.mock.method(fs, 'writeFileSync', (path, data, options) => {

@@ -11,6 +11,8 @@ import { changedFiles } from '../../../hunt/skills/bughunt/intake.mjs'
 import { baseLine, confirmFixtureRegression, headLine } from './fixture-finding.mjs'
 import { runIsolatedDiscovery } from './fixture-evidence.mjs'
 const manifest = '{"private":true,"type":"module"}\n'
+// Only ends a Git that hangs. A slow one must not fail the fixture.
+const gitTimeoutMs = 30_000
 const inside = (parent, path) => path.startsWith(parent + sep)
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 const requireDriftFree = condition => { if (!condition) throw Error('Fixture Git drift') }
@@ -52,7 +54,7 @@ export async function withFixtureDiscovery(options, consume) {
       GIT_AUTHOR_EMAIL: 'site-qa@example.invalid', GIT_COMMITTER_EMAIL: 'site-qa@example.invalid' }
     const call = (...args) => {
       const result = git(repo, ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
-        '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { env, timeoutMs: 5000 })
+        '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { env, timeoutMs: gitTimeoutMs })
       if (!result.ok) throw Error('Fixture Git failed')
       return result.stdout
     }
