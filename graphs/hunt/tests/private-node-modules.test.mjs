@@ -34,7 +34,7 @@ const packages = expected => `import assert from 'node:assert/strict'\nimport { 
 const fails = id => `import { sum } from '../sum.mjs'\nassert.equal(sum(2, 2), 4, 'BUGHUNT-${id} sum subtracts')\n`
 
 function fixture(work, prepare = () => {}) {
-  const root = mkdtempSync(join(tmpdir(), 'private-node-modules-'))
+  const root = mkdtempSync(join(process.env.FIXTURE_CASE ? '/mnt' : tmpdir(), 'private-node-modules-'))
   try {
     const repo = join(root, 'repo'), app = join(repo, 'app')
     const git = (...args) => run('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', ...args])
@@ -97,56 +97,10 @@ process.exit(spawnSync(process.execPath, ['--test', process.argv[3]], { stdio: '
   }
 }
 
-await test('runs use the installed packages and write nothing into the repo\'s node_modules', { skip: NO_ISOLATION }, () => fixture(({ repo, app, state, git, evidence, reproduce }) => {
-  install(repo, app)
-  const installed = () => [repo, app].map(dir => listing(join(dir, 'node_modules')))
-  const before = installed()
-  reproduce('F1', 'tests/f1.test.mjs', `${writesCaches}
-import { execFileSync } from 'node:child_process'
-import { createRequire } from 'node:module'
-import outer from 'outer'
-import tool from '@scope/tool'
-assert.deepEqual([outer, tool, createRequire(import.meta.url)('.prisma/client')], [4, 5, 'generated'])
-assert.equal(execFileSync('node_modules/.bin/deep', { encoding: 'utf8' }), 'deep\\n')
-`)
-  assert.deepEqual(installed(), before, 'at the root')
-  reproduce('F2', 'app/tests/f2.test.mjs', `${writesCaches}import own from 'own'\nimport outer from 'outer'\nassert.deepEqual([own, outer], [6, 4])\n`)
-  assert.deepEqual(installed(), before, 'in a package')
-
-  const intake = JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')), flip = { id: 'A1', test: 'accept/a1.test.mjs' }
-  writeFileSync(join(state, 'intake.json'), JSON.stringify({ ...intake, acceptance: { file: 'features.json', flips: [flip] } }))
-  writeLedger(join(state, 'ledger.json'), { ...emptyLedger(intake.key), acceptance: [{ ...flip, verdict: null, reason: null }] })
-  assert.match(evidence('recheck', state), /^RECHECK ACCEPTANCE A1: PASS /m)
-  assert.deepEqual(installed(), before, 'an acceptance test')
-}))
-
-await test('a node_modules that cannot be read as a folder has no packages, and stops no run', { skip: NO_ISOLATION }, () => fixture(({ repo, state, git, evidence, reproduce }) => {
-  const path = join(repo, 'node_modules')
-  const withoutPackages = `import assert from 'node:assert/strict'\nimport { existsSync } from 'node:fs'\nassert.equal(existsSync('node_modules'), false)\n`
-  const kinds = {
-    F1: () => writeFileSync(path, ''),
-    F2: () => symlinkSync('node_modules', path),
-    F3: () => symlinkSync('missing', path),
-    F4: () => mkdirSync(path, { mode: 0 }),
-  }
-  try {
-    for (const [id, make] of Object.entries(kinds)) {
-      rmSync(path, { recursive: true, force: true })
-      make()
-      reproduce(id, `tests/${id.toLowerCase()}.test.mjs`, withoutPackages)
-    }
-    // The suite of a repair links packages on its own.
-    const { key } = JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')), fix = join(state, 'fix')
-    git('worktree', 'add', '-qb', `bughunt/${key}`, fix, 'HEAD')
-    put(join(fix, 'sum.mjs'), 'export const sum = (a, b) => a + b\n')
-    assert.match(evidence('fix', state, 'F1'), /^FIX: PASS F1$/m)
-  } finally {
-    // The folder without permissions cannot be removed as it is.
-    if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) chmodSync(path, 0o755)
-  }
-}))
-
-await test('a link that a commit holds does not choose the packages of a run, a link of the user does', { skip: NO_ISOLATION }, () => fixture(({ repo, app, state, git, evidence, reproduce }) => {
+// Of the temporary folder a run sees only the repo, so there every link out of the repo leads nowhere. These cases run in
+// this file again, in a namespace of its own, with the fixture in a folder outside the shared ones.
+const OUTSIDE = {
+  'a link that a commit holds does not choose the packages of a run, a link of the user does': () => fixture(({ repo, app, state, git, evidence, reproduce }) => {
   const root = dirname(repo), elsewhere = join(root, 'elsewhere'), own = join(repo, 'node_modules')
   put(join(elsewhere, 'node_modules/outer/index.js'), 'export default 4\n')
   const commit = (path, target) => {
@@ -204,9 +158,8 @@ await test('a link that a commit holds does not choose the packages of a run, a 
 }, repo => {
   put(join(repo, 'app/package.json'), '{"type":"module"}')
   put(join(repo, 'suite.test.mjs'), "import { existsSync } from 'node:fs'\nif (existsSync('node_modules/outer')) process.exitCode = 1\n")
-}))
-
-await test('a folder in a commit that looks like a Git repo is not asked about the links in it', { skip: NO_ISOLATION }, () => fixture(({ repo, app, git, reproduce }) => {
+}),
+  'a folder in a commit that looks like a Git repo is not asked about the links in it': () => fixture(({ repo, app, git, reproduce }) => {
   // Git would use it, with the settings in it, which can run commands. This one would say that it tracks no link.
   const elsewhere = join(dirname(repo), 'elsewhere'), bare = join(dirname(repo), 'bare')
   put(join(elsewhere, 'node_modules/outer/index.js'), '')
@@ -218,7 +171,62 @@ await test('a folder in a commit that looks like a Git repo is not asked about t
   assert.equal(run('git', ['-C', app, 'ls-files', '--', 'node_modules']), '')
   git('checkout', '-q', '-b', 'folder'); git('add', '-f', '.'); git('commit', '-qm', 'a folder like a repo')
   reproduce('F1', 'app/f1/f1.test.mjs', packages(false))
-}, repo => put(join(repo, 'app/package.json'), '{"type":"module"}')))
+}, repo => put(join(repo, 'app/package.json'), '{"type":"module"}'))
+}
+if (process.env.FIXTURE_CASE) { OUTSIDE[process.env.FIXTURE_CASE](); process.exit() }
+for (const name of Object.keys(OUTSIDE)) await test(name, { skip: NO_ISOLATION }, () => {
+  const setup = 'mount -n -t tmpfs tmpfs /mnt && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"'
+  run('unshare', ['-cm', '--keep-caps', 'sh', '-c', setup, 'sh', process.execPath, import.meta.filename], { env: { ...process.env, FIXTURE_CASE: name } })
+})
+
+await test('runs use the installed packages and write nothing into the repo\'s node_modules', { skip: NO_ISOLATION }, () => fixture(({ repo, app, state, git, evidence, reproduce }) => {
+  install(repo, app)
+  const installed = () => [repo, app].map(dir => listing(join(dir, 'node_modules')))
+  const before = installed()
+  reproduce('F1', 'tests/f1.test.mjs', `${writesCaches}
+import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import outer from 'outer'
+import tool from '@scope/tool'
+assert.deepEqual([outer, tool, createRequire(import.meta.url)('.prisma/client')], [4, 5, 'generated'])
+assert.equal(execFileSync('node_modules/.bin/deep', { encoding: 'utf8' }), 'deep\\n')
+`)
+  assert.deepEqual(installed(), before, 'at the root')
+  reproduce('F2', 'app/tests/f2.test.mjs', `${writesCaches}import own from 'own'\nimport outer from 'outer'\nassert.deepEqual([own, outer], [6, 4])\n`)
+  assert.deepEqual(installed(), before, 'in a package')
+
+  const intake = JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')), flip = { id: 'A1', test: 'accept/a1.test.mjs' }
+  writeFileSync(join(state, 'intake.json'), JSON.stringify({ ...intake, acceptance: { file: 'features.json', flips: [flip] } }))
+  writeLedger(join(state, 'ledger.json'), { ...emptyLedger(intake.key), acceptance: [{ ...flip, verdict: null, reason: null }] })
+  assert.match(evidence('recheck', state), /^RECHECK ACCEPTANCE A1: PASS /m)
+  assert.deepEqual(installed(), before, 'an acceptance test')
+}))
+
+await test('a node_modules that cannot be read as a folder has no packages, and stops no run', { skip: NO_ISOLATION }, () => fixture(({ repo, state, git, evidence, reproduce }) => {
+  const path = join(repo, 'node_modules')
+  const withoutPackages = `import assert from 'node:assert/strict'\nimport { existsSync } from 'node:fs'\nassert.equal(existsSync('node_modules'), false)\n`
+  const kinds = {
+    F1: () => writeFileSync(path, ''),
+    F2: () => symlinkSync('node_modules', path),
+    F3: () => symlinkSync('missing', path),
+    F4: () => mkdirSync(path, { mode: 0 }),
+  }
+  try {
+    for (const [id, make] of Object.entries(kinds)) {
+      rmSync(path, { recursive: true, force: true })
+      make()
+      reproduce(id, `tests/${id.toLowerCase()}.test.mjs`, withoutPackages)
+    }
+    // The suite of a repair links packages on its own.
+    const { key } = JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')), fix = join(state, 'fix')
+    git('worktree', 'add', '-qb', `bughunt/${key}`, fix, 'HEAD')
+    put(join(fix, 'sum.mjs'), 'export const sum = (a, b) => a + b\n')
+    assert.match(evidence('fix', state, 'F1'), /^FIX: PASS F1$/m)
+  } finally {
+    // The folder without permissions cannot be removed as it is.
+    if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) chmodSync(path, 0o755)
+  }
+}))
 
 const NO_PNPM = NO_ISOLATION || (spawnSync('pnpm', ['--version']).status !== 0 && 'pnpm is not installed')
 for (const [name, script, folder] of [
