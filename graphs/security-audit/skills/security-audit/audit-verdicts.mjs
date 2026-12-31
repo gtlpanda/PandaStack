@@ -52,7 +52,6 @@ export function consolidateInput(runDir, run) {
   }))
   const input = { ...baseInput(runDir, run.meta, 'consolidate'), architecture_md: architectureOf(runDir), candidates, parts: { consolidation: blockText(CONSOLIDATION) } }
   if (pool.length < 2) skipConsolidation(runDir, `${pool.length} candidate(s): fewer than two have nothing to group`)
-  if (isDeclined(runDir, STEPS.consolidate)) skipConsolidation(runDir, `the grouping was ${leaveOut(runDir, [STEPS.consolidate])} at this commit and is not asked again`)
   const left = run.meta.budget === null ? Infinity : run.meta.budget - run.meta.agents_spent
   // Validation funds floor(left / verifiersPerCandidate) candidates (validateInput below: two in standard and deep, which keep a Phase 5 verifier each; one in quick). The grouping's
   // one agent is worth spending only when it does not lower that number: in standard at 2 left it would leave 1, which funds none.
@@ -60,6 +59,8 @@ export function consolidateInput(runDir, run) {
   if (left < 2) skipConsolidation(runDir, `${left} agent(s) left of the budget: the grouping would take the one a verifier needs`)
   if (Math.floor((left - 1) / per) < Math.min(pool.length, Math.floor(left / per))) skipConsolidation(runDir, `${left} agent(s) left of the budget: the grouping's agent would leave validation able to fund fewer candidates`)
   if (encodedSize(input) > MAX_CONSOLIDATE_BYTES) skipConsolidation(runDir, `the ${pool.length} candidates would make an input of ${encodedSize(input)} bytes, over the ${MAX_CONSOLIDATE_BYTES} one script can carry`)
+  // Last: only a grouping this run would have asked for is a gap.
+  if (isDeclined(runDir, STEPS.consolidate)) skipConsolidation(runDir, `the grouping was ${leaveOut(runDir, [STEPS.consolidate])} at this commit and is not asked again`)
   return input
 }
 
