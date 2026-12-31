@@ -91,7 +91,7 @@ await test('a home path is private as soon as it names something', () => reposit
   git('add', '-A')
   git('commit', '-q', '-m', 'x')
   const shown = git('rev-parse', 'HEAD')
-  const lines = ['cd /home/\\dkowal/x', 's#/Users/\\wkowal/#x#', 'cd /home/mkowal/', 'cd /home/mkowal now', 'cd /home/other', '/home/$USER/clients/acme', '/\\/home\\/.*\\/clients\\/acme/', '/home/gimmy', '~/gym', 'boss@public.test', 'e\u0301@public.test']
+  const lines = ['cd /home/\\dkowal/x', 's#/Users/\\wkowal/#x#', 'cd /home/mkowal/', 'cd /home/mkowal now', 'cd /home/other', '/home/$USER/clients/acme', '/\\/home\\/.*\\/clients\\/acme/', '/home/gimmy', '~/gym', 'cd /home//gus', 'ls ~//dvimu', 'ls /home/*/sid', 'ls /home/?/dvimu', '/home\\/mkowal/', 'see \\/x/home\\/gus', '/\\/home\\/gus/.test(x)', 'boss@public.test', 'e\u0301@public.test']
   lines.forEach((text, i) => put(`docs/new-${i}.md`, text + '\n'))
   git('add', '-A')
   git('commit', '-q', '-m', 'x')
@@ -123,7 +123,7 @@ await test('what only looks private passes', () => repository(({ root, git, base
   const shown = git('rev-parse', 'HEAD')
   const innocent = [
     '/\\/home\\/.*\\//', '/^\\/root\\/.+$/', '/\\/home\\/\\p{L}+/u', '/\\/home\\/\\b/', '/\\/home\\/\\$USER/', '/\\/Users\\/|\\/home\\//i', "new RegExp('\\\\/home\\\\/.*')", '{"pattern":"^\\\\/home\\\\/.*"}',
-    'In /home/public/notes\u2014v2.txt and', 'In /home/public/\u{1f680}.log and', '/home/public/notes.', 'desk@public.test', '/\\/home\\/.*/i', 'on [main] and [K]',
+    'In /home/public/notes\u2014v2.txt and', 'In /home/public/\u{1f680}.log and', '/home/public/notes.', 'desk@public.test', '/\\/home\\/.*/i', 'if (/\\/home\\//.test(dir)) return', '/\\/home\\/.+/.exec(line)', '/\\/Users\\//.source', '/\\/home\\/\\w+$/i', '/\\/home\\/\\S/g', '/\\/home\\/.$/m', "x.replace(/^\\/home\\//, '')", 'on [main] and [K]',
     '/\\/home\\/\\w+/', '/\\/(?:home|Users)\\/[^/]+\\//', '/\\S+@\\S+\\.\\S+/', '/[\\w.]+@[\\w.]+\\.[a-z]+/', '/^~\\/\\.config\\/x$/', "'~/.config/x'",
     "'50%20off'", 'printf("%d/%s\\n", a, b)', "text.split('\\n')", "'one\\ttwo\\u2713'", "'\\u001b[31mred\\u001b[0m'", 'rows[3] and [31m', "'a' + 'b'", 'left-pad@1.2.3',
     'git log -Sword --format=%H%x00', 'find . -name "*.md" -delete', '/a\\/b\\.txt/', 'a/b or c/d', "'\\\\'", 'https://example.com/a%2Fb', '100% of 5 % and %zz %ff', '\\u{110000} \\xZZ',

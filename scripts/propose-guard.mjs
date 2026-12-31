@@ -130,10 +130,10 @@ function fileRefusal(repo, base, commit, file, frozen) {
 
 // A path in a home folder. `~/.name` is where tools keep their settings, which our docs name.
 const HOME = /(?:\/(?:home|Users|root)\/|(?<![\w.-])\/users\/|(?<=\/mnt\/[a-z])\/users\/|[A-Za-z]:\\{1,4}(?:Users|users|USERS)\\{1,4}|\\{1,2}(?:home|Users)\\{1,2}|(?<![\w~])~(?:[A-Za-z_][\w.-]*)?\/(?!\.))[^\s'"`<>()[\]{},;:]+/g
-// `/home/\w+`, `/home/.*` and `/home/$USER` name nobody. The flags of a regex literal are no name either.
-const namesNobody = path => !/[\p{L}\p{N}]/u.test(path.replace(/\\[dswDSWbBp]|\$[A-Z_]+|(?<=[/*+?])\/[dgimsuvy]+$/g, '').replace(/(?:home|users|root)[/\\]+/gi, ''))
+// `/home/\w+`, `/home/.*` and `/home/$USER` name nobody.
+const namesNobody = path => !/[\p{L}\p{N}]/u.test(path.replace(/\\[dswDSWbBp]|\$[A-Z_]+/g, '').replace(/(?:home|users|root)[/\\]+/gi, ''))
 // The last part starts with a letter: `name@1.2.3` and `name@1.0.0-beta` are packages.
-const EMAIL = /[\p{L}\p{N}_.+-]+@(?:[\p{L}\p{N}_-]+\.)+\p{L}[\p{L}\p{N}_-]*/gu
+const EMAIL = /(?<![\p{L}\p{N}_.+-])[\p{L}\p{N}_.+-]+@(?:[\p{L}\p{N}_-]+\.)+\p{L}[\p{L}\p{N}_-]*/gu
 const MAX_LINE = 2000
 const FILTER = /\b(?:content|safety|provider'?s?) filter|\bmoderation\b|\bclassifier\b|\b(?:is|be|was|gets?) flagged\b/i
 
