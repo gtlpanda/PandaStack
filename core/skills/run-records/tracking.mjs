@@ -9,7 +9,9 @@ import { createRunStore } from './store.mjs'
 
 const context = new AsyncLocalStorage()
 export const currentRunId = () => context.getStore() ?? null
-const warn = () => { try { process.stderr.write('PandaStack: run tracking unavailable; execution continues.\n') } catch {} }
+const warn = reason => {
+  try { process.stderr.write(`PandaStack: run tracking unavailable${reason ? ` (${reason})` : ''}; execution continues.\n`) } catch {}
+}
 function git(repo, ...args) {
   // repositoryAbsent compares Git's own words, so Git must not translate them.
   const env = { ...process.env, LC_ALL: 'C' }
@@ -95,35 +97,91 @@ function contains(root, candidate) {
   return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path))
 }
 
-function managedStoreDirectory(options, repo, runnerRoot) {
+// One folder can have many paths: another letter case on most macOS volumes and on Windows drives in WSL, or a
+// second mount. Its device and inode are the same. As plain numbers, large ones would lose digits.
+function identity(path, stat = statSync) {
+  try {
+    const { dev, ino } = stat(path, { bigint: true })
+    if (ino) return `${dev}:${ino}`
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+  }
+  throw unidentified()
+}
+const unidentified = () => Object.assign(Error('Unidentified folder'), { reason: 'cannot identify the store folder' })
+function knownIdentity(path) {
+  const known = identity(path)
+  if (known === null) throw unidentified()
+  return known
+}
+
+// The candidate and every folder above it, each with its identity. Only the first ones may not exist yet.
+function identifiedFolders(candidate) {
+  let exists = false
+  return [candidate, ...parentsOf(candidate)].map(path => {
+    const id = exists ? knownIdentity(path) : identity(path)
+    exists ||= id !== null
+    return { path, id }
+  })
+}
+
+// The allowed namespace is a direct child of the Git metadata folder. Under another spelling it must exist to be
+// recognised. lstat: a namespace that is a link has the identity of the link, never of its target.
+function inNamespace(folders, namespace) {
+  const owner = knownIdentity(dirname(namespace)), allowed = identity(namespace, lstatSync)
+  return folders.some(({ path, id }, index) => folders[index + 1]?.id === owner &&
+    (basename(path) === basename(namespace) || (id !== null && id === allowed)))
+}
+
+// Returns whether the folder exists.
+function checkPlacement(directory, roots) {
+  const candidate = prospectiveDirectory(directory)
+  const folders = identifiedFolders(candidate)
+  const allowed = roots.filter(({ namespace }) => namespace)
+    .map(({ namespace }) => inNamespace(folders, namespace) || contains(namespace, candidate))
+  const inside = roots.map(({ root }) => {
+    const id = knownIdentity(root)
+    return folders.some(folder => folder.id === id) || contains(root, candidate)
+  })
+  if (inside.includes(true) && !allowed.includes(true)) throw Error('Tracking inside worktree')
+  return folders[0].id !== null
+}
+
+function openManagedStore(options, { id, repo, runnerRoot }) {
   const roots = [placementRoot(repo), placementRoot(runnerRoot)]
   const selected = options.storeDir ?? process.env.PANDASTACK_RUNS_DIR ??
     gitPath(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'pandastack-runs')
   if (typeof selected !== 'string' || !selected || selected.includes('\0')) throw Error('Invalid tracking directory')
   // Match the store's lexical normalization, but keep its original no-follow path.
   const directory = resolve(selected)
-  const candidate = prospectiveDirectory(directory)
-  const metadata = roots.some(({ namespace }) => namespace && contains(namespace, candidate))
-  if (!metadata && roots.some(({ root }) => contains(root, candidate))) throw Error('Tracking inside worktree')
-  return directory
+  const exists = checkPlacement(directory, roots)
+  // Records go into folders of the store, and one of these can be the project itself.
+  for (const folder of ['runs', 'events', join('events', id)]) checkPlacement(join(directory, folder), roots)
+  const store = createRunStore(directory)
+  if (!exists) {
+    // A folder has no identity before it exists, so check the new one before it gets a record.
+    store.createDirectory()
+    checkPlacement(directory, roots)
+  }
+  return store
 }
 
 export async function withTrackedRun(options, work) {
   let store, id, warned = false
-  const warning = () => { if (!warned) { warned = true; warn() } }
+  const warning = reason => { if (!warned) { warned = true; warn(reason) } }
   const event = (type, exitCode) => store.appendEvent({ schemaVersion: 1, id: randomUUID(), runId: id, type, at: new Date().toISOString(), exitCode })
   try {
     const repo = realpathSync(resolve(options.repo))
     const runnerRoot = realpathSync(resolve(options.runnerRoot))
     id = options.runId ?? randomUUID()
-    store = createRunStore(managedStoreDirectory(options, repo, runnerRoot))
     const run = createRun({ id, repo, runnerRoot, revision: revision(repo), runnerRevision: revision(runnerRoot),
       workflow: options.workflow, backend: options.backend, settings: options.settings,
       parentRunId: options.parentRunId === undefined ? currentRunId() : options.parentRunId, startedAt: new Date().toISOString() })
+    store = openManagedStore(options, run)
     // A caller-supplied ID cannot resume an earlier invocation, even in the same millisecond.
     if (!store.putRun(run).created) throw Error('Existing invocation')
     event('started', null)
-  } catch { store = null; id = null; warning() }
+  } catch (error) { store = null; id = null; warning(error.reason) }
   return context.run(id, async () => {
     let code
     try { code = await work() }

@@ -1,7 +1,7 @@
 // Run the replay command end to end with scripted model CLIs: what is sent, what is recorded, and what is never sent.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
@@ -12,6 +12,7 @@ import { EXIT, replayReport } from '../scripts/evals/hunt-replay.mjs'
 import { gitRead } from '../scripts/evals/hunt-replay-plan.mjs'
 import { opensFile, replayProvider } from '../scripts/evals/hunt-replay-providers.mjs'
 import { test as workflowTest } from '../scripts/workflow-harness.mjs'
+import { replayEnv, replayFolder } from './hunt-replay-folder.mjs'
 
 const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
 const test = direct ? nodeTest : workflowTest
@@ -45,7 +46,7 @@ const BROKEN = 'export const add = (a, b) => Number(a) + Number(b)\n'
 
 // Two versions of this checkout whose reproducer instructions differ, and one finished hunt with findings F1 and F2.
 function fixture(changeNew = () => ({}), hunted = { 'index.mjs': BROKEN }) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-')))
+  const root = replayFolder('test')
   const versionRepo = (name, change) => {
     const dir = join(root, name)
     for (const path of VERSION_FILES) cpSync(join(REPO, path), join(dir, path), { recursive: true })
@@ -67,8 +68,7 @@ function fixture(changeNew = () => ({}), hunted = { 'index.mjs': BROKEN }) {
   writeFileSync(join(hunts, 'ledger.json'), JSON.stringify({ version: 1, key: KEY, target: { kind: 'branch', label: 'test', head, mergeBase },
     findings, coverage: [], status: 'done', runs: [{ head, status: 'done' }] }))
   const itemsFile = join(root, 'items.json')
-  const env = { ...process.env, REPLAY_FAKE_DIR: root, PANDASTACK_HUNT_REPLAY_STATE: join(root, 'state'),
-    AUTOBUILD_CODEX_BIN: CLI, AUTOBUILD_CLAUDE_BIN: CLI }
+  const env = { ...replayEnv(root), AUTOBUILD_CODEX_BIN: CLI, AUTOBUILD_CLAUDE_BIN: CLI }
   return {
     root, repo, env, out: join(root, 'out'),
     calls: () => existsSync(join(root, 'calls.jsonl'))

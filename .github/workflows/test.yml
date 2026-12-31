@@ -64,6 +64,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # The live audit runs through the hunt's evidence code, so a change of that needs it too.
       - name: Find site QA changes
         id: changes
         env:
@@ -72,7 +73,7 @@ jobs:
         shell: bash
         run: |
           code=0
-          git diff --quiet "$BASE" HEAD -- graphs/site-qa .github/workflows/test.yml || code=$?
+          git diff --quiet "$BASE" HEAD -- graphs/site-qa .github/workflows/test.yml graphs/hunt/skills/bughunt/evidence.mjs 'graphs/hunt/skills/bughunt/private-files.*' || code=$?
           case "$code" in
             0) changed=false ;;
             1) changed=true ;;
