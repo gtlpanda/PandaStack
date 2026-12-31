@@ -465,6 +465,7 @@ ledger.
 | `tree/` | a detached worktree at the head; the agents read only this, never your checkout |
 | `input.json` and `run.js` | the run's input, written into a copy of the workflow by `workflow-state/run-script.mjs`, so nothing big is retyped |
 | `result.json` | the workflow's returned ledger |
+| `native/<run>/result.json` | the same for each native Codex run, with `toolkit`: the PandaStack `commit` it ran with and whether tracked files had `localEdits`. `null` when it is not known: no Git checkout, Git failed, or the checkout moved after the process started |
 | `ledger.json` | the findings across runs (`findings.mjs`) |
 | `repro/F<n>/` | each reproduction: `repro.json` and `files/<test_file>` |
 | `evidence/F<n>.json` | what `evidence.mjs` ran and saw: each arm's commit, exit code, marker, and output tail, plus the verdict |
