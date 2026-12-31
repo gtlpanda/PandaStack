@@ -7,6 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import { limitFiles, sandboxEnv, wrapIsolation } from '../skills/bughunt/evidence.mjs'
+import { CHECK_FILES, privateFilesArgs } from '../skills/bughunt/private-files.mjs'
 import { NO_LIMIT, NO_OWN_ROOT, ROOTS } from './file-limit.mjs'
 
 const EVIDENCE = join(REPO, 'graphs/hunt/skills/bughunt/evidence.mjs')
@@ -148,6 +149,23 @@ await test('first a root of its own, then the limit on that of the machine, then
   }
 }, { ownHome: true }))
 
+await test('the trial refuses a root of another user, a home folder that is no view, and a run that starts elsewhere', { skip: NO_OWN_ROOT }, () => within(({ home, own, repo }) => {
+  const config = join(home, '.config')
+  fs.mkdirSync(config)
+  // What the trial says in the root of the machine or the own one, when it is told to expect `root`.
+  const trial = (ownRoot, root, folder) => {
+    const { args, env, open, views } = privateFilesArgs([own], repo, ownRoot)
+    const { status, stderr } = run({ args, env }, ['sh', '-c', 'cd "$1" && shift && exec "$@"', 'sh', folder, process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open, views, root, asked: [] })], own)
+    return [status, stderr.trim()]
+  }
+  const real = { run: '/work/suite', home }
+  assert.deepEqual([trial(false, null, own), trial(true, real, '/work/suite')], [[0, ''], [0, '']])
+  // On the machine's "/" all is in order but its owner, root, whom nobody in the namespace is. A view there is ~/.config.
+  assert.deepEqual(trial(false, { run: own, home: config }, own), [1, 'the new root belongs to another user'])
+  assert.deepEqual(trial(true, { ...real, home: own }, '/work/suite'), [1, `the run got no view of ${own}`])
+  assert.deepEqual(trial(true, real, '/'), [1, 'the run does not start in /work/suite'])
+}, { ownHome: true }))
+
 await test('a home folder that cannot be a view as a whole gives no root of its own', { skip: NO_LIMIT }, () => within(({ root, own, repo }) => {
   for (const [home, reason] of [['/', /no home folder/], ['/tmp', /shared folder/], [repo, /lies in the repo/], [join(repo, 'inside'), /lies in the repo/], [own, /lies in the repo/], [join(root, 'missing'), /no home folder/]]) {
     if (home.startsWith(repo + '/')) fs.mkdirSync(home)
@@ -159,14 +177,18 @@ await test('a home folder that cannot be a view as a whole gives no root of its 
 }))
 
 for (const [root, missing] of Object.entries(ROOTS)) await test(`an ended process is gone, whoever started it, and Ctrl-C works in a run (${root} root)`, { skip: missing }, () => within(({ own, repo }) => {
-  const script = `const { spawnSync } = require('child_process'), fs = require('fs')
+  const script = `const { spawnSync } = require('child_process')
     // The shell ends before the process it started, which then belongs to the first process of the namespace.
     const pid = Number(spawnSync('sh', ['-c', 'sleep 0.2 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).stdout), until = Date.now() + 5000
     const there = () => { try { process.kill(pid, 0); return true } catch { return false } }
     const first = there()
     while (there() && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
-    console.log(JSON.stringify([first, there(), parseInt(/^SigIgn:\\s*(\\S+)/m.exec(fs.readFileSync('/proc/self/status', 'utf8'))[1], 16) & 0b110]))`
-  assert.deepEqual(inside(limit([own], repo, root), script, [], own), [true, false, 0])
+    console.log(JSON.stringify([first, there()]))`
+  const files = limit([own], repo, root)
+  assert.deepEqual(inside(files, script, [], own), [true, false])
+  // Not asked by node, which sets its signals back when it starts.
+  const { stdout } = run(files, ['grep', 'SigIgn', '/proc/self/status'], own)
+  assert.equal(parseInt(/^SigIgn:\s*([0-9a-f]+)$/m.exec(stdout)[1], 16) & 0b110, 0, 'SIGINT and SIGQUIT are not ignored')
 }))
 for (const [root, missing] of Object.entries(ROOTS)) await test(`a run ends with the exit code of its command, and at its time limit with 137 (${root} root)`, { skip: missing }, () => within(({ own, repo }) => {
   const files = limit([own], repo, root)

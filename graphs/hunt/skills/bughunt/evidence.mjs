@@ -107,8 +107,8 @@ let probed = null
 const TIMED = 'timeout -s KILL'
 // The first process of a namespace inherits every process whose parent ended, and has to collect it when it ends: else
 // the run sees it for ever. timeout does not, a shell that waits does. A shell starts a command in the background with
-// SIGINT and SIGQUIT ignored, so env undoes that.
-const COLLECTS = `sh -c 'env --default-signal=INT,QUIT ${TIMED} "$@" & wait $!' sh "$@"`
+// SIGINT and SIGQUIT ignored; timeout undoes that for what it starts.
+const COLLECTS = `sh -c '${TIMED} "$@" & wait $!' sh "$@"`
 // `files`: the `args` of limitFiles, or null for a run that can write wherever the user can. A limited run also gets its
 // own System V queues and shared memory (-i), and no hold on the user's terminal (setsid).
 const namespaceArgv = (argv, seconds, files = null) => ['unshare', files ? '-cnpfi' : '-cnpf', '--keep-caps', '--kill-child', '--mount-proc', 'sh', '-c',
