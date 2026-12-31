@@ -2,8 +2,7 @@
 // reproductions this host could not run is not a complete pair.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -11,6 +10,7 @@ import { isolation } from '../graphs/hunt/skills/bughunt/evidence.mjs'
 import { settledBy } from '../scripts/evals/hunt-replay-arm.mjs'
 import { gitRead } from '../scripts/evals/hunt-replay-plan.mjs'
 import { test as workflowTest } from '../scripts/workflow-harness.mjs'
+import { replayEnv, replayFolder } from './hunt-replay-folder.mjs'
 
 const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
 const test = direct ? nodeTest : workflowTest
@@ -85,7 +85,7 @@ process.exitCode = status ?? 1
 `
 
 await test('a pair whose reproductions this host could not run, for want of pytest, is not a complete pair', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-no-pytest-')))
+  const root = replayFolder('no-pytest')
   try {
     const at = name => join(root, name)
     versionRepo(at('old'))
@@ -99,8 +99,7 @@ await test('a pair whose reproductions this host could not run, for want of pyte
 
     const { stdout, stderr } = spawnSync(process.execPath, [COMMAND, '--old', at('old'), '--new', at('new'), '--items', at('items.json'),
       '--out', at('out'), '--provider', 'codex', '--model', 'test-model', '--effort', 'high', '--target', 'opened:bughunt/evidence.mjs', '--run'],
-    { encoding: 'utf8', env: { ...process.env, PATH: [at('bin'), process.env.PATH].join(delimiter), REPLAY_FAKE_DIR: root,
-      PANDASTACK_HUNT_REPLAY_STATE: at('state'), AUTOBUILD_CODEX_BIN: at('cli.mjs') } })
+    { encoding: 'utf8', env: { ...replayEnv(root), PATH: [at('bin'), process.env.PATH].join(delimiter), AUTOBUILD_CODEX_BIN: at('cli.mjs') } })
     const output = `${stdout}${stderr}`
     assert.ok(existsSync(at('out/result.json')), `the replay left no result\n${output}`)
     const { answer, results: [javascript] } = JSON.parse(readFileSync(at('out/result.json'), 'utf8'))

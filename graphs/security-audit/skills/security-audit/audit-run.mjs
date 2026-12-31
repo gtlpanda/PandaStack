@@ -26,7 +26,7 @@
 // 'final-clean', updated: <ISO time> } (and write_failed: true after a write-findings that could not write findings.json). `last` is the last step whose result is saved; the helper or the
 // session that saves a step's result calls advanceState. plan-wave sets wave to the wave it planned (a hunt saved
 // without it takes the next number); critic_kind is set when a critic result is saved and read by the step that
-// applies it. run_status leaves in_progress only through the complete-check of audit-findings.mjs (complete) or
+// applies it (plan-wave moves wave on and leaves it: which wave a saved critic is of, criticsOf in audit-stage.mjs says). run_status leaves in_progress only through the complete-check of audit-findings.mjs (complete) or
 // a gate that records the reason (incomplete): `next` refuses a written report while it is still in_progress.
 //
 // A command's last line is "AUDIT: OK ..." and exit 0, or "AUDIT: FAIL <reason>" and exit 1 (a gate refused or a
@@ -38,6 +38,7 @@ import { buildEnv, git as rawGit, tail } from '../../../build/skills/build-app/d
 import { VENDOR_DIR, isSafeRelativePath, validateFindingsFile, validateLedgerFile } from './upstream.mjs'
 import { PROFILES, QUICK_DEFERRED, rulesOf } from './audit-profile.mjs'
 import { inspectSnapshotProtection } from './snapshot-protection.mjs'
+import { readDeclined, reasonToEnd } from './declined-steps.mjs'
 
 // Every git call here runs without the target's hooks or fsmonitor: both are config a repo may set with a
 // relative path, which resolves inside the checkout, the code under audit. A local copy of the flags in
@@ -164,15 +165,23 @@ export function recordSpend(runDir, key, invocations) {
 // complete run is never marked down. Returns the standing reason. run-metadata.json has one writer: this module.
 // `downgrade` is for one caller and one reason: the report finding that a file complete-check passed is now one a vendored validator rejects, so the run's claim of
 // completeness is false (the only way a complete run is ever marked down; every other caller refuses it).
-export function markIncomplete(runDir, reason, { downgrade = false } = {}) {
+//
+// A run with a dispatch journal (a Codex run) can send no leaf once it is marked incomplete, and what it has still needs its verifiers. So its reason is kept as `ending_reason`
+// while it stays in_progress, `next` treats it as an incomplete run, and finishRun (audit-findings.mjs) marks it at the end (`final`).
+const JOURNAL_DIR = 'native-dispatch'
+export const endingReason = meta => (meta.run_status === 'incomplete' ? meta.incomplete_reason : meta.run_status === 'in_progress' ? meta.ending_reason ?? null : null)
+export const endsIncomplete = meta => meta.run_status === 'incomplete' || endingReason(meta) !== null
+export function markIncomplete(runDir, reason, { downgrade = false, final = false } = {}) {
   if (typeof reason !== 'string' || reason.trim() === '') throw new TypeError(`an incomplete_reason is non-empty text, not ${JSON.stringify(reason)}`)
   const file = join(runDir, 'run-metadata.json')
   const meta = readJson(file)
   if (meta === undefined) refuse(`${runDir} has no run-metadata.json: it is not a run directory`)
   if (meta.run_status === 'complete' && downgrade !== true) refuse('a complete run cannot be marked incomplete')
-  if (meta.run_status === 'incomplete') return meta.incomplete_reason
-  writeJson(file, { ...meta, run_status: 'incomplete', incomplete_reason: reason })
-  return reason
+  const standing = endingReason(meta) ?? reason
+  if (meta.run_status === 'incomplete') return standing
+  if (meta.run_status === 'in_progress' && !final && lexists(join(runDir, JOURNAL_DIR))) writeJson(file, { ...meta, ending_reason: standing })
+  else writeJson(file, { ...meta, run_status: 'incomplete', incomplete_reason: standing })
+  return standing
 }
 
 // Marks the run complete: upstream's terminal state (a), only after audit-findings.mjs complete-check has found every candidate decided and every retained
@@ -460,17 +469,21 @@ function describePrior(path, source, repo) {
   }
 }
 
+// The run-<N> directories in `parent`, by number.
+export function runDirsIn(parent) {
+  const own = lexists(parent) ? readdirSync(parent, { withFileTypes: true }).filter(e => e.isDirectory() && RUN_NAME.test(e.name)) : []
+  return own.sort((a, b) => Number(a.name.slice(4)) - Number(b.name.slice(4))).map(e => realpathSync(join(parent, e.name)))
+}
+
 // run-<N> directories in each of `parents` ([dir, source] pairs, each numerically), then each --prior directory
-// not already among them. The claimed run itself is never its own prior.
+// not already among them. The claimed run itself is never its own prior. `named` says that the person named the run, wherever it lies.
 export function discoverPriors(parents, current, explicit, repo) {
   const found = new Map()
-  for (const [parent, source] of parents) {
-    const own = lexists(parent) ? readdirSync(parent, { withFileTypes: true }).filter(e => e.isDirectory() && RUN_NAME.test(e.name)) : []
-    for (const e of own.sort((a, b) => Number(a.name.slice(4)) - Number(b.name.slice(4)))) if (!found.has(realpathSync(join(parent, e.name)))) found.set(realpathSync(join(parent, e.name)), source)
-  }
-  for (const dir of explicit) if (!found.has(realpathSync(dir))) found.set(realpathSync(dir), '--prior')
+  for (const [parent, source] of parents) for (const path of runDirsIn(parent)) if (!found.has(path)) found.set(path, source)
+  const named = new Set(explicit.map(dir => realpathSync(dir)))
+  for (const path of named) if (!found.has(path)) found.set(path, '--prior')
   found.delete(realpathSync(current))
-  return [...found].map(([path, source]) => describePrior(path, source, repo))
+  return [...found].map(([path, source]) => ({ ...describePrior(path, source, repo), ...(named.has(path) && { named: true }) }))
 }
 
 // ---------- the next step ----------
@@ -506,7 +519,8 @@ const candidateFingerprints = ledger => new Set(ledger.flatMap(u => [...(u.statu
 // `ledger` and `findings` are undefined when the file does not exist. Throws a refusal when disk is inconsistent.
 export function nextStep({ meta, state, ledger, findings }) {
   const go = (step, extra = {}) => ({ step, ...extra })
-  const toReport = () => go('report', meta.run_status === 'incomplete' ? { reason: meta.incomplete_reason } : {})   // the report discloses why
+  const ending = endsIncomplete(meta)
+  const toReport = () => go('report', ending ? { reason: endingReason(meta) } : {})   // the report discloses why
   if (state.last === 'report') {
     if (meta.run_status === 'in_progress') refuse('the report is written but run_status is still in_progress: a finished run is complete or incomplete')
     return go('done', { status: meta.run_status, reason: meta.incomplete_reason })
@@ -518,9 +532,11 @@ export function nextStep({ meta, state, ledger, findings }) {
   }
   // Terminal state (b), an incomplete run, discloses its gap in the report, but only after Phase 5 passed for every record
   // it keeps (VALIDATION-AND-REPORTING.md, Phase 6). Hunting stops where it is and the candidates it has are still
-  // validated; a run that stopped before any hunting has nothing to validate.
-  if (meta.run_status === 'incomplete') {
-    if (['init', 'recon', 'seed'].includes(state.last)) return go('report', { reason: meta.incomplete_reason })
+  // validated; a run that stopped before any hunting has nothing to validate, except the records an earlier run's findings brought into its ledger.
+  if (ending) {
+    // Those are validated in a Codex run whatever stopped it, as long as its journal takes calls (it is in_progress). A run without a journal is incomplete by now, and goes to its report.
+    if (state.last === 'seed' && meta.run_status === 'in_progress') { needLedger(); if (awaitingVerifier(ledger) > 0) return coverageDone() }
+    if (['init', 'recon', 'seed'].includes(state.last)) return toReport()
     if (HUNTING.includes(state.last)) { needLedger(); return coverageDone() }
   }
   switch (state.last) {
@@ -558,7 +574,7 @@ export function nextStep({ meta, state, ledger, findings }) {
     case 'write-findings': {
       // A first write that failed leaves no findings.json (the previous file is left alone, and there was none) and says so in stage-state.json: the run is incomplete (with its own reason, or
       // the one it already had, which stands), and the report says why. Only that explains a missing file.
-      if (findings === undefined && state.write_failed === true && meta.run_status === 'incomplete') return toReport()
+      if (findings === undefined && state.write_failed === true && ending) return toReport()
       if (!Array.isArray(findings)) refuse('findings.json is missing or not an array after write-findings')
       // Quick merges Phase 3 and Phase 5 (VALIDATION-AND-REPORTING.md, Phase 5): its validate stage was the records' final check, and write-findings ended the run.
       if (rulesOf(meta).mergedValidation) return toReport()
@@ -604,6 +620,9 @@ function validateRunState(state, runDir) {
 function statusLines(runDir) {
   const run = loadRun(runDir)
   const { meta, state, ledger, findings } = run
+  let declined = null, damaged = []
+  try { declined = readDeclined(runDir) } catch (e) { damaged = [`declined steps: FAIL ${e.message}`] }   // the run cannot go on with it, and this is where one asks why
+  const reason = reasonToEnd(meta, declined)
   const tally = (items, keys, of) => keys.map(k => `${k} ${items.filter(i => of(i) === k).length}`).join(', ')
   const spent = `${meta.agents_spent}${meta.budget === null ? ' (no budget set)' : ` of ${meta.budget} (${Math.max(0, meta.budget - meta.agents_spent)} left)`}`
   let next
@@ -611,7 +630,7 @@ function statusLines(runDir) {
   const priors = readJson(join(runDir, 'prior-runs.json'))
   const events = (readText(join(runDir, 'events.jsonl')) ?? '').split('\n').filter(Boolean).length
   return [
-    `run ${meta.run_id} (${meta.repo}): profile ${meta.profile}, ${meta.run_status}${meta.incomplete_reason ? ` (${meta.incomplete_reason})` : ''}`,
+    `run ${meta.run_id} (${meta.repo}): profile ${meta.profile}, ${meta.run_status}${reason === null ? '' : meta.run_status === 'incomplete' ? ` (${reason})` : `, will end incomplete (${reason})`}`,
     `source: ${str(meta.source_ref?.commit)?.slice(0, 12)}${meta.source_ref?.dirty ? ' (the working tree had uncommitted changes, not audited)' : ''}`,
     `last step: ${state.last}, wave ${state.wave}`,
     `ledger: ${Array.isArray(ledger) ? `${ledger.length} units: ${tally(ledger, STATUSES, u => u?.status)}` : 'not written yet'}`,
@@ -619,6 +638,7 @@ function statusLines(runDir) {
     `agents: ${spent}`,
     `earlier runs: ${Array.isArray(priors) ? `${priors.length} found, ${priors.filter(p => p.compatible).length} compatible` : 'not recorded'}`,
     `events: ${events}`,
+    ...damaged,
     next,
   ]
 }

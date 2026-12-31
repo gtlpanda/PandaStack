@@ -522,8 +522,10 @@ function* runRecords(common) {
   }
 }
 
-// The saved intake of the hunt that a native run directory belongs to, or null.
+// The latest saved intake of the branch that a native run directory belongs to, or null. A later run overwrites it.
 export const readIntake = (common, directory) => readJson(common, dirname(dirname(directory)) + '/intake.json', 16 * MiB)
+// What the run in this native directory saved when it ended, or null.
+export const readRunResult = (common, directory) => readJson(common, directory + '/result.json', 16 * MiB, { absent: true })
 
 export function scanHuntRecords(common, observer) {
   const rows = new Map()

@@ -1648,7 +1648,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "030b7fb51b1d97b6fb1ab4c0f708c1bc039e7424ac641396ac9d2f1371a29331",
+      "entrySha256": "97e99e7c7af85f2664d35c7af865729e61b6d42ad1cd042317bd5f378e9bea57",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1734,7 +1734,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "6850b73c72806c39aa13f98ef4ec9200a70d80af6c704a5443c3bbbe96c9f455",
+      "entrySha256": "cebfb406c370663a43441a269f5234a76dcd4889c6a4e9fac9f7d88cb0c382d3",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1912,7 +1912,7 @@
         "audit-analyst"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "73b145fe5608dc6601293be34f42ebebab1c74010ff65b5fdea4230cd99243f2"
+      "sha256": "8a727724ba40438a9279d11b1e2acce179b9df40a7d7324fc054468f1e234df4"
     }
   ],
   "assets": [

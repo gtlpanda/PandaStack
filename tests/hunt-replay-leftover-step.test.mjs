@@ -2,14 +2,14 @@
 // replay, of another item, must judge the tests its own steps wrote, not one the leftover step writes meanwhile.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isolation } from '../graphs/hunt/skills/bughunt/evidence.mjs'
 import { gitRead } from '../scripts/evals/hunt-replay-plan.mjs'
 import { test as workflowTest } from '../scripts/workflow-harness.mjs'
+import { replayEnv, replayFolder } from './hunt-replay-folder.mjs'
 
 const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
 const test = direct ? nodeTest : workflowTest
@@ -93,7 +93,7 @@ if (prompt.includes('multiply turns null into zero')) {
 `
 
 await test('a step left by a killed replay does not write the test that the next replay judges', async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-leftover-')))
+  const root = replayFolder('leftover')
   const at = name => join(root, name), running = []
   try {
     versionRepo(at('old'))
@@ -105,7 +105,7 @@ await test('a step left by a killed replay does not write the test that the next
       writeFileSync(at(`${item}.json`), JSON.stringify([{ repo: at(item), hunt: `${KEY}/ledger.json`, finding: 'F1' }]))
       const child = spawn(process.execPath, [COMMAND, '--old', at('old'), '--new', at('new'), '--items', at(`${item}.json`), '--out', at(out),
         '--provider', 'codex', '--model', 'test-model', '--effort', 'high', '--run'],
-      { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, REPLAY_FAKE_DIR: root, PANDASTACK_HUNT_REPLAY_STATE: at('state'), AUTOBUILD_CODEX_BIN: at('cli.mjs') } })
+      { stdio: ['ignore', 'pipe', 'pipe'], env: { ...replayEnv(root), AUTOBUILD_CODEX_BIN: at('cli.mjs') } })
       running.push(child)
       let output = ''
       for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data })

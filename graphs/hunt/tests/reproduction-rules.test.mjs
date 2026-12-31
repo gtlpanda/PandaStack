@@ -19,9 +19,9 @@ const sample = s => s.type === 'object' ? Object.fromEntries(Object.entries(s.pr
   : s.type === 'array' ? [] : s.enum ? s.enum[0] : s.type === 'string' ? '' : s.type === 'boolean' ? false : 0
 
 function within(fn) {
-  return async () => {
+  return async t => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'reproduction-rules-')))
-    try { await fn(dir) } finally { rmSync(dir, { recursive: true, force: true }) }
+    try { await fn(dir, t) } finally { rmSync(dir, { recursive: true, force: true }) }
   }
 }
 function put(dir, files) {
@@ -161,6 +161,25 @@ await test('the rules say which packages a run has: links to those of the root a
   assert.deepEqual(result.runs.map(run => run.arm), ['head', 'merge-base'])
   assert.match(reproductionRules(), /links to the packages installed at the repository's root and in the test's\s+own package/)
   assert.match(reproductionRules(), /Nothing is installed for a run/)
+}))
+
+const WRITES = `import assert from 'node:assert/strict'
+import { accessSync, constants, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { add } from '../index.mjs'
+writeFileSync('own', '')
+writeFileSync(tmpdir() + '/own', '')
+assert.throws(() => accessSync(homedir(), constants.W_OK))
+assert.equal(add('1', 1), '11', 'BUGHUNT-F1 add turns a string into a number')
+`
+await test('the rules say where a test can write', { skip: NO_ISOLATION }, within(async (dir, t) => {
+  const prep = prepared(dir)
+  put(join(prep.stateDir, 'repro/F1'), { 'repro.json': '{"test_file":"tests/a.test.mjs"}', 'files/tests/a.test.mjs': WRITES })
+  const result = repro(prep.stateDir, 'F1')
+  if (result.runs[0].files !== 'export-only') return t?.skip?.(`this host cannot limit files: ${result.runs[0].files_problem}`)
+  assert.equal(result.verdict, 'REPRODUCED', result.runs.map(run => run.tail).join('\n'))
+  assert.match(reproductionRules(), /can write in its copy of the repository and in TMPDIR/)
+  assert.match(reproductionRules(), /everything else is read-only wherever this machine can make it so/)
 }))
 
 await test('the rules say when the merge-base is run: only after the test failed at the head with its marker', { skip: NO_ISOLATION }, within(async dir => {

@@ -61,8 +61,9 @@ It stays outside the default install and release gates.
 **On each system.** Every PandaStack pull request is checked on Linux and macOS.
 - **Linux and WSL2:** the full set. A hunt's reproduction tests need a non-root user
   and Linux's process isolation.
-- **macOS:** the graphs run, but a hunt there cannot reproduce a bug with a test. The
-  local run records and the decision queue also need Linux.
+- **macOS:** the graphs run and local run records are saved, but a hunt there cannot
+  reproduce a bug with a test. The decision queue, and the security audit's journal and
+  partial reports, still need Linux.
 
 ```
 /blueprint   interview → design → backlog                 ← you approve the design and the backlog
