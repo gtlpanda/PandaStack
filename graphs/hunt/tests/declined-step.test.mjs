@@ -343,7 +343,7 @@ for (const decline of [['hunt: security'], []]) {
     const r = await hunt(f, { decline, limited: ['hunt: logic', 'hunt: regression'],
       beforeLimit: () => { if (!moved) { moved = true; f.git('commit', '-q', '--allow-empty', '-m', 'moved') } } })
     assert.equal(r.code, 4)
-    assert.match(r.ledger.reason, decline.length ? /Declined by the provider: hunt: security.*changed protected git state.*limit/i : /changed protected git state.*limit/i)
+    assert.match(r.ledger.reason, decline.length ? /Declined by the provider: hunt: security.*changed protected git state or analysis tree: HEAD of the checkout\. .*limit/i : /changed protected git state or analysis tree: HEAD of the checkout\. .*limit/i)
   }))
 }
 await test('a failed recheck, or a stop after it, leaves the hunt unfinished and names the decline first', withFixture(async f => {
