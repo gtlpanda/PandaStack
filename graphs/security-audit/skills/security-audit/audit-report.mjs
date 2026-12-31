@@ -16,13 +16,15 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, closeSync, fstatSync, fsyncSync, openSync, readSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { FINDINGS_FAILED, FINDINGS_REJECTED, LEDGER_FAILED, LEDGER_REJECTED, Usage, advanceState, appendEvent, formatNext, loadRun, markIncomplete, nextStep, readJson, refuse, STATUSES } from './audit-run.mjs'
+import { FINDINGS_FAILED, FINDINGS_REJECTED, LEDGER_FAILED, LEDGER_REJECTED, REASONS, Usage, advanceState, appendEvent, endingReason, formatNext, loadRun, markIncomplete, nextStep, readJson, refuse, STATUSES } from './audit-run.mjs'
 import { COMPLETE_CHECK_FAILED, byFingerprint, completeProblems, decisionsOf, finishRun, linkCheck, readPool } from './audit-findings.mjs'
-import { LEDGER_FILE, MAX_CANDIDATE_BYTES, needsSecondPass } from './audit-ledger.mjs'
+import { LEDGER_FILE, MAX_CANDIDATE_BYTES, hunterRan, needsSecondPass } from './audit-ledger.mjs'
 import { QUICK_DEFERRED, rulesOf } from './audit-profile.mjs'
 import { validateFindingsFile, validateLedgerFile } from './upstream.mjs'
 import { cell, code, fence, fenceTag, inline, plain, plural, where } from './audit-md.mjs'
 import { metadataProblems, validateRunAuthority } from './audit-run.mjs'
+import { PROVIDER_DECLINED, STEPS, readDeclined } from './declined-steps.mjs'
+import { STAGE_TOO_LARGE, criticsOf } from './audit-stage.mjs'
 import { parsePool, parseDecisions } from './audit-findings.mjs'
 import { criticResultProblems } from './audit-ledger.mjs'
 import { validateFindingsDocument, validateLedgerDocument } from './upstream.mjs'
@@ -43,7 +45,7 @@ const rank = s => { const i = SEVERITIES.indexOf(s); return i < 0 ? SEVERITIES.l
 const WHY = {
   budget_cannot_fund_reconnaissance_and_reserves: 'the budget could not fund reconnaissance and the reserves, so no audit pass ran',
   budget_cannot_reserve_critics_and_validation: 'a wave the reserves left no room for was deferred',
-  critic_budget_exhausted: 'the budget no longer covered the final critic: the final-clean critic did not run, and no clean-coverage claim is made',
+  critic_budget_exhausted: 'the budget no longer covered the rest of the hunt and its critics, so hunting stopped, and no clean-coverage claim is made',
   validation_budget_exhausted: 'a candidate or a record could not be given an independent verifier (the budget could not fund one, or its verifier\'s result was unusable twice), so it is unresolved and is not a finding',
   [QUICK_DEFERRED]: 'the quick profile deferred what its one critic found',
   confirmed_without_local_evidence: 'a verifier insisted on confirmed, and this audit executes no target code to back it',
@@ -54,6 +56,7 @@ const WHY = {
   ledger_rejected_by_validator: 'upstream\'s validator rejected coverage-ledger.json when the report was made (the file changed after it was written, or the validator did), so no coverage figure from it is reported',
   complete_check_failed: 'complete-check found the run not completable',
   stage_input_too_large: 'a stage input did not fit one Workflow script',
+  [PROVIDER_DECLINED]: 'the provider declined a part of the work, which is listed below',
 }
 
 // ---------- the data a report is made of ----------
@@ -67,9 +70,10 @@ export function reportContext(runDir, rejected = { findings: null, ledger: null 
   const pool = readPool(runDir)
   const priors = readJson(join(runDir, 'prior-runs.json'))
   const critic = readJson(join(runDir, 'critic.json'))
+  const researched = list(readJson(join(runDir, 'recon-facts.json'))?.facts).filter(f => isObj(f) && list(f.items).length > 0).map(f => f.agent)
   const link = ledger ? linkCheck({ runDir, records, ledger, decisions, pool, meta }) : { problems: [], unresolved: [] }
   const missing = rejected.findings !== null && rejected.findings !== MISSING ? FINDINGS_REJECTED : meta.incomplete_reason ?? 'no_record_written'
-  return { meta, state, ledger, records, decisions, rejected, priors: Array.isArray(priors) ? priors : [], critic: isObj(critic) ? critic : null, unresolved: unresolvedOf({ meta, records, decisions, pool, link, missing }), problems: [...rejectionProblems(rejected), ...problemsOf(runDir, meta)] }
+  return { meta, state, ledger, records, decisions, rejected, declined: readDeclined(runDir), researched, priors: Array.isArray(priors) ? priors : [], critic: isObj(critic) ? critic : null, critics: criticsOf(runDir, meta), queued: list(readJson(join(runDir, 'uncovered.json'))).filter(isObj), unresolved: unresolvedOf({ meta, records, decisions, pool, link, missing }), problems: [...rejectionProblems(rejected), ...problemsOf(runDir, meta)] }
 }
 // Why a file is not read: what upstream's validator said when it rejected the file, or that a run marked complete has no such file (complete-check requires both).
 export const MISSING = 'the file is missing'
@@ -108,6 +112,34 @@ const boundariesOf = (ctx, fp) => [...new Set(linkedUnits(ctx.ledger, fp).map(u 
 const traceLine = (r, table = false) => { const t = list(r.trace); return t.length ? `${where(t[0].file, t[0].line, table)} (${inline(t[0].kind, 20)})${t.length > 1 ? ` → ${where(t.at(-1).file, t.at(-1).line, table)} (${inline(t.at(-1).kind, 20)})` : ''}` : '(no trace)' }
 const countBy = (items, key) => items.reduce((m, i) => m.set(key(i), (m.get(key(i)) ?? 0) + 1), new Map())
 
+// What each declined step was, in words, by the name declined-steps.mjs gives it.
+const DECLINED_WORK = {
+  synthesis: () => 'the synthesis of the coverage units: nothing could be hunted without it', critic: () => 'the coverage critic: hunting stopped there',
+  mint: () => 'the units for the gaps the critic found: hunting stopped there', consolidate: () => 'the grouping of candidates by root cause: each was validated as it stands',
+  recon: (area, ctx) => `reconnaissance area ${code(area, 20)}${ctx.researched.includes(area) ? ', asked a second time: what it answered the first time is used' : ''}`,
+  unit: (id, ctx) => { const [u] = unitsOf(ctx.ledger, [id]); return `the hunt of ${u ? labelOf(u) : code(id, 400)}${u?.status === 'covered' ? ', a second time: what the first one found is used' : ''}` },
+  validate: fp => `the validation of candidate ${code(fp)}`, verify: fp => `the final check of record ${code(fp)}`, replacement: fp => `the check of the replacement of record ${code(fp)}`,
+}
+function declinedWork(step, ctx) {
+  const [kind] = step.split(':', 1)
+  return Object.hasOwn(DECLINED_WORK, kind) ? DECLINED_WORK[kind](step.slice(kind.length + 1), ctx) : `the step ${code(step, 400)}`
+}
+// Steps and reasons can come from another run's journal, which is not this audit's own text: all of it is escaped.
+function declinedLines(ctx) {
+  const { gaps = [], unreadable = [], provider } = ctx.declined ?? {}
+  const out = [], by = inline(provider ?? '', 40)
+  if (gaps.length) {
+    out.push('', `### Declined by ${by}: ${plural(gaps.length, 'step')}`, '',
+      `This audit went without these. ${by} is not asked for them again at this commit. An audit on another provider may take them: it finds this run (name it with --prior if it was kept with --out) and ranks its deferred units with the other gaps of earlier runs, before new units of the same priority.`, '')
+    for (const step of gaps) out.push(`- ${declinedWork(step, ctx)}`)
+  }
+  if (unreadable.length) {
+    out.push('', '### Other runs whose journal could not be read', '', `A step ${by} declined in one of these is not known here, so it may have been asked again:`, '')
+    for (const u of unreadable) out.push(`- ${code(u.run, 400)}: ${code(u.why, 200)}`)
+  }
+  return out
+}
+
 function statusSection(ctx) {
   const { meta, unresolved } = ctx
   const out = ['## Status', '']
@@ -117,6 +149,7 @@ function statusSection(ctx) {
     out.push(`The run is **INCOMPLETE** (${code(meta.incomplete_reason, 80)}): ${WHY[meta.incomplete_reason] ?? 'see the reason'}. This is a partial pass.`)
   }
   if (ctx.problems.length) out.push('', 'What went wrong:', '', ...ctx.problems.map(p => `- ${inline(p, 400)}`))
+  out.push(...declinedLines(ctx))
   if (unresolved.length) {
     out.push('', `### Unresolved candidates: ${plural(unresolved.length, 'fingerprint')}, not findings`, '',
       'Candidate validation or record verification did not finish for these. They are leads that no independent verifier settled; none is a finding under any verdict, and none is in findings.json.', '',
@@ -155,23 +188,17 @@ const NOT_CLAIMED = {
   incomplete: ' This run is incomplete, so none of that is claimed as done: the Status section says why it stopped.',
   noHunter: ' No hunter ran in this run, so none of that is claimed as done.',
 }
-// A hunter ran when a unit holds its result (live) or its archived pass (a critic reopened the unit, and quick then deferred it), or when a hunt stage spent agents: a hunter
-// that returned nothing usable leaves no owner behind, but it ran. Only a hunter's ID, h<wave>-<NN>, counts in the ledger; the stage is named NN-hunt-w<wave> (a lost one adds -lost-<hash>).
-const HUNTER_ID = /^h\d+-\d+$/
-const HUNT_STAGE = /^\d+-hunt-w\d+(-lost-[0-9a-f]+)?$/
-const isHunter = id => typeof id === 'string' && HUNTER_ID.test(id)
-const huntSpent = meta => isObj(meta.stage_spend) && Object.entries(meta.stage_spend).some(([stage, agents]) => HUNT_STAGE.test(stage) && agents > 0)
-const hunterRan = (meta, ledger) => huntSpent(meta) || list(ledger).some(u => isObj(u) && (isHunter(u.agent_id) || list(u.attempts).some(a => isObj(a) && isHunter(a.agent_id))))
-// Deep's pinned line says it gave units an earlier run covered on unchanged source a second pass. A run that left such a unit covered with no pass (the budget did not allow it: with
-// no budget every one is given) cannot say so, and a run with no such unit (a first deep run) says there was none instead of claiming a pass it never gave.
+// Deep's pinned line says it gave units an earlier run covered on unchanged source a second pass. A run that left such a unit covered with no pass (the budget did not allow it, or
+// the provider declined that hunt in this or another run: with neither, every one is given) cannot say so, and a run with no such unit (a first deep run) says there was none instead of claiming a pass it never gave.
 const DEEP_RAN_NO_PRIOR = '- Profile rules: deep asked for units split per subsystem and lifecycle mode, ran critic waves to a clean pass, and kept candidate validation and final record verification as separate fresh agents; no unit had earlier coverage on unchanged source, so none needed an independent second pass.'
-const DEEP_RAN_PARTLY = '- Profile rules: deep asked for units split per subsystem and lifecycle mode, ran critic waves to a clean pass, and kept candidate validation and final record verification as separate fresh agents; the budget did not allow every unit an earlier run covered on unchanged source an independent second pass.'
-function profileRulesLine(profile, { meta, ledger }) {
+const deepRanPartly = why => `- Profile rules: deep asked for units split per subsystem and lifecycle mode, ran critic waves to a clean pass, and kept candidate validation and final record verification as separate fresh agents; ${why} did not allow every unit an earlier run covered on unchanged source an independent second pass.`
+function profileRulesLine(profile, { meta, ledger, declined }) {
   const text = PROFILE_RULES_LINE[profile]
   if (meta.run_status !== 'complete') return text.asked + NOT_CLAIMED.incomplete
   if (!hunterRan(meta, ledger)) return text.asked + NOT_CLAIMED.noHunter
   if (profile !== 'deep') return text.ran
-  if (list(ledger).some(u => isObj(u) && needsSecondPass(u))) return DEEP_RAN_PARTLY
+  const without = list(ledger).filter(u => isObj(u) && needsSecondPass(u)), refused = without.filter(u => u.second_pass_missed !== undefined)
+  if (without.length) return deepRanPartly([...(refused.length < without.length ? ['the budget'] : []), ...(refused.length ? [`a hunt ${inline(declined?.provider ?? 'the provider', 40)} declined at this commit`] : [])].join(' and '))
   return list(ledger).some(u => isObj(u) && u.prior_status === 'prior_covered_same_source') ? text.ran : DEEP_RAN_NO_PRIOR
 }
 
@@ -263,8 +290,48 @@ function criticCaveat(kind, rules) {
   return ` It was the one final critic the ${rules.profile} profile runs, so no final-clean critic ran, by design: coverage is not claimed to be clean.`
 }
 
+// Which critic was due after the last one that answered, and gave nothing, or null. A profile's final critic is always due once hunting has stopped after a post-wave one; after a final-clean critic
+// another is due only when units were made of what it found and hunting stopped before they had their own.
+function missingCritic({ meta, state, ledger, declined, critics: { last } }) {
+  if (state.wave > last.wave && hunterRan(meta, ledger, state.wave)) return `The critic of wave ${state.wave}`
+  if (last.kind !== 'final-clean') return rulesOf(meta).finalCleanCritic ? 'The final-clean critic' : null
+  const stopped = [REASONS.critic, STAGE_TOO_LARGE].includes(meta.incomplete_reason) || declined?.gaps.includes(STEPS.critic)
+  return last.minted && stopped ? 'The next final-clean critic' : null
+}
+
+// What the last critic said, which one gave nothing after it and why, and the work a critic or a hunter asked for that nobody did.
+const NO_CLEAN_CLAIM = 'No clean-coverage claim is made.'
+function finalCriticLines(ctx) {
+  const { meta, state, ledger, critic, declined, queued, critics: { last, asked } } = ctx, rules = rulesOf(meta)
+  const spent = meta.incomplete_reason === REASONS.critic, refused = step => !spent && declined?.gaps.includes(step)
+  const why = step => (spent ? 'the budget no longer covered it' : refused(step) ? `${inline(declined.provider, 40)} declined it` : `hunting stopped (${code(meta.incomplete_reason, 80)})`)
+  const gave = !asked ? 'did not run' : refused(STEPS.critic) ? 'gave no result' : 'left no usable result, and was not asked again'
+  const said = (kind, wave, c) => `The last critic was the ${plain(kind, 20)} critic of wave ${wave}: it proposed ${plural(list(c.missing_units).length, 'missing unit')} and ${plural(list(c.reassign_ids).length, 'reassignment')}, and said stop ${c.stop === true}.${criticCaveat(kind, rules)}`
+  if (last === null) {
+    // A run directory without the critic's stage: only stage-state.json and critic.json are left to go by.
+    if (state.critic_kind && critic && !spent) return [said(state.critic_kind, state.wave, critic)]
+    if (meta.run_status !== 'incomplete') return ['No coverage critic ran.']
+    // Upstream has a run whose budget is gone say so of its final-clean critic by name.
+    const named = spent && rules.finalCleanCritic ? '. The final-clean critic did not run' : ''
+    return [`${asked ? `The first coverage critic ${gave}` : `No coverage critic ran${named}`}: ${why(STEPS.critic)}. ${NO_CLEAN_CLAIM}`, ...undone(ledger, [], queued)]
+  }
+  const missing = missingCritic(ctx), dropped = meta.run_status === 'incomplete' && !last.minted
+  return [[...(missing ? [`${missing} ${gave}: ${why(STEPS.critic)}.`] : []), said(last.kind, last.wave, last.result),
+    ...(dropped ? [`What it asked for was not made into work: ${why(STEPS.mint)}.`] : []), ...(missing || dropped ? [NO_CLEAN_CLAIM] : [])].join(' '),
+  ...undone(ledger, dropped ? last.result.reassign_ids : [], [...(dropped ? last.result.missing_units : []), ...queued])]
+}
+// `again` are units a critic wanted hunted again, `gaps` what a critic or a hunter reported and no unit was made of. Their words are the audited repository's as much as ours: the fixed word in
+// front of each keeps one that starts like a heading or a list from being one.
+function undone(ledger, again, gaps) {
+  const block = (title, rows) => (rows.length ? ['', `${title}: ${rows.length}.`, '', ...rows.slice(0, MAX_LISTED), ...(rows.length > MAX_LISTED ? [`- …and ${rows.length - MAX_LISTED} more.`] : [])] : [])
+  return [
+    ...block('Units a critic asked to have hunted again, which nobody did', [...new Set(again)].map(id => { const [u] = unitsOf(ledger, [id]); return `- unit: ${u ? labelOf(u) : code(id, 400)}` })),
+    ...block('Gaps that were reported and not made into units, so nobody looked at them', gaps.map(g => `- gap: ${labelOf(g)}: ${inline(g.reason, 200)}`)),
+  ]
+}
+
 function coverageSection(ctx) {
-  const { ledger, state, critic, meta } = ctx
+  const { ledger } = ctx
   const out = ['## Coverage summary', '']
   if (!ledger) return [...out, ctx.rejected.ledger !== null ? `${unread('coverage-ledger.json', ctx.rejected.ledger)}: no coverage claim is made.` : 'No coverage ledger was written: no coverage claim is made.']
   const counts = countBy(ledger, u => u.status)
@@ -280,9 +347,7 @@ function coverageSection(ctx) {
   const quickDeferred = ledger.filter(u => u.status === 'deferred' && list(u.unresolved).includes(QUICK_DEFERRED)).length
   if (quickDeferred) out.push('', `Units deferred as \`${QUICK_DEFERRED}\` (found by the one critic, reopened by it, or not reached by the one wave): ${quickDeferred}. The quick profile does not hunt them.`)
   out.push('', '### Final critic', '')
-  if (meta.incomplete_reason === 'critic_budget_exhausted') out.push('The final-clean critic did not run: the budget no longer covered it. No clean-coverage claim is made.')
-  else if (!state.critic_kind || !critic) out.push('No coverage critic ran.')
-  else out.push(`The last critic was the ${plain(state.critic_kind, 20)} critic of wave ${state.wave}: it proposed ${plural(list(critic.missing_units).length, 'missing unit')} and ${plural(list(critic.reassign_ids).length, 'reassignment')}, and said stop ${critic.stop === true}.${criticCaveat(state.critic_kind, rulesOf(meta))}`)
+  out.push(...finalCriticLines(ctx))
   return out
 }
 
@@ -319,7 +384,9 @@ function needsDetail(ctx, r) {
 }
 
 // ---------- observational partial checkpoints (never advance the audit) ----------
-const PARTIAL_VERSION = 'partial-report-v2'
+// A new generation of these inputs makes the last report stale, and no agent is sent while it is (native-checkpoints.mjs). So declined.json, which changes while agents run, is not among them: that a
+// decline which stops no hunt will end the run incomplete is for `audit-run.mjs status` to say.
+const PARTIAL_VERSION = 'partial-report-v3'
 const MIB = 1024 * 1024, REPORT_LIMIT = 16 * MIB, POINTER_LIMIT = 64 * 1024
 const PARTIAL_INPUTS = Object.freeze({ 'run-metadata.json': MIB, 'stage-state.json': MIB,
   'coverage-ledger.json': 5 * MIB, 'candidates.json': REPORT_LIMIT, 'decisions.json': REPORT_LIMIT,
@@ -485,7 +552,7 @@ export function partialReportContext(runDir) {
   const binding = { rendererVersion: PARTIAL_VERSION, identityDigest: digestJson(identity), journalDigest, budgetEvidence,
     journalStatus: journal.status, journalError, artifacts: Object.fromEntries(Object.entries(inputs).map(([n, a]) => [n, a.binding])),
     stable: Object.values(inputs).every(a => a.stable) }
-  return { version: 1, identity, stage, profile: meta.profile, runStatus: meta.run_status, incompleteReason: meta.incomplete_reason ?? null,
+  return { version: 1, identity, stage, profile: meta.profile, runStatus: meta.run_status, incompleteReason: endingReason(meta),
     binding, generationKey: digestJson(binding), budgetEvidence, journal, coverage, leads, blockers, awaitingSemantic, historicalFinalRecords }
 }
 
@@ -578,7 +645,7 @@ export function buildPartialReport(context) {
     `- Source commit: ${full(c.identity.sourceRef.commit)}; tree: ${full(c.identity.sourceRef.tree)}`,
     `- Snapshot generation: ${c.generationKey}`,
     `- Stage: ${full(finiteJson(c.stage))}; profile: ${full(c.profile)}`,
-    `- Actual run status: ${full(c.runStatus)}; reason: ${full(c.incompleteReason ?? '(none)')}`,
+    `- Actual run status: ${full(c.runStatus)}; reason: ${full(c.incompleteReason ?? '(none recorded)')}`,
     '- Report completeness: PARTIAL / NOT FINAL, independent of actual run status.', '',
     'Source-only evidence. No target code was executed. This report establishes no final verification, new confirmed finding or severity.', '',
     '## Durable dispatch progress', '',

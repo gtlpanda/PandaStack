@@ -18,11 +18,12 @@ import { lstatSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { FINDINGS_FAILED, Usage, advanceState, appendEvent, formatNext, loadRun, markComplete, markIncomplete, nextStep, readJson, refuse, writeJson } from './audit-run.mjs'
+import { FINDINGS_FAILED, Usage, advanceState, appendEvent, endsIncomplete, formatNext, loadRun, markComplete, markIncomplete, nextStep, readJson, refuse, writeJson } from './audit-run.mjs'
 import { LEDGER_FILE, MAX_CANDIDATE_BYTES } from './audit-ledger.mjs'
 import { refProblem } from './audit-facts.mjs'
 import { isSafeAgentId, validateFindingsDocument, validateFindingsFile, validateLedgerFile } from './upstream.mjs'
 import { rulesOf } from './audit-profile.mjs'
+import { readDeclined, reasonToEnd } from './declined-steps.mjs'
 
 export const CONFIRMED_REACHABLE = false   // plan D1 A: nothing in v1 can establish a bounded local observed result
 // PandaStack's own reason strings (upstream's five are in audit-run.mjs REASONS). validation_budget_exhausted is upstream's, and is used for
@@ -278,7 +279,7 @@ export function linkCheck({ runDir, records, ledger, decisions, pool, meta }) {
     const reason = e?.state === 'unvalidated' ? e.unresolved : e?.phase5?.state === 'removed' ? e.phase5.reason : null   // anything else is a candidate that was never settled
     if (reason === null) { note(`candidate ${show(fp)} has no record in findings.json and is not listed as unresolved: nothing may be dropped silently`); continue }
     unresolved.push({ fingerprint: fp, reason, units: [...new Set(units)].sort() })
-    if (meta.run_status !== 'incomplete') note(`candidate ${show(fp)} is unresolved (${reason}) but the run is not marked incomplete`)
+    if (!endsIncomplete(meta)) note(`candidate ${show(fp)} is unresolved (${reason}) but the run is not marked incomplete`)
   }
   for (const r of records.filter(x => x.verdict === 'confirmed')) {
     const backed = ledger.some(u => u.result_fingerprints.includes(r.fingerprint) && u.local_checks.some(c => c.method === 'local' && typeof c.artifact === 'string' && isRegularFile(join(runDir, c.artifact))))
@@ -413,10 +414,12 @@ export function completeProblems(runDir) {
 export function finishRun(runDir) {
   const { meta } = loadRun(runDir)
   if (meta.run_status === 'incomplete') return { ok: false, status: 'incomplete', problems: [], message: `the run is incomplete (${meta.incomplete_reason}): it stays so, and the report discloses why` }
+  const ending = reasonToEnd(meta, readDeclined(runDir))   // a step the provider declined is a gap: such a run is never complete
+  if (ending !== null) { markIncomplete(runDir, ending, { final: true }); return { ok: false, status: 'incomplete', problems: [], message: `the run is marked incomplete (${ending}), and the report discloses why` } }
   const { problems } = completeProblems(runDir)
   if (problems.length === 0) { markComplete(runDir); return { ok: true, status: 'complete', problems, message: 'every candidate has an independent final disposition and every retained record passed Phase 5: the run is complete' } }
   if (meta.run_status === 'complete') return { ok: false, status: 'complete', problems, message: `the run is marked complete and ${problems.length} problem(s) were found: it is not downgraded` }
-  markIncomplete(runDir, COMPLETE_CHECK_FAILED)
+  markIncomplete(runDir, COMPLETE_CHECK_FAILED, { final: true })
   return { ok: false, status: 'incomplete', problems, message: `${problems.length} problem(s): the run is marked incomplete (${COMPLETE_CHECK_FAILED})` }
 }
 

@@ -44,6 +44,21 @@ a global reconciliation that sees their summaries and proposals but reads no raw
 assumes, so a tight budget can pause there; the `exec` JavaScript isolate was attacked live on Codex 0.167.0 (docs/evidence/codex-security-audit-hardening-2026-11-23.md) and nothing escaped, which is an observation of one release and not a proof, and a hosted tool a real provider adds is not proven absent by the preflight;
 this is not hostile same-user isolation. Saved Codex login is used through a symlink in a per-run `CODEX_HOME`, never copied. No Claude dependency or fallback.
 
+**A step Codex declines** is a gap, not a failure. It is not sent to Codex again at that commit: not in a retry, not by `resume`, not by a new audit. Never reword
+it, split it or run it by hand. The other work goes on, the run ends `incomplete` (exit 5) with the reason `provider_declined`, and `REPORT.md` lists each such step
+under "Declined by codex". Nobody has to release anything: an audit on another provider at that commit may take the gap (`--prior` names
+this run if it was kept with `--out`), and ranks the deferred units with the other gaps of earlier runs, before new units of the same priority.
+Two limits, to say when they matter:
+
+- A step is known by its name: a coverage unit by its canonical ID, a candidate or record by its fingerprint. When a new audit's reconnaissance cuts the same
+  code into a unit with another ID, that is a new step, and Codex is asked.
+- An audit, new or resumed, knows the runs this machine started at that commit, wherever they lie, and the runs named with `--prior`. The machine's record is in
+  `~/.local/state/pandastack/security-audit/` (or under `$XDG_STATE_HOME`). Not known unless named: a run from another computer or home directory, one from before this record
+  existed and not resumed since, and one that was moved. A deleted run is not known at all. A run that only lies in the target's `.git` is not believed about declines: the
+  target's author could have put it there. A known run whose journal cannot be read is named in `REPORT.md`.
+
+Only this Codex runner records declines; an audit run by Claude does not.
+
 ## 1. When this skill runs, and when it does not
 
 Run a full audit only when the user explicitly asks for one: the literal
@@ -277,6 +292,7 @@ repository.
 | A stage died before `apply`, or the session was interrupted | Resume from disk (section 5): `audit-run.mjs status` and `next` on the run; a planned but unapplied stage is planned again. |
 | Codex: `audit-native.mjs` exits 3 (paused) | For the budget: `resume <run dir> --grant <N>` within `--max-budget`; after a Ctrl-C: `resume`; held on an uncertain leaf: that run cannot continue, so report it. |
 | Codex: exit 5 (ended incomplete) | A partial pass: read why in `REPORT.md` and report it as such. |
+| Codex: `REPORT.md` says "Declined by codex" | Name the steps it lists. Do not send them to Codex again; an audit on another provider may take them. |
 | Codex: exit 1, or the wire preflight refuses before the first leaf | Stop, say the reason and the run directory, and repair nothing; never run a leaf by hand. |
 
 ## Rules

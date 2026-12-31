@@ -1734,7 +1734,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "6850b73c72806c39aa13f98ef4ec9200a70d80af6c704a5443c3bbbe96c9f455",
+      "entrySha256": "cebfb406c370663a43441a269f5234a76dcd4889c6a4e9fac9f7d88cb0c382d3",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1912,7 +1912,7 @@
         "audit-analyst"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "73b145fe5608dc6601293be34f42ebebab1c74010ff65b5fdea4230cd99243f2"
+      "sha256": "8a727724ba40438a9279d11b1e2acce179b9df40a7d7324fc054468f1e234df4"
     }
   ],
   "assets": [
