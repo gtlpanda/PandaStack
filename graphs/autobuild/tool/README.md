@@ -41,7 +41,7 @@ set `deliveryMode` to `full`; keep the original `gate` definitions intact.
 | Command | What it does |
 |---|---|
 | `autobuild init` | Scaffold `autobuild.json`, `PROGRESS.md`, the CLAUDE.md rules and `.gitignore` entries. |
-| `autobuild run [--max-iterations N]` | Run the loop. Stop it with `kill $(cat .harness/loop.pid)`: the running session is stopped too (SIGTERM, then SIGKILL after 30 s). |
+| `autobuild run [--max-iterations N]` | Run the loop. Stop it with `kill $(cat .harness/loop.pid)`: the running session is stopped too (SIGTERM, then SIGKILL after 30 s). A gate that is running ends first, unless Ctrl-C reaches it as well. A feature whose gate the stop cut off is neither passed nor failed: the next run builds and gates it again, with the work kept. A second stop request does nothing. |
 | `autobuild status` | Passing count, next feature, blockers, and the last loop log lines. |
 | `autobuild next` | The feature the next session builds. |
 | `autobuild test <ID>…` | Run features' frozen acceptance tests. |

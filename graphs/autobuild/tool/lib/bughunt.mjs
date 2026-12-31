@@ -21,7 +21,7 @@ import { reviewStatus } from "../../../hunt/skills/bughunt/review-status.mjs";
 import { baseRef } from "../../../hunt/skills/bughunt/intake.mjs";
 import { huntAssignments } from "../../../hunt/skills/bughunt/lens-providers.mjs";
 import { afterUnfinishedHunt, beforeRepairHunt } from "../../../hunt/skills/bughunt/earlier-declines.mjs";
-import { buildEnv, deliverSignals, git, quote } from "./proc.mjs";
+import { buildEnv, git, quote } from "./proc.mjs";
 
 /** Exit code when the bug hunt needs a human: findings left open, or the hunt could not run or land. */
 export const HUNT_EXIT = 12;
@@ -93,7 +93,7 @@ export async function runBughunt(config, options) {
   }
 }
 
-async function runBughuntLocked(config, { log, runId, stopped = () => false, lockToken }) {
+async function runBughuntLocked(config, { log, runId, stopped = () => false, stopRequested = async () => stopped(), lockToken }) {
   const repo = realpathSync(config.root);
   const record = statePath(config, "bughunt.json");
   const target = git(config, ["rev-parse", "--abbrev-ref", "HEAD"]).output.trim();
@@ -124,6 +124,7 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
       const gate = runGate(config, { baseSha: head0, failFast: true, caller: "hunt-cached" });
       for (const line of reuseLines(gate)) log(`bug hunt: host gate: ${line}`);
       if (git(config, ["rev-parse", "HEAD"]).output.trim() !== head0 || gitControlChanges(config, control).length) return 4;
+      if (await stopRequested()) return 130;
       if (!gate.ok || git(config, ["status", "--porcelain"]).output.trim()) {
         log(`bug hunt: cached review, host gate: FAIL\n${gate.steps.filter(s => !s.ok).map(s => `${s.name}: ${s.tail}`).join("\n")}`);
         return HUNT_EXIT;
@@ -211,8 +212,7 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, loc
     const hostGate = runGate(config, { baseSha: head0, failFast: true, caller: "hunt" });
     for (const line of reuseLines(hostGate)) log(`bug hunt: host gate: ${line}`);
     if (git(config, ["rev-parse", "HEAD"]).output.trim() !== head0 || gitControlChanges(config, control).length) return 4;
-    await deliverSignals();
-    if (stopped()) return 130; // no fix commits on its branch, so nothing to keep
+    if (await stopRequested()) return 130; // no fix commits on its branch, so nothing to keep
     if (!hostGate.ok || git(config, ["status", "--porcelain"]).output.trim()) {
       log(keep(`bug hunt: host gate: FAIL\n${hostGate.steps.filter(s => !s.ok).map(s => `${s.name}: ${s.tail}`).join("\n")}`));
       return HUNT_EXIT;
