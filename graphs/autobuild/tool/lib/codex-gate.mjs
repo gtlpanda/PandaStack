@@ -36,7 +36,7 @@ function gateFeedback(config, summary, log) {
   log(`Codex host gate: FAIL (${gateLine(summary)})\n${feedback}`);
 }
 
-/** Gates a builder session's work and commits it as passed. After a stop during the gate nothing is accepted: the work stays uncommitted. */
+/** Gates a builder session's work and commits it as passed. After a stop nothing is accepted: the work stays uncommitted. */
 export async function finishCodexBuilder(config, { feature, base, docBefore, exitCode, result, log, scope = "full", stopRequested = async () => null }) {
   // The model must never mark another feature passing or commit around the host gate.
   const now = readFeatures(config);
@@ -46,6 +46,7 @@ export async function finishCodexBuilder(config, { feature, base, docBefore, exi
   }
   if (!succeeded(exitCode, result)) return;
   if (readBlockers(readProgress(config)).has(feature.id)) return; // outer loop records the blocker
+  if (await stopRequested()) return;
   const featuresBefore = readFileSync(path.join(config.root, config.featuresFile), "utf8");
   const control = gitControlDigest(config);
   const summary = runGate(config, { featureId: feature.id, baseSha: base, failFast: true, phase: config.deliveryMode === "pr-first" ? "commit" : "full", scope, caller: "codex-host" });
@@ -74,13 +75,13 @@ export async function finishCodexBuilder(config, { feature, base, docBefore, exi
   return summary;
 }
 
-/** Gates a review session's notes and commits them, or leaves them uncommitted after a stop during the gate. */
+/** Gates a review session's notes and commits them, or leaves them uncommitted after a stop. */
 export async function finishCodexReview(config, { base, exitCode, result, log, stopRequested = async () => null }) {
   const changes = changedFiles(config, base);
   if (head(config) !== base || changes.some((file) => file !== config.progressFile)) {
     throw new Error("Codex review changed files beyond the progress file or changed HEAD; work kept for inspection");
   }
-  if (!succeeded(exitCode, result) || !changes.includes(config.progressFile)) return;
+  if (!succeeded(exitCode, result) || !changes.includes(config.progressFile) || (await stopRequested())) return;
   const featuresBefore = readFileSync(path.join(config.root, config.featuresFile), "utf8");
   const control = gitControlDigest(config);
   const gate = runGate(config, { baseSha: base, failFast: true, caller: "codex-review" });

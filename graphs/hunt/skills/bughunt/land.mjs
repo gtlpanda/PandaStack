@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { deliverSignals } from '../../../autobuild/tool/lib/proc.mjs'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
 
@@ -182,6 +183,7 @@ function verifyAsync(command, { cwd, timeoutMs, stopped }) {
 // end (a stop during the verify ends it early). Nothing lands after a stop.
 export async function landHunt({ repo, integration, prep, frozen, verifyCommand, ledger, stopped = () => false }) {
   const checks = await bughuntChecks({ repo, integration, branch: prep.branch, worktree: prep.fixDir, frozen, verifyCommand, verified: verifiedCommits(ledger), stopped })
+  await deliverSignals() // one that came while Git blocked this process
   if (stopped()) return { stopped: true }
   if (checks.problems.length) return { problems: checks.problems }
   if (checks.commits && !(git(repo, ['checkout', '-q', integration]).ok && git(repo, [...SAFE, 'merge', '-q', '--ff-only', prep.branch]).ok)) return { ffFailed: true }

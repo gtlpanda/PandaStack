@@ -47,7 +47,6 @@ export const SYSTEM_PROMPT = 'UNATTENDED BUILD (PandaStack /build-app). No human
 const sessions = new Set()
 // Sessions started detached (a Codex session, a native CLI): a stop ends the whole process group.
 const groups = new Set()
-const sleep = ms => new Promise(r => setTimeout(r, ms))
 const signalSession = (child, sig) => {
   try { if (groups.has(child) && child.pid) process.kill(-child.pid, sig); else child.kill(sig) } catch { /* already gone */ }
 }
@@ -65,7 +64,10 @@ export function trackSession(child, { pidFile, group = false } = {}) {
 // SIGTERM every running session, then SIGKILL any still running after `graceMs`.
 export async function stopSessions(graceMs = 30_000) {
   const closed = [...sessions].map(child => new Promise(r => { child.once('close', r); signalSession(child, 'SIGTERM') }))
-  await Promise.race([Promise.all(closed), sleep(graceMs)])
+  // The timer goes with the wait: left running, it kept the stopped driver alive for the whole grace.
+  let timer
+  await Promise.race([Promise.all(closed), new Promise(r => { timer = setTimeout(r, graceMs) })])
+  clearTimeout(timer)
   for (const child of sessions) signalSession(child, 'SIGKILL')
 }
 
