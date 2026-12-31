@@ -480,7 +480,7 @@ async function runLoopWork(config, options, decisionTrace) {
       let hostGate = null; // the gate summary when the host ran one for this feature
       if (config.backend === "codex") {
         keepOwnGateMemory(config, cacheBefore, `iteration ${iteration + 1}`, log);
-        if (!stoppedInSession && options.budget && exitCode === 0 && result?.subtype === "success") await overlap(config, true);
+        if (!stoppedInSession && options.budget && exitCode === 0 && result?.subtype === "success") await stop.unwinds(() => overlap(config, true));
         const finished = await finishCodexBuilder(config, { feature, base, docBefore: doc, exitCode, result, log, scope: gateScope, stopRequested: stop.check });
         if (finished === 4) return 4;
         if (finished && typeof finished === "object") hostGate = finished;
@@ -883,8 +883,16 @@ async function runReview(config, { since, iteration, runId, log, cacheBefore, st
   });
   const result = readProviderResult(config.backend, reviewLog, 'claude')
   keepOwnGateMemory(config, cacheBefore, "review", log);
-  if (config.backend === "codex") await finishCodexReview(config, { base, exitCode, result, log, stopRequested });
-  if (classifyOutcome({ result }).kind === 'provider_refusal') {
+  const declined = classifyOutcome({ result }).kind === 'provider_refusal';
+  if (config.backend === "codex") {
+    try { await finishCodexReview(config, { base, exitCode, result, log, stopRequested }); }
+    catch (error) {
+      // What the review left does not hide that its work was declined.
+      if (!declined) throw error;
+      log(`review: ${error.message}`);
+    }
+  }
+  if (declined) {
     log('review: provider_refusal/nonretryable; Provider declined this work; automatic retry is blocked.');
     return { code: 15 };
   }

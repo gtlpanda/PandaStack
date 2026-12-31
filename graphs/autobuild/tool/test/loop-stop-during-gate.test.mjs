@@ -312,6 +312,17 @@ for (const { how, signal, registry, ctrlC = false } of STOPS) {
     assertEnded();
   });
 
+  stopTest("a Codex review that was declined and has left other files", async (root) => {
+    configure(root, reviewing);
+    await runLoop(root, [{ build: "F-1" }], { ...CODEX, AUTOBUILD_MAX_SLEEP_MS: "0" });
+    const { env, stopIt, assertEnded } = staying(root, "codex");
+    change(env.AUTOBUILD_CODEX_BIN, " || exit", `; [ ! -e "${state(root, "armed")}" ] || touch "${root}/scratch.txt"`);
+    const { code, log } = await runLoop(root, [{ error: "This content was flagged for possible cybersecurity risk." }], env, stopIt);
+    assert.equal(code, 15, log);
+    assertEnded();
+    assert.match(log, /review: Codex review changed files beyond the progress file/);
+  });
+
   for (const hook of [false, true]) stopTest(`a Codex review that has left other files${hook ? " and a Git hook" : ""}`, async (root) => {
     configure(root, reviewing);
     await runLoop(root, [{ build: "F-1" }], { ...CODEX, AUTOBUILD_MAX_SLEEP_MS: "0" });
