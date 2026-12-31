@@ -99,6 +99,14 @@ await test('critic planner validates exact envelopes, identity and owner referen
   }
 })
 
+await test('a wave no hunter ran in is said with two booleans, in every input of the batch; anything else there is refused, and a hunted wave has no such key', () => {
+  const batch = idle => { const f = fixture(); if (idle !== undefined) f.identity.idle_wave = idle; return planCriticBatch(f, opts).partitions.map(p => [p.input.hunted, p.input.idle_wave]) }
+  const idle = { planned: true, critic_before: false }
+  for (const said of batch(idle)) assert.deepEqual(said, [false, idle])
+  for (const said of batch()) assert.deepEqual(said, [true, undefined])
+  for (const bad of [null, true, {}, { planned: true }, { planned: 1, critic_before: false }, { planned: true, critic_before: 'no' }, { ...idle, more: true }]) assert.throws(() => batch(bad), rejection('INVALID_PARTITION_INPUT'), JSON.stringify(bad))
+})
+
 await test('critic result rejects unknown IDs, wrong summary membership and malformed or oversized summaries', () => {
   const m = planCriticBatch(fixture(), opts)
   for (const change of [r => { r[0].critic.reassign_ids = ['unknown'] }, r => { r[0].critic.resolved_prior_leads = ['unknown'] },
