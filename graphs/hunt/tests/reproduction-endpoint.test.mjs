@@ -325,6 +325,14 @@ await test('one that the recheck takes back was not proved', isolated, () => {
   assert.deepEqual(tested(f.hunt('local', { bugs: [BUG] })), [])
 })
 
+await test('the same when the report then cannot be written', isolated, () => {
+  const f = fixture(), { stateDir } = f.hunt(null, { bugs: [] }), file = join(stateDir, 'report.md')
+  rmSync(file); mkdirSync(file)
+  const run = f.hunt('local', { bugs: [BUG, SECOND], spoils: { 'reproduce: F2': ['repro/F1/files/tests/repro.test.mjs', "import { test } from 'node:test'\ntest('t', () => {})\n"] } })
+  assert.match(run.out, /report\/publication failed/)
+  assert.deepEqual([run.ledger.status, run.ledger.runs.at(-1).unproven], ['escalate', ['reproduce: F1']])
+})
+
 await test('a hunt whose ledger was changed under it saves the list beside that ledger', isolated, () => {
   const f = fixture(), { stateDir } = f.hunt(null, { bugs: [] }), text = readFileSync(join(stateDir, 'ledger.json'), 'utf8') + '\n'
   const run = f.hunt('local', { bugs: [BUG, SECOND], answer: WORDS, fail: ['reproduce: F1'], spoils: { 'reproduce: F2': ['ledger.json', text] } })

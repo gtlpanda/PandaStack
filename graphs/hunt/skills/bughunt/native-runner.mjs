@@ -542,7 +542,8 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   // The ledger as the recheck left it. A test it took back proved nothing.
   const rechecked = () => {
     const ledger = readLedger(ledgerFile, intake.key), open = unproven(ledger.findings);
-    ledger.runs.at(-1).unproven = open.length ? open : undefined;
+    if (open.length) ledger.runs.at(-1).unproven = open;
+    else delete ledger.runs.at(-1).unproven; // not undefined: the returned ledger must equal the published one
     return ledger;
   };
   saveUnfinished(next, result.status === 'done' ? because('Host evidence recheck and report are pending') : result.reason);
@@ -562,10 +563,11 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
     return { code: stopped() ? 130 : 12, ledger: incomplete };
   }
   const completed = rechecked();
-  completed.status = result.status; completed.reason = result.reason;
-  completed.runs[completed.runs.length - 1].status = result.status;
-  completed.runs[completed.runs.length - 1].reason = result.reason;
   try {
+    writeLedger(ledgerFile, completed); // still unfinished, so that the list is kept when the report fails
+    completed.status = result.status; completed.reason = result.reason;
+    completed.runs[completed.runs.length - 1].status = result.status;
+    completed.runs[completed.runs.length - 1].reason = result.reason;
     const report = renderReport(completed, readEvidence(join(stateDir, 'evidence')));
     writeFileSync(join(stateDir, 'report.md'), report);
     // Final atomic publication is LAST: no PR can see done before rechecks/report.
