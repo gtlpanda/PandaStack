@@ -147,6 +147,10 @@ try {
     assert.match(line(fill(base, [shown])), /^HUNT: reproduce on claude: its fill is saved \(.*\); review-status reads it with this hunt$/)
     assert.match(line(fill(oldBase, [untested])), /^HUNT: F1 without a test: the fill on claude at this head \(.*\) is from another merge-base, and there is one fill per head$/)
     assert.match(line(fill(base, [untested], { status: 'escalate', reason: 'stopped' })), /^HUNT: F1 without a test: the fill on claude at this head \(.*\) did not finish, and there is one fill per head$/)
+    // The fill tested F1 as another claim: the hunt has raised it since. A lens it took is still named.
+    const older = bug({ ...COPY(base)['not reproduced'], severity: 'LOW' })
+    assert.match(line(fill(base, [older])), /^HUNT: F1 without a test: .* took no test of a finding as it is now, and there is one fill per head; review-status reads what it took$/)
+    assert.match(line(fill(base, [older], {}, claim({ lenses: ['errors', 'reproduce'] }))), /^HUNT: F1 without a test: .* took errors only, and there is one fill per head/)
     // A lens is open too, and the fill took neither: then the lens decides.
     open.coverage.push({ lens: 'security', status: 'not_covered', assignedTo: 'claude', note: '', areas: 0 })
     assert.match(line(fill(base, [], {}, claim({ lenses: ['errors'], owed: undefined }))), /^HUNT: security,reproduce stay not covered: .* hunted errors, and there is one fill per head; a new full hunt can cover them$/)
