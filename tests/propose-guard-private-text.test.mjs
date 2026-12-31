@@ -114,10 +114,10 @@ await test('what looks like a secret passes only in a line that the base has as 
   for (const text of [`id: '${value}'`, line.trim(), line.slice(0, -1), `${line} x`, `x ${line}`, line.replace('abcd', 'abce'), `${line}\nid: '${value.replace('0123', '3210')}'`]) refused(add(text), /new\.md: it adds private text/)
 }))
 
-await test('a public home path with a sign right behind it is refused, as the header of the guard says', () => repository(({ put, changeWritten: change }) => {
+await test('INTENDED: public text in another spelling, or with a sign right behind it, may be refused', () => repository(({ put, changeWritten: change }) => {
   const add = text => change(() => put('docs/new.md', text + '\n'))
-  assert.deepEqual(add('Is it /home/shown/path.txt, or not').refusals, [])
-  for (const sign of ['?', '!', '*', '|']) refused(add(`Is it /home/shown/path.txt${sign} Or not`), /private text/)
+  assert.deepEqual(add('It reads /home/shown/path.txt, or not').refusals, [])
+  for (const text of ['/home/shown/path.txt? Or not', String.raw`'/home/shown/path.txt\n'`, String.raw`C:\home\shown\path.txt`]) refused(add(text), /private text/)
 }))
 
 await test('what is not valid UTF-8 cannot be read, so it is refused', () => repository(({ root, put, change }) => {
@@ -184,6 +184,19 @@ await test('a change may repeat two hundred public rows of a report, and no more
   const copy = count => guard(start, made(() => { put('docs/more.md', more); put('docs/new.md', words.slice(0, count).join(' ') + '\n') }), { reports: [more] }).refusals
   assert.deepEqual(copy(204), [])
   assert.deepEqual(copy(205), ['docs/new.md: it repeats the text of a report'])
+}))
+
+await test('the limits are looked at before anything else of a file', () => repository(({ put, change }) => {
+  const began = Date.now(), long = 'a line is longer than 2000 characters'
+  for (const sign of ['`', '~', '-', ' ', '/', 'b']) {
+    const { refusals, unknown } = change(() => put('docs/new.md', sign.repeat(500_000) + '\n'))
+    assert.deepEqual([refusals, unknown], [[`docs/new.md: ${long}`], []])
+    // Not a text that may change at all, and still only its length is said.
+    assert.deepEqual(change(() => put('spec/x.md', sign.repeat(500_000) + '\n')).refusals, [`spec/x.md: ${long}`])
+  }
+  const many = change(() => put('docs/new.md', 'zorvex\n'.repeat(5000)))
+  assert.deepEqual([many.refusals, many.unknown], [['5000 changed lines without tests; the limit is 40'], []])
+  assert.ok(Date.now() - began < 20_000, `${Date.now() - began} ms`)
 }))
 
 await test('no text inside the limits takes more than seconds', () => repository(({ put, changeWritten: change }) => {

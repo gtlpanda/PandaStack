@@ -5,8 +5,8 @@
 //   capitals and at digits, so a private name in an unusual spelling is mostly an unknown word too;
 // - as it is written: a secret, a long random value, a name or a text the caller gives, an email address, or a path in a home folder (below
 //   /home, /Users, /root, C:\Users, ~/ or $HOME/), unless the base has it.
-// Some public text is refused too: what looks like a secret, unless the base has that whole line, and a home path with ?, !, * or |
-// right behind it. What is not valid UTF-8 cannot be read and is refused.
+// INTENDED: text is compared as it is written, so public text in another spelling, or with a sign right behind it, may be refused, and
+// what looks like a secret is, unless the base has that whole line. That costs one proposal, and is never the other way round.
 // NOT promised: private text made only of words that the base has, in an unusual spelling, as `person@company\.test`. A person
 // reads the draft. The price: of the 183 commits of 12 days with at most 40 changed lines and 300 in tests, 63 % would pass.
 // 56 are refused only for new words, 29 of them for a single one.
@@ -189,9 +189,15 @@ const isRandom = bare => bare.length >= 16 && (/^[a-f]*\d[a-f\d]*$/.test(bare) |
 const randomValues = text => (text.match(RUN) ?? []).map(run => run.toLowerCase()).filter(run => isRandom(run.replace(/[:-]/g, '')))
 const newWords = (words, known) => words.filter(word => !known.has(word) && /^\p{L}|^\p{N}{6,}$/u.test(word))
 
+// Why lines cannot be looked at, or null. Asked before anything else: a long line can keep a pattern busy for hours.
+// Node reads bytes that are not valid UTF-8 as U+FFFD.
+function unreadable(lines) {
+  if (lines.some(line => line.length > MAX_LINE)) return `a line is longer than ${MAX_LINE} characters`
+  return lines.some(line => line.includes('\uFFFD')) ? 'not a text file' : null
+}
+
 // Why the lines a file adds may not become public, or null. Never says which text it was.
 function textRefusal(path, lines, { names, reported, shown }) {
-  if (lines.some(line => line.length > MAX_LINE)) return `a line is longer than ${MAX_LINE} characters`
   // What the base shows must be the whole of it: `/home/a-b` does not show `/home/a`, and `my.name@x.org` not `name@x.org`.
   // What starts with a sign, as `/home/a`, can stand there behind anything: `/mnt/home/a`.
   const isPublic = text => new RegExp(`${/^[\p{L}\p{N}_.+-]/u.test(text) ? '(?<![\\p{L}\\p{N}_.+-])' : ''}${text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}(?![.-]*[\\p{L}\\p{N}_])`, 'iu').test(shown.text)
@@ -220,23 +226,10 @@ function ownNames() {
  * so are `own`, the names of its user.
  */
 export function guardChange({ repo, base, commit, names = [], reports = [], own = ownNames() }) {
-  const frozen = frozenAt(repo, base), refusals = []
-  const shown = publicBase(repo, base), unknown = new Set()
-  const priv = { names: [...names, ...own].filter(name => typeof name === 'string' && name.length > 2), reported: copied(reports), shown }
+  const refusals = []
   const present = filesAt(repo, commit).map(path => path.toLowerCase())
   const all = changedFiles(repo, base, commit).map(file => ({ ...file, test: file.status === 'A' && NEW_TEST.test(file.path),
     twin: present.filter(path => path === file.path.toLowerCase()).length > 1 }))
-  for (const [i, file] of all.entries()) {
-    const diff = file.binary ? '' : gitText(repo, [...DIFF, '--unified=0', base, commit, '--', file.path])
-    // From the first @@: the lines above it name the file.
-    const lines = diff.slice(diff.search(/^@@ /m)).split('\n').filter(line => line.startsWith('+')).map(line => line.slice(1))
-    const text = [file.path, ...lines]
-    if (file.path !== CATALOG) for (const word of newWords(wordsIn(text.join('\n')), shown.words)) unknown.add(word)
-    // Node reads bytes that are not valid UTF-8 as this sign.
-    const unreadable = text.some(line => line.includes('\uFFFD')) ? 'not a text file' : null
-    const why = unreadable ?? fileRefusal(repo, base, commit, file, frozen) ?? (file.path === CATALOG ? null : textRefusal(file.path, text, priv))
-    if (why) refusals.push(`${textRefusal('', [file.path], priv) ? `changed file ${i + 1}` : file.path}: ${why}`)
-  }
   const show = ({ path, status, added, removed }) => ({ path, status, added, removed })
   const tests = all.filter(({ test }) => test).map(show)
   const files = all.filter(({ test, path }) => !test && path !== CATALOG).map(show)
@@ -245,5 +238,18 @@ export function guardChange({ repo, base, commit, names = [], reports = [], own 
   else if (!files.length) refusals.push('the commit only adds tests or hashes')
   if (size(files) > MAX_LINES) refusals.push(`${size(files)} changed lines without tests; the limit is ${MAX_LINES}`)
   if (size(tests) > MAX_TEST_LINES) refusals.push(`${size(tests)} lines of tests; the limit is ${MAX_TEST_LINES}`)
+  if (refusals.length) return { files, tests, refusals, unknown: [] }
+  const frozen = frozenAt(repo, base), shown = publicBase(repo, base), unknown = new Set()
+  const priv = { names: [...names, ...own].filter(name => typeof name === 'string' && name.length > 2), reported: copied(reports), shown }
+  for (const [i, file] of all.entries()) {
+    const diff = file.binary ? '' : gitText(repo, [...DIFF, '--unified=0', base, commit, '--', file.path])
+    // From the first @@: the lines above it name the file.
+    const lines = diff.slice(diff.search(/^@@ /m)).split('\n').filter(line => line.startsWith('+')).map(line => line.slice(1))
+    const text = [file.path, ...lines]
+    const unread = unreadable(text)
+    if (!unread && file.path !== CATALOG) for (const word of newWords(wordsIn(text.join('\n')), shown.words)) unknown.add(word)
+    const why = unread ?? fileRefusal(repo, base, commit, file, frozen) ?? (file.path === CATALOG ? null : textRefusal(file.path, text, priv))
+    if (why) refusals.push(`${textRefusal('', [file.path], priv) ? `changed file ${i + 1}` : file.path}: ${why}`)
+  }
   return { files, tests, refusals, unknown: [...unknown] }
 }
