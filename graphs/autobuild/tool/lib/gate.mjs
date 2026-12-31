@@ -25,7 +25,7 @@ import { checkEvidence } from "./evidence.mjs";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { featureById, featuresWithoutPasses, readFeatures } from "./features.mjs";
-import { buildEnv, git, runSpec, sh, shSpec, specOutput, tail } from "./proc.mjs";
+import { buildEnv, endedBySignal, git, runSpec, sh, shSpec, specOutput, tail } from "./proc.mjs";
 import { featureTestCommands, runFeatureTests } from "./tests.mjs";
 import { parseShard } from "./shard.mjs";
 
@@ -425,7 +425,7 @@ function poolResults(config, jobs, dir, { failFast, keptLogs }) {
   const results = new Map();
   if (!parsed) {
     // The scheduler died: no step is known to have passed.
-    for (const job of jobs) results.set(job.id, { ok: false, status: child.status, ms: 0, output: `the gate's scheduler stopped (exit ${child.status ?? child.signal}) before reporting this step` });
+    for (const job of jobs) results.set(job.id, { ok: false, status: child.status, ...(endedBySignal(child) ? { endedBySignal: true } : {}), ms: 0, output: `the gate's scheduler stopped (exit ${child.status ?? child.signal}) before reporting this step` });
     return results;
   }
   for (const job of payload.jobs) {
@@ -435,7 +435,7 @@ function poolResults(config, jobs, dir, { failFast, keptLogs }) {
     try { output = readFileSync(job.logFile, "utf8"); } catch { /* an unstartable step has no log */ }
     const spec = jobs.find((candidate) => candidate.id === job.id).spec;
     const timeout = result.timedOut ? `\nstopped after ${Math.round(spec.timeoutMs / 1000)}s (the step's time limit); its process group was killed.` : "";
-    results.set(job.id, { ok: result.ok, status: result.status, ms: result.ms, output: `${specOutput(spec, result.status, output, result.error)}${timeout}${keptLogs ? `\n(step log: ${job.logFile})` : ""}` });
+    results.set(job.id, { ok: result.ok, status: result.status, ...(endedBySignal(result) ? { endedBySignal: true } : {}), ms: result.ms, output: `${specOutput(spec, result.status, output, result.error)}${timeout}${keptLogs ? `\n(step log: ${job.logFile})` : ""}` });
   }
   return results;
 }
@@ -482,7 +482,7 @@ export function runGate(config, { featureId = null, baseSha = null, affectedBase
       skipped,
       notRun,
       wallSeconds: Math.round((Date.now() - gateStarted) / 1000),
-      steps: steps.map((step) => ({ name: step.name, ok: step.ok, seconds: Math.round((step.ms ?? 0) / 1000), tail: step.ok ? "" : failureExcerpt(step.output ?? ""), ...(step.cachedFrom ? { cached: true, cachedFrom: step.cachedFrom } : {}) })),
+      steps: steps.map((step) => ({ name: step.name, ok: step.ok, seconds: Math.round((step.ms ?? 0) / 1000), tail: step.ok ? "" : failureExcerpt(step.output ?? ""), ...(step.endedBySignal ? { endedBySignal: true } : {}), ...(step.cachedFrom ? { cached: true, cachedFrom: step.cachedFrom } : {}) })),
     };
     appendTiming(config, { type: "gate", caller, feature: featureId, phase, scope, focused, ...(shard ? { shard: result.shard } : {}), ok: result.ok, wallSeconds: result.wallSeconds, steps: result.steps.map(({ name, ok, seconds, cached }) => ({ name, ok, seconds, ...(cached ? { cached: true } : {}) })), skipped: skipped.map((entry) => entry.name), skipReasons: Object.fromEntries(skipped.map((entry) => [entry.name, entry.reason])), notRun });
     return result;

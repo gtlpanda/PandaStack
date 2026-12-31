@@ -79,7 +79,13 @@ export function runSpec(spec, options = {}) {
     timeout: spec.timeoutMs,
     stdio: options.inherit ? "inherit" : "pipe",
   });
-  return { ok: result.status === 0, status: result.status, output: specOutput(spec, result.status, `${result.stdout ?? ""}${result.stderr ?? ""}`, result.error), ms: Date.now() - started };
+  return { ok: result.status === 0, status: result.status, output: specOutput(spec, result.status, `${result.stdout ?? ""}${result.stderr ?? ""}`, result.error), ms: Date.now() - started,
+    ...(endedBySignal({ ...result, timedOut: result.error?.code === "ETIMEDOUT" }) ? { endedBySignal: true } : {}) };
+}
+
+/** Whether a stop request ended a step: SIGHUP, SIGINT or SIGTERM, or the exit status a shell gives for one. A time limit is no stop. */
+export function endedBySignal({ status, signal, timedOut = false }) {
+  return !timedOut && (["SIGHUP", "SIGINT", "SIGTERM"].includes(signal) || [129, 130, 143].includes(status));
 }
 
 /** A step's output with the spawn error and the meaning of its exit status appended. */

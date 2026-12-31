@@ -32,12 +32,12 @@ function launch(job) {
   return new Promise((resolve) => {
     let child, timer, killTimer, timedOut = false, settled = false;
     // A failed spawn emits "error" and then "close": the first one settles the step.
-    const done = (status, error) => {
+    const done = (status, error, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer); clearTimeout(killTimer);
       try { closeSync(out); } catch { /* already closed */ }
-      resolve({ ok: status === 0 && !timedOut, status, ms: Date.now() - started, timedOut, error: error?.message });
+      resolve({ ok: status === 0 && !timedOut, status, ms: Date.now() - started, timedOut, error: error?.message, ...(signal ? { signal } : {}) });
     };
     const kill = (signal) => { try { process.kill(-child.pid, signal); } catch { /* already gone */ } };
     try {
@@ -46,7 +46,7 @@ function launch(job) {
     job.kill = kill;
     timer = setTimeout(() => { timedOut = true; kill("SIGTERM"); killTimer = setTimeout(() => kill("SIGKILL"), KILL_GRACE_MS); }, job.spec.timeoutMs);
     child.once("error", (error) => done(127, error));
-    child.once("close", (code, signal) => done(code ?? (signal ? 128 : 1)));
+    child.once("close", (code, signal) => done(code ?? (signal ? 128 : 1), undefined, signal));
   });
 }
 
