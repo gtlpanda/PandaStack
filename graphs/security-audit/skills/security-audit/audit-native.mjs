@@ -17,15 +17,17 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Refusal, Usage, loadRun, nextStep, parseInitArgs, raiseBudget, readJson, writeJson } from './audit-run.mjs'
+import { readDeclined, reasonToEnd } from './declined-steps.mjs'
 import { openAuditJournal } from './dispatch-journal.mjs'
+import { projectDeclines } from './native-declines.mjs'
 import { runNativeAuditStage } from './native-stage.mjs'
-import { NATIVE_DIR, createNativeCodexHost } from './native-codex.mjs'
+import { createNativeCodexHost } from './native-codex.mjs'
+import { nativeRunFile, recordNativeRun } from './native-runs.mjs'
 import { loadOfferingCatalog } from '../../../../core/skills/native-runtime/catalog.mjs'
 import { loadWorkflowRegistry } from '../../../../core/skills/native-runtime/registry.mjs'
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)))
 const REPO_ROOT = join(HERE, '..', '..', '..', '..')
-const NATIVE_RUN_FILE = 'native-run.json'
 const REPORTS = ['REPORT.md', 'NEEDS-VALIDATION.md', 'FINDINGS-DETAIL.md']
 const MAX_SAME_STEP_REFUSALS = 3   // SKILL.md: a third identical failure in a row stops the run
 const HELPER_TIMEOUT_MS = 10 * 60 * 1000
@@ -118,6 +120,8 @@ function runHelper(step, runDir, log) {
   return r.status === 0 && /^AUDIT: OK /.test(last)
 }
 
+const helperRefused = (step, runDir) => ({ code: 1, line: `AUDIT: FAIL the ${step} helper refused; run ${runDir} is left as it is` })
+
 function openJournal(runDir, native, grant, log) {
   const journal = openAuditJournal({ runDir, invocationLimit: native.maxBudget })
   // A refusal below must not leave the journal open (the owner lock would block the next open in this process).
@@ -140,7 +144,14 @@ function openJournal(runDir, native, grant, log) {
 
 function summary(runDir) {
   const { meta } = loadRun(runDir)
-  return `status=${meta.run_status} agents_spent=${meta.agents_spent}${meta.budget === null ? '' : ` budget=${meta.budget}`}`
+  const gaps = readDeclined(runDir)?.gaps ?? []
+  return `status=${meta.run_status}${meta.run_status === 'incomplete' ? ` reason=${oneLine(meta.incomplete_reason)}` : ''} agents_spent=${meta.agents_spent}${meta.budget === null ? '' : ` budget=${meta.budget}`}${gaps.length ? ` declined=${gaps.length}` : ''}`
+}
+
+// What a paused run says of its end, when that is settled already.
+function endsFor(runDir) {
+  const reason = reasonToEnd(loadRun(runDir).meta, readDeclined(runDir))
+  return reason === null ? '' : ` (the run will end incomplete: ${oneLine(reason)})`
 }
 
 // The end of a run: its three reports exist and are not empty, and the status says whether the pass was complete.
@@ -152,10 +163,17 @@ function finished(runDir) {
 }
 
 async function drive(runDir, own, log) {
-  const native = readJson(join(runDir, NATIVE_DIR, NATIVE_RUN_FILE))
-  if (!native || !Number.isSafeInteger(native.maxBudget) || !Number.isSafeInteger(native.grant)) throw Object.assign(new Error(`${runDir} is not a native run (no ${NATIVE_RUN_FILE})`), { name: 'NativeRefusal' })
-  // A finished run needs no journal, no Codex and no preflight: report where it ended.
-  if (nextStep(loadRun(runDir)).step === 'done') return finished(runDir)
+  const native = readJson(nativeRunFile(runDir))
+  if (!native || !Number.isSafeInteger(native.maxBudget) || !Number.isSafeInteger(native.grant)) throw Object.assign(new Error(`${runDir} is not a native run (no native-run.json)`), { name: 'NativeRefusal' })
+  // A finished run needs no journal, no Codex and no preflight: write its reports, if it was interrupted right before them, and report where it ended. Its journal would refuse to open.
+  const run = loadRun(runDir)
+  if (run.meta.run_status !== 'in_progress' && nextStep(run).step === 'report' && !runHelper('report', runDir, log)) return helperRefused('report', runDir)
+  if (nextStep(loadRun(runDir)).step === 'done') {
+    // It sends nothing any more, so a failure here only costs later audits what this one saw declined.
+    try { recordNativeRun(runDir) } catch (e) { log(`note: ${oneLine(e.message)}`) }
+    return finished(runDir)
+  }
+  recordNativeRun(runDir)
   const registry = loadRegistry()
   const host = createNativeCodexHost({ runDir, codexBin: findCodex(own.codexBin), authFile: findAuthFile(own.authFile) })
   const journal = openJournal(runDir, native, own.grant, log)
@@ -179,9 +197,10 @@ async function drive(runDir, own, log) {
     for (;;) {
       const next = nextStep(loadRun(runDir))
       if (next.step === 'done') break
-      if (stopRequested || controller.signal.aborted) return { code: 3, line: `AUDIT: PAUSED interrupted between stages; resume with: audit-native.mjs resume ${runDir}` }
+      projectDeclines(runDir)   // before every step, a helper's too: no unit declined here or in another run at this commit is planned again
+      if (stopRequested || controller.signal.aborted) return { code: 3, line: `AUDIT: PAUSED interrupted between stages; resume with: audit-native.mjs resume ${runDir}${endsFor(runDir)}` }
       if (Object.hasOwn(HELPER_COMMANDS, next.step)) {
-        if (!runHelper(next.step, runDir, log)) return { code: 1, line: `AUDIT: FAIL the ${next.step} helper refused; run ${runDir} is left as it is` }
+        if (!runHelper(next.step, runDir, log)) return helperRefused(next.step, runDir)
         // A helper that said OK must have moved the run on; one that did not would be asked again forever.
         if (JSON.stringify(nextStep(loadRun(runDir))) === JSON.stringify(next)) return { code: 1, line: `AUDIT: FAIL the ${next.step} helper did not advance the run; run ${runDir} is left as it is` }
         continue
@@ -197,13 +216,15 @@ async function drive(runDir, own, log) {
           // Only a budget pause is resumable here. An uncertain leaf stays held (the journal has no reconciliation): the run keeps what it has.
           const how = blockers.includes('paused_uncertain') ? 'a leaf is held as uncertain and this version cannot reconcile it: the run cannot continue; its retained evidence is in the run directory'
             : `resume with: audit-native.mjs resume ${runDir}${blockers.includes('paused_budget') ? ' --grant <more, up to the maximum>' : ''}`
-          return { code: 3, line: `AUDIT: PAUSED blockers=${blockers.join(',')}; ${how}` }
+          return { code: 3, line: `AUDIT: PAUSED blockers=${blockers.join(',')}; ${how}${endsFor(runDir)}` }
         }
         if (!(e instanceof Refusal)) return { code: 1, line: `AUDIT: FAIL ${oneLine(e?.code ?? e?.message)} at ${next.step}; run ${runDir} is left as it is` }
-        // A refusal is a rejected result or a gate: ask `next` again, as the skill says, and stop on a third identical failure in a row.
+        // A refusal is a rejected result or a gate: ask `next` again, as the skill says, and stop on a third identical failure in a row. A gate that settled the step (a decline, a spent
+        // budget) has moved the run on: that is no failure of the step it closed.
+        log(`${next.step}: refused: ${oneLine(e.message)}`)
+        if (JSON.stringify(nextStep(loadRun(runDir))) !== JSON.stringify(next)) { lastRefused = null; refusals = 0; continue }
         refusals = lastRefused === next.step ? refusals + 1 : 1
         lastRefused = next.step
-        log(`${next.step}: refused: ${oneLine(e.message)}`)
         if (refusals >= MAX_SAME_STEP_REFUSALS) return { code: 1, line: `AUDIT: FAIL ${next.step} was refused ${refusals} times in a row; run ${runDir} is left as it is` }
       }
     }
@@ -224,8 +245,8 @@ function startRun(parsed, log) {
   const runDir = lines[0]
   const budget = parsed.init.budget
   const maxBudget = parsed.own.maxBudget ?? budget
-  mkdirSync(join(runDir, NATIVE_DIR), { recursive: true, mode: 0o700 })
-  writeJson(join(runDir, NATIVE_DIR, NATIVE_RUN_FILE), { version: 1, grant: budget, maxBudget, created: new Date().toISOString() })
+  mkdirSync(dirname(nativeRunFile(runDir)), { recursive: true, mode: 0o700 })
+  writeJson(nativeRunFile(runDir), { version: 1, grant: budget, maxBudget, created: new Date().toISOString() })
   log(`native run ${runDir}: grant ${budget} agent invocation(s), maximum ${maxBudget}`)
   return runDir
 }

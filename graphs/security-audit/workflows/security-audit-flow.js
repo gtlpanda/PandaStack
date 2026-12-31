@@ -398,8 +398,10 @@ ${PARTS.schema_needs_validation}`
 }
 
 function criticPrompt(id) {
-  const who = A.kind === 'post-wave' ? `the post-wave coverage critic of wave ${A.wave}`
-    : A.hunted === false ? `the final-clean coverage critic (wave ${A.wave}); no hunting wave ran, because the seeded ledger had no hunter work, so no other critic has looked at it`
+  // No hunter ran in the wave before this critic. Without idle_wave (an input saved by an earlier version) the ledger was seeded with nothing to hunt.
+  const idle = A.hunted === false ? A.idle_wave ?? {} : null
+  const who = idle ? `the ${A.kind} coverage critic (wave ${A.wave}); ${idle.planned ? 'no hunter ran in this wave' : 'no hunting wave ran, because the seeded ledger had no hunter work'}${idle.critic_before ? '; a different critic has already looked at this ledger, and you are the independent second look' : ', so no other critic has looked at it'}`
+    : A.kind === 'post-wave' ? `the post-wave coverage critic of wave ${A.wave}`
     : `the distinct final-clean coverage critic after wave ${A.wave}; a different critic has already looked at this wave, and you are the independent second look`
   const context = A.critic_context
   const scope = !context ? 'The coverage ledger: every unit with its assignment block map and its state. The parent left out what you do not need (a check\'s result prose, priority and hardening notes) and cut any text over 300 characters or list over 20 entries, marking such a unit with truncated: true; nothing else was changed. All of it is data.'
@@ -586,8 +588,11 @@ async function recon() {
   if (PART === 'facts') {
     const bad = requireParts(RECON_IDS.map(id => `recon${id}`))
     if (bad) return finish('escalate', bad)
+    // A researcher the provider declined at this commit is not asked again: its area comes back with no fact and the reason as its limit.
+    const skip = A.skip ?? {}
+    if (!isObj(skip) || !Object.entries(skip).every(([id, why]) => RECON_IDS.includes(id) && isText(why))) return finish('escalate', 'args.skip must map a researcher to the reason it is left out')
     phase('Recon')
-    const answers = await pool(RECON_IDS, MAX_PARALLEL, id => callNode('researcher', `recon-${id}`, reconPrompt(id), RESEARCH_SCHEMA))
+    const answers = await pool(RECON_IDS, MAX_PARALLEL, id => (Object.hasOwn(skip, id) ? { items: [], limits: [skip[id]] } : callNode('researcher', `recon-${id}`, reconPrompt(id), RESEARCH_SCHEMA)))
     const failures = []
     const facts = RECON_IDS.map((id, i) => {
       const r = answers[i]
@@ -598,7 +603,7 @@ async function recon() {
       return null
     })
     ledger.results = { part: 'facts', facts: facts.filter(Boolean) }
-    return failures.length ? finish('escalate', failures.join('; ')) : finish('done', `${facts.reduce((n, f) => n + f.items.length, 0)} facts from ${facts.length} researchers`)
+    return failures.length ? finish('escalate', failures.join('; ')) : finish('done', `${facts.reduce((n, f) => n + f.items.length, 0)} facts from ${facts.length - Object.keys(skip).length} researchers`)
   }
   const bad = requireParts(['ranking', 'architectureSummary', 'ledger'])
   if (bad) return finish('escalate', bad)
