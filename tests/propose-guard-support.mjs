@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { guardChange } from '../scripts/propose-guard.mjs'
+import { guardChange, wordsIn } from '../scripts/propose-guard.mjs'
 
 export const TOOL = 'core/skills/gtm-brief/gtm-brief.mjs'
 // Without GIT_DIR and the like: with them, as in a hook, these commands would write to the repository they name.
@@ -25,17 +25,22 @@ export function repository(fn) {
     put('autobuild.json', JSON.stringify({ frozen: ['spec', 'scripts/locked.mjs', 'tests/locked.test.mjs'] }))
     put('spec/offering-capabilities.json', JSON.stringify({ status: 'ok', assets: [{ source: 'a', sha256: 'a'.repeat(64) }] }))
     put(TOOL, 'one\ntwo\nthree\npublic-project\n')
-    put('docs/shown.md', 'It reads /home/shown/path.txt and says five words, of a message here.\nIt calls readFile(x, { yz }) and has nothing to do.\n')
+    put('docs/shown.md', 'It reads /home/shown/path.txt and says five words, of a message here.\nIt calls readFile(x, { yz }) and has nothing to do.\nMore new ones: open f, assert match out, read docs/notes/x.txt or config now.\n')
     put('scripts/locked.mjs', 'x\n')
     put('tests/old.test.mjs', 'old\n')
     const base = commit()
     // `own` is given: the names of this machine and its user decide no test.
-    const change = (edit, names = [], reports = [], own = []) => {
-      git('checkout', '-q', '--detach', base)
-      edit()
-      return guardChange({ repo: root, base, commit: commit(), names, reports, own })
+    const guard = (from, to, { names = [], reports = [], own = [] } = {}) => guardChange({ repo: root, base: from, commit: to, names, reports, own })
+    // The same change on a base that has each of its words, but no two of them together: what is refused then is refused as it is written.
+    const guardWritten = (from, to, given) => {
+      const apart = [...new Set(wordsIn(git('diff', '--no-renames', '--text', from, to)))].join(' 0\n')
+      const [base, changed] = [from, to].map(at => { git('checkout', '-q', '--detach', at); put('docs/words.md', apart + '\n'); return commit() })
+      return guard(base, changed, given)
     }
-    return fn({ root, git, put, change, base })
+    const made = edit => { git('checkout', '-q', '--detach', base); edit(); return commit() }
+    const change = (edit, names, reports, own) => guard(base, made(edit), { names, reports, own })
+    const changeWritten = (edit, names, reports, own) => guardWritten(base, made(edit), { names, reports, own })
+    return fn({ root, git, put, commit, change, changeWritten, made, guard, guardWritten, base })
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 

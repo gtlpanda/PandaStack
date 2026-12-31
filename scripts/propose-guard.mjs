@@ -1,10 +1,17 @@
 // What a proposed fix may change. What is not allowed here is refused, and nothing that judges a change is ever allowed.
+//
+// What it promises about private text: an added line, or the name of an added file, is refused when it holds
+// - a word that the public base does not have, or such a number of six digits or more. Words are split at every sign, at
+//   capitals and at digits, so a private name in an unusual spelling is mostly an unknown word too;
+// - as it is written: a secret, a name or a text the caller gives, an email address or a path in a home folder, unless the base has it.
+// NOT promised: private text made only of words that the base has, in an unusual spelling, as `person@company\.test`. A person
+// reads the draft. The price: of the 183 commits of 12 days with at most 40 changed lines and 300 in tests, 63 % would pass.
+// 56 are refused only for new words, 29 of them for a single one.
 import { homedir, userInfo } from 'node:os'
 import { basename } from 'node:path'
 import { scrub } from '../core/skills/papercut/papercut.mjs'
 import { TEST_FILE } from '../graphs/build/skills/build-app/driver/checks.mjs'
 import { safeGit } from '../graphs/hunt/skills/bughunt/git-env.mjs'
-import { viewsOf } from './propose-views.mjs'
 
 export const MAX_LINES = 40
 const MAX_TEST_LINES = 300
@@ -128,19 +135,21 @@ function fileRefusal(repo, base, commit, file, frozen) {
   return !PLAIN.test(path) ? 'not a plain path' : isFrozen(path.toLowerCase(), frozen) ? 'a frozen path' : null
 }
 
-// A path in a home folder. `~/.name` is where tools keep their settings, which our docs name.
-const HOME = /(?:\/(?:home|Users|root)\/|(?<![\w.-])\/users\/|(?<=\/mnt\/[a-z])\/users\/|[A-Za-z]:\\{1,4}(?:Users|users|USERS)\\{1,4}|\\{1,2}(?:home|Users)\\{1,2}|(?<![\w~])~(?:[A-Za-z_][\w.-]*)?\/(?!\.))[^\s'"`<>()[\]{},;:]+/g
+// A path in a home folder. `~/.name` and `$HOME/.name` are where tools keep their settings, which our docs name.
+const HOME = /(?:\/(?:home|Users|root)\/|(?<![\w.-])\/users\/|(?<=\/mnt\/[a-z])\/users\/|[A-Za-z]:\\{1,4}(?:Users|users|USERS)\\{1,4}|\\{1,2}(?:home|Users)\\{1,2}|(?<![\w~])~[A-Za-z_][\w.-]*\/|(?:(?<![\w~])~|\$\{?HOME\}?)\/(?!\.))(?:\$\{\w+\}|[^\s'"`<>()[\]{},;:])+/g
 // `/home/\w+`, `/home/.*` and `/home/$USER` name nobody.
-const namesNobody = path => !/[\p{L}\p{N}]/u.test(path.replace(/\\[dswDSWbBp]|\$[A-Z_]+/g, '').replace(/(?:home|users|root)[/\\]+/gi, ''))
+const namesNobody = path => !/[\p{L}\p{N}]/u.test(path.replace(/\\[dswDSWbBp]|\$\{?[A-Z_]+\}?/g, '').replace(/(?:home|users|root)[/\\]+/gi, ''))
 // The last part starts with a letter: `name@1.2.3` and `name@1.0.0-beta` are packages.
 const EMAIL = /(?<![\p{L}\p{N}_.+-])[\p{L}\p{N}_.+-]+@(?:[\p{L}\p{N}_-]+\.)+\p{L}[\p{L}\p{N}_-]*/gu
 const MAX_LINE = 2000
 const FILTER = /\b(?:content|safety|provider'?s?) filter|\bmoderation\b|\bclassifier\b|\b(?:is|be|was|gets?) flagged\b/i
 
 const FIVE_WORDS = 5
+// A change that repeats more rows of five words is refused, public or not: each one is looked up in the whole base.
+const MAX_REPEATED = 200
 // The words of a text however they are joined: `my-app`, `my_app`, `myApp` and "my app" have the same two.
 // Capitals and digits next to them are other words: `XYZClient2` has three.
-const wordsIn = text => text.normalize('NFC').replace(/(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})|(?<=\p{L})(?=\p{N})|(?<=\p{N})(?=\p{L})/gu, ' ')
+export const wordsIn = text => text.normalize('NFC').replace(/(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})|(?<=\p{L})(?=\p{N})|(?<=\p{N})(?=\p{L})/gu, ' ')
   .toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
 const inRow = words => ` ${words.join(' ')} `
 // A word of a report is what stands between spaces, so that an error's name is one word. An option, a number or a file's
@@ -153,42 +162,36 @@ function fiveWords(spaced) {
 }
 // A path without what stands around it: brackets, quotes, `--file=`, a line number. The whole word counts too: a folder can have brackets.
 const PATH = /[\p{L}\p{N}_.@~+-]*(?:[/\\]+[\p{L}\p{N}_.@+-]+)+/gu
-// Two neighbours of a path are enough to know it, so that nothing glued to one end hides the rest. Two numbers are not.
-function pairsOf(path) {
-  const parts = path.split(/[/\\]+/)
-  return parts.slice(1).map((part, i) => [parts[i], part]).filter(pair => pair.every(part => /[\p{L}\p{N}]/u.test(part)) && /\p{L}/u.test(pair.join(''))).map(pair => pair.join('/'))
-}
-// What a change could copy from a report: five words in a row, a path, or two neighbours of a path.
+// What a change could copy from a report: five words in a row, or a path.
 function copied(reports) {
-  const texts = reports.filter(text => typeof text === 'string').flatMap(viewsOf), spaced = texts.map(text => text.split(/\s+/))
-  const paths = [...spaced.flat().filter(word => word.includes('/')), ...texts.flatMap(text => text.match(PATH) ?? [])]
-  const rows = [...spaced.flatMap(fiveWords), ...paths.flatMap(path => [path, ...pairsOf(path)]).filter(path => path.length > 5).map(wordsIn)]
-  return [...new Set(rows.filter(words => words.length).map(inRow))].map(row => row.trim().split(' '))
+  const spaced = reports.filter(text => typeof text === 'string').map(text => text.normalize('NFC').split(/\s+/)), words = spaced.flat()
+  const paths = [...words.filter(word => word.includes('/')), ...words.flatMap(word => word.match(PATH) ?? [])].filter(path => path.length > 5)
+  return [...new Set([...spaced.flatMap(fiveWords), ...paths.map(wordsIn)].filter(row => row.length).map(inRow))]
 }
 
-// Why the lines a file adds may not become public. Never says which text it was. `paths`, those of
-// the base, are public.
-function textRefusal(repo, base, path, lines, { names, reported, paths }) {
+// The public base as one text with the paths, and its words as a row and as a set.
+function publicBase(repo, base) {
+  const text = `${filesAt(repo, base).join('\n')}\n${gitText(repo, ['grep', '-hI', '-e', '', base])}`.normalize('NFC'), words = wordsIn(text)
+  return { text, row: inRow(words), words: new Set(words) }
+}
+const newWords = (words, known) => words.filter(word => !known.has(word) && /^\p{L}|^\d{6,}$/u.test(word))
+
+// Why the lines a file adds may not become public, or null. Never says which text it was.
+function textRefusal(path, lines, { names, reported, shown }) {
   if (lines.some(line => line.length > MAX_LINE)) return `a line is longer than ${MAX_LINE} characters`
-  const has = (pattern, flags = '-qiIwE') => safeGit(repo, ['grep', flags, '-e', pattern, base]).ok
-  // What the public base already shows is not private, also when it stands there with a \ before its signs. It must be the
-  // whole name there: `/home/a-b` does not show `/home/a`.
-  const spelled = text => text.replace(/[!-/:-@[-`{-~]/g, sign => (/[\\^]/.test(sign) ? `\\\\*\\${sign}` : `\\\\*[${sign}]`))
-  const isPublic = text => has(`(^|[^[:alnum:]_])${spelled(text)}($|[.-]*($|[^[:alnum:]_.-]))`, '-qiIE')
-  const inPath = (words, between) => new RegExp(`(?<![\\p{L}\\p{N}_])${words.join(between)}(?![\\p{L}\\p{N}_])`, 'iu').test(paths)
-  const isPublicName = words => inPath(words, '[ _-]?') || has(words.join('[ _-]?'))
-  const isPublicRow = words => inPath(words, '[^\\p{L}\\p{N}\\n]*') || has(words.join('[^[:alnum:]]*'))
-  const views = viewsOf(lines.join('\n')), said = [...new Set(views.map(view => inRow(wordsIn(view))))]
-  const isSaid = words => said.some(row => row.includes(inRow(words)))
+  // What the base shows must be the whole of it: `/home/a-b` does not show `/home/a`, and `my.name@x.org` not `name@x.org`.
+  const isPublic = text => new RegExp(`(?<![\\p{L}\\p{N}_.+-])${text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}(?![.-]*[\\p{L}\\p{N}_])`, 'iu').test(shown.text)
+  const isPublicName = words => new RegExp(`(?<![\\p{L}\\p{N}_])${words.join('[ _-]?')}(?![\\p{L}\\p{N}_])`, 'iu').test(shown.text)
+  const read = lines.map(line => line.normalize('NFC')), words = wordsIn(read.join('\n')), said = inRow(words)
   // A name counts in every spelling, `myapp` and `my-app`. The base must show it as one name with the same words: not `my, app`.
-  const named = names.map(name => new RegExp(`(?<= )${[...wordsIn(name).join('')].join(' ?')}(?= )`, 'gu')).flatMap(name => said.flatMap(row => row.match(name) ?? []))
-  // A path, an address and a secret stand in one line, and most lines are the same in every view.
-  const read = [...new Set(views.flatMap(view => view.split('\n')))]
+  const named = names.map(name => new RegExp(`(?<= )${[...wordsIn(name).join('')].join(' ?')}(?= )`, 'gu')).flatMap(name => said.match(name) ?? [])
   const homes = read.flatMap(line => line.match(HOME) ?? []).filter(path => !namesNobody(path)).map(path => path.replace(/[/.]+$/, ''))
   const found = new Set([...homes, ...read.flatMap(line => line.match(EMAIL) ?? [])])
-  if (read.some(line => scrub(line) !== line) || [...found].some(one => !isPublic(one)) || named.some(name => !isPublicName(name.split(' ')))) return 'it adds private text'
-  if (reported.some(words => isSaid(words) && !isPublicRow(words))) return 'it repeats the text of a report'
-  return /\.md$/i.test(path) && views.some(view => FILTER.test(view.replaceAll('\n', ' '))) ? 'it speaks of a provider\'s filter' : null
+  if (newWords(words, shown.words).length || read.some(line => scrub(line) !== line) || [...found].some(one => !isPublic(one)) ||
+    named.some(name => !isPublicName(name.split(' ')))) return 'it adds private text'
+  const repeated = reported.filter(row => said.includes(row))
+  if (repeated.length > MAX_REPEATED || repeated.some(row => !shown.row.includes(row))) return 'it repeats the text of a report'
+  return /\.md$/i.test(path) && FILTER.test(read.join(' ')) ? 'it speaks of a provider\'s filter' : null
 }
 
 // What this machine calls its user. An account that the system does not know has only a home folder.
@@ -197,12 +200,14 @@ function ownNames() {
 }
 
 /**
- * {files, tests, refusals} of the change from `base` to `commit`. `names` are words and `reports` are texts that must stay
- * on this machine, and so are `own`, the names of its user.
+ * {files, tests, refusals, unknown} of the change from `base` to `commit`. `unknown` are its words that the base does not have:
+ * they may be private, so they stay on this machine. `names` are words and `reports` are texts that must stay on it too, and
+ * so are `own`, the names of its user.
  */
 export function guardChange({ repo, base, commit, names = [], reports = [], own = ownNames() }) {
   const frozen = frozenAt(repo, base), refusals = []
-  const priv = { names: [...names, ...own].filter(name => typeof name === 'string' && name.length > 2), reported: copied(reports), paths: filesAt(repo, base).join('\n') }
+  const shown = publicBase(repo, base), unknown = new Set()
+  const priv = { names: [...names, ...own].filter(name => typeof name === 'string' && name.length > 2), reported: copied(reports), shown }
   const present = filesAt(repo, commit).map(path => path.toLowerCase())
   const all = changedFiles(repo, base, commit).map(file => ({ ...file, test: file.status === 'A' && NEW_TEST.test(file.path),
     twin: present.filter(path => path === file.path.toLowerCase()).length > 1 }))
@@ -210,8 +215,10 @@ export function guardChange({ repo, base, commit, names = [], reports = [], own 
     const diff = file.binary ? '' : gitText(repo, [...DIFF, '--unified=0', base, commit, '--', file.path])
     // From the first @@: the lines above it name the file.
     const lines = diff.slice(diff.search(/^@@ /m)).split('\n').filter(line => line.startsWith('+')).map(line => line.slice(1))
-    const why = fileRefusal(repo, base, commit, file, frozen) ?? textRefusal(repo, base, file.path, [file.path, ...lines], priv)
-    if (why) refusals.push(`${textRefusal(repo, base, '', [file.path], priv) ? `changed file ${i + 1}` : file.path}: ${why}`)
+    const text = [file.path, ...lines]
+    if (file.path !== CATALOG) for (const word of newWords(wordsIn(text.join('\n')), shown.words)) unknown.add(word)
+    const why = fileRefusal(repo, base, commit, file, frozen) ?? (file.path === CATALOG ? null : textRefusal(file.path, text, priv))
+    if (why) refusals.push(`${textRefusal('', [file.path], priv) ? `changed file ${i + 1}` : file.path}: ${why}`)
   }
   const show = ({ path, status, added, removed }) => ({ path, status, added, removed })
   const tests = all.filter(({ test }) => test).map(show)
@@ -221,5 +228,5 @@ export function guardChange({ repo, base, commit, names = [], reports = [], own 
   else if (!files.length) refusals.push('the commit only adds tests or hashes')
   if (size(files) > MAX_LINES) refusals.push(`${size(files)} changed lines without tests; the limit is ${MAX_LINES}`)
   if (size(tests) > MAX_TEST_LINES) refusals.push(`${size(tests)} lines of tests; the limit is ${MAX_TEST_LINES}`)
-  return { files, tests, refusals }
+  return { files, tests, refusals, unknown: [...unknown] }
 }
