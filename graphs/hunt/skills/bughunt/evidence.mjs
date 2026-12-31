@@ -588,12 +588,13 @@ function writeEvidence(stateDir, id, kind, runs, fields) {
   else record[kind] = { ...fields, at }
   record.finding_id = id
   // `at_head` says which head the hunt was at: a repair can be on file without a reproduction.
-  record.runs = [...(record.runs || []).filter(r => (r.kind || 'repro') !== kind), ...runs.map(r => ({ kind, ...r, at_head: head }))]
+  const stored = runs.map(r => ({ kind, ...r, at_head: head }))
+  record.runs = [...(record.runs || []).filter(r => (r.kind || 'repro') !== kind), ...stored]
   mkdirSync(join(stateDir, 'evidence'), { recursive: true })
   const path = join(stateDir, 'evidence', `${id}.json`)
   writeFileSync(`${path}.tmp`, JSON.stringify(record, null, 2) + '\n')
   renameSync(`${path}.tmp`, path)
-  return record
+  return stored
 }
 
 function readIntake(stateDir) {
@@ -611,8 +612,8 @@ export function repro(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const done = (verdict, reason, extra = {}) => {
     const runs = extra.runs || []
     lines.push(...notLimited(runs), `EVIDENCE ${id}: ${reason}`, `EVIDENCE: ${verdict} ${id}`)
-    writeEvidence(stateDir, id, 'repro', runs, { head: intake.target.head, verdict, reason, test_file: extra.test_file || null })
-    return { id, verdict, reason, runs, lines }
+    const stored = writeEvidence(stateDir, id, 'repro', runs, { head: intake.target.head, verdict, reason, test_file: extra.test_file || null })
+    return { id, verdict, reason, runs: stored, lines }
   }
   const dir = join(stateDir, 'repro', id)
   let spec
