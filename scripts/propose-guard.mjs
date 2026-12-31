@@ -1,0 +1,180 @@
+// What a proposed fix may change. What is not allowed here is refused, and nothing that judges a change is ever allowed.
+import { homedir, userInfo } from 'node:os'
+import { basename } from 'node:path'
+import { scrub } from '../core/skills/papercut/papercut.mjs'
+import { TEST_FILE } from '../graphs/build/skills/build-app/driver/checks.mjs'
+import { safeGit } from '../graphs/hunt/skills/bughunt/git-env.mjs'
+
+export const MAX_LINES = 40
+const MAX_TEST_LINES = 300
+export const CATALOG = 'spec/offering-capabilities.json'
+const MAY_CHANGE = /^(?:core|graphs|kit|scripts|docs)\/|^readme\.md$/
+// A new test is one file that test-workflow.mjs runs. Another file in a test folder could be a setting of the tests there.
+const NEW_TEST = /^(?:tests|graphs\/[^/]+\/tests)\/[^/]+\.test\.mjs$/
+// A path is printed in a public text.
+const PLAIN = /^[\w@+-][\w.@+-]*(?:\/[\w@+-][\w.@+-]*)*$/
+
+// Paths in lower case, because macOS finds a file in any case.
+const JUDGES = [
+  ['the rules of every session', /(?:^|\/)(?:claude|agents)(?:\.\w+)*\.md$/],
+  ['the hunt', /^graphs\/hunt\/(?!readme\.md$|agents\/(?:reproducer|repairer)\.md$)|^core\/skills\/bug-lenses\//],
+  ['QA and merging', /^graphs\/(?:qa|release)\/(?!readme\.md$|agents\/(?:fixer|scribe)\.md$)|^graphs\/site-qa\//],
+  ['the gate', /^graphs\/autobuild\/tool\//],
+  ['a graph\'s pass rules', /^graphs\/[^/]+\/workflows\//],
+  ['a judging role', /^core\/agents\/|\/agents\/[^/]*(?:audit|check|merg|qa|review|verif)[^/]*\.md$/],
+  ['findings, checks, approvals and declines',
+    /^core\/skills\/(?:backlog\/backlog\.mjs$|(?:decisions|findings|harness-review|native-runtime|run-records|verify)\/)/],
+  ['a check', /^scripts\/(?:agent-config|agent-start-policy|bench|check|ci-|lint|skill-lint|test|validate|workflow)/],
+  ['how problems and proofs are measured',
+    /^scripts\/(?:codex-endpoint-probe|evals\/|evidence|problem|propose|provider-report|review-burden|saved-command)|^docs\/(?:dogfood|evals|evidence|reviews|roadmap)\//],
+  ['the checks of a build', /^graphs\/build\/skills\/build-app\/driver\/(?:checks|codex-session|driver|finish|proc|session)\.mjs$|\/hooks\//],
+  ['the host of a build', /\/dev-(?:host|native)\.mjs$/],
+  ['what an audit or an approval rests on',
+    /\/(?:audit-(?:facts|inputs|ledger|profile|run)|blocks|blueprint-(?:decisions|state)|journal-data|upstream|write-docs)\.mjs$/],
+  ['a copy that is pinned', /\/vendor\//],
+  ['a judge by its name',
+    /\/[^/]*(?:accept|approv|critic|declin|evidence|finding|gate|guard|policy|protection|refus|scope-check|verdict|verify)[^/]*$/],
+]
+
+const isFrozen = (name, frozen) => frozen.some(entry => name === entry.toLowerCase() || name.startsWith(entry.toLowerCase() + '/'))
+
+/** Why a file that exists may not change, or null. `frozen` is the list in autobuild.json. */
+export function notAllowed(path, frozen) {
+  if (typeof path !== 'string' || !PLAIN.test(path)) return 'not a plain path'
+  const name = path.toLowerCase()
+  if (isFrozen(name, frozen)) return 'a frozen path'
+  if (TEST_FILE.test(name)) return 'an existing test, or one outside the test folders'
+  const judge = JUDGES.find(([, pattern]) => pattern.test(name))
+  if (judge) return `it judges changes (${judge[0]})`
+  return MAY_CHANGE.test(name) ? null : 'outside the folders a proposal may change'
+}
+
+/**
+ * The one PandaStack file a reported tool name stands for, or null. The name only looks up PandaStack's own files (`files`):
+ * the first word must be a program's whole file name, or the whole text a skill's name.
+ */
+export function ownTool(tool, files) {
+  if (typeof tool !== 'string' || !tool.trim()) return null
+  const name = tool.trim(), [program] = name.split(/\s/)
+  const programs = files.filter(file => basename(file) === program && !TEST_FILE.test(file) &&
+    (/\.(?:[cm]?js|sh)$/.test(file) || file.includes('/bin/')))
+  const skill = `/skills/${name.replace(/^\//, '')}/SKILL.md`
+  const found = programs.length ? programs : files.filter(file => file.endsWith(skill))
+  return found.length === 1 ? found[0] : null
+}
+
+export function gitText(repo, args) {
+  const { ok, stdout, error } = safeGit(repo, args)
+  if (!ok) throw new Error(`Git ${args[0]} failed: ${error}`)
+  return stdout
+}
+export const filesAt = (repo, commit) => gitText(repo, ['ls-tree', '-r', '-z', '--name-only', commit]).split('\0').filter(Boolean)
+export const frozenAt = (repo, commit) => {
+  const { frozen } = JSON.parse(gitText(repo, ['show', `${commit}:autobuild.json`]))
+  if (!Array.isArray(frozen) || !frozen.every(entry => typeof entry === 'string' && entry)) throw new Error('autobuild.json has no frozen list')
+  return frozen
+}
+
+const DIFF = ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color']
+function changedFiles(repo, base, commit) {
+  const raw = gitText(repo, [...DIFF, '--raw', '-z', base, commit]).split('\0')
+  const lines = new Map(gitText(repo, [...DIFF, '--numstat', '-z', base, commit]).split('\0').filter(Boolean)
+    .map(row => { const [added, removed, ...path] = row.split('\t'); return [path.join('\t'), { added, removed }] }))
+  const files = []
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const [before, after, , , status] = raw[i].slice(1).split(' '), path = raw[i + 1]
+    const { added, removed } = lines.get(path) ?? { added: '0', removed: '0' }
+    files.push({ path, before, after, status, binary: added === '-', added: Number(added) || 0, removed: Number(removed) || 0 })
+  }
+  return files
+}
+
+// The catalog without its hashes, as text: another order or layout is a change too.
+const withoutHashes = text => text.replace(/("\w*sha256": ?")[a-f0-9]{64}"/gi, '$1"')
+
+function fileRefusal(repo, base, commit, file, frozen) {
+  const { path, before, after, status, binary } = file
+  if (status === 'D') return 'it is removed'
+  if (!['A', 'M'].includes(status) || !['100644', '100755'].includes(after)) return 'not a regular file'
+  if (status !== 'A' && before !== after) return 'its mode changes'
+  if (binary) return 'not a text file'
+  const read = revision => withoutHashes(gitText(repo, ['show', `${revision}:${CATALOG}`]))
+  if (path === CATALOG && status === 'M') return read(base) === read(commit) ? null : 'more than its hashes changes'
+  if (file.twin) return 'its name differs from another only in case'
+  if (!file.test) return notAllowed(path, frozen)
+  return !PLAIN.test(path) ? 'not a plain path' : isFrozen(path.toLowerCase(), frozen) ? 'a frozen path' : null
+}
+
+// A path in a home folder. `~/.name` is where tools keep their settings, which our docs name.
+const HOME = /(?:\/(?:home|Users|root)\/|(?<!\w)~\/(?!\.))[^\s'"`<>()[\]{},;:]+/g
+// The last part has a letter: `name@1.2.3` is a package.
+const EMAIL = /[\w.+-]+@(?:[\w-]+\.)+[\w-]*[a-z][\w-]*/gi
+const MAX_LINE = 2000
+const FILTER = /\b(?:content|safety|provider'?s?) filter|\bmoderation\b|\bclassifier\b|\b(?:is|be|was|gets?) flagged\b/i
+
+const FIVE_WORDS = 5
+// The words of a text however they are joined: `my-app`, `my_app`, `myApp` and "my app" have the same two.
+// Capitals and digits next to them are other words: `XYZClient2` has three.
+const wordsIn = text => text.normalize('NFC').replace(/(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})|(?<=\p{L})(?=\p{N})|(?<=\p{N})(?=\p{L})/gu, ' ')
+  .toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+const inRow = words => ` ${words.join(' ')} `
+// A word of a report is what stands between spaces, so that an error's name is one word. An option, a number or a file's
+// name is none, because an honest test runs the reported command again.
+const isWord = word => /\p{L}/u.test(word) && !/^\W*-|\.\w+\W*$/.test(word)
+// Every row that starts and ends with a word and has five, with whatever stands between them.
+function fiveWords(spaced) {
+  const at = spaced.flatMap((word, i) => (isWord(word) ? [i] : []))
+  return at.slice(FIVE_WORDS - 1).map((end, i) => spaced.slice(at[i], end + 1).flatMap(wordsIn))
+}
+// What a change could copy from a report: five words in a row, or a path.
+function copied(reports) {
+  const texts = reports.filter(text => typeof text === 'string')
+  const spaced = texts.map(text => text.split(/\s+/))
+  const paths = spaced.flat(), rows = spaced.flatMap(fiveWords)
+  return [...rows, ...paths.filter(text => text.length > 5 && text.includes('/')).map(wordsIn)].filter(words => words.length)
+}
+
+// Why the lines a file adds may not become public. Never says which text it was.
+function textRefusal(repo, base, path, lines, names, reported) {
+  if (lines.some(line => line.length > MAX_LINE)) return `a line is longer than ${MAX_LINE} characters`
+  const has = args => safeGit(repo, ['grep', '-qiIw', ...args, base]).ok
+  // What the public base already shows is not private.
+  const isPublic = text => has(['-F', '-e', text])
+  const isPublicRow = (words, between) => has(['-E', '-e', words.join(between)])
+  const text = lines.join('\n'), said = inRow(wordsIn(text))
+  const isSaid = words => said.includes(inRow(words))
+  // A name counts in every spelling, `myapp` and `my-app`. The base must show it as one name with the same words: not `my, app`.
+  const named = names.map(name => [...wordsIn(name).join('')])
+    .flatMap(letters => said.match(new RegExp(`(?<= )${letters.join(' ?')}(?= )`, 'gu')) ?? [])
+  const found = [...(text.match(HOME) ?? []), ...(text.match(EMAIL) ?? [])]
+  if (lines.some(line => scrub(line) !== line) || found.some(one => !isPublic(one)) || named.some(name => !isPublicRow(name.split(' '), '[ _-]?'))) return 'it adds private text'
+  if (reported.some(words => isSaid(words) && !isPublicRow(words, '[^[:alnum:]]*'))) return 'it repeats the text of a report'
+  return /\.md$/i.test(path) && FILTER.test(lines.join(' ')) ? 'it speaks of a provider\'s filter' : null
+}
+
+/**
+ * {files, tests, refusals} of the change from `base` to `commit`. `names` are words and `reports` are texts that must stay
+ * on this machine.
+ */
+export function guardChange({ repo, base, commit, names = [], reports = [] }) {
+  const frozen = frozenAt(repo, base), refusals = []
+  const local = [...names, basename(homedir()), userInfo().username].filter(name => typeof name === 'string' && name.length > 2)
+  const reported = copied(reports), present = filesAt(repo, commit).map(path => path.toLowerCase())
+  const all = changedFiles(repo, base, commit).map(file => ({ ...file, test: file.status === 'A' && NEW_TEST.test(file.path),
+    twin: present.filter(path => path === file.path.toLowerCase()).length > 1 }))
+  for (const file of all) {
+    const lines = file.binary ? [] : gitText(repo, [...DIFF, '--unified=0', base, commit, '--', file.path]).split('\n')
+    const added = [file.path, ...lines.filter(line => line.startsWith('+')).map(line => line.slice(1))]
+    const why = fileRefusal(repo, base, commit, file, frozen) ?? textRefusal(repo, base, file.path, added, local, reported)
+    if (why) refusals.push(`${file.path}: ${why}`)
+  }
+  const show = ({ path, status, added, removed }) => ({ path, status, added, removed })
+  const tests = all.filter(({ test }) => test).map(show)
+  const files = all.filter(({ test, path }) => !test && path !== CATALOG).map(show)
+  const size = rows => rows.reduce((sum, { added, removed }) => sum + added + removed, 0)
+  if (!all.length) refusals.push('the commit changes nothing')
+  else if (!files.length) refusals.push('the commit only adds tests or hashes')
+  if (size(files) > MAX_LINES) refusals.push(`${size(files)} changed lines without tests; the limit is ${MAX_LINES}`)
+  if (size(tests) > MAX_TEST_LINES) refusals.push(`${size(tests)} lines of tests; the limit is ${MAX_TEST_LINES}`)
+  return { files, tests, refusals }
+}
