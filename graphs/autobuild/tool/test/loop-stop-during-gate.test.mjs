@@ -32,14 +32,15 @@ function passEveryFeature(root) {
 /** Runs the loop as a terminal does, in a process group of its own; returns its exit code and this run's log lines. */
 async function runLoop(root, script, env = {}, whileRunning = async () => {}) {
   const scriptFile = path.join(root, ".harness-script.json"), logs = path.join(root, "logs");
-  const loopLogs = () => (existsSync(logs) ? readdirSync(logs).filter((name) => name.startsWith("loop-")) : []);
-  const earlier = loopLogs();
+  // Two runs that start in the same second write to one log file, so only what this run adds counts.
+  const loopLogs = () => (existsSync(logs) ? readdirSync(logs) : []).filter((name) => name.startsWith("loop-")).map((name) => [name, readFileSync(path.join(logs, name), "utf8")]);
+  const earlier = new Map(loopLogs());
   writeFileSync(scriptFile, JSON.stringify(script));
   const loop = spawn(process.execPath, [CLI, "run"], { cwd: root, env: { ...loopEnv(scriptFile), ...env }, stdio: "ignore", detached: true, timeout: 100_000, killSignal: "SIGKILL" });
   const ended = new Promise((resolve) => loop.on("close", (code, signal) => resolve(code ?? signal)));
   await whileRunning(loop);
   const code = await ended;
-  return { code, log: loopLogs().filter((name) => !earlier.includes(name)).map((name) => readFileSync(path.join(logs, name), "utf8")).join("\n") };
+  return { code, log: loopLogs().map(([name, text]) => text.slice(earlier.get(name)?.length ?? 0)).join("\n") };
 }
 
 /** The stopped run left no lock, and the next one runs to its end: `code`, by default 0 with every feature built and gated. */
