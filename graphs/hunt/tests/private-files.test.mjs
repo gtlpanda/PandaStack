@@ -412,7 +412,7 @@ assert.equal(sum(2, 2), 4, 'BUGHUNT-F1 sum subtracts')
 // A skipped test is not seen in a passing check, so the machines that check every change must be able to make the limit.
 await test("GitHub's Linux machines can limit a run, so no test of the limit is skipped there", {
   skip: process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true' ? false : 'only for the checks on GitHub'
-}, () => assert.equal(NO_LIMIT, 'DIAGNOSTIC: this test ran'))
+}, () => assert.equal(NO_LIMIT, false))
 
 await test('no limit is claimed where the sandbox itself is missing', { skip: isolation().pidns && 'the sandbox works here' }, () => {
   assert.equal(limitFiles([tmpdir()], REPO).args, null)
