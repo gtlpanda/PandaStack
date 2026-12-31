@@ -59,6 +59,11 @@ intake can replace analysis/fix trees. A retained `native-hunt.lock` or per-targ
 removing the exact stale lock after its owner has stopped; never delete an active
 review's lock. Manual Claude Workflow use must make the same check before intake.
 
+While a hunt runs, its clone's Git config, hooks and HEAD must stay as they are, or
+the hunt ends without a result and its reason names what changed. A new branch that
+tracks a remote writes to that config: add worktrees with
+`git worktree add --no-track`, or work in a separate clone.
+
 Codex uses saved CLI login and Astra/Sol model roles, with host execution replacing
 the runner-model leaf. Its timeout and token accounting differ from Claude's
 USD/turn caps. See the [autobuild reference](../autobuild/tool/README.md).

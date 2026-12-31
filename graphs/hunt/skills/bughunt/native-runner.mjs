@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync, mkdirSync, openSync, closeSync, existsSync
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildEnv, git } from '../../../autobuild/tool/lib/proc.mjs';
-import { gitControlDigest, gitControlChanges } from '../../../autobuild/tool/lib/gate.mjs';
+import { protectedChanges, protectedState } from './protected-state.mjs';
 import { codexExecArgs, readCodexResult } from '../../../autobuild/tool/lib/codex.mjs';
 // Through autobuild's re-export, not core directly: an import under core/skills/ is a declared install
 // dependency (catalog drift check), and bughunt does not declare native-runtime.
@@ -314,11 +314,9 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   // otherwise (autobuild's codex.mjs does the same for builder sessions).
   const env = buildEnv(cfg, { AUTOBUILD_BACKEND: 'codex', PANDASTACK_PROVIDER: 'codex', AUTOBUILD_ACTIVE: '1', AUTOBUILD_ROLE: 'hunt' });
   delete env.CODEX_THREAD_ID;
-  const control = gitControlDigest(cfg);
-  const beforeHead = git(cfg, ['rev-parse', 'HEAD']).output.trim();
-  const beforeTree = git({ ...cfg, root: tree }, ['status', '--porcelain']).output;
-  if (beforeTree.trim()) throw new Error('Native hunt analysis tree must be clean');
-  if (git({ ...cfg, root: tree }, ['rev-parse', 'HEAD']).output.trim() !== intake.target.head) throw new Error('Native hunt tree does not match intake');
+  const before = protectedState({ config: cfg, tree });
+  if (before.files.trim()) throw new Error('Native hunt analysis tree must be clean');
+  if (before.treeHead.trim() !== intake.target.head) throw new Error('Native hunt tree does not match intake');
   const deadline = Date.now() + config.limits.bughuntTimeoutMinutes * 60_000;
   let seq = 0, failure = null;
   const declined = [];
@@ -440,18 +438,16 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   const args = { repo, tree, configDir, stateDir, mode, fixBranch, leadAlone: true, provider: 'codex', declined,
     ...(Object.keys(left).length ? { elsewhere: left } : {}), ...(earlier.reproductions.length ? { declinedReproductions: earlier.reproductions } : {}) };
   let result = recordDeclined(await graph(agent, parallel, pipeline, name => log(`hunt phase: ${name}`), log, args, null), declined, gaps);
-  const protectedChanged = gitControlChanges(cfg, control).length || git(cfg, ['rev-parse', 'HEAD']).output.trim() !== beforeHead
-    || git({ ...cfg, root: tree }, ['status', '--porcelain']).output !== beforeTree
-    || git({ ...cfg, root: tree }, ['rev-parse', 'HEAD']).output.trim() !== intake.target.head;
+  const protectedChanged = protectedChanges(before, { config: cfg, tree });
   if (readFileSync(intakeFile, 'utf8') !== intakeBefore || ledgerText() !== ledgerBefore) {
     log('Native hunt changed host-owned intake or ledger; preserving state for inspection');
     return { code: 4, ledger: null };
   }
-  if (protectedChanged) {
+  if (protectedChanged.length) {
     // Outranks a failure already noted, which the reason still names.
     const earlier = failure;
     failure = null;
-    noteFailure(4, ['Native hunt changed protected git state or analysis tree', earlier?.message].filter(Boolean).join('. '));
+    noteFailure(4, [`Native hunt changed protected git state or analysis tree: ${protectedChanged.join('; ')}`, earlier?.message].filter(Boolean).join('. '));
   }
   if (stopped()) noteFailure(130, 'Native hunt stopped');
   if (Date.now() >= deadline) noteFailure(12, 'Native hunt deadline exceeded');
