@@ -19,8 +19,8 @@ import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs'
 import { featuresWithoutPasses } from '../../../autobuild/tool/lib/features.mjs'
 import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evidence-paths.mjs'
-import { readLedger } from '../../../../core/skills/findings/findings.mjs'
-import { fillableProblem, fillLedgerPath, readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
+import { REPRODUCE, readLedger } from '../../../../core/skills/findings/findings.mjs'
+import { fillableProblem, fillLedgerPath, openFindings, readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
 import { isolation } from './evidence.mjs'
 
 // The host supplies this separately from the persisted intake. The graph
@@ -394,17 +394,18 @@ function main(argv) {
       }
       const ledger = readLedger(join(dir, 'ledger.json'), intake.key)
       // A fill starts only when the saved hunt admits it, recorded first: the exclusive record also refuses a race.
-      const unfillable = fill && fillableProblem(ledger, intake, fill, dir, readFillAttempts(dir))
+      const graphInput = huntGraphInput(intake, fill ? [] : ledger.findings)
+      const unfillable = fill && fillableProblem(ledger, intake, fill, dir, readFillAttempts(dir), graphInput.reproductionSkipReason)
       if (unfillable) throw new Error(`a fill run cannot start: ${unfillable}`)
       if (fill) {
         try { recordFillAttempt(dir, { head: intake.target.head, provider: fill.provider, lenses: fill.lenses, key: intake.key, at: new Date().toISOString() }) }
         catch (e) { throw new Error(`a fill run cannot start: ${e.message}`) }
       }
-      // A fill's own state dir keeps its repros, evidence and ledger (ids restart at F1); no earlier findings.
+      // A fill's own state dir keeps its repros, evidence and ledger (its own ids restart at F1, or go on after the findings it is given to test); no earlier findings.
       const out = fill ? dirname(fillLedgerPath(dir, intake.target.head, fill.provider)) : dir
       if (fill) { mkdirSync(out, { recursive: true }); copyFileSync(join(dir, 'intake.json'), join(out, 'intake.json')) }
-      const input = fill ? { ...huntGraphInput(intake, []), only: fill.lenses, provider: fill.provider, priorImpact: ledger.impact ?? null }
-        : huntGraphInput(intake, ledger.findings)
+      const input = !fill ? graphInput : { ...graphInput, only: fill.lenses, provider: fill.provider, priorImpact: ledger.impact ?? null,
+        ...(fill.lenses.includes(REPRODUCE) ? { owed: openFindings(ledger, fill.provider) } : {}) }
       const path = join(out, 'input.json')
       writeFileSync(path, JSON.stringify(input, null, 2) + '\n')
       console.log(`GRAPH INPUT: OK ${path}`)
