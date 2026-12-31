@@ -24,11 +24,11 @@ const FIXED = [...SAFE_GIT, '--no-replace-objects', '--literal-pathspecs']
 // else a string; error carries git's own message on a failure.
 // A repo that is not absolute never reaches git: `git -C ''` would read whatever repo holds the cwd.
 // Without the user's config, a repo that needs safe.directory (owned by another user) is refused.
-export function safeGit(repo, args, { raw = false } = {}) {
+export function safeGit(repo, args, { raw = false, timeout = 15_000 } = {}) {
   const empty = raw ? Buffer.alloc(0) : ''
   if (typeof repo !== 'string' || !isAbsolute(repo)) return { ok: false, status: null, stdout: empty, error: 'git needs an absolute repo path' }
   let r
-  try { r = spawnSync('git', ['-C', repo, ...FIXED, ...args], { env: gitEnv(), encoding: raw ? 'buffer' : 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 15_000 }) }
+  try { r = spawnSync('git', ['-C', repo, ...FIXED, ...args], { env: gitEnv(), encoding: raw ? 'buffer' : 'utf8', maxBuffer: 32 * 1024 * 1024, timeout }) }
   catch (e) { return { ok: false, status: null, stdout: empty, error: String(e?.message || e) } }
   const ok = !r.error && r.status === 0
   const error = r.error ? String(r.error.message || r.error) : ok ? null : String(r.stderr ?? '').trim().slice(0, 500) || `git exited ${r.status}`

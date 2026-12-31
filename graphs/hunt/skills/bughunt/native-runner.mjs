@@ -16,6 +16,7 @@ import { declinedStart, earlierDeclines } from './earlier-declines.mjs';
 import { archivePath, readHunt } from './land.mjs';
 import { huntGraphInput } from './intake.mjs';
 import { reproductionRules } from './evidence.mjs';
+import { toolkitVersion } from './toolkit-version.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { types } from 'node:util';
 import { DECLINED_NOTE, PROVIDERS, emptyLedger, readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence, filesNotLimited } from '../../../../core/skills/findings/findings.mjs';
@@ -455,6 +456,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   // Every reason the ledger gives for a run that is not done names the declined steps first.
   const because = why => [declined.length ? `Declined by the provider: ${declined.join(', ')}.` : null, why].filter(Boolean).join(' ');
   if (failure) result = { ...result, status: 'escalate', reason: because(failure.message) };
+  result = { ...result, toolkit: toolkitVersion(ROOT, performance.timeOrigin) };
   const resultFile = join(runDir, 'result.json');
   writeFileSync(resultFile, JSON.stringify(result, null, 2), { mode: 0o600 });
   chmodSync(resultFile, 0o600);
