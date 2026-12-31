@@ -228,7 +228,9 @@ export function criticInput(runDir, run, next) {
 // for what it found were made (`minted`; a minter's result the ledger refused is saved too, and named in MINT_FEEDBACK). `asked` says a critic was sent after it that gave no usable result.
 const CRITIC_STAGE = /^critic-(post-wave|final-clean)-w(\d+)$/
 export function criticsOf(runDir, meta) {
-  const stages = listStages(runDir), refused = new Set(readAttempts(runDir, MINT_FEEDBACK).map(a => a.stage))
+  let refused = new Set()
+  try { refused = new Set(readAttempts(runDir, MINT_FEEDBACK).map(a => a.stage)) } catch { /* damaged: its own advice is to delete it, which is to forget them; the report must not wait for that */ }
+  const stages = listStages(runDir)
   const answer = st => { let r; try { r = readJson(join(st.dir, 'result.json')) } catch { r = undefined }; return isObj(r) && r.status === 'done' && isObj(r.results) ? r.results : null }
   const found = stages.filter(st => CRITIC_STAGE.test(st.label)).map(st => ({ ...st, result: answer(st)?.critic })).findLast(st => st.result !== undefined && criticResultProblems(st.result).length === 0)
   const asked = Object.entries(isObj(meta.stage_spend) ? meta.stage_spend : {}).some(([name, agents]) => agents > 0 && Number(/^(\d+)-critic-/.exec(name)?.[1] ?? 0) > (found?.seq ?? 0))

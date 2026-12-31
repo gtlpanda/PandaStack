@@ -1,7 +1,8 @@
 // A run with a dispatch journal that stopped hunting still has candidates to verify, and can only end incomplete. Whoever reads it before its report, with `audit-run.mjs status` or in the
 // partial report, is told why it stopped. No model is called.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test, NO_LINUX_STORES } from '../../../scripts/workflow-harness.mjs'
 import { mergeWave, planWave } from '../skills/security-audit/audit-ledger.mjs'
 import { partialReportContext, publishPartialReport } from '../skills/security-audit/audit-report.mjs'
@@ -69,4 +70,19 @@ await test('an audit that is paused after its hunt was stopped says how it will 
   const run = await fakeAudit('ending-paused', { decline: '^c2$', interrupt: '^synth-cons$' }).run()
   assert.equal(run.code, 3, run.lines.join('\n'))
   assert.match(run.lines.at(-1), /^AUDIT: PAUSED .* \(the run will end incomplete: provider_declined\)$/)
+})
+
+await test('status still answers for a run whose declined.json is damaged, and says that it is', () => {
+  const { runDir } = seeded([unitInput('a')])
+  writeFileSync(join(runDir, 'declined.json'), '{}')
+  const status = audit(['status', runDir])
+  assert.equal(status.status, 0, status.stdout + status.stderr)
+  assert.match(status.stdout, /^last step: seed, wave 0$/m)
+  assert.match(status.stdout, /^declined steps: FAIL declined\.json is not what the audit wrote/m)
+})
+
+await test('an audit that is paused for its budget says how it will end too', linux, async () => {
+  const run = await fakeAudit('ending-grant', { decline: '^recon-1b$' }).pausedAfter(12)
+  assert.equal(run.code, 3, run.lines.join('\n'))
+  assert.match(run.lines.at(-1), /^AUDIT: PAUSED blockers=paused_budget.* \(the run will end incomplete: provider_declined\)$/)
 })

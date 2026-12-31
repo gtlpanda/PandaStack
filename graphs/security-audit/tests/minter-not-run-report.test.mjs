@@ -22,7 +22,8 @@ function sectionOf({ stages = [], declined, attempts, queued, ...run }) {
   const put = (name, value) => writeFileSync(join(dir, name), JSON.stringify(value))
   stages.forEach(([, results, , status = 'done'], i) => { mkdirSync(join(dir, 'stages', names[i]), { recursive: true }); if (results) put(`stages/${names[i]}/result.json`, { status, results }) })
   if (declined) put('declined.json', { version: 1, provider: 'codex', known: declined, gaps: declined, unreadable: [] })
-  if (attempts) put('mint-feedback.json', { version: 1, attempts: attempts.map(n => ({ stage: names[n], scope: 'x', problems: ['no'] })) })
+  if (attempts === 'damaged') put('mint-feedback.json', {})
+  else if (attempts) put('mint-feedback.json', { version: 1, attempts: attempts.map(n => ({ stage: names[n], scope: 'x', problems: ['no'] })) })
   if (queued) put('uncovered.json', queued)
   return buildReports(reportContext(dir))['REPORT.md'].split('### Final critic')[1].trim()
 }
@@ -71,6 +72,10 @@ await test('the last critic is the newest one whose stage holds a usable result:
     assert.ok(section.startsWith(`The critic of wave 2 gave no usable result, and was not asked again: the budget no longer covered it. ${POST_1}`), `${name}: ${section}`)
   }
   assert.ok(sectionOf({ ...run, stages: [...first, ['critic-post-wave-w2', undefined, 0]] }).startsWith('The critic of wave 2 did not run: '), 'one that no agent was spent on was not asked')
+})
+await test('a mint-feedback.json nobody can read does not keep the run from its report', () => {
+  const dir = { meta: ended('critic_budget_exhausted'), ledger: [A], state: STATE({ critic_kind: 'post-wave', wave: 1 }), stages: [['critic-post-wave-w1', FOUND], ['mint-post-wave-w1', MINT]], attempts: 'damaged' }
+  assert.ok(sectionOf(dir).includes(POST_1))
 })
 await test('with no critic\'s stage in the run directory, what stage-state.json and critic.json say is all there is', () => {
   const over = { ledger: [A], critic: critic({ stop: true }), state: STATE({ critic_kind: 'post-wave' }) }

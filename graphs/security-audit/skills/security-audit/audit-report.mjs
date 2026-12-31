@@ -305,15 +305,15 @@ function finalCriticLines(ctx) {
   const { meta, state, ledger, critic, declined, queued, critics: { last, asked } } = ctx, rules = rulesOf(meta)
   const spent = meta.incomplete_reason === REASONS.critic, refused = step => !spent && declined?.gaps.includes(step)
   const why = step => (spent ? 'the budget no longer covered it' : refused(step) ? `${inline(declined.provider, 40)} declined it` : `hunting stopped (${code(meta.incomplete_reason, 80)})`)
-  const failed = asked && !refused(STEPS.critic), gave = failed ? 'gave no usable result, and was not asked again' : 'did not run'
+  const gave = !asked ? 'did not run' : refused(STEPS.critic) ? 'gave no result' : 'gave no usable result, and was not asked again'
   const said = (kind, wave, c) => `The last critic was the ${plain(kind, 20)} critic of wave ${wave}: it proposed ${plural(list(c.missing_units).length, 'missing unit')} and ${plural(list(c.reassign_ids).length, 'reassignment')}, and said stop ${c.stop === true}.${criticCaveat(kind, rules)}`
   if (last === null) {
     // A run directory without the critic's stage: only stage-state.json and critic.json are left to go by.
     if (state.critic_kind && critic && !spent) return [said(state.critic_kind, state.wave, critic)]
     if (meta.run_status !== 'incomplete') return ['No coverage critic ran.']
     // Upstream has a run whose budget is gone say so of its final-clean critic by name.
-    const named = spent && !failed && rules.finalCleanCritic ? '. The final-clean critic did not run' : ''
-    return [`${failed ? `The first coverage critic ${gave}` : `No coverage critic ran${named}`}: ${why(STEPS.critic)}. ${NO_CLEAN_CLAIM}`, ...undone(ledger, [], queued)]
+    const named = spent && rules.finalCleanCritic ? '. The final-clean critic did not run' : ''
+    return [`${asked ? `The first coverage critic ${gave}` : `No coverage critic ran${named}`}: ${why(STEPS.critic)}. ${NO_CLEAN_CLAIM}`, ...undone(ledger, [], queued)]
   }
   const missing = missingCritic(ctx), dropped = meta.run_status === 'incomplete' && !last.minted
   return [[...(missing ? [`${missing} ${gave}: ${why(STEPS.critic)}.`] : []), said(last.kind, last.wave, last.result),

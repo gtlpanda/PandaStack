@@ -619,7 +619,10 @@ function validateRunState(state, runDir) {
 
 function statusLines(runDir) {
   const run = loadRun(runDir)
-  const { meta, state, ledger, findings } = run, reason = reasonToEnd(meta, readDeclined(runDir))
+  const { meta, state, ledger, findings } = run
+  let declined = null, damaged = []
+  try { declined = readDeclined(runDir) } catch (e) { damaged = [`declined steps: FAIL ${e.message}`] }   // the run cannot go on with it, and this is where one asks why
+  const reason = reasonToEnd(meta, declined)
   const tally = (items, keys, of) => keys.map(k => `${k} ${items.filter(i => of(i) === k).length}`).join(', ')
   const spent = `${meta.agents_spent}${meta.budget === null ? ' (no budget set)' : ` of ${meta.budget} (${Math.max(0, meta.budget - meta.agents_spent)} left)`}`
   let next
@@ -635,6 +638,7 @@ function statusLines(runDir) {
     `agents: ${spent}`,
     `earlier runs: ${Array.isArray(priors) ? `${priors.length} found, ${priors.filter(p => p.compatible).length} compatible` : 'not recorded'}`,
     `events: ${events}`,
+    ...damaged,
     next,
   ]
 }
