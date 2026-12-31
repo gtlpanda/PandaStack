@@ -328,6 +328,9 @@ a hunter returns nothing → its lens is not_covered, and the disposition become
   - The reproducer writes `repro/F<n>/repro.json` (`{"test_file": ...}`) and
     `repro/F<n>/files/<test_file>`. That is a new test file whose failing
     assertion carries `BUGHUNT-F<n>`.
+  - Where the reproducer may run its own test, it is given that command. In a native
+    Codex hunt only the host runs tests, so it is given `reproductionRules()` instead:
+    how its test will run and be judged, in words.
   - The runner runs `evidence.mjs repro <state dir> F<n>`. The command is fixed
     in code, never chosen by an agent.
   - The gate reads only the last line, `EVIDENCE: <verdict> F<n>`. Then
