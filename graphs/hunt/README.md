@@ -59,6 +59,11 @@ intake can replace analysis/fix trees. A retained `native-hunt.lock` or per-targ
 removing the exact stale lock after its owner has stopped; never delete an active
 review's lock. Manual Claude Workflow use must make the same check before intake.
 
+While a hunt runs, its clone's Git config, hooks and HEAD must stay as they are, or
+the hunt ends without a result and its reason names what changed. A new branch that
+tracks a remote writes to that config: add worktrees with
+`git worktree add --no-track`, or work in a separate clone.
+
 Codex uses saved CLI login and Astra/Sol model roles, with host execution replacing
 the runner-model leaf. Its timeout and token accounting differ from Claude's
 USD/turn caps. See the [autobuild reference](../autobuild/tool/README.md).
@@ -460,6 +465,7 @@ ledger.
 | `tree/` | a detached worktree at the head; the agents read only this, never your checkout |
 | `input.json` and `run.js` | the run's input, written into a copy of the workflow by `workflow-state/run-script.mjs`, so nothing big is retyped |
 | `result.json` | the workflow's returned ledger |
+| `native/<run>/result.json` | the same for each native Codex run, with `toolkit`: the PandaStack `commit` it ran with and whether tracked files had `localEdits` when it ended (edits undone before that do not show). `null` when it is not known: no Git checkout, Git failed, or the checkout moved after the process started |
 | `ledger.json` | the findings across runs (`findings.mjs`) |
 | `repro/F<n>/` | each reproduction: `repro.json` and `files/<test_file>` |
 | `evidence/F<n>.json` | what `evidence.mjs` ran and saw: each arm's commit, exit code, marker, and output tail, plus the verdict |
@@ -535,11 +541,35 @@ ledger.
   - **Output:** written to a file, not a pipe.
   - **Measured on WSL2:** killing only the runner left a `node --test` child
     spinning forever, and a detached grandchild survived. Without the
-    namespace, loopback was unreachable. Where `unshare` is missing, it falls
-    back to the process group and says so in the evidence.
-  - **What is not isolated:** the test can still read and write files your user
-    can, including the installed packages it links to. Run `/bughunt` only on
-    changes you are willing to execute locally.
+    namespace, loopback was unreachable. Where these namespaces are missing
+    (macOS, or Linux without user namespaces), nothing is run and the verdict
+    is ERROR.
+  - **Files:** a run can write only in its own export, its evidence folder, and
+    a private temporary folder. Everything else is read-only to it, or a copy
+    that it alone sees. The folders that programs share (such as `/dev/shm`,
+    `~/.local/state` and the one with the sockets of Docker and systemd) are
+    private. They hold nothing but the repo and the tools on your `PATH` that
+    lie in them, read-only. A link in the repo never adds a folder to them: a
+    `node_modules` that is a link into the temporary folder leads nowhere in a
+    run. Your settings (`~/.config`) and your caches (`~/.cache`, `~/.npm`,
+    pnpm's store, Go's modules and the like) look writable, but what a run
+    writes there stays in memory and is gone when it ends. The run gets terminals and System V queues of its own.
+    Where the mounts cannot be made, the run goes on without this limit: its
+    record has `files: "not limited"` and the reason, the output has a line
+    that starts with `FILES: not limited`, and the hunt report says so too.
+  - **What is not isolated:** the test can still read every file your user can,
+    and reach a service whose socket or named pipe lies anywhere else, such as
+    in your home folder. Run `/bughunt` only on changes you are willing to
+    execute locally.
+  - **What the file limit stops:** a tool that must write in your home folder
+    outside those folders fails, also when it wants to make a `~/.config` that
+    you do not have. Chromium is the exception: it gets a private folder where it
+    cannot write in `~/.config`. Firefox starts only when both `~/.config` and
+    `~/.cache` are there. Where Linux cannot make an overlay without root,
+    a socket or named pipe in the repo or a tool folder there can be reached, and
+    those folders are read-only too: Go gets an empty build cache of its own, and
+    `pnpm install` fails with pnpm 10 and 11, which write in their store. A pnpm
+    store that is set in pnpm's own configuration is not found.
   - **Tool probes never run the change's code.** "Is pytest installed?" is
     asked from an empty temp directory, with `python3 -I`, the sandbox
     environment, and a time limit. A probe inside the export once imported a
