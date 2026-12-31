@@ -130,9 +130,11 @@ export function limitFiles(own, repo) {
   if (!files) return { args: null, problem: 'no shared folder is free for the bookkeeping' }
   const argv = namespaceArgv([process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open: files.open, views: files.views })], 10, files.args)
   const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: { ...sandboxEnv(), ...files.env } })
-  if (tried.status === 0) {
+  let views = null
+  try { views = tried.status === 0 ? JSON.parse(tried.stdout) : null } catch { /* a trial without an answer shows nothing */ }
+  if (Array.isArray(views)) {
     const store = pnpmStore() // native: a path that isFolder accepts never makes it throw
-    return { args: files.args, env: files.env, store, storeView: store !== null && JSON.parse(tried.stdout).includes(realpathSync.native(store)) }
+    return { args: files.args, env: files.env, store, storeView: store !== null && views.includes(realpathSync.native(store)) }
   }
   return { args: null, problem: String(tried.stderr || '').trim().split('\n').pop() || tried.error?.message || `the trial ended with exit ${tried.status}` }
 }

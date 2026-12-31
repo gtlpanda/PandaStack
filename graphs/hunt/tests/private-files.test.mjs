@@ -284,6 +284,19 @@ await test('one mount that stays writable means that the run is not limited', { 
   }
 }))
 
+await test('a trial that says nothing means that the run is not limited', { skip: NO_LIMIT }, () => temporary(root => {
+  const own = join(root, 'export'), repo = join(root, 'repo'), PATH = process.env.PATH
+  for (const folder of [own, repo]) fs.mkdirSync(folder)
+  try {
+    for (const says of ['', 'true', '{}']) {
+      put(join(root, 'tools/unshare'), `#!/bin/sh\necho '${says}'\n`, 0o755)
+      process.env.PATH = join(root, 'tools') + delimiter + PATH
+      const { args, problem } = limitFiles([own], repo)
+      assert.deepEqual([args, problem], [null, 'the trial ended with exit 0'], says)
+    }
+  } finally { process.env.PATH = PATH }
+}))
+
 await test('a run whose mounts cannot be read does not start, also when the trial could read them', { skip: NO_LIMIT }, () => temporary(root => {
   const own = join(root, 'export'), repo = join(root, 'repo'), tools = join(root, 'tools'), broken = join(own, 'broken'), PATH = process.env.PATH
   for (const folder of [own, repo]) fs.mkdirSync(folder)
