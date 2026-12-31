@@ -46,6 +46,8 @@ The first version of this section specified a repository-wide receipt that stopp
 - Hunter: its units are `deferred` at once. A later audit on another provider that finds the run ranks them with the other gaps of earlier runs, before new units of the same priority class and after units of a higher one. Validator: its candidate stays unvalidated. Verifier: its record is removed.
 - Coverage critic or minter: hunting stops, and what was found is still validated. Consolidation: each candidate is validated as it stands.
 
+**A decline that becomes known late may only hold back work that is not done: it never undoes, discards or renames what this run already did.** So an answer, a covered unit, a verdict or a check this run has stays as it is and is no gap, and a step this run would not have asked for is none either. Two cases that follow from it: a unit open only for the deep profile's second pass goes back to the pass this run gave it, while one the critic asked for again is a gap; and a gate that settles a declined step has moved the run on, so it is not one more failure of that step. The critic is told that a wave was hunted only when a hunter ran in it.
+
 Steps that fail for another reason keep their own limits, also beside a declined one. When every verifier that was not declined fails in a round of first tries, no try is used and the round is planned again; after the third refusal in a row the command stops with exit 1 and no report, and the run stays open for `resume`. Otherwise a failed verifier uses up a try. After its second, the candidate stays unvalidated or the record is removed, and the run ends `incomplete`.
 
 A unit that a later audit cuts under another canonical ID counts as a new step.
