@@ -44,7 +44,7 @@ import { sessionSettings, sliceArgs, runClaude, runChild, sessionVerdict, probeU
 import { sliceChecks, devReport, outcomeOf, TEST_FILE } from './checks.mjs'
 import {
   INSTALL_ROOT, QA_LOOP_CLI, HUNT_CLI, codexRunConfig, slicePrompt, sliceRules, runSliceSession, runProbeSession, codexVerdict, tokenUsage,
-  controlDigest, controlChanges, hostCommit, restoreFrozenTests, writeQaArgs, qaLoopTimeoutMs, readQaReport, readQaError, huntArgs, huntStateDir, huntPrep,
+  controlDigest, controlChanges, hostCommit, commitIdentity, restoreFrozenTests, writeQaArgs, qaLoopTimeoutMs, readQaReport, readQaError, huntArgs, huntStateDir, huntPrep,
 } from './codex-session.mjs'
 import { readCodexResult } from '../../../../autobuild/tool/lib/codex.mjs'
 import { deliverSignals } from '../../../../autobuild/tool/lib/proc.mjs'
@@ -213,7 +213,8 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
   if ([cfg.bin, ...(codex ? ['qa-loop.mjs', 'native-cli.mjs'] : [])].some(marker => isOurs(orphan, marker))) { log(`a session an earlier driver started (pid ${orphan}) is still running in ${repo}; stop it first`); return EXIT.locked }
   writeFileSync(files.pid, String(process.pid))
   const onSignal = (signal = 'SIGTERM') => {
-    if (stopping) return
+    // A Ctrl-C after another stop still reached the command that runs (see cutOff).
+    if (stopping) { if (signal === 'SIGINT') stopping = signal; return }
     stopping = signal
     log('stop requested; ending the running session')
     wake()
@@ -411,7 +412,11 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       return await failed(byKind[verdict.kind] || EXIT.brake, verdict.kind === 'normal' ? 'braked' : 'paused', `the final QA session wrote no report (exit ${code}, ${qaCost}${verdict.message ? `, ${verdict.message}` : ''}); every slice stays landed: run /build-app resume to retry it`)
     }
     const checks = sliceChecks({ repo, integration, branch, sliceId: 'final', frozen: frozenFiles(ledger), verifyCommand: cfg.verifyCommand, allowEmpty: true })
-    if (checksCutOff(await stopRequested(), checks) || report.status !== 'done' || checks.problems.length) {
+    if (checksCutOff(await stopRequested(), checks)) {
+      setAside(repo, branch, integration, attempt, log)
+      return end(EXIT.stopped, 'stopped', `stopped by request during the checks of the final QA (${qaCost}${foundBy(checks)}); every slice stays landed`)
+    }
+    if (report.status !== 'done' || checks.problems.length) {
       setAside(repo, branch, integration, attempt, log)
       return await failed(EXIT.brake, 'braked', `the final QA did not pass (${qaCost}; ${report.status}${report.reason ? `: ${report.reason}` : ''}${foundBy(checks)}); every slice stays landed`)
     }
@@ -514,21 +519,21 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       if (codex && controlChanges(codexCfg, controlBefore).length) {
         return end(EXIT.gitState, 'failed', `${slice.id}: the Codex session changed git control files (${controlChanges(codexCfg, controlBefore).map(f => f.replace(/^.*\/\.git\//, '.git/')).join(', ')}); nothing was committed or landed, its work is left on ${branch} as it is, and no other provider is tried: a person must look`)
       }
-      if (stopping) { setAside(repo, branch, integration, attempt, log); return end(EXIT.stopped, 'stopped', `stopped by request during ${slice.id} (${cost}); its work is kept on attempt/${attempt}`) }
-
       const report = devReport(codex ? reportFile : files.devLedger)
       const verdict = codex ? codexVerdict(logFile) : sessionVerdict(logFile, files.stopFailure)
       // A declined slice is never an escalated attempt: that path re-plans and sends it again. It stays open; the others go on.
       if (verdict.kind === 'provider_refusal') {
-        setAside(repo, branch, integration, attempt, log)
+        // Recorded first, also after a stop and when the work cannot be saved: it is never sent there again.
         ledger = recordOutcome(ledger, slice.id, { kind: 'declined', provider: cfg.backend })
         writeLedger(files.ledger, ledger)
+        setAside(repo, branch, integration, attempt, log)
         log(`${slice.id}: ${cfg.backend} declined this slice (${cost}); it is not sent there again and stays open to another provider. It and its dependents wait, the rest keep building`)
         notify(`${slice.id} was declined by ${cfg.backend}; it stays open to another provider`)
         transient = 0
         limitWaitedMs = 0
         continue
       }
+      if (stopping) { setAside(repo, branch, integration, attempt, log); return end(EXIT.stopped, 'stopped', `stopped by request during ${slice.id} (${cost}); its work is kept on attempt/${attempt}`) }
       // A session that ended on the API, not on its own work, is not counted.
       if (!report && verdict.kind !== 'normal') {
         setAside(repo, branch, integration, attempt, log)
@@ -594,8 +599,8 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
         log(`${slice.id}: landed (exit ${code}, ${cost}); froze ${outcome.frozen.length} test file(s)`)
         notify(`${slice.id} landed`)
       } else {
-        setAside(repo, branch, integration, attempt, log)
         writeLedger(files.ledger, ledger)
+        setAside(repo, branch, integration, attempt, log)
         const s = sliceState(ledger, slice.id)
         if (outcome.kind === 'needs-human') {
           log(`${slice.id}: needs a human (${cost}; ${outcome.questions.join(' | ')}); it and its dependents wait, the rest keep building`)
@@ -608,7 +613,7 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     }
   } catch (e) {
     if (!e.unsaved) throw e
-    return await failed(EXIT.gitState, 'failed', `the work of attempt ${e.unsaved.attempt} could not be saved (${e.message}); it is left in the working tree on ${e.unsaved.branch} as it is: a person must look`)
+    return await failed(EXIT.gitState, 'failed', `the work of attempt ${e.unsaved.attempt} could not be saved (${e.message}); it is left on ${e.unsaved.branch} as it is: a person must look`)
   } finally {
     rmSync(files.pid, { force: true })
     process.off('SIGINT', onSignal)
@@ -639,14 +644,14 @@ const foundBy = checks => checks.problems.length ? `; the driver's checks: ${che
 // clean: uncommitted work is committed onto attempt/<id>, never discarded. Throws when Git cannot save it: then it stays
 // where it is.
 function setAside(repo, branch, integration, attempt, log) {
-  const save = args => {
-    const r = git(repo, args)
+  const save = (args, options = []) => {
+    const r = git(repo, [...options, ...args])
     if (!r.ok) throw Object.assign(new Error(`git ${args[0]} failed: ${tail(r.out, 3) || r.error || `exit ${r.status}`}`), { unsaved: { attempt, branch } })
     return r.stdout.trim()
   }
   if (save(['status', '--porcelain'])) {
     save(['add', '-A'])
-    save(['commit', '-q', '--no-verify', '--allow-empty', '-m', `build-app: uncommitted work of attempt ${attempt}`])
+    save(['commit', '-q', '--no-verify', '--allow-empty', '-m', `build-app: uncommitted work of attempt ${attempt}`], commitIdentity(repo))
   }
   if (save(['rev-list', '--count', `${integration}..HEAD`]) !== '0') {
     save(['branch', '-q', '-f', `attempt/${attempt}`, 'HEAD'])

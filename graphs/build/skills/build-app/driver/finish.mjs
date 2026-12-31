@@ -75,7 +75,7 @@ export async function pushAndOpenPr({ repo, integration, base, gh, title, body, 
   if (!git(repo, ['remote', 'get-url', 'origin']).ok) throw new Error('the repo has no origin remote')
   const unlessStopped = async done => { if (await stopRequested()) throw Object.assign(new Error(done), { stopped: true }) }
   await unlessStopped('nothing was pushed')
-  const push = git(repo, ['push', '-q', '-u', 'origin', integration], { timeoutMs: 10 * 60_000 })
+  const push = git(repo, ['push', '-q', '-u', 'origin', integration], { timeoutMs: 10 * 60_000, ownGroup: false })
   if (!push.ok) throw new Error(`git push failed: ${push.out.trim().slice(0, 500)}`)
   const noPr = `${integration} was pushed, and no PR was opened`
   await unlessStopped(noPr)

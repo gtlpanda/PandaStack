@@ -58,9 +58,10 @@ export function run(cmd, args, { cwd, env, timeoutMs = 10 * 60_000, input, ownGr
   return { ok: r.status === 0, status: r.status, signal: r.signal, timedOut: r.error?.code === 'ETIMEDOUT', out: `${r.stdout || ''}${r.stderr || ''}`, stdout: r.stdout || '', error: r.error ? r.error.message : null }
 }
 
-// A Ctrl-C ends only a push: it may wait for the network, or for a password.
+// A command that may ask for a password (push, fetch) needs `ownGroup: false`: without the terminal's group it cannot, and
+// a Ctrl-C would leave it running.
 export function git(repo, args, opts = {}) {
-  return run('git', ['-C', repo, ...args], { ownGroup: args[0] !== 'push', ...opts })
+  return run('git', ['-C', repo, ...args], { ownGroup: true, ...opts })
 }
 
 // The last lines of `text`, for a log or a reason.

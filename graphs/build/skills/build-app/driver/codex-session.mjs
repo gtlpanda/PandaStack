@@ -114,6 +114,9 @@ export function tokenUsage(logFile) {
 export const controlDigest = config => gitControlDigest(config)
 export const controlChanges = (config, before) => gitControlChanges(config, before)
 
+// Git options that name the driver as the author where the machine has no Git identity.
+export const commitIdentity = repo => git(repo, ['config', 'user.email']).stdout.trim() ? [] : ['-c', 'user.name=build-app', '-c', 'user.email=build-app@localhost']
+
 // Commits what the session left, so the driver's checks see commits as they do in Claude mode.
 // `paths` limits it to those paths (the final QA's touched files); without it, everything git does not ignore.
 // Returns {ok, committed, message}.
@@ -122,8 +125,7 @@ export function hostCommit(repo, subject, body = '', paths = null) {
   if (!dirty) return { ok: true, committed: false }
   const added = git(repo, paths ? ['add', '--', ...paths] : ['add', '-A'])
   if (!added.ok) return { ok: false, committed: false, message: `git add failed: ${added.out.trim().slice(0, 300)}` }
-  const identity = git(repo, ['config', 'user.email']).stdout.trim() ? [] : ['-c', 'user.name=build-app', '-c', 'user.email=build-app@localhost']
-  const made = git(repo, [...identity, 'commit', '-q', '--no-verify', '-m', subject, ...(body ? ['-m', body] : [])])
+  const made = git(repo, [...commitIdentity(repo), 'commit', '-q', '--no-verify', '-m', subject, ...(body ? ['-m', body] : [])])
   return made.ok ? { ok: true, committed: true } : { ok: false, committed: false, message: `git commit failed: ${made.out.trim().slice(0, 300)}` }
 }
 

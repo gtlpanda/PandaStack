@@ -1,7 +1,7 @@
 // A stop request to the /build-app driver counts whenever it comes: the running session ends, nothing is pushed, no PR is
 // opened, the lock goes, and the driver exits 130. Fakes stand in for `claude` and `gh`, a local folder for the remote.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -75,6 +75,12 @@ function fixture(root, deliveryMode) {
     stopOn: (branch, result, stop) => `if [ "$(git symbolic-ref --short HEAD)" = ${branch} ]; then ${stop}; echo "VERIFY: ${result}"; else echo "VERIFY: PASS"; fi`,
     status: () => { try { return JSON.parse(readFileSync(join(state, 'status.json'), 'utf8')) } catch { return {} } },
     ledger: () => { try { return JSON.parse(readFileSync(join(state, 'ledger.json'), 'utf8')).slices } catch { return {} } },
+    // The one branch that keeps an attempt.
+    kept(id) {
+      const branches = git(repo, 'branch', '--list', '--format=%(refname:short)', `attempt/${id}-*`)
+      assert.match(branches, /^attempt\/\S+$/, 'no attempt branch, or more than one')
+      return branches
+    },
     sessions: () => readFileSync(`${script}.calls`, 'utf8').trim().split('\n').length,
     assertStopped(code, { pushed = false } = {}) {
       assert.equal(code, 130, JSON.stringify(this.status()))
@@ -158,8 +164,7 @@ const HUNT = { hunt: 'done', commits: [{ subject: 'bughunt: fix F1', files: { 's
 for (const [when, pattern] of [['first', 'log --format=%s integration/toy..bughunt/'], ['last', 'checkout -q -f integration/toy']]) for (const stop of ['kill', 'press']) await stopTest(`a stop while the hunt's fixes are checked keeps them (${when} Git command, ${stop})`, async f => {
   const env = f.gitThat(`*" ${pattern}"*`, f[stop])
   f.assertStopped(await f.start([S1, QA, HUNT], undefined, { HARNESS_BUILD_BUGHUNT: '1', ...env }).ended)
-  const kept = git(f.repo, 'branch', '--list', '--format=%(refname:short)', 'attempt/bughunt-*')
-  assert.equal(git(f.repo, 'log', '-1', '--format=%s', kept), 'bughunt: fix F1')
+  assert.equal(git(f.repo, 'log', '-1', '--format=%s', f.kept('bughunt')), 'bughunt: fix F1')
   assert.equal(existsSync(join(f.state, 'bughunt.json')), false, 'the hunt is not recorded as landed')
 })
 
@@ -174,16 +179,67 @@ await stopTest('a Ctrl-C during a check that says PASS lands nothing: a test run
 const LEFT = { dev: 'escalate', reason: 'stuck', dirty: { 'README.md': 'half done\n' } }
 for (const command of ['add', 'commit', 'branch -q -f']) await stopTest(`a Ctrl-C while the driver saves unfinished work does not lose it (git ${command})`, async f => {
   f.assertStopped(await f.start([LEFT], undefined, f.gitThat(`*" ${command} "*`, f.press)).ended)
-  const kept = git(f.repo, 'branch', '--list', '--format=%(refname:short)', 'attempt/S1-*')
-  assert.equal(git(f.repo, 'show', `${kept}:README.md`), 'half done')
+  assert.equal(git(f.repo, 'show', `${f.kept('S1')}:README.md`), 'half done')
 })
 
 await stopTest('work that Git cannot save stays where it is', async f => {
   const code = await f.start([LEFT], undefined, f.gitThat('*" add "*', 'exit 1')).ended
   assert.equal(code, 12, JSON.stringify(f.status()))
-  assert.match(f.status().message, /could not be saved \(git add failed: .*left in the working tree on slice\/S1/)
+  assert.match(f.status().message, /could not be saved \(git add failed: .*it is left on slice\/S1 as it is/)
+  assert.equal(f.ledger().S1.escalations, 1, 'the attempt still counts')
   assert.equal(readFileSync(join(f.repo, 'README.md'), 'utf8'), 'half done\n')
   assert.equal(existsSync(join(f.state, 'driver.pid')), false)
+})
+
+await stopTest('unfinished work is saved on a machine without a Git identity', async f => {
+  git(f.repo, 'config', '--unset', 'user.email')
+  git(f.repo, 'config', 'user.useConfigOnly', 'true')
+  f.assertStopped(await f.start([LEFT], undefined, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...f.gitThat('*" checkout -q -f "*', f.kill) }).ended)
+  assert.equal(git(f.repo, 'show', `${f.kept('S1')}:README.md`), 'half done')
+})
+
+// A Codex session that leaves an edit, prints that the provider declined, and ends or stays.
+const declining = (f, stays) => {
+  const codex = join(f.repo, '../codex.sh'), pid = join(f.repo, '../leaf.pid')
+  writeFileSync(codex, `#!/bin/bash\necho 'half done' > README.md\necho '{"type":"turn.failed","error":{"message":"This content was flagged for possible cybersecurity risk."}}'\n${stays ? `echo $$ > "${pid}"; exec sleep 300` : 'exit 1'}\n`, { mode: 0o755 })
+  return { pid, env: { HARNESS_BUILD_CODEX_BIN: codex }, flags: ['--backend', 'codex'] }
+}
+await stopTest('a slice that Codex declined is recorded as declined, also when its work cannot be saved', async f => {
+  const { env, flags } = declining(f, false)
+  assert.equal(await f.start([], undefined, { ...env, ...f.gitThat('*" add "*', 'exit 1') }, flags).ended, 12)
+  assert.deepEqual(f.ledger().S1.declinedBy, ['codex'])
+})
+await stopTest('a slice that Codex declined is recorded as declined, also when a stop came', async f => {
+  const { pid, env, flags } = declining(f, true)
+  const { child, ended } = f.start([], undefined, env, flags)
+  await until(() => existsSync(pid) || child.exitCode !== null)
+  child.kill('SIGTERM')
+  f.assertStopped(await ended)
+  assert.deepEqual(f.ledger().S1.declinedBy, ['codex'])
+})
+
+await stopTest('a Ctrl-C during the check of the final QA does not say that the QA failed', async f => {
+  f.assertStopped(await f.start([S1, QA], f.stopOn('slice/final', 'PASS', `trap '' INT; ${f.press}`)).ended)
+  assert.match(f.status().message, /^stopped by request during the checks of the final QA/)
+})
+
+await stopTest('a Ctrl-C after a SIGTERM is known as one: the check it reached does not count', async f => {
+  f.assertStopped(await f.start([S1, QA], f.stopOn('slice/S1', 'PASS', `trap '' INT; ${f.kill}; ${f.press}`)).ended)
+  assert.equal(git(f.repo, 'log', '-1', '--format=%s', INTEGRATION), 'blueprint: design and backlog for toy')
+})
+
+// Its password prompt needs the terminal, and a Ctrl-C must end it.
+await stopTest('only a Git command that talks to the remote stays in the process group of its caller', async f => {
+  const bin = join(f.repo, '../bin'), seen = join(f.repo, '../groups'), real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  mkdirSync(bin)
+  const own = '"$(ps -o pgid= -p $$ | tr -d " ")"', group = '"$(ps -o pgid= -p $PPID | tr -d " ")"'
+  writeFileSync(join(bin, 'git'), `#!/bin/bash\nfor word in "$@"; do case $word in push|fetch|checkout) echo "$word $([ ${own} = ${group} ] && echo caller || echo own)" >> "${seen}"; break;; esac; done\nexec ${real} "$@"\n`, { mode: 0o755 })
+  const pr = { number: 1, title: 't', body: '', baseRefName: 'main', headRefOid: 'a'.repeat(40), url: 'https://example.com/1' }
+  writeFileSync(join(bin, 'gh'), `#!/bin/bash\necho '${JSON.stringify(pr)}'\n`, { mode: 0o755 })
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` }
+  spawnSync(process.execPath, [join(REPO, 'graphs/hunt/skills/bughunt/intake.mjs'), f.repo, '--pr', '1'], { env })
+  await f.start([S1, QA], undefined, { PATH: env.PATH }).ended
+  assert.deepEqual([...new Set(readFileSync(seen, 'utf8').trim().split('\n'))].sort(), ['checkout own', 'fetch caller', 'push caller'])
 })
 
 for (const deliveryMode of ['full', 'pr-first']) await stopTest(`a stop just before the push pushes nothing (${deliveryMode})`, async f => {
