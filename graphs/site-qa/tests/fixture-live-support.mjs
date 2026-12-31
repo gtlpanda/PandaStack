@@ -166,6 +166,7 @@ function observeEvidence(state, run, snapshots, {
     result = run()
   } finally { process.env = caller }
   const record = readRecord(state, 'F1'), runs = record?.runs, invalid = 'Fixture evidence log rejected'
+  if (process.env.PLAYWRIGHT_BROWSERS_PATH?.includes('/site-qa.')) { console.error('DIAG result ' + JSON.stringify(result, null, 1) + '\nDIAG record ' + JSON.stringify(record, null, 1)); for (const run of runs ?? []) try { console.error('DIAG log ' + run.arm + '\n' + fs.readFileSync(join(state, run.log.path), 'utf8').slice(0, 6000)) } catch (error) { console.error('DIAG no log ' + error.message) } }
   assert.ok(Array.isArray(runs) && runs.length === 2, invalid)
   const captures = new Set(snapshots.flatMap(({ record }) => record.runs.map(({ log }) => dirname(log.path))))
   const paths = ['head', 'merge-base'].map((arm, i) => {
