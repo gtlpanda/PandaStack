@@ -88,13 +88,31 @@ await test('a file with a private name is refused, and its name is not printed',
   }
 }))
 
+await test('a random value is private in every usual form, unless the base shows the whole of it', () => repository(({ put, commit, made, guardWritten }) => {
+  const hex = '8f3a1b2c9d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8', split = (size, sign) => hex.slice(0, 32).match(new RegExp(`.{${size}}`, 'g')).join(sign)
+  const values = [...[16, 20, 32, 40, 48, 64].map(size => hex.slice(0, size)), hex.slice(0, 40).toUpperCase(), `0x${hex.slice(0, 40)}`, `sha256:${hex}`, `sha256-${hex}`, `key_${hex.slice(0, 40)}`,
+    `id${hex.slice(0, 40)}`, '8f3a1b2c-9d4e-4f60-8182-93a4b5c6d7e8', '8F3A1B2C-9D4E-4F60-8182-93A4B5C6D7E8', split(2, ':'), split(4, '-'), split(4, ':'), '4111-1111-1111-1111',
+    'k3v9x2m7q4w8z1t6', 'A7QK2M9XW4T3ZB6R', 'q7W3e9R1t5Y2u8I4o6P0', '12345a12345b12345c12345']
+  const start = made(() => put('docs/more.md', 'More.\n')), add = value => guardWritten(start, made(() => put('docs/more.md', `More.\nUse ${value} here.\n`))).refusals
+  assert.deepEqual(add('it'), [])
+  assert.deepEqual(values.filter(value => String(add(value)) !== 'docs/more.md: it adds private text'), [])
+  // A name of a file is text too, and it is not printed.
+  refused(guardWritten(start, made(() => { put('docs/more.md', 'More.\n'); put(`docs/${hex.slice(0, 40)}.md`, 'More.\n') })), /^changed file 1: it adds private text$/)
+  // What the base shows passes, in either case. A part of it, or more than it, does not.
+  put('docs/values.md', values.join('\n') + '\n')
+  const shown = commit(), again = text => { put('docs/again.md', `Use ${text} here.\n`); return guardWritten(shown, commit()) }
+  assert.deepEqual(values.flatMap(value => again(`"${value}"`).refusals), [])
+  for (const text of [hex.toUpperCase(), `sha384-${hex}`, '8f3a1b2c-9d4e-4f60-8182-93a4b5c6d7e8-description']) assert.deepEqual(again(text).refusals, [])
+  for (const text of [hex.slice(0, 24), `${hex.slice(0, 40)}77`, hex.slice(8, 48)]) refused(again(text), /private text/)
+}))
 await test('what only looks private passes', () => repository(({ put, commit, made, guardWritten }) => {
   const shown = made(() => put('docs/more.md', 'Ask desk@public.test. See src/index.js and usr/bin/env.\nIn /home/public/notes\u2014v2.txt and /home/public/\u{1f680}.log\n'))
   const innocent = [
     '/\\/home\\/.*\\//', '/^\\/root\\/.+$/', '/\\/Users\\/|\\/home\\//i', "new RegExp('/home/.*')", "'/home/\\\\w+'", '/home/$USER/', '/home/${USER}/', '/home/<user>/', '/home/{user}/', '/home/[user]', '/home/$(whoami)/.', '/home/<your-name>/ and clients', 'C:\\Users\\<user>\\', 'c:\\\\Users\\\\{user}', 'C:\\Users\\$USER\\', '~/<project>', '/home/[a-z]+/', 'if (/\\/home\\//.test(dir)) return', '/\\/(?:home|Users)\\/[^/]+\\//', '$HOME/.config', '${HOME}/.config/x', '$HOME',
     'In /home/public/notes\u2014v2.txt and', 'In /home/public/\u{1f680}.log and', '/home/public/notes.', 'read(/home/public/notes(more))', 'desk@public.test', '/\\S+@\\S+\\.\\S+/', '/[\\w.]+@[\\w.]+\\.[a-z]+/', "'~/.config/x'", 'on [main] and [K]',
     "'50%20off'", 'printf("%d/%s\\n", a, b)', "text.split('\\n')", "'\\u001b[31mred\\u001b[0m'", 'left-pad@1.2.3', 'git log -Sword --format=%H%x00', 'a/b or c/d', '100% of 5 % and %zz %ff', '\\u{110000} \\xZZ',
-    '"/home/public/notes"', 'src/index.js', 'see x/../ledger or 1/22/333', '#!/usr/bin/env node', 'in the clients folder', 'the ledger.js file', 'quiet tool never answered']
+    '"/home/public/notes"', 'src/index.js', 'see x/../ledger or 1/22/333', '#ff8800 and #1a2b3c4d', 'at 68ff68a, 3523994 or 8b942db01c2f', 'v24.21.0 and 1.2.3-beta.4', '2026-12-31 10:20:30-11:22:33', '2026-12-31-10-20-30', 'aa:bb:cc:dd:ee:01', 'lines 10-20 and 1024:2048',
+    'graphs-hunt-tests-native-stage', 'assertNoUnhandledRejectionTwice', 'isAnHTTPServerOnIPv4', 'dead-beef-cafe-face-fade', 'utf8 base64 sha256 x86_64 ES2022', '#!/usr/bin/env node', 'in the clients folder', 'the ledger.js file', 'quiet tool never answered']
   innocent.forEach((text, i) => put(`docs/new-${i}.md`, text + '\n'))
   const { refusals } = guardWritten(shown, commit(), { names: ['zorvex-app'],
     reports: ['clients/acme-billing/ledger.js', 'the quiet tool never answered again', '/srv/zorvex/src/index.js', '/opt/usr/bin/env', 'and/or', '../../ledger/1', '1/22/333/4'] })

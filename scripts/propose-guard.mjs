@@ -3,7 +3,7 @@
 // What it promises about private text: an added line, or the name of an added file, is refused when it holds
 // - a word that the public base does not have, or such a number of six digits or more. Words are split at every sign, at
 //   capitals and at digits, so a private name in an unusual spelling is mostly an unknown word too;
-// - as it is written: a secret, a name or a text the caller gives, an email address, or a path in a home folder (below
+// - as it is written: a secret, a long random value, a name or a text the caller gives, an email address, or a path in a home folder (below
 //   /home, /Users, /root, C:\Users, ~/ or $HOME/), unless the base has it.
 // NOT promised: private text made only of words that the base has, in an unusual spelling, as `person@company\.test`. A person
 // reads the draft. The price: of the 183 commits of 12 days with at most 40 changed lines and 300 in tests, 63 % would pass.
@@ -178,8 +178,13 @@ function copied(reports) {
 function publicBase(repo, base) {
   const text = `${filesAt(repo, base).join('\n')}\n${gitText(repo, ['grep', '-hI', '-e', '', base])}`.normalize('NFC')
   const lines = text.split('\n').map(wordsIn)
-  return { text, row: lines.map(inRow).join('\n'), words: new Set(lines.flat()) }
+  return { text, row: lines.map(inRow).join('\n'), words: new Set(lines.flat()), random: new Set(randomValues(text)) }
 }
+// Hashes, keys and ids that look random: sixteen hex digits or more, also in groups joined by : or -, or sixteen letters and digits with
+// three groups of digits. Their pieces are too short to be unknown words. A commit's hash is one too: nobody can tell it from a key.
+const RUN = /(?<![a-z\d])[a-f\d]{2,}(?:[:-][a-f\d]{2,})+(?![a-z\d])|[a-z\d]{16,}/gi
+const isRandom = bare => bare.length >= 16 && (/^[a-f]*\d[a-f\d]*$/.test(bare) || /\d[a-z]+\d+[a-z]+\d/.test(bare))
+const randomValues = text => (text.match(RUN) ?? []).map(run => run.toLowerCase()).filter(run => isRandom(run.replace(/[:-]/g, '')))
 const newWords = (words, known) => words.filter(word => !known.has(word) && /^\p{L}|^\p{N}{6,}$/u.test(word))
 
 // Why the lines a file adds may not become public, or null. Never says which text it was.
@@ -194,7 +199,7 @@ function textRefusal(path, lines, { names, reported, shown }) {
   const named = names.filter(name => !isPublic(name)).map(name => new RegExp(`(?<= )${[...wordsIn(name).join('')].join(' ?')}(?= )`, 'gu')).flatMap(name => said.match(name) ?? [])
   const homes = read.flatMap(line => line.match(HOME) ?? []).filter(path => !namesNobody(path)).map(path => path.replace(/[/.]+$/, ''))
   const found = new Set([...homes, ...read.flatMap(line => line.match(EMAIL) ?? [])])
-  if (newWords(words, shown.words).length || read.some(line => scrub(line) !== line) || [...found].some(one => !isPublic(one)) ||
+  if (newWords(words, shown.words).length || read.some(line => scrub(line) !== line || randomValues(line).some(value => !shown.random.has(value))) || [...found].some(one => !isPublic(one)) ||
     named.some(name => !isPublicName(name.split(' ')))) return 'it adds private text'
   const repeated = reported.filter(row => said.includes(row))
   if (repeated.length > MAX_REPEATED || repeated.some(row => !shown.row.includes(row))) return 'it repeats the text of a report'
