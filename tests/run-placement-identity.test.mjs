@@ -151,3 +151,49 @@ await test('a folder whose identity cannot be read is refused with the reason, n
   }
   assert.deepEqual(fs.readdirSync(o.external), [])
 }))
+
+await test('a project or runner folder that the store would use for its records is refused', () => fixture(async o => {
+  for (const name of ['runs', 'events', join('events', 'run-1')]) {
+    const store = join(o.base, name.replace('/', '-')), folder = join(store, name)
+    fs.mkdirSync(folder, { recursive: true })
+    execFileSync('git', ['-C', folder, 'init', '-q'])
+    for (const roots of [{ repo: folder, runnerRoot: o.runnerRoot }, { repo: o.repo, runnerRoot: folder }]) {
+      assert.deepEqual(await tracked(roots, store), refused, name)
+    }
+    assert.deepEqual(fs.readdirSync(folder), ['.git'], name)
+  }
+}))
+
+await test('pandastack-runs is allowed only as a real folder directly inside the Git metadata folder', () => fixture(async o => {
+  const git = join(o.repo, '.git'), hooks = join(git, 'hooks')
+  fs.mkdirSync(hooks, { recursive: true })
+  const before = fs.readdirSync(hooks)
+  for (const existing of [false, true]) {
+    for (const storeDir of [join(o.repo, 'pandastack-runs'), join(hooks, 'pandastack-runs')]) {
+      if (existing) fs.mkdirSync(storeDir)
+      assert.deepEqual(await tracked(o, storeDir), refused, storeDir)
+      assert.deepEqual(existing ? fs.readdirSync(storeDir) : fs.existsSync(storeDir), existing ? [] : false)
+      if (existing) fs.rmdirSync(storeDir)
+    }
+  }
+  fs.symlinkSync(hooks, join(git, 'pandastack-runs'))
+  assert.deepEqual(await tracked(o, hooks), refused, 'the target of a link with the allowed name')
+  assert.deepEqual(fs.readdirSync(hooks), before)
+}))
+
+await test('a store folder that another process makes after the first check is checked again', () => fixture(async o => {
+  const storeDir = join(o.external, 'records'), project = fs.statSync(o.repo, { bigint: true })
+  await withFs({
+    statSync: stat => (path, options) => {
+      if (path !== storeDir) return stat(path, options)
+      try { return Object.assign(stat(path, options), { dev: project.dev, ino: project.ino }) }
+      catch (error) { fs.mkdirSync(storeDir); throw error }
+    },
+  }, async () => assert.deepEqual(await tracked(o, storeDir), refused))
+  assert.deepEqual(fs.readdirSync(storeDir), [])
+}))
+
+await test('a run that cannot be recorded leaves no store folder behind', () => fixture(async o => {
+  assert.deepEqual(await tracked(o, join(o.external, 'records'), 'a/b'), refused)
+  assert.deepEqual(fs.readdirSync(o.external), [])
+}))

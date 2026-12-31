@@ -133,6 +133,7 @@ function inNamespace(folders, namespace) {
     (basename(path) === basename(namespace) || (id !== null && id === allowed)))
 }
 
+// Returns whether the folder exists.
 function checkPlacement(directory, roots) {
   const candidate = prospectiveDirectory(directory)
   const folders = identifiedFolders(candidate)
@@ -143,18 +144,21 @@ function checkPlacement(directory, roots) {
     return folders.some(folder => folder.id === id) || contains(root, candidate)
   })
   if (inside.includes(true) && !allowed.includes(true)) throw Error('Tracking inside worktree')
+  return folders[0].id !== null
 }
 
-function openManagedStore(options, repo, runnerRoot) {
+function openManagedStore(options, { id, repo, runnerRoot }) {
   const roots = [placementRoot(repo), placementRoot(runnerRoot)]
   const selected = options.storeDir ?? process.env.PANDASTACK_RUNS_DIR ??
     gitPath(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'pandastack-runs')
   if (typeof selected !== 'string' || !selected || selected.includes('\0')) throw Error('Invalid tracking directory')
   // Match the store's lexical normalization, but keep its original no-follow path.
   const directory = resolve(selected)
-  checkPlacement(directory, roots)
+  const exists = checkPlacement(directory, roots)
+  // Records go into folders of the store, and one of these can be the project itself.
+  for (const folder of ['runs', 'events', join('events', id)]) checkPlacement(join(directory, folder), roots)
   const store = createRunStore(directory)
-  if (identity(directory) === null) {
+  if (!exists) {
     // A folder has no identity before it exists, so check the new one before it gets a record.
     store.createDirectory()
     checkPlacement(directory, roots)
@@ -170,10 +174,10 @@ export async function withTrackedRun(options, work) {
     const repo = realpathSync(resolve(options.repo))
     const runnerRoot = realpathSync(resolve(options.runnerRoot))
     id = options.runId ?? randomUUID()
-    store = openManagedStore(options, repo, runnerRoot)
     const run = createRun({ id, repo, runnerRoot, revision: revision(repo), runnerRevision: revision(runnerRoot),
       workflow: options.workflow, backend: options.backend, settings: options.settings,
       parentRunId: options.parentRunId === undefined ? currentRunId() : options.parentRunId, startedAt: new Date().toISOString() })
+    store = openManagedStore(options, run)
     // A caller-supplied ID cannot resume an earlier invocation, even in the same millisecond.
     if (!store.putRun(run).created) throw Error('Existing invocation')
     event('started', null)

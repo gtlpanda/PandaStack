@@ -1,5 +1,4 @@
 // Walk a store path in the isolated macOS record process using its verified cwd.
-import { chdir } from 'node:process'
 import { constants, openSync, closeSync, fstatSync, statSync, mkdirSync, fsyncSync, readdirSync, realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 
@@ -28,7 +27,9 @@ export function withDarwinDirectory(path, create, work, exactLeaf = false) {
   const enter = (name, fd) => {
     const retained = fstatSync(fd, identity)
     if (!retained.isDirectory()) throw error('CORRUPT')
-    chdir(name)
+    // Not an import from node:process: that opens standard input and output and makes them non-blocking, and a
+    // record listing larger than the pipe then fails.
+    process.chdir(name)
     const current = statSync('.', identity)
     if (current.dev !== retained.dev || current.ino !== retained.ino) throw error('IO_ERROR')
   }

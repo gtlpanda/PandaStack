@@ -74,7 +74,8 @@ path.
 
 **Placement rules.**
 - **Refused:** managed tracking rejects a store inside the project or the runner's
-  working tree, ignored directories included, before creating any path. A rejected
+  working tree, ignored directories included, before creating any path. So is a store
+  whose own `runs` or `events` folder is the project or the runner. A rejected
   placement emits the usual tracking warning, and the work runs unrecorded.
 - **Another spelling of the path:** folders are compared by device and inode as well as
   by path, so another letter case, or a second mount of the project folder, is refused

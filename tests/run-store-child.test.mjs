@@ -97,3 +97,22 @@ await test('a run-record test file passes on its own under a linked temp directo
   const result = spawnSync(process.execPath, [suite], { env: { ...process.env, TMPDIR: join(root, 'var') }, encoding: 'utf8' })
   assert.equal(result.status, 0, result.stdout + result.stderr)
 }))
+
+await test('a listing far larger than a pipe comes back whole', { skip }, () => fixture(root => {
+  const store = join(root, 'child'), count = 4000
+  fs.mkdirSync(join(store, 'runs'), { recursive: true })
+  for (let i = 0; i < count; i++) fs.writeFileSync(join(store, 'runs', `run-${i}.json`), JSON.stringify(run(`run-${i}`)))
+  let listed
+  traceRunStore(() => { listed = createRunStore(store).listRuns() })
+  assert.equal(listed.length, count)
+}))
+
+await test('importing run tracking leaves the standard streams of the caller blocking', { skip: process.platform !== 'linux' && 'reads /proc/self/fdinfo' }, () => {
+  const url = new URL('../core/skills/run-records/tracking.mjs', import.meta.url).href
+  const code = `const { readFileSync: read, writeFileSync: write } = await import('node:fs')
+    const flags = () => [0, 1].map(fd => /^flags:.*$/m.exec(read('/proc/self/fdinfo/' + fd, 'utf8'))[0])
+    const before = flags(); await import(${JSON.stringify(url)}); write(2, JSON.stringify([before, flags()]))`
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', input: '' })
+  const [before, after] = JSON.parse(child.stderr)
+  assert.deepEqual(after, before)
+})
