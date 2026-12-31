@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, NO_LINUX_STORES } from '../scripts/workflow-harness.mjs'
+import { test } from '../scripts/workflow-harness.mjs'
+import { NO_RUN_RECORDS, traceRunStore } from './run-store-test-support.mjs'
 import { shippedCodexModel, SHIPPED } from './shipped-models.mjs'
 import { ROOT } from '../scripts/configure-agents.mjs'
 import { loadConfig } from '../graphs/autobuild/tool/lib/config.mjs'
@@ -106,29 +107,36 @@ const operations = [
   ['run', s => s.putRun(run)], ['run', s => s.readEvents(run.id)],
   ['event', s => s.readEvents(run.id)], ['event', s => s.appendEvent(event)],
 ]
-await test('operational read failures close descriptors, expose safe IO_ERROR and allow unchanged replay after recovery', { skip: NO_LINUX_STORES }, () => fixture(root => {
+await test('operational read failures close descriptors, expose safe IO_ERROR and allow unchanged replay after recovery', { skip: NO_RUN_RECORDS }, () => fixture(root => {
   const store = createRunStore(root)
   store.putRun(run); store.appendEvent(event)
   const files = { run: join(root, 'runs', `${run.id}.json`), event: join(root, 'events', run.id, `${event.id}.json`) }
   for (const [target, operation] of operations) for (const code of ['EIO', 'EACCES']) {
-    const saved = { readFileSync: fs.readFileSync, openSync: fs.openSync, closeSync: fs.closeSync }
-    const active = new Set()
-    let injected = 0
-    try {
-      fs.openSync = (...args) => { const fd = saved.openSync(...args); active.add(fd); return fd }
-      fs.closeSync = fd => { assert.ok(active.delete(fd)); return saved.closeSync(fd) }
-      fs.readFileSync = (fd, ...args) => {
-        if (typeof fd === 'number' && fs.readlinkSync(`/proc/self/fd/${fd}`) === files[target]) {
-          injected++
-          throw Object.assign(Error('PRIVATE read failure'), { code })
+    if (process.platform === 'darwin') {
+      const trace = traceRunStore(() => {
+        assert.throws(() => operation(store), { code: 'IO_ERROR', message: 'Run store: IO_ERROR' })
+      }, [{ name: 'readFileSync', path: fs.realpathSync(files[target]), code }])
+      assert.equal(trace.filter(e => e.name === 'readFileSync' && e.injected === code).length, 1)
+    } else {
+      const saved = { readFileSync: fs.readFileSync, openSync: fs.openSync, closeSync: fs.closeSync }
+      const active = new Set()
+      let injected = 0
+      try {
+        fs.openSync = (...args) => { const fd = saved.openSync(...args); active.add(fd); return fd }
+        fs.closeSync = fd => { assert.ok(active.delete(fd)); return saved.closeSync(fd) }
+        fs.readFileSync = (fd, ...args) => {
+          if (typeof fd === 'number' && fs.readlinkSync(`/proc/self/fd/${fd}`) === files[target]) {
+            injected++
+            throw Object.assign(Error('PRIVATE read failure'), { code })
+          }
+          return saved.readFileSync(fd, ...args)
         }
-        return saved.readFileSync(fd, ...args)
-      }
-      syncBuiltinESMExports()
-      assert.throws(() => operation(store), { code: 'IO_ERROR', message: 'Run store: IO_ERROR' })
-      assert.equal(injected, 1)
-      assert.equal(active.size, 0)
-    } finally { Object.assign(fs, saved); syncBuiltinESMExports() }
+        syncBuiltinESMExports()
+        assert.throws(() => operation(store), { code: 'IO_ERROR', message: 'Run store: IO_ERROR' })
+        assert.equal(injected, 1)
+        assert.equal(active.size, 0)
+      } finally { Object.assign(fs, saved); syncBuiltinESMExports() }
+    }
     assert.deepEqual(store.readRun(run.id), run)
     assert.deepEqual(store.readEvents(run.id), [event])
     assert.deepEqual(store.putRun(run), { created: false })
@@ -136,7 +144,7 @@ await test('operational read failures close descriptors, expose safe IO_ERROR an
   }
 }))
 
-await test('malformed, schema-invalid and mismatched stored content remains safe CORRUPT across reads and replay', { skip: NO_LINUX_STORES }, () => fixture(root => {
+await test('malformed, schema-invalid and mismatched stored content remains safe CORRUPT across reads and replay', { skip: NO_RUN_RECORDS }, () => fixture(root => {
   const store = createRunStore(root)
   store.putRun(run); store.appendEvent(event)
   for (const [target, operation] of operations) {

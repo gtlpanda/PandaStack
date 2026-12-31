@@ -2,8 +2,7 @@
 // folder with a file in it where it ran, and does not notice the bug. This host could run it, so the pair is a loss.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -11,6 +10,7 @@ import { isolation } from '../graphs/hunt/skills/bughunt/evidence.mjs'
 import { unlock } from '../scripts/evals/hunt-replay-copy.mjs'
 import { gitRead } from '../scripts/evals/hunt-replay-plan.mjs'
 import { test as workflowTest } from '../scripts/workflow-harness.mjs'
+import { replayEnv, replayFolder } from './hunt-replay-folder.mjs'
 
 const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
 const test = direct ? nodeTest : workflowTest
@@ -86,7 +86,7 @@ process.exitCode = status ?? 1
 `
 
 await test('a new version whose test leaves a read-only folder behind loses that pair', { skip: CANNOT_CHECK }, () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-read-only-')))
+  const root = replayFolder('read-only')
   try {
     const at = name => join(root, name)
     versionRepo(at('old'))
@@ -99,7 +99,7 @@ await test('a new version whose test leaves a read-only folder behind loses that
 
     const { stdout, stderr } = spawnSync(process.execPath, [COMMAND, '--old', at('old'), '--new', at('new'), '--items', at('items.json'),
       '--out', at('out'), '--provider', 'codex', '--model', 'test-model', '--effort', 'high', '--run'],
-    { encoding: 'utf8', env: { ...process.env, TMPDIR: at('tmp'), REPLAY_FAKE_DIR: root, PANDASTACK_HUNT_REPLAY_STATE: at('state'), AUTOBUILD_CODEX_BIN: at('cli.mjs') } })
+    { encoding: 'utf8', env: { ...replayEnv(root), TMPDIR: at('tmp'), AUTOBUILD_CODEX_BIN: at('cli.mjs') } })
     const output = `${stdout}${stderr}`
     assert.ok(existsSync(at('out/result.json')), `the replay left no result\n${output}`)
     const { answer, results: [row] } = JSON.parse(readFileSync(at('out/result.json'), 'utf8'))
