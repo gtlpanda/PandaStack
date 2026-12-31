@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-import { CLI, head, loopEnv, project, run } from "../test-fixtures/project.mjs";
+import { CLI, head, leaveRunRegistry, loopEnv, project, run } from "../test-fixtures/project.mjs";
 
 function isAlive(pid) {
   try {
@@ -187,8 +187,10 @@ test("flags alone never mean done: a failing final full gate stops with 16, a pa
   assert.match(green.loopLog, /final full gate: PASS \(CI parity included\)\n.*every feature passes\. Done\./);
 });
 
-test("a stop signal during the final full gate exits 130, never Done or 16", async () => {
+// The loop reaches its gate from another phase of the event loop when an earlier sandboxed run left its registry.
+for (const registry of [false, true]) test(`a stop signal during the final full gate exits 130, never Done or 16${registry ? " (with a run registry)" : ""}`, async () => {
   const root = project(["F-1"]);
+  if (registry) leaveRunRegistry(root);
   const features = path.join(root, "features.json");
   const doc = JSON.parse(readFileSync(features, "utf8"));
   doc.features[0].passes = true;
