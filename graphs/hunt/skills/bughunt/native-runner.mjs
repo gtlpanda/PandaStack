@@ -19,7 +19,7 @@ import { reproductionRules } from './evidence.mjs';
 import { toolkitVersion } from './toolkit-version.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { types } from 'node:util';
-import { DECLINED_NOTE, PROVIDERS, emptyLedger, readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
+import { DECLINED_NOTE, PROVIDERS, emptyLedger, readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence, filesNotLimited } from '../../../../core/skills/findings/findings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../../../..');
@@ -495,7 +495,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   completed.runs[completed.runs.length - 1].status = result.status;
   completed.runs[completed.runs.length - 1].reason = result.reason;
   try {
-    const report = renderReport(completed, readEvidence(join(stateDir, 'evidence')));
+    const report = renderReport(completed, readEvidence(join(stateDir, 'evidence')), filesNotLimited(join(stateDir, 'evidence'), completed));
     writeFileSync(join(stateDir, 'report.md'), report);
     // Final atomic publication is LAST: no PR can see done before rechecks/report.
     writeLedger(ledgerFile, completed);

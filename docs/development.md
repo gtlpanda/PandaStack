@@ -83,7 +83,8 @@ acceptance steps.
 - **Shards:** it runs as three parallel `autobuild check --phase full --shard i/3`
   jobs.
 - **Site QA fixture:** the `fixture` job runs the live browser controls when
-  `graphs/site-qa/**` or the workflow changed, and passes without them otherwise.
+  `graphs/site-qa/**`, the workflow, or the hunt's `evidence.mjs` or `private-files.*`
+  changed, and passes without them otherwise.
 - **The required check:** `main` requires the `test` check, which passes only when
   all three shards and the `fixture` job pass. The branch must be up to date, and admins are included.
 

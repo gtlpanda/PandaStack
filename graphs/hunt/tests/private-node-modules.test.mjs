@@ -145,9 +145,10 @@ await test('a node_modules that cannot be read as a folder has no packages, and 
 }))
 
 const NO_PNPM = NO_ISOLATION || (spawnSync('pnpm', ['--version']).status !== 0 && 'pnpm is not installed')
-for (const [name, script] of [
+for (const [name, script, folder] of [
   ['an install that pnpm starts before the suite does not change the repo\'s packages', 'node suite.test.mjs'],
   ['a suite that installs and removes packages itself changes only its own folder', 'pnpm install --offline && pnpm remove lib && node suite.test.mjs'],
+  ['a suite can install a package that is a folder, which pnpm copies again at every install', 'pnpm install --offline && node suite.test.mjs', true],
 ]) await test(name, { skip: NO_PNPM }, () => fixture(({ repo, state, git, evidence, reproduce }) => {
   const before = listing(join(repo, 'node_modules'))
   reproduce('F1', 'tests/f1.test.mjs', "import assert from 'node:assert/strict'\n")
@@ -157,9 +158,9 @@ for (const [name, script] of [
   assert.match(evidence('fix', state, 'F1'), /^FIX: PASS F1$/m)
   assert.deepEqual(listing(join(repo, 'node_modules')), before)
 }, repo => {
-  // Packed, as a registry package is: pnpm copies a folder package again on every install.
+  // Packed, as a registry package is, or a folder.
   put(join(repo, 'lib/package.json'), '{"name":"lib","version":"1.0.0"}')
   run('pnpm', ['pack', '--pack-destination', repo], { cwd: join(repo, 'lib') })
-  put(join(repo, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: script }, dependencies: { lib: 'file:./lib-1.0.0.tgz' } }))
+  put(join(repo, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: script }, dependencies: { lib: folder ? 'file:./lib' : 'file:./lib-1.0.0.tgz' } }))
   run('pnpm', ['install', '--offline', '--config.verify-deps-before-run=false'], { cwd: repo })
 }))

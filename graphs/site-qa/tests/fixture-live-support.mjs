@@ -149,11 +149,22 @@ export async function liveCase(name, diagnostic, signal) {
         return { entry, nodeModules: fs.realpathSync(join(headCwd, 'node_modules')), executablePath: resolveChromium(entry, headCwd) }
       })
     }, isolation)
-    await audit(name, kit, diagnostic, signal)
+    const observed = []
+    try { await audit(name, kit, diagnostic, signal, observed) }
+    catch (error) { for (const line of evidenceReason(observed)) diagnostic(line); throw error }
   } finally {
     if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved
     if (root) try { fs.rmdirSync(root) } catch (error) { fs.rmSync(root, { recursive: true, force: true }); throw error }
   }
+}
+// The audit names only the stage that failed, so a live case that fails says what its last evidence call saw: its lines,
+// how each run ended with the end of its output, or its error.
+export function evidenceReason(observed) {
+  if (!observed.length) return []
+  const { result, runs, error } = observed.at(-1), tail = run => String(run?.tail ?? '').trimEnd().split('\n').slice(-20)
+  return ['evidence call ' + observed.length + ' of a case that failed:', ...Array.isArray(result?.lines) ? result.lines : [],
+    ...(Array.isArray(runs) ? runs : []).flatMap(run => [`${run?.arm}: exit ${run?.exit}, timed out ${run?.timedOut}, error ${run?.error}`, ...tail(run).map(line => '  ' + line)]),
+    ...error ? ['error: ' + (error.message ?? error)] : []]
 }
 function observeEvidence(state, run, snapshots, {
   readRecord = readEvidenceRecord, noLinks = noSymlinks, stat = fs.lstatSync, ref = reference, readText = read
@@ -187,8 +198,9 @@ function observeEvidence(state, run, snapshots, {
   const bytes = paths.map(readText); bytes.forEach((text, i) => assert.equal(text.includes(marker), runs[i].marker, invalid))
   snapshots.push({ record, startedAt, completedAt: Date.now(), bytes }); return result
 }
+// The packages lie in the repo: of the temporary folder, a run sees no more than that.
 function withBaseFailure(repo, kit, run) {
-  const link = join(repo, 'node_modules'), original = fs.readlinkSync(link), pkg = join(dirname(repo), 'negative-deps', 'playwright')
+  const link = join(repo, 'node_modules'), original = fs.readlinkSync(link), pkg = join(repo, 'negative-deps', 'playwright')
   fs.mkdirSync(pkg, { recursive: true, mode: 0o700 })
   fs.writeFileSync(join(pkg, 'package.json'), '{"main":"entry.mjs"}')
   fs.writeFileSync(join(pkg, 'entry.mjs'), `import { readFileSync } from 'node:fs'
@@ -201,9 +213,19 @@ function withBaseFailure(repo, kit, run) {
   replace(dirname(pkg))
   try { return run() } finally { replace(original); assert.deepEqual([fs.readlinkSync(link), fs.realpathSync(link)], [original, kit.nodeModules]) }
 }
-async function audit(name, kit, diagnostic, signal) {
+async function audit(name, kit, diagnostic, signal, observed) {
   const negative = name === 'base setup failure', regression = negative || name === 'regression'
   const launches = [], claims = [], snapshots = [], { executablePath, nodeModules } = kit
+  const evidence = (state, run) => {
+    const seen = {}; observed.push(seen)
+    try {
+      const result = observeEvidence(state, () => seen.result = run(), snapshots)
+      // The audit goes on where the files of a run cannot be limited. This suite must not: it would pass without the limit.
+      for (const run of snapshots.at(-1).record.runs) assert.equal(run.files, 'export-only', 'the files of a run were not limited: ' + run.files_problem)
+      return result
+    } catch (error) { seen.error = error; throw error }
+    finally { try { seen.runs = readEvidenceRecord(state, 'F1')?.runs } catch (error) { seen.error ??= error } }
+  }
   let publications = 0, measured, baseline, testFile, retained, staged, completed = false, instrumentationError
   const pending = runFixtureAudit({ mode: regression ? 'regression' : 'healthy', executablePath, nodeModules, timeoutMs: 25_000,
     inspectPublished(path) { retained = [fs.readdirSync(dirname(path)), fs.lstatSync(path), readLedger(path, fixtureId)] }
@@ -224,7 +246,7 @@ async function audit(name, kit, diagnostic, signal) {
         launches.push({ cwd: opts.cwd, home: opts.env.HOME, source: read(join(opts.cwd, 'help.mjs')) })
         return spawn(command, args, opts)
       }) }),
-    repro: whileActive(signal, (state, ...args) => observeEvidence(state, () => repro(state, ...args), snapshots)),
+    repro: whileActive(signal, (state, ...args) => evidence(state, () => repro(state, ...args))),
     recheck: whileActive(signal, (state, opts) => {
       try {
         const dir = join(state, 'repro', 'F1'); baseline = readLedger(join(state, 'ledger.json'), fixtureId)
@@ -234,7 +256,7 @@ async function audit(name, kit, diagnostic, signal) {
         assert.deepEqual(JSON.parse(read(join(dir, 'repro.json'))), { test_file: testFile })
         const bytes = renderFixtureTest(executablePath, loadFixture); assert.equal(read(art.path), bytes)
         const trees = () => gitRead(measured.repo, 'rev-parse', 'HEAD', 'HEAD^', 'HEAD^{tree}', 'HEAD~1^{tree}')
-        const before = trees(), run = () => observeEvidence(state, () => recheck(state, opts), snapshots)
+        const before = trees(), run = () => evidence(state, () => recheck(state, opts))
         const result = negative ? withBaseFailure(measured.repo, kit, run) : run()
         assert.deepEqual([trees(), read(art.path)], [before, bytes])
         staged = readLedger(join(state, 'ledger.json'), fixtureId); completed = true; return result

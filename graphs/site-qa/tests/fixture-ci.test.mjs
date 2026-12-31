@@ -99,11 +99,13 @@ await test('only a proven absence of site QA changes skips the fixture', () => {
   try {
     for (const path of ['graphs/site-qa/a.mjs', 'graphs/site-qa/b.mjs', file, 'other.txt']) write(path)
     const first = commit()
-    for (const path of ['other.txt', 'graphs/site-qa-other/a.mjs', 'docs/graphs/site-qa/a.mjs', '.github/workflows/test.yml.bak']) {
+    for (const path of ['other.txt', 'graphs/site-qa-other/a.mjs', 'docs/graphs/site-qa/a.mjs', '.github/workflows/test.yml.bak',
+      'graphs/hunt/skills/bughunt/evidence.mjs.bak', 'graphs/hunt/skills/bughunt/intake.mjs']) {
       write(path); commit()
       assert.deepEqual(detect('HEAD^1'), [0, 'changed=false\n'], path)
     }
     for (const change of [() => write('graphs/site-qa/a.mjs'), () => write(file), () => write('graphs/site-qa/new/c.mjs'),
+      ...['evidence.mjs', 'private-files.mjs', 'private-files.sh'].map(name => () => write('graphs/hunt/skills/bughunt/' + name)),
       () => rmSync(join(repo, 'graphs/site-qa/a.mjs')), () => renameSync(join(repo, 'graphs/site-qa/b.mjs'), join(repo, 'b.mjs'))]) {
       change(); commit()
       assert.deepEqual(detect('HEAD^1'), [0, 'changed=true\n'], String(change))
@@ -135,7 +137,7 @@ function checkCommands(yaml) {
     undefined,
     block(
       'code=0',
-      'git diff --quiet "$BASE" HEAD -- graphs/site-qa .github/workflows/test.yml || code=$?',
+      `git diff --quiet "$BASE" HEAD -- graphs/site-qa .github/workflows/test.yml graphs/hunt/skills/bughunt/evidence.mjs 'graphs/hunt/skills/bughunt/private-files.*' || code=$?`,
       'case "$code" in',
       '  0) changed=false ;;',
       '  1) changed=true ;;',
