@@ -8,7 +8,7 @@ import { project, head } from "../test-fixtures/project.mjs";
 import { loadConfig } from "../lib/config.mjs";
 import { finishCodexBuilder } from "../lib/codex-gate.mjs";
 
-test("Codex builder with no progress entry logs gate FAIL with feedback and returns for a retry", t => {
+test("Codex builder with no progress entry logs gate FAIL with feedback and returns for a retry", async t => {
   const root = project(["current"]);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const config = loadConfig(root, {});
@@ -20,7 +20,7 @@ test("Codex builder with no progress entry logs gate FAIL with feedback and retu
   writeFileSync(path.join(root, config.progressFile), "# progress\n");
   let returned, thrown;
   try {
-    returned = finishCodexBuilder(config, { feature: docBefore.features[0], base, docBefore,
+    returned = await finishCodexBuilder(config, { feature: docBefore.features[0], base, docBefore,
       exitCode: 0, result: { subtype: "success" }, log: message => logs.push(message) });
   } catch (error) { thrown = error; }
   assert.equal(thrown, undefined, `BUGHUNT-F9 finishCodexBuilder threw instead of returning feedback: ${thrown?.message}`);
