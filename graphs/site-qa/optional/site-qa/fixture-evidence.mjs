@@ -92,12 +92,12 @@ export async function collectFixtureEvidence(expected, dependencies) {
     throw Error('Invalid fixture evidence request')
   }
   const { stateDir, timeoutMs } = expected, captures = new Set()
-  let earliest = -Infinity, stage = 'repro'
+  let earliest = -Infinity, stage = 'repro', seen
   async function observe(operation, checkResult) {
     const startedAt = now()
     requireEvidence(Number.isSafeInteger(startedAt) && startedAt >= earliest)
     let result, completedAt
-    try { result = await operation() } finally { completedAt = now() }
+    try { result = seen = await operation() } finally { completedAt = now() }
     requireEvidence(Number.isSafeInteger(completedAt) && completedAt >= startedAt)
     const logs = checkResult(result)
     const snapshot = { record: structuredClone(readEvidenceRecord(stateDir, 'F1')), startedAt, completedAt }
@@ -122,7 +122,8 @@ export async function collectFixtureEvidence(expected, dependencies) {
         lines[2] === 'RECHECK: CORRECTED 1')
     })
     return [first, second]
-  } catch {
+  } catch (error) {
+    if (process.env.SITE_QA_FIXTURE_LIVE) console.error('DIAG ' + stage + ' ' + error?.stack + '\nDIAG result ' + JSON.stringify(seen, null, 1))
     throw Error(`Fixture ${stage} failed`)
   }
 }
