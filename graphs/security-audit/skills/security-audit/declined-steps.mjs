@@ -7,7 +7,7 @@
 // declined.json: { version: 1, provider, known: [step], gaps: [step], unreadable: [{ run, why }] }. `known` is every step the provider declined at this commit; `gaps` are the ones
 // this run goes without: every step declined in it, and each it needed that another run saw declined. The report names them, and they keep the run from being complete; `unreadable` are other runs whose journal could not be read.
 import { join } from 'node:path'
-import { markIncomplete, readJson, refuse, writeJson } from './audit-run.mjs'
+import { endingReason, markIncomplete, readJson, refuse, writeJson } from './audit-run.mjs'
 
 export const DECLINED_FILE = 'declined.json'
 export const PROVIDER_DECLINED = 'provider_declined'   // PandaStack's own incomplete_reason
@@ -20,6 +20,8 @@ const isObj = v => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isText = v => typeof v === 'string' && v !== ''
 const texts = v => Array.isArray(v) && v.every(isText)
 
+// Why the run is incomplete, or will be when it ends, or null: the reason it has, and with none a step the provider declined, which is a gap. `next` must not ask this: such a gap stops no hunt.
+export const reasonToEnd = (meta, declined) => endingReason(meta) ?? (meta.run_status === 'in_progress' && declined?.gaps.length ? PROVIDER_DECLINED : null)
 // What the run knows, or null for a run with no file. A file that is not what this module wrote is refused: guessing could send a declined step again.
 export function readDeclined(runDir) {
   const d = readJson(join(runDir, DECLINED_FILE))

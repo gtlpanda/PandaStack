@@ -16,14 +16,15 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, closeSync, fstatSync, fsyncSync, openSync, readSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { FINDINGS_FAILED, FINDINGS_REJECTED, LEDGER_FAILED, LEDGER_REJECTED, Usage, advanceState, appendEvent, formatNext, loadRun, markIncomplete, nextStep, readJson, refuse, STATUSES } from './audit-run.mjs'
+import { FINDINGS_FAILED, FINDINGS_REJECTED, LEDGER_FAILED, LEDGER_REJECTED, REASONS, Usage, advanceState, appendEvent, endingReason, formatNext, loadRun, markIncomplete, nextStep, readJson, refuse, STATUSES } from './audit-run.mjs'
 import { COMPLETE_CHECK_FAILED, byFingerprint, completeProblems, decisionsOf, finishRun, linkCheck, readPool } from './audit-findings.mjs'
 import { LEDGER_FILE, MAX_CANDIDATE_BYTES, hunterRan, needsSecondPass } from './audit-ledger.mjs'
 import { QUICK_DEFERRED, rulesOf } from './audit-profile.mjs'
 import { validateFindingsFile, validateLedgerFile } from './upstream.mjs'
 import { cell, code, fence, fenceTag, inline, plain, plural, where } from './audit-md.mjs'
 import { metadataProblems, validateRunAuthority } from './audit-run.mjs'
-import { PROVIDER_DECLINED, readDeclined } from './declined-steps.mjs'
+import { PROVIDER_DECLINED, STEPS, readDeclined } from './declined-steps.mjs'
+import { STAGE_TOO_LARGE, criticsOf } from './audit-stage.mjs'
 import { parsePool, parseDecisions } from './audit-findings.mjs'
 import { criticResultProblems } from './audit-ledger.mjs'
 import { validateFindingsDocument, validateLedgerDocument } from './upstream.mjs'
@@ -44,7 +45,7 @@ const rank = s => { const i = SEVERITIES.indexOf(s); return i < 0 ? SEVERITIES.l
 const WHY = {
   budget_cannot_fund_reconnaissance_and_reserves: 'the budget could not fund reconnaissance and the reserves, so no audit pass ran',
   budget_cannot_reserve_critics_and_validation: 'a wave the reserves left no room for was deferred',
-  critic_budget_exhausted: 'the budget no longer covered the final critic: the final-clean critic did not run, and no clean-coverage claim is made',
+  critic_budget_exhausted: 'the budget no longer covered the rest of the hunt and its critics, so hunting stopped, and no clean-coverage claim is made',
   validation_budget_exhausted: 'a candidate or a record could not be given an independent verifier (the budget could not fund one, or its verifier\'s result was unusable twice), so it is unresolved and is not a finding',
   [QUICK_DEFERRED]: 'the quick profile deferred what its one critic found',
   confirmed_without_local_evidence: 'a verifier insisted on confirmed, and this audit executes no target code to back it',
@@ -72,7 +73,7 @@ export function reportContext(runDir, rejected = { findings: null, ledger: null 
   const researched = list(readJson(join(runDir, 'recon-facts.json'))?.facts).filter(f => isObj(f) && list(f.items).length > 0).map(f => f.agent)
   const link = ledger ? linkCheck({ runDir, records, ledger, decisions, pool, meta }) : { problems: [], unresolved: [] }
   const missing = rejected.findings !== null && rejected.findings !== MISSING ? FINDINGS_REJECTED : meta.incomplete_reason ?? 'no_record_written'
-  return { meta, state, ledger, records, decisions, rejected, declined: readDeclined(runDir), researched, priors: Array.isArray(priors) ? priors : [], critic: isObj(critic) ? critic : null, unresolved: unresolvedOf({ meta, records, decisions, pool, link, missing }), problems: [...rejectionProblems(rejected), ...problemsOf(runDir, meta)] }
+  return { meta, state, ledger, records, decisions, rejected, declined: readDeclined(runDir), researched, priors: Array.isArray(priors) ? priors : [], critic: isObj(critic) ? critic : null, critics: criticsOf(runDir, meta), queued: list(readJson(join(runDir, 'uncovered.json'))).filter(isObj), unresolved: unresolvedOf({ meta, records, decisions, pool, link, missing }), problems: [...rejectionProblems(rejected), ...problemsOf(runDir, meta)] }
 }
 // Why a file is not read: what upstream's validator said when it rejected the file, or that a run marked complete has no such file (complete-check requires both).
 export const MISSING = 'the file is missing'
@@ -289,8 +290,48 @@ function criticCaveat(kind, rules) {
   return ` It was the one final critic the ${rules.profile} profile runs, so no final-clean critic ran, by design: coverage is not claimed to be clean.`
 }
 
+// Which critic was due after the last one that answered, and gave nothing, or null. A profile's final critic is always due once hunting has stopped after a post-wave one; after a final-clean critic
+// another is due only when units were made of what it found and hunting stopped before they had their own.
+function missingCritic({ meta, state, ledger, declined, critics: { last } }) {
+  if (state.wave > last.wave && hunterRan(meta, ledger, state.wave)) return `The critic of wave ${state.wave}`
+  if (last.kind !== 'final-clean') return rulesOf(meta).finalCleanCritic ? 'The final-clean critic' : null
+  const stopped = [REASONS.critic, STAGE_TOO_LARGE].includes(meta.incomplete_reason) || declined?.gaps.includes(STEPS.critic)
+  return last.minted && stopped ? 'The next final-clean critic' : null
+}
+
+// What the last critic said, which one gave nothing after it and why, and the work a critic or a hunter asked for that nobody did.
+const NO_CLEAN_CLAIM = 'No clean-coverage claim is made.'
+function finalCriticLines(ctx) {
+  const { meta, state, ledger, critic, declined, queued, critics: { last, asked } } = ctx, rules = rulesOf(meta)
+  const spent = meta.incomplete_reason === REASONS.critic, refused = step => !spent && declined?.gaps.includes(step)
+  const why = step => (spent ? 'the budget no longer covered it' : refused(step) ? `${inline(declined.provider, 40)} declined it` : `hunting stopped (${code(meta.incomplete_reason, 80)})`)
+  const failed = asked && !refused(STEPS.critic), gave = failed ? 'gave no usable result, and was not asked again' : 'did not run'
+  const said = (kind, wave, c) => `The last critic was the ${plain(kind, 20)} critic of wave ${wave}: it proposed ${plural(list(c.missing_units).length, 'missing unit')} and ${plural(list(c.reassign_ids).length, 'reassignment')}, and said stop ${c.stop === true}.${criticCaveat(kind, rules)}`
+  if (last === null) {
+    // A run directory without the critic's stage: only stage-state.json and critic.json are left to go by.
+    if (state.critic_kind && critic && !spent) return [said(state.critic_kind, state.wave, critic)]
+    if (meta.run_status !== 'incomplete') return ['No coverage critic ran.']
+    // Upstream has a run whose budget is gone say so of its final-clean critic by name.
+    const named = spent && !failed && rules.finalCleanCritic ? '. The final-clean critic did not run' : ''
+    return [`${failed ? `The first coverage critic ${gave}` : `No coverage critic ran${named}`}: ${why(STEPS.critic)}. ${NO_CLEAN_CLAIM}`, ...undone(ledger, [], queued)]
+  }
+  const missing = missingCritic(ctx), dropped = meta.run_status === 'incomplete' && !last.minted
+  return [[...(missing ? [`${missing} ${gave}: ${why(STEPS.critic)}.`] : []), said(last.kind, last.wave, last.result),
+    ...(dropped ? [`What it asked for was not made into work: ${why(STEPS.mint)}.`] : []), ...(missing || dropped ? [NO_CLEAN_CLAIM] : [])].join(' '),
+  ...undone(ledger, dropped ? last.result.reassign_ids : [], [...(dropped ? last.result.missing_units : []), ...queued])]
+}
+// `again` are units a critic wanted hunted again, `gaps` what a critic or a hunter reported and no unit was made of. Their words are the audited repository's as much as ours: the fixed word in
+// front of each keeps one that starts like a heading or a list from being one.
+function undone(ledger, again, gaps) {
+  const block = (title, rows) => (rows.length ? ['', `${title}: ${rows.length}.`, '', ...rows.slice(0, MAX_LISTED), ...(rows.length > MAX_LISTED ? [`- …and ${rows.length - MAX_LISTED} more.`] : [])] : [])
+  return [
+    ...block('Units a critic asked to have hunted again, which nobody did', [...new Set(again)].map(id => { const [u] = unitsOf(ledger, [id]); return `- unit: ${u ? labelOf(u) : code(id, 400)}` })),
+    ...block('Gaps that were reported and not made into units, so nobody looked at them', gaps.map(g => `- gap: ${labelOf(g)}: ${inline(g.reason, 200)}`)),
+  ]
+}
+
 function coverageSection(ctx) {
-  const { ledger, state, critic, meta } = ctx
+  const { ledger } = ctx
   const out = ['## Coverage summary', '']
   if (!ledger) return [...out, ctx.rejected.ledger !== null ? `${unread('coverage-ledger.json', ctx.rejected.ledger)}: no coverage claim is made.` : 'No coverage ledger was written: no coverage claim is made.']
   const counts = countBy(ledger, u => u.status)
@@ -306,9 +347,7 @@ function coverageSection(ctx) {
   const quickDeferred = ledger.filter(u => u.status === 'deferred' && list(u.unresolved).includes(QUICK_DEFERRED)).length
   if (quickDeferred) out.push('', `Units deferred as \`${QUICK_DEFERRED}\` (found by the one critic, reopened by it, or not reached by the one wave): ${quickDeferred}. The quick profile does not hunt them.`)
   out.push('', '### Final critic', '')
-  if (meta.incomplete_reason === 'critic_budget_exhausted') out.push('The final-clean critic did not run: the budget no longer covered it. No clean-coverage claim is made.')
-  else if (!state.critic_kind || !critic) out.push('No coverage critic ran.')
-  else out.push(`The last critic was the ${plain(state.critic_kind, 20)} critic of wave ${state.wave}: it proposed ${plural(list(critic.missing_units).length, 'missing unit')} and ${plural(list(critic.reassign_ids).length, 'reassignment')}, and said stop ${critic.stop === true}.${criticCaveat(state.critic_kind, rulesOf(meta))}`)
+  out.push(...finalCriticLines(ctx))
   return out
 }
 
@@ -345,7 +384,9 @@ function needsDetail(ctx, r) {
 }
 
 // ---------- observational partial checkpoints (never advance the audit) ----------
-const PARTIAL_VERSION = 'partial-report-v2'
+// A new generation of these inputs makes the last report stale, and no agent is sent while it is (native-checkpoints.mjs). So declined.json, which changes while agents run, is not among them: that a
+// decline which stops no hunt will end the run incomplete is for `audit-run.mjs status` to say.
+const PARTIAL_VERSION = 'partial-report-v3'
 const MIB = 1024 * 1024, REPORT_LIMIT = 16 * MIB, POINTER_LIMIT = 64 * 1024
 const PARTIAL_INPUTS = Object.freeze({ 'run-metadata.json': MIB, 'stage-state.json': MIB,
   'coverage-ledger.json': 5 * MIB, 'candidates.json': REPORT_LIMIT, 'decisions.json': REPORT_LIMIT,
@@ -511,7 +552,7 @@ export function partialReportContext(runDir) {
   const binding = { rendererVersion: PARTIAL_VERSION, identityDigest: digestJson(identity), journalDigest, budgetEvidence,
     journalStatus: journal.status, journalError, artifacts: Object.fromEntries(Object.entries(inputs).map(([n, a]) => [n, a.binding])),
     stable: Object.values(inputs).every(a => a.stable) }
-  return { version: 1, identity, stage, profile: meta.profile, runStatus: meta.run_status, incompleteReason: meta.incomplete_reason ?? null,
+  return { version: 1, identity, stage, profile: meta.profile, runStatus: meta.run_status, incompleteReason: endingReason(meta),
     binding, generationKey: digestJson(binding), budgetEvidence, journal, coverage, leads, blockers, awaitingSemantic, historicalFinalRecords }
 }
 
@@ -604,7 +645,7 @@ export function buildPartialReport(context) {
     `- Source commit: ${full(c.identity.sourceRef.commit)}; tree: ${full(c.identity.sourceRef.tree)}`,
     `- Snapshot generation: ${c.generationKey}`,
     `- Stage: ${full(finiteJson(c.stage))}; profile: ${full(c.profile)}`,
-    `- Actual run status: ${full(c.runStatus)}; reason: ${full(c.incompleteReason ?? '(none)')}`,
+    `- Actual run status: ${full(c.runStatus)}; reason: ${full(c.incompleteReason ?? '(none recorded)')}`,
     '- Report completeness: PARTIAL / NOT FINAL, independent of actual run status.', '',
     'Source-only evidence. No target code was executed. This report establishes no final verification, new confirmed finding or severity.', '',
     '## Durable dispatch progress', '',

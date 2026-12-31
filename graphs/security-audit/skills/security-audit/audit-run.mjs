@@ -26,7 +26,7 @@
 // 'final-clean', updated: <ISO time> } (and write_failed: true after a write-findings that could not write findings.json). `last` is the last step whose result is saved; the helper or the
 // session that saves a step's result calls advanceState. plan-wave sets wave to the wave it planned (a hunt saved
 // without it takes the next number); critic_kind is set when a critic result is saved and read by the step that
-// applies it. run_status leaves in_progress only through the complete-check of audit-findings.mjs (complete) or
+// applies it (plan-wave moves wave on and leaves it: which wave a saved critic is of, criticsOf in audit-stage.mjs says). run_status leaves in_progress only through the complete-check of audit-findings.mjs (complete) or
 // a gate that records the reason (incomplete): `next` refuses a written report while it is still in_progress.
 //
 // A command's last line is "AUDIT: OK ..." and exit 0, or "AUDIT: FAIL <reason>" and exit 1 (a gate refused or a
@@ -38,6 +38,7 @@ import { buildEnv, git as rawGit, tail } from '../../../build/skills/build-app/d
 import { VENDOR_DIR, isSafeRelativePath, validateFindingsFile, validateLedgerFile } from './upstream.mjs'
 import { PROFILES, QUICK_DEFERRED, rulesOf } from './audit-profile.mjs'
 import { inspectSnapshotProtection } from './snapshot-protection.mjs'
+import { readDeclined, reasonToEnd } from './declined-steps.mjs'
 
 // Every git call here runs without the target's hooks or fsmonitor: both are config a repo may set with a
 // relative path, which resolves inside the checkout, the code under audit. A local copy of the flags in
@@ -618,7 +619,7 @@ function validateRunState(state, runDir) {
 
 function statusLines(runDir) {
   const run = loadRun(runDir)
-  const { meta, state, ledger, findings } = run
+  const { meta, state, ledger, findings } = run, reason = reasonToEnd(meta, readDeclined(runDir))
   const tally = (items, keys, of) => keys.map(k => `${k} ${items.filter(i => of(i) === k).length}`).join(', ')
   const spent = `${meta.agents_spent}${meta.budget === null ? ' (no budget set)' : ` of ${meta.budget} (${Math.max(0, meta.budget - meta.agents_spent)} left)`}`
   let next
@@ -626,7 +627,7 @@ function statusLines(runDir) {
   const priors = readJson(join(runDir, 'prior-runs.json'))
   const events = (readText(join(runDir, 'events.jsonl')) ?? '').split('\n').filter(Boolean).length
   return [
-    `run ${meta.run_id} (${meta.repo}): profile ${meta.profile}, ${meta.run_status}${meta.incomplete_reason ? ` (${meta.incomplete_reason})` : ''}`,
+    `run ${meta.run_id} (${meta.repo}): profile ${meta.profile}, ${meta.run_status}${reason === null ? '' : meta.run_status === 'incomplete' ? ` (${reason})` : `, will end incomplete (${reason})`}`,
     `source: ${str(meta.source_ref?.commit)?.slice(0, 12)}${meta.source_ref?.dirty ? ' (the working tree had uncommitted changes, not audited)' : ''}`,
     `last step: ${state.last}, wave ${state.wave}`,
     `ledger: ${Array.isArray(ledger) ? `${ledger.length} units: ${tally(ledger, STATUSES, u => u?.status)}` : 'not written yet'}`,

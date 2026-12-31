@@ -17,7 +17,7 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Refusal, Usage, loadRun, nextStep, parseInitArgs, raiseBudget, readJson, writeJson } from './audit-run.mjs'
-import { readDeclined } from './declined-steps.mjs'
+import { readDeclined, reasonToEnd } from './declined-steps.mjs'
 import { openAuditJournal } from './dispatch-journal.mjs'
 import { projectDeclines } from './native-declines.mjs'
 import { runNativeAuditStage } from './native-stage.mjs'
@@ -145,7 +145,13 @@ function openJournal(runDir, native, grant, log) {
 function summary(runDir) {
   const { meta } = loadRun(runDir)
   const gaps = readDeclined(runDir)?.gaps ?? []
-  return `status=${meta.run_status} agents_spent=${meta.agents_spent}${meta.budget === null ? '' : ` budget=${meta.budget}`}${gaps.length ? ` declined=${gaps.length}` : ''}`
+  return `status=${meta.run_status}${meta.run_status === 'incomplete' ? ` reason=${oneLine(meta.incomplete_reason)}` : ''} agents_spent=${meta.agents_spent}${meta.budget === null ? '' : ` budget=${meta.budget}`}${gaps.length ? ` declined=${gaps.length}` : ''}`
+}
+
+// What a paused run says of its end, when that is settled already.
+function endsFor(runDir) {
+  const reason = reasonToEnd(loadRun(runDir).meta, readDeclined(runDir))
+  return reason === null ? '' : ` (the run will end incomplete: ${oneLine(reason)})`
 }
 
 // The end of a run: its three reports exist and are not empty, and the status says whether the pass was complete.
@@ -192,7 +198,7 @@ async function drive(runDir, own, log) {
       const next = nextStep(loadRun(runDir))
       if (next.step === 'done') break
       projectDeclines(runDir)   // before every step, a helper's too: no unit declined here or in another run at this commit is planned again
-      if (stopRequested || controller.signal.aborted) return { code: 3, line: `AUDIT: PAUSED interrupted between stages; resume with: audit-native.mjs resume ${runDir}` }
+      if (stopRequested || controller.signal.aborted) return { code: 3, line: `AUDIT: PAUSED interrupted between stages; resume with: audit-native.mjs resume ${runDir}${endsFor(runDir)}` }
       if (Object.hasOwn(HELPER_COMMANDS, next.step)) {
         if (!runHelper(next.step, runDir, log)) return helperRefused(next.step, runDir)
         // A helper that said OK must have moved the run on; one that did not would be asked again forever.
@@ -210,7 +216,7 @@ async function drive(runDir, own, log) {
           // Only a budget pause is resumable here. An uncertain leaf stays held (the journal has no reconciliation): the run keeps what it has.
           const how = blockers.includes('paused_uncertain') ? 'a leaf is held as uncertain and this version cannot reconcile it: the run cannot continue; its retained evidence is in the run directory'
             : `resume with: audit-native.mjs resume ${runDir}${blockers.includes('paused_budget') ? ' --grant <more, up to the maximum>' : ''}`
-          return { code: 3, line: `AUDIT: PAUSED blockers=${blockers.join(',')}; ${how}` }
+          return { code: 3, line: `AUDIT: PAUSED blockers=${blockers.join(',')}; ${how}${endsFor(runDir)}` }
         }
         if (!(e instanceof Refusal)) return { code: 1, line: `AUDIT: FAIL ${oneLine(e?.code ?? e?.message)} at ${next.step}; run ${runDir} is left as it is` }
         // A refusal is a rejected result or a gate: ask `next` again, as the skill says, and stop on a third identical failure in a row. A gate that settled the step (a decline, a spent

@@ -224,6 +224,19 @@ export function criticInput(runDir, run, next) {
   }
 }
 
+// The newest critic that answered, `last`: its kind, wave and result, from the stage that holds all three (stage-state.json has one `wave`, which the next wave moves on), and whether the units
+// for what it found were made (`minted`; a minter's result the ledger refused is saved too, and named in MINT_FEEDBACK). `asked` says a critic was sent after it that gave no usable result.
+const CRITIC_STAGE = /^critic-(post-wave|final-clean)-w(\d+)$/
+export function criticsOf(runDir, meta) {
+  const stages = listStages(runDir), refused = new Set(readAttempts(runDir, MINT_FEEDBACK).map(a => a.stage))
+  const answer = st => { let r; try { r = readJson(join(st.dir, 'result.json')) } catch { r = undefined }; return isObj(r) && r.status === 'done' && isObj(r.results) ? r.results : null }
+  const found = stages.filter(st => CRITIC_STAGE.test(st.label)).map(st => ({ ...st, result: answer(st)?.critic })).findLast(st => st.result !== undefined && criticResultProblems(st.result).length === 0)
+  const asked = Object.entries(isObj(meta.stage_spend) ? meta.stage_spend : {}).some(([name, agents]) => agents > 0 && Number(/^(\d+)-critic-/.exec(name)?.[1] ?? 0) > (found?.seq ?? 0))
+  if (found === undefined) return { last: null, asked }
+  const [, kind, wave] = CRITIC_STAGE.exec(found.label)
+  return { last: { kind, wave: Number(wave), result: found.result, minted: stages.some(st => st.label === `mint-${kind}-w${wave}` && answer(st) !== null && !refused.has(st.name)) }, asked }
+}
+
 // What the critic returned, as apply saved it. When critic.json is missing or damaged after the critic step was saved, the critic stage cannot be run
 // again (`next` is past it), so it is rebuilt from the newest applied critic stage's result, which holds the same JSON; with none, the refusal says so.
 function readCritic(runDir, run) {
@@ -231,12 +244,10 @@ function readCritic(runDir, run) {
   let critic
   try { critic = readJson(join(runDir, 'critic.json')) } catch { critic = undefined }   // a file that is not JSON is as good as none
   if (valid(critic)) return critic
-  const saved = listStages(runDir).filter(st => st.done && st.label.startsWith('critic-')).at(-1)
-  const result = saved && readJson(join(saved.dir, 'result.json'))
-  const input = saved && readJson(join(saved.dir, 'input.json'))
-  if (isObj(result) && result.status === 'done' && isObj(result.results) && valid(result.results.critic) && isObj(input) && input.kind === run.state.critic_kind) {
-    writeJson(join(runDir, 'critic.json'), result.results.critic)
-    return result.results.critic
+  const { last } = criticsOf(runDir, run.meta)
+  if (last !== null && last.kind === run.state.critic_kind) {
+    writeJson(join(runDir, 'critic.json'), last.result)
+    return last.result
   }
   return refuse('critic.json is missing or not what apply wrote, and no applied critic stage holds its result to rebuild it from: the critic step is saved, so the critic stage cannot be run again from here')
 }
