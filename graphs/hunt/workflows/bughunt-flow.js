@@ -99,6 +99,9 @@ const GATES = {
 const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
 const BLOCKING = ['CRITICAL', 'HIGH']
 const LENSES = ['logic', 'contract', 'concurrency', 'security', 'errors', 'regression']
+// The step that writes the test of a confirmed finding. A hunt can leave it to another provider, as it can a lens.
+const REPRODUCE = 'reproduce'
+const FILL_STEPS = [...LENSES, REPRODUCE]
 // Who can run a lens. A split hunt assigns a lens to one of them by configuration before the hunt.
 const PROVIDERS = ['codex', 'claude']
 const CONFIDENCE_FLOOR = 60   // a candidate below this is dropped before anyone spends a call on it
@@ -362,29 +365,37 @@ const FOLLOW_UP = A.followUp === true
 //   provider: who runs this graph ('codex' | 'claude'); stamped on every coverage row it hunted.
 //   elsewhere: {lens: provider}: routed lenses this run must not hunt. Each gets a not_covered row naming the
 //     provider it is assigned to; they take no hunter slot. review-status counts them only when a fill covers them.
+//     "reproduce" leaves the tests of the confirmed findings: each such finding stays confirmed and names that provider.
 //   only: [lens]: a fill run, the split hunt's other leg. It hunts exactly these lenses at the same head, with no
 //     impact mapper (priorImpact, the first leg's impact record, gives the hunters its paths) and no earlier
 //     findings: it saves its own ledger, and no leg settles the other's findings.
+//   owed: the confirmed findings a fill with "reproduce" is for, under the hunt's ids. It only tests them.
 const PROVIDER = A.provider === undefined ? null : A.provider
 const ELSEWHERE = A.elsewhere === undefined ? null : A.elsewhere
 const ONLY = A.only === undefined ? null : A.only
+const OWED = Array.isArray(A.owed) ? A.owed : []
 const PRIOR_IMPACT = A.priorImpact && typeof A.priorImpact === 'object' && T && A.priorImpact.head === T.head
   && Array.isArray(A.priorImpact.paths) && Array.isArray(A.priorImpact.symbols) ? A.priorImpact : null
 function splitProblem() {
+  const owedOk = OWED.length > 0 && new Set(OWED.map(f => f && f.finding_id)).size === OWED.length
+    && OWED.every(f => f && /^F[1-9][0-9]*$/.test(f.finding_id) && f.verification_status === 'confirmed' && T && f.head === T.head && !candidateProblems(f).length)
+  if (Array.isArray(ONLY) && ONLY.includes(REPRODUCE) ? !owedOk : A.owed !== undefined) return 'args.owed must list the confirmed findings a reproduce fill is for, and nothing else may set it'
   if (ELSEWHERE === null && ONLY === null) return PROVIDER === null || PROVIDERS.includes(PROVIDER) ? null : `args.provider must be one of ${PROVIDERS.join(', ')}`
   if (!PROVIDERS.includes(PROVIDER)) return `args.provider must be one of ${PROVIDERS.join(', ')} when lenses are assigned or filled`
   if (ELSEWHERE !== null && ONLY !== null) return 'args.elsewhere and args.only cannot both be set'
   if (ELSEWHERE !== null) {
     if (!ELSEWHERE || typeof ELSEWHERE !== 'object' || Array.isArray(ELSEWHERE)
-      || !Object.entries(ELSEWHERE).every(([lens, p]) => LENSES.includes(lens) && PROVIDERS.includes(p))) return `args.elsewhere must map lens names to ${PROVIDERS.join(' or ')}`
+      || !Object.entries(ELSEWHERE).every(([lens, p]) => FILL_STEPS.includes(lens) && PROVIDERS.includes(p))) return `args.elsewhere must map lens names to ${PROVIDERS.join(' or ')}`
     if (Object.values(ELSEWHERE).includes(PROVIDER)) return `args.elsewhere must assign lenses to another provider than ${PROVIDER}`
+    if (ELSEWHERE[REPRODUCE] && MODE !== 'discover') return 'only a discover run can leave its tests to another provider: a repair needs them'
   }
-  if (ONLY !== null && (!Array.isArray(ONLY) || !ONLY.length || !ONLY.every(l => LENSES.includes(l)) || new Set(ONLY).size !== ONLY.length)) {
+  if (ONLY !== null && (!Array.isArray(ONLY) || !ONLY.length || !ONLY.every(l => FILL_STEPS.includes(l)) || new Set(ONLY).size !== ONLY.length)) {
     return 'args.only must list distinct lens names'
   }
   if (ONLY !== null && PRIOR.length) return 'a fill run takes no earlier findings (args.prior must be empty): each leg settles only its own'
   // Every fill lens is hunted: a lens past the cap would be recorded as filled although no hunter ran it.
-  if (ONLY !== null && ONLY.length > MAX_HUNTERS) return `args.only lists ${ONLY.length} lenses, over the ${MAX_HUNTERS}-hunter cap`
+  const huntsOnly = ONLY === null ? 0 : ONLY.filter(l => l !== REPRODUCE).length
+  if (huntsOnly > MAX_HUNTERS) return `args.only lists ${huntsOnly} lenses, over the ${MAX_HUNTERS}-hunter cap`
   return null
 }
 // declinedReproductions: the findings this provider already declined to reproduce at this commit, or 'all' when it is not
@@ -713,6 +724,26 @@ async function runEvidence(f, kind) {
 const INSTALL_HINT = ' (run install.sh; the agent types load in a new session)'
 const installHintFor = error => error.includes('not found') ? INSTALL_HINT : ''
 const firstRecordedError = node => ledger.history.find(h => h.node === node && typeof h.error === 'string')
+// Why no step of `node` gave a result, for an escalation: `who` was asked once for each of `names`.
+function everyStepFailed(node, who, what, names) {
+  const error = firstRecordedError(node)
+  return error ? `${who} failed for every ${what} (${names.join(', ')}): ${error.error}${installHintFor(error.error)}`
+    : `${who} returned no result for every ${what} (${names.join(', ')})`
+}
+// Why a run whose steps all gave nothing ends, or null when it goes on: one step answered, or the provider declined each one
+// (a gap another provider may fill). `asked` holds one {node, who, what, names, answers} per stage that started.
+function nothingAnswered(asked) {
+  const failed = asked.filter(({ node, names }) => !names.every(name => declinedNow(`${node}: ${name}`)))
+  if (!failed.length || asked.some(({ answers }) => answers.some(Boolean))) return null
+  return failed.map(({ node, who, what, names }) => everyStepFailed(node, who, what, names)).join('; ')
+}
+// What the record says of one step that gave nothing. A fill adds the error, since nobody can start it again at this head to
+// see it: cut short and without the session's agent names, because the report can become the text of a pull request.
+function returnedNothing(who, label) {
+  const row = ONLY && !declinedNow(label) ? ledger.history.find(h => h.label === label && typeof h.error === 'string') : null
+  const error = row ? oneLine(row.error).replace(/ ?Available agents:.*$/i, '').slice(0, 200) : ''
+  return `the ${who} returned nothing${error ? `: ${error}` : ''}`
+}
 // Why the impact mapper gave no map, for an escalation.
 function mapperFailure() {
   const error = firstRecordedError('impact')
@@ -726,7 +757,7 @@ if (!T || typeof T.head !== 'string' || typeof T.mergeBase !== 'string' || !Arra
 if (!MODES.includes(MODE)) return finish('escalate', `mode "${MODE}" is not one of ${MODES.join(', ')}`)
 const splitError = splitProblem()
 if (splitError) return finish('escalate', splitError)
-if (ONLY) ledger.fill = { lenses: LENS_ORDER.filter(l => ONLY.includes(l)), provider: PROVIDER }
+if (ONLY) ledger.fill = { lenses: [...LENS_ORDER, REPRODUCE].filter(l => ONLY.includes(l)), provider: PROVIDER, ...(OWED.length ? { owed: OWED.map(f => f.finding_id) } : {}) }
 if (REPRO_SKIP_REASON) ledger.reproductionSkipReason = REPRO_SKIP_REASON
 log(`${T.label}: ${IN.files.length} changed file(s); ${PRIOR.length} earlier finding(s)`)
 
@@ -777,16 +808,18 @@ if (!lenses.length && Object.keys(assigned).length) {
   // A leg that hunts nothing is done only when its impact map is: a failed mapper is never a finished hunt.
   if (!impact && !ONLY) return finish('escalate', `${mapperFailure()}; every routed lens is assigned to another provider (${Object.keys(assigned).join(', ')}), so nothing was hunted`)
   ledger.findings = mergeFindings(PRIOR, [], T.head).findings
+  leaveTests()
   return finish('done', `every routed lens is assigned to another provider (${Object.keys(assigned).join(', ')}); none was hunted here`)
 }
-if (!lenses.length) {
+if (!lenses.length && !OWED.length) {
   if (!impact) return finish('escalate', `${mapperFailure()}; intake routed no lens, so nothing was hunted`)
   ledger.findings = mergeFindings(PRIOR, [], T.head).findings
+  leaveTests()
   return finish('done', 'the change has no code or tests for any lens to hunt in')
 }
 
 // ----- hunt -----
-phase('Hunt')
+if (lenses.length) phase('Hunt')
 // One hunter per lens; the answers come back in the order of `list`.
 async function huntLenses(list, promptOf) {
   const huntLens = lens => reviewNode('hunt', `hunt: ${lens}`, promptOf(lens), HUNT_SCHEMA)
@@ -797,12 +830,11 @@ async function huntLenses(list, promptOf) {
 }
 const beforeHunt = budget && budget.total ? budget.remaining() : null
 const hunts = await huntLenses(lenses, huntPrompt)
-// A lens the provider declined is a gap another provider may fill, so a hunt where every hunter was declined still finishes.
-if (hunts.every(h => !h) && !lenses.every(lens => declinedNow(`hunt: ${lens}`))) {
-  const error = firstRecordedError('hunt')
-  return finish('escalate', error
-    ? `hunter failed for every lens (${lenses.join(', ')}): ${error.error}${installHintFor(error.error)}`
-    : `hunter returned no result for every lens (${lenses.join(', ')})`)
+const huntersAsked = { node: 'hunt', who: 'hunter', what: 'lens', names: lenses, answers: hunts }
+// A fill that owes tests goes on: they do not depend on a hunter, and no second fill starts at this head (see Reproduce).
+if (!OWED.length) {
+  const why = nothingAnswered([huntersAsked])
+  if (why) return finish('escalate', why)
 }
 
 // ----- follow-up -----
@@ -842,7 +874,7 @@ const candidates = []
 lenses.forEach((lens, i) => {
   const h = hunts[i]
   if (!h) {
-    ledger.coverage.push(stamped({ lens, status: 'not_covered', note: 'the hunter returned nothing', areas: 0 }))
+    ledger.coverage.push(stamped({ lens, status: 'not_covered', note: returnedNothing('hunter', `hunt: ${lens}`), areas: 0 }))
     return
   }
   if (h.lens_token !== LENS_TOKENS[lens]) {
@@ -882,6 +914,7 @@ lenses.forEach((lens, i) => {
 // Most severe and most confident first, so ids and the cap are deterministic.
 candidates.sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || b.confidence - a.confidence)
 const merged = mergeFindings(PRIOR, candidates, T.head)
+if (OWED.length) numberAfterOwed(merged)
 let findings = merged.findings
 let added = merged.added
 if (added.length > MAX_FINDINGS) {
@@ -893,10 +926,39 @@ if (added.length > MAX_FINDINGS) {
   findings = findings.filter(f => !over.has(f.finding_id))
   added = added.slice(0, MAX_FINDINGS)
 }
-ledger.findings = findings
+ledger.findings = [...OWED.map(f => ({ ...f, history: [...f.history], test_results: [] })), ...findings]
 ledger.added = added
 ledger.merged = merged.merged.filter(m => findings.some(f => f.finding_id === m.finding_id))
 if (ledger.dropped.length) log(`dropped ${ledger.dropped.length} candidate(s) that did not clear the bar`)
+
+function isOwed(f) { return OWED.some(o => o.finding_id === f.finding_id) }
+// The findings a reproducer would test, in the order it would take them.
+function toTest() {
+  return ledger.findings.filter(f => !f.stale && f.verification_status === 'confirmed')
+    .sort((a, b) => isOwed(b) - isOwed(a) || SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || b.confidence - a.confidence)
+}
+// Leaves the tests this run would have written to the provider they were assigned to before the hunt, and returns those
+// findings; null when this run writes its own. On a machine that cannot run a test none is left: a fill could not either.
+function leaveTests() {
+  const to = !REPRO_SKIP_REASON && ELSEWHERE ? ELSEWHERE[REPRODUCE] : undefined
+  if (!to) return null
+  const left = toTest().slice(0, MAX_REPROS)
+  for (const f of left) {
+    f.reproduction_artifact = { written: false, assignedTo: to, reason: `assigned to ${to} before the hunt` }
+    f.test_results = f.test_results.filter(run => run.kind !== 'repro')
+  }
+  if (left.length) log(`left the tests of ${left.map(f => f.finding_id).join(', ')} to ${to}`)
+  return left
+}
+
+// A fill's own findings are numbered after the ones it was given and never merged into them: no leg settles the other's.
+function numberAfterOwed({ findings, added, merged }) {
+  const last = Math.max(...OWED.map(f => Number(f.finding_id.slice(1))))
+  const later = id => `F${Number(id.slice(1)) + last}`
+  for (const f of findings) f.finding_id = later(f.finding_id)
+  added.forEach((id, i) => { added[i] = later(id) })
+  for (const m of merged) m.finding_id = later(m.finding_id)
+}
 
 // The token budget, when one is set: true (and logged once) when the next
 // costly stage should not start.
@@ -943,7 +1005,7 @@ if (toVerify.length && !overBudget('Verify')) {
   // survivor keeps the more severe rating.
   for (const [f, v] of dupOf) {
     const dup = byId(v.duplicate_of)
-    if (!dup || dup.stale || dup.verification_status !== 'confirmed' || !['confirmed', 'contested'].includes(f.verification_status)) continue
+    if (!dup || isOwed(dup) || dup.stale || dup.verification_status !== 'confirmed' || !['confirmed', 'contested'].includes(f.verification_status)) continue
     for (const s of f.sources) if (!dup.sources.includes(s)) dup.sources.push(s)
     dup.duplicates += 1
     if (SEVERITIES.indexOf(f.severity) < SEVERITIES.indexOf(dup.severity)) { dup.history.push({ field: 'severity', from: dup.severity, to: f.severity, why: `from its duplicate ${f.finding_id}` }); dup.severity = f.severity }
@@ -975,10 +1037,9 @@ if (contested.length && !overBudget('Referee')) {
 }
 
 // ----- reproduce -----
-const confirmed = ledger.findings
-  .filter(f => !f.stale && f.verification_status === 'confirmed')
-  .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || b.confidence - a.confidence)
-const askable = confirmed.filter(f => !reproDeclined(f))
+const confirmed = toTest()
+const left = leaveTests()
+const askable = left ? [] : confirmed.filter(f => !reproDeclined(f))
 const toRepro = REPRO_SKIP_REASON ? [] : askable.slice(0, MAX_REPROS)
 if (REPRO_SKIP_REASON) {
   log(`Reproductions were skipped on this host. ${REPRO_SKIP_REASON}. Run the hunt on Linux with working isolation to reproduce findings.`)
@@ -987,21 +1048,29 @@ if (REPRO_SKIP_REASON) {
     f.test_results = f.test_results.filter(run => run.kind !== 'repro')
   }
 } else if (askable.length > toRepro.length) log(`reproducing the ${MAX_REPROS} most severe of ${askable.length} confirmed finding(s); the rest keep static evidence only`)
-if (!REPRO_SKIP_REASON) for (const f of confirmed.filter(reproDeclined)) {
+if (!REPRO_SKIP_REASON) for (const f of confirmed.filter(x => !left?.includes(x) && reproDeclined(x))) {
   f.reproduction_artifact = { written: false, declinedBy: PROVIDER, reason: 'provider declined' }
   log(`${f.finding_id}: ${PROVIDER} already declined to reproduce it at this commit; it is not asked again and stays confirmed`)
 }
+let outcomes = null
 if (toRepro.length && !overBudget('Reproduce')) {
   phase('Reproduce')
-  const outcomes = await pipeline(
+  outcomes = await pipeline(
     toRepro,
     f => reviewNode('reproduce', `reproduce: ${f.finding_id}`, reproPrompt(f), REPRO_SCHEMA),
     (r, f) => (r && r.written ? reviewNode('run', `run: ${f.finding_id}`, runPrompt(f), RUN_SCHEMA).then(out => ({ r, out, ran: true })) : { r, out: null, ran: false }),
   )
+}
+// A fill that owes tests is not finished when neither a hunter nor a reproducer of it answered.
+if (OWED.length) {
+  const why = nothingAnswered([huntersAsked, ...(outcomes ? [{ node: 'reproduce', who: 'reproducer', what: 'finding', names: toRepro.map(f => f.finding_id), answers: outcomes.map(o => o?.r) }] : [])])
+  if (why) return finish('escalate', why)
+}
+if (outcomes) {
   toRepro.forEach((f, i) => {
     const o = outcomes[i]
     const id = f.finding_id
-    if (!o || !o.r) { f.reproduction_artifact = { written: false, reason: 'the reproducer returned nothing' }; return }
+    if (!o || !o.r) { f.reproduction_artifact = { written: false, reason: returnedNothing('reproducer', `reproduce: ${id}`) }; return }
     if (!o.r.written) { f.reproduction_artifact = { written: false, reason: o.r.reason || 'no reason given' }; return }
     const art = { written: true, test_file: o.r.test_file, path: `${STATE}/repro/${id}/files/${o.r.test_file}`, how_it_fails: o.r.how_it_fails, verdict: null, reason: '' }
     f.reproduction_artifact = art
