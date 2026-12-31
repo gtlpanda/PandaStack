@@ -44,6 +44,7 @@ await test('a declined hunter: every unit it was given is deferred at once as de
   assert.ok(!JSON.stringify(readLedger(first.dir)).includes('hunter_result_invalid_twice'))
   assert.ok(first.sent.includes('h1-02') && first.sent.some(l => /^v\d/.test(l)), 'the other work went on')
   assert.match(reportOf(first.dir), /- the hunt of /)
+  assert.doesNotMatch(reportOf(first.dir), /a second time/, 'nobody hunted it')
   const again = readLedger(second.dir).filter(u => declined.some(d => d.coverage_id === u.coverage_id))
   assert.equal(again.length, declined.length)
   for (const u of again) assert.deepEqual([u.status, u.unresolved, u.agent_id, u.last_assignment], ['deferred', [BY], null, undefined], 'left out before a hunter is planned')

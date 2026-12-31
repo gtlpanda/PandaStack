@@ -366,7 +366,7 @@ function declinedUnits(runDir, units) {
   const declined = units.filter(u => isDeclined(runDir, DECLINABLE.unit(u.coverage_id)))
   if (!declined.length) return new Map()
   const why = leaveOut(runDir, declined.filter(u => !inSecondPass(u)).map(u => DECLINABLE.unit(u.coverage_id)))
-  return new Map(declined.map(u => [u.coverage_id, deferUnit(u, why)]))
+  return new Map(declined.map(u => [u.coverage_id, inSecondPass(u) ? { ...withoutSecondPass(u), second_pass_missed: why } : deferUnit(u, why)]))
 }
 
 // Defers every unit a hunter would take or already has been given (a wave planned and not run), with the reason, without ending the run: upstream's
@@ -405,7 +405,12 @@ export function hunterRan(meta, ledger, wave = null) {
   return (Array.isArray(ledger) ? ledger : []).some(u => isObj(u) && owners(u).some(id => inWave(HUNTER_ID, id)))
 }
 // What the critic is told of the wave before it, for its input: `hunted`, and when no hunter ran in that wave, whether one was planned at all and whether another critic has looked before.
-export const waveBeforeCritic = ({ meta, state, ledger }, wave) => (hunterRan(meta, ledger, wave) ? { hunted: true } : { hunted: false, idle_wave: { planned: state.wave > 0, critic_before: state.critic_kind !== null } })
+export function waveBeforeCritic(runDir, { meta, state, ledger }, wave) {
+  if (hunterRan(meta, ledger, wave)) return { hunted: true }
+  // A plan-wave cut off after it deferred declined units has left them as gaps, and not saved its step.
+  const planned = state.wave > 0 || (readDeclined(runDir)?.gaps ?? []).some(step => step.startsWith(DECLINABLE.unit('')))
+  return { hunted: false, idle_wave: { planned, critic_before: state.critic_kind !== null } }
+}
 
 // What a wave planned now would do with `ledger`: its hunter work in rank order, the hunters the budget allows, the groups of units it would make, and the groups
 // that get a hunter. planWave plans with this, and anything asking what a wave would fund asks it too, so the two cannot disagree.
@@ -414,6 +419,18 @@ function wavePlan(meta, ledger) {
   const allowance = meta.budget === null ? { hunters: Infinity, reason: null } : waveAllowance(meta.profile, meta.budget - meta.agents_spent)
   const groups = allowance.hunters === 0 ? [] : groupIntoHunters(work, meta.limits.max_units_per_hunter)
   return { work, allowance, groups, funded: groups.slice(0, allowance.hunters) }
+}
+
+// The units the provider declined that this budget would have given a hunter in the next wave. One left out makes room for the next unit, so it is asked again without them until none is left.
+// A declined unit the budget would not have reached yet is not among them: it waits like any other, and only what would have been hunted is a gap.
+function declinedOfWave(runDir, meta, ledger) {
+  const known = new Set(readDeclined(runDir)?.known), declined = new Set()
+  for (let found = true; found;) {
+    const next = wavePlan(meta, ledger.filter(u => !declined.has(u.coverage_id))).funded.flat().filter(u => known.has(DECLINABLE.unit(u.coverage_id)))
+    for (const u of next) declined.add(u.coverage_id)
+    found = next.length > 0
+  }
+  return declined
 }
 
 export function planWave(runDir) {
@@ -427,7 +444,8 @@ export function planWave(runDir) {
     return { summary: `wave=${wave} hunters=0 assigned=0 deferred=${deferred} reason=${REASONS.critic}`, notes: [] }
   }
   // A unit the provider declined to hunt at this commit, in this run or an earlier one, is given to no hunter of it.
-  const patched = declinedUnits(runDir, run.ledger.filter(isHunterWork))
+  const declined = declinedOfWave(runDir, meta, run.ledger)
+  const patched = declinedUnits(runDir, run.ledger.filter(u => declined.has(u.coverage_id)))
   const ledger = run.ledger.map(u => patched.get(u.coverage_id) ?? u)
   const { work, allowance, groups, funded } = wavePlan(meta, ledger)
   const leftOut = deferredIn(patched.values()), kept = patched.size - leftOut
@@ -546,6 +564,13 @@ export function mergeWave(runDir, results) {
       if (patched.has(unit.coverage_id)) {
         const gone = patched.get(unit.coverage_id)
         notes.push(`${unit.coverage_id} (${agent}): ${gone.status === 'deferred' ? `${gone.unresolved[0]}; deferred` : `its second pass was ${declinedBy(runDir)}; it keeps the pass this run gave it`}`)
+        continue
+      }
+      if (heldBack && rulesOf(run.meta).hunterWaves === 1) {   // quick: no later wave would hunt it
+        const why = `its hunter was not sent: another of its units was ${declinedBy(runDir)}`
+        patched.set(unit.coverage_id, deferUnit(unit, why))
+        tally.deferred += 1
+        notes.push(`${unit.coverage_id} (${agent}): ${why}; deferred`)
         continue
       }
       if (heldBack) {
@@ -700,17 +725,17 @@ function buildCritic(runDir, run, critic, mint) {
     // After the critic's own work, so a unit whose prior lead it resolved is passed again with the lead resolved. Only a unit the next wave would give a hunter: the pass is the
     // profile's own addition, not the critic's request, and a unit reopened with no hunter to take it would be deferred by planWave, ending the run with a unit this run had covered
     // listed as deferred coverage where standard, with the same budget, lists it covered. Such a unit keeps its covered pass and gets a note.
-    // The provider's declines first, as planWave does: such a unit gets no hunter, so it takes none from the others either.
-    const known = new Set(readDeclined(runDir)?.known), declined = u => known.has(DECLINABLE.unit(u.coverage_id))
-    const refused = next.filter(u => needsSecondPass(u) && declined(u)).length
-    if (refused) notes.push(keepsPass(refused, declinedBy(runDir)))
-    const wanted = next.map(u => (needsSecondPass(u) && !declined(u) ? reassign(u, SECOND_PASS_REASON) : u))
-    const hunted = new Set(wavePlan(meta, wanted.filter(u => !declined(u))).funded.flat().map(u => u.coverage_id))
-    const passed = wanted.map((u, i) => (u !== next[i] && !hunted.has(u.coverage_id) ? next[i] : u))
+    // The provider's declines as in planWave: such a unit gets no hunter, so it takes none from the others either.
+    const reopened = next.map(u => (needsSecondPass(u) ? reassign(u, SECOND_PASS_REASON) : u)), declined = declinedOfWave(runDir, meta, reopened)
+    const refused = new Set(next.filter(u => needsSecondPass(u) && declined.has(u.coverage_id)))
+    if (refused.size) notes.push(keepsPass(refused.size, declinedBy(runDir)))
+    const hunted = new Set(wavePlan(meta, reopened.filter(u => !declined.has(u.coverage_id))).funded.flat().map(u => u.coverage_id))
+    const passed = reopened.map((u, i) => (hunted.has(u.coverage_id) ? u : next[i]))
     tally.second_pass = passed.filter((u, i) => u !== next[i]).length
-    const unfunded = wanted.filter((u, i) => u !== next[i]).length - tally.second_pass
+    const unfunded = reopened.filter((u, i) => u !== next[i]).length - refused.size - tally.second_pass
     if (unfunded) notes.push(`${unfunded} unit(s) an earlier run covered on unchanged source were not given the deep profile's second pass: the next wave cannot fund a hunter for them (--budget ${meta.budget}, ${meta.agents_spent} spent); each keeps the pass this run gave it`)
-    return { next: passed, tally, notes, rejections }
+    // Said in the unit, for the report: what is known to be declined by then is not what decided it.
+    return { next: passed.map(u => (refused.has(u) ? { ...u, second_pass_missed: declinedBy(runDir) } : u)), tally, notes, rejections }
   }
   if (rules.hunterWaves !== 1) return { next, tally, notes, rejections }
   // Quick's one critic is final: no wave follows it (HUNTING.md: "exactly one hunter wave followed by exactly one final critic pass"). What it

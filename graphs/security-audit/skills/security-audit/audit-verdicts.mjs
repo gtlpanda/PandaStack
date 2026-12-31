@@ -15,7 +15,7 @@ import { CLIP, PHASE5, architectureOf, baseInput, blockText, clipText, clipValue
 import { CANDIDATES_FILE, CONFIRMED_WITHOUT_EVIDENCE, HISTORY_FILE, MAX_TRIES, VERDICTS, agentId, decisionsOf, ensureDecisions, entryOf, historyOf, needsPhase5, readPool, recordAgent, recordProblems, saveDecisions, transitionProblem } from './audit-findings.mjs'
 import { companions, parts } from './blocks.mjs'
 import { rulesOf } from './audit-profile.mjs'
-import { STEPS, declinedBy, endWithout, isDeclined, leaveOut, markLost } from './declined-steps.mjs'
+import { STEPS, declinedBy, declinedWithin, endWithout, isDeclined, leaveOut, markLost } from './declined-steps.mjs'
 
 const isObj = v => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isText = v => typeof v === 'string' && v.trim() !== ''
@@ -269,8 +269,8 @@ function closeValidation(runDir, run, decisions) {
 
 // A candidate whose verifier the provider declined, by this run or an earlier one at this commit: no other verifier of that provider is given it, so it stays unvalidated.
 const candidateDeclined = (runDir, fingerprint) => isDeclined(runDir, STEPS.validate(fingerprint))
-function leaveOutDeclined(runDir, decisions) {
-  const declined = decisions.entries.filter(e => e.state === 'pending' && candidateDeclined(runDir, e.fingerprint))
+function leaveOutDeclined(runDir, decisions, fundable) {
+  const declined = declinedWithin(runDir, decisions.entries.filter(e => e.state === 'pending'), fundable, e => STEPS.validate(e.fingerprint))
   if (!declined.length) return decisions
   const out = markUnvalidated(decisions, declined, endWithout(runDir, declined.map(e => STEPS.validate(e.fingerprint))))
   saveDecisions(runDir, out)
@@ -282,8 +282,6 @@ export function validateInput(runDir, run) {
   const pool = readPool(runDir)
   const saved = ensureDecisions(runDir, pool)
   markUnvalidatedLost(runDir, saved.entries)
-  let decisions = leaveOutDeclined(runDir, saved)
-  const pending = decisions.entries.filter(e => e.state === 'pending')
   const left = run.meta.budget === null ? Infinity : Math.max(0, run.meta.budget - run.meta.agents_spent)
   const rules = rulesOf(run.meta)
   // Strict budget: validate in fingerprint order while it permits; what it cannot fund stays an unvalidated candidate of the ledger, with upstream's reason, and the run is incomplete.
@@ -291,6 +289,8 @@ export function validateInput(runDir, run) {
   // Phase 5 verifier of what it finds: validating both of two would leave no verifier for either, and every record would be removed unverified, where validating one gives one verified
   // finding. Quick's one verifier is its Phase 5 too (VALIDATION-AND-REPORTING.md, Phase 5), so it keeps none. A retry is funded the same way, from what is left.
   const fundable = Math.floor(left / rules.verifiersPerCandidate)
+  let decisions = leaveOutDeclined(runDir, saved, fundable)
+  const pending = decisions.entries.filter(e => e.state === 'pending')
   const each = rules.verifiersPerCandidate === 1 ? 'one verifier each, which is also its final record check' : 'a Phase 5 verifier each'
   const unfunded = pending.slice(fundable)
   if (unfunded.length) {

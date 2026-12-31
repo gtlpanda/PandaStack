@@ -23,7 +23,7 @@ import { QUICK_DEFERRED, rulesOf } from './audit-profile.mjs'
 import { validateFindingsFile, validateLedgerFile } from './upstream.mjs'
 import { cell, code, fence, fenceTag, inline, plain, plural, where } from './audit-md.mjs'
 import { metadataProblems, validateRunAuthority } from './audit-run.mjs'
-import { PROVIDER_DECLINED, STEPS, readDeclined } from './declined-steps.mjs'
+import { PROVIDER_DECLINED, readDeclined } from './declined-steps.mjs'
 import { parsePool, parseDecisions } from './audit-findings.mjs'
 import { criticResultProblems } from './audit-ledger.mjs'
 import { validateFindingsDocument, validateLedgerDocument } from './upstream.mjs'
@@ -69,9 +69,10 @@ export function reportContext(runDir, rejected = { findings: null, ledger: null 
   const pool = readPool(runDir)
   const priors = readJson(join(runDir, 'prior-runs.json'))
   const critic = readJson(join(runDir, 'critic.json'))
+  const researched = list(readJson(join(runDir, 'recon-facts.json'))?.facts).filter(f => isObj(f) && list(f.items).length > 0).map(f => f.agent)
   const link = ledger ? linkCheck({ runDir, records, ledger, decisions, pool, meta }) : { problems: [], unresolved: [] }
   const missing = rejected.findings !== null && rejected.findings !== MISSING ? FINDINGS_REJECTED : meta.incomplete_reason ?? 'no_record_written'
-  return { meta, state, ledger, records, decisions, rejected, declined: readDeclined(runDir), priors: Array.isArray(priors) ? priors : [], critic: isObj(critic) ? critic : null, unresolved: unresolvedOf({ meta, records, decisions, pool, link, missing }), problems: [...rejectionProblems(rejected), ...problemsOf(runDir, meta)] }
+  return { meta, state, ledger, records, decisions, rejected, declined: readDeclined(runDir), researched, priors: Array.isArray(priors) ? priors : [], critic: isObj(critic) ? critic : null, unresolved: unresolvedOf({ meta, records, decisions, pool, link, missing }), problems: [...rejectionProblems(rejected), ...problemsOf(runDir, meta)] }
 }
 // Why a file is not read: what upstream's validator said when it rejected the file, or that a run marked complete has no such file (complete-check requires both).
 export const MISSING = 'the file is missing'
@@ -114,7 +115,8 @@ const countBy = (items, key) => items.reduce((m, i) => m.set(key(i), (m.get(key(
 const DECLINED_WORK = {
   synthesis: () => 'the synthesis of the coverage units: nothing could be hunted without it', critic: () => 'the coverage critic: hunting stopped there',
   mint: () => 'the units for the gaps the critic found: hunting stopped there', consolidate: () => 'the grouping of candidates by root cause: each was validated as it stands',
-  recon: area => `reconnaissance area ${code(area, 20)}`, unit: (id, ctx) => `the hunt of ${unitsOf(ctx.ledger, [id]).map(labelOf)[0] ?? code(id, 400)}`,
+  recon: (area, ctx) => `reconnaissance area ${code(area, 20)}${ctx.researched.includes(area) ? ', asked a second time: what it answered the first time is used' : ''}`,
+  unit: (id, ctx) => { const [u] = unitsOf(ctx.ledger, [id]); return `the hunt of ${u ? labelOf(u) : code(id, 400)}${u?.status === 'covered' ? ', a second time: what the first one found is used' : ''}` },
   validate: fp => `the validation of candidate ${code(fp)}`, verify: fp => `the final check of record ${code(fp)}`, replacement: fp => `the check of the replacement of record ${code(fp)}`,
 }
 function declinedWork(step, ctx) {
@@ -194,8 +196,8 @@ function profileRulesLine(profile, { meta, ledger, declined }) {
   if (meta.run_status !== 'complete') return text.asked + NOT_CLAIMED.incomplete
   if (!hunterRan(meta, ledger)) return text.asked + NOT_CLAIMED.noHunter
   if (profile !== 'deep') return text.ran
-  const without = list(ledger).filter(u => isObj(u) && needsSecondPass(u)), refused = without.filter(u => declined?.known.includes(STEPS.unit(u.coverage_id)))
-  if (without.length) return deepRanPartly([...(refused.length < without.length ? ['the budget'] : []), ...(refused.length ? [`a hunt ${inline(declined.provider, 40)} declined at this commit`] : [])].join(' and '))
+  const without = list(ledger).filter(u => isObj(u) && needsSecondPass(u)), refused = without.filter(u => u.second_pass_missed !== undefined)
+  if (without.length) return deepRanPartly([...(refused.length < without.length ? ['the budget'] : []), ...(refused.length ? [`a hunt ${inline(declined?.provider ?? 'the provider', 40)} declined at this commit`] : [])].join(' and '))
   return list(ledger).some(u => isObj(u) && u.prior_status === 'prior_covered_same_source') ? text.ran : DEEP_RAN_NO_PRIOR
 }
 

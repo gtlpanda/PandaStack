@@ -50,6 +50,20 @@ export function endWithout(runDir, steps) {
   return why
 }
 /**
+ * Of `waiting`, in the order it would be sent, what was declined and the budget would have paid for: one agent each for `fundable` of them, and one that is left out pays for the next. The rest is
+ * for the budget to decide, so a declined step that would not have been sent anyway is no gap.
+ */
+export function declinedWithin(runDir, waiting, fundable, stepOf) {
+  const known = new Set(readDeclined(runDir)?.known), out = []
+  let paid = 0
+  for (const w of waiting) {
+    if (paid >= fundable) break
+    if (known.has(stepOf(w))) out.push(w)
+    else paid += 1
+  }
+  return out
+}
+/**
  * Marks the run for what it has lost, each `{ step, reason }` for its own reason: a declined one is a gap, any other its reason to be incomplete. Told from the saved entries, not from what is
  * known by now of a step, and harmless to repeat: a planner calls it first, because the step before it can have been cut off between saving a loss and marking the run for it.
  */

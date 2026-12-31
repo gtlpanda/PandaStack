@@ -17,7 +17,7 @@ import { FINDINGS_FAILED } from './audit-run.mjs'
 import { HISTORY_FILE, MAX_REPLACEMENT_ROUNDS, MAX_TRIES, RECORD_UNRESOLVED, agentId, commitFindings, decisionsOf, finalRecords, finishRun, historyOf, materialChanges, needsPhase5, recordAgent, recordProblems, retained, saveDecisions, transitionProblem } from './audit-findings.mjs'
 import { parts } from './blocks.mjs'
 import { bounded, syncLedger } from './audit-verdicts.mjs'
-import { STEPS, declinedBy, endWithout, isDeclined, markLost } from './declined-steps.mjs'
+import { STEPS, declinedBy, declinedWithin, endWithout, isDeclined, markLost } from './declined-steps.mjs'
 
 const isObj = v => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isText = v => typeof v === 'string' && v.trim() !== ''
@@ -53,13 +53,13 @@ export function verifyInput(runDir, run) {
   decisions = { ...decisions, entries: decisions.entries.map(e => (retained(e) && needsPhase5(e.record) && e.phase5 === null ? { ...e, phase5: FRESH() } : e)) }
   const waiting = () => decisions.entries.filter(e => retained(e) && needsPhase5(e.record) && e.phase5.state === 'pending')
   // A record whose verifier the provider declined, by this run or an earlier one at this commit, is given to no other verifier of that provider: it cannot be verified, so it is removed.
-  const declined = waiting().filter(e => isDeclined(runDir, stepOf(e)))
+  const left = run.meta.budget === null ? Infinity : Math.max(0, run.meta.budget - run.meta.agents_spent)
+  const declined = declinedWithin(runDir, waiting(), left, stepOf)
   if (declined.length) {
     const why = endWithout(runDir, declined.map(stepOf)), ids = new Set(declined.map(e => e.fingerprint))
     decisions = { ...decisions, entries: decisions.entries.map(e => (ids.has(e.fingerprint) ? { ...e, phase5: { ...e.phase5, state: 'removed', reason: why } } : e)) }
   }
   const pending = waiting()
-  const left = run.meta.budget === null ? Infinity : Math.max(0, run.meta.budget - run.meta.agents_spent)
   // Strict budget: a record whose verifier it cannot fund is removed, as upstream says of a record that cannot be independently verified, and the run is incomplete.
   const unfunded = pending.slice(left)
   if (unfunded.length) {

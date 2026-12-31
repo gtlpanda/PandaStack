@@ -3,7 +3,7 @@
 // Offline: an in-process provider answers the critic's leaves and keeps their prompts; nothing here is a model.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, REPO, NO_LINUX_STORES } from '../../../scripts/workflow-harness.mjs'
 import './native-state-home.mjs'
@@ -83,6 +83,17 @@ await test('every unit of the first wave was already declined: no wave was hunte
   assert.doesNotMatch(told, OTHER_LOOKED)
 })
 
+await test('the same when plan-wave was cut off after it deferred them and before it saved its step', linux, async () => {
+  const { runDir, ids } = seeded(units(['one'])), state = join(runDir, 'stage-state.json')
+  seen(runDir, ids)
+  const before = readFileSync(state)
+  planWave(runDir)
+  writeFileSync(state, before)
+  const told = await toldTo(runDir, 'final-clean')
+  assert.match(told, NO_HUNTER)
+  assert.doesNotMatch(told, /had no hunter work/)
+})
+
 await test('the same in the quick profile, whose one critic is a post-wave one', linux, async () => {
   const { runDir, ids } = seeded(units(['one']))
   asProfile(runDir, 'quick')
@@ -139,6 +150,7 @@ await test('hunters that ran and returned nothing usable did run', linux, async 
 
 await test('a native run whose ledger has nothing to hunt: its critic is sent, and told so', linux, async () => {
   const { runDir } = seeded(units(['one']).map(u => ({ ...u, status: 'deferred', reason: 'budget_cannot_reserve_critics_and_validation' })))
+  recordKnown(runDir, { provider: 'codex', own: [STEPS.recon('1b')], known: [], unreadable: [] })   // a gap of the reconnaissance says nothing of a wave
   const told = await toldTo(runDir, 'final-clean')
   assert.match(told, /no hunting wave ran, because the seeded ledger had no hunter work, so no other critic has looked at it/)
 })

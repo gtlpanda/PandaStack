@@ -125,17 +125,16 @@ function feedbackFor(runDir, file, scope) {
 
 const notResearched = why => `This area was not researched: ${why}.`   // the limit the synthesizer is told of a researcher the run goes without
 
-// What a researcher answered in an earlier round of this run that was refused because another one failed, by area; a later round that has it takes its place. Only an answer with a fact that
-// holds: without one the area is as good as not answered.
+// What a researcher answered in an earlier round of this run that was refused because another one failed, by area: the newest answer with a fact that holds, because without one the area is as
+// good as not answered. Asked only where a decline is known, so nothing else depends on what those rounds saved.
 function earlierAnswers(runDir) {
-  const answers = new Map()
+  const answers = new Map(), arrays = f => isObj(f) && RECON_IDS.includes(f.agent) && Array.isArray(f.items) && Array.isArray(f.limits)
   for (const st of listStages(runDir).filter(x => x.done && x.label === 'recon-facts')) {
-    const facts = readJson(join(st.dir, 'result.json'))?.results?.facts, { skip = {} } = readJson(join(st.dir, 'input.json')) ?? {}
-    for (const f of Array.isArray(facts) ? facts : []) if (isObj(f) && RECON_IDS.includes(f.agent) && !Object.hasOwn(skip, f.agent)) answers.set(f.agent, f)
+    const saved = readJson(join(st.dir, 'result.json'))?.results?.facts
+    const round = new Map((Array.isArray(saved) ? saved : []).filter(arrays).map(f => [f.agent, f]))
+    const { facts } = checkFacts(join(runDir, 'tree'), RECON_IDS.map(id => round.get(id) ?? { agent: id, items: [], limits: [] }))
+    for (const f of facts) if (f.items.length) answers.set(f.agent, round.get(f.agent))
   }
-  if (!answers.size) return answers
-  const { facts } = checkFacts(join(runDir, 'tree'), RECON_IDS.map(id => answers.get(id) ?? { agent: id, items: [], limits: [] }))
-  for (const f of facts) if (!f.items.length) answers.delete(f.agent)
   return answers
 }
 
@@ -218,7 +217,7 @@ function compactUnit(u) {
 export function criticInput(runDir, run, next) {
   const pool = readJson(join(runDir, 'candidates.json')) ?? []
   return {
-    ...baseInput(runDir, run.meta, 'critic'), ...profileName(run.meta), kind: next.kind, wave: next.wave, ...waveBeforeCritic(run, next.wave), architecture_md: architectureOf(runDir), ledger: run.ledger.map(compactUnit),
+    ...baseInput(runDir, run.meta, 'critic'), ...profileName(run.meta), kind: next.kind, wave: next.wave, ...waveBeforeCritic(runDir, run, next.wave), architecture_md: architectureOf(runDir), ledger: run.ledger.map(compactUnit),
     candidates: (Array.isArray(pool) ? pool : []).map(c => ({ fingerprint: c.fingerprint, proposed_verdict: c.proposed_verdict, units: c.units, hunter_ids: c.hunter_ids })),
     transitionContext: criticTransitionContext(run.ledger.map(({ coverage_id, status }) => ({ coverage_id, status }))),
     prior: priorSummary(runDir), parts: { criticSection: blockText(CRITIC_SECTION), ...profilePart(run.meta) },
@@ -280,7 +279,7 @@ function endHuntDeclined(runDir, run, step) {
   const why = leaveOut(runDir, [step])
   return { why, deferred: stopHunting(runDir, PROVIDER_DECLINED, run) }
 }
-// Asked before a stage is planned: a step declined earlier at this commit, by this run or another, is not sent.
+// Asked before a stage is planned: a step declined earlier at this commit, by this run or another, is not sent. The budget's gate comes first: what it would not have paid for is no gap.
 function stopOnDecline(runDir, run, step, who) {
   if (!isDeclined(runDir, step)) return
   const { why, deferred } = endHuntDeclined(runDir, run, step)
@@ -309,7 +308,8 @@ function settleDeclined({ runDir, run, stage, input, result, event, notes }) {
   if (input.part === 'facts') {
     // An area that was left out from the start came back with a placeholder, not with facts.
     const now = isObj(result.results) && Array.isArray(result.results.facts) ? result.results.facts.filter(f => isObj(f) && !Object.hasOwn(input.skip ?? {}, f.agent)) : []
-    const got = [...now, ...[...earlierAnswers(runDir).values()].filter(f => isDeclined(runDir, STEPS.recon(f.agent)) && !now.some(n => n.agent === f.agent))]
+    const unanswered = RECON_IDS.filter(id => isDeclined(runDir, STEPS.recon(id)) && !now.some(f => f.agent === id)), earlier = unanswered.length ? earlierAnswers(runDir) : new Map()
+    const got = [...now, ...unanswered.filter(id => earlier.has(id)).map(id => earlier.get(id))]
     const missing = RECON_IDS.filter(id => !got.some(f => f.agent === id))
     // Every one answered in this round, or another failure among the missing: the next plan asks that researcher again, and leaves out the declined ones.
     if (now.length === RECON_IDS.length || !missing.every(id => isDeclined(runDir, STEPS.recon(id)))) return null
@@ -330,7 +330,6 @@ function settleDeclined({ runDir, run, stage, input, result, event, notes }) {
 const PLANNERS = {
   recon(runDir, run) {
     const part = existsSync(join(runDir, 'recon-facts.json')) ? 'synthesize' : 'facts'
-    stopReconOnDecline(runDir, part)
     // The strict gate before any agent runs, again for this part: a retry must not spend past a budget the run was given (SKILL.md: never exceed it silently).
     const gate = reconGate(run.meta.profile, run.meta.budget, run.meta.agents_spent, part)
     if (!gate.ok) {
@@ -338,6 +337,7 @@ const PLANNERS = {
       appendEvent(runDir, { cmd: 'plan', stage: 'recon', result: 'refused', reason: gate.reason, part })
       refuse(`${gate.reason}: the ${part === 'facts' ? 'researchers need' : 'synthesizer needs'} ${gate.needed} more calls with the reserves and ${run.meta.budget - run.meta.agents_spent} are left (--budget ${run.meta.budget}, ${run.meta.agents_spent} spent); no agent was launched and the run is marked incomplete`)
     }
+    stopReconOnDecline(runDir, part)
     return { label: `recon-${part}`, part, input: reconInput(runDir, run.meta, part) }
   },
   hunt(runDir, run, next) {
@@ -357,14 +357,14 @@ const PLANNERS = {
     return { label: `hunt-w${next.wave}`, part: 'hunt', input }
   },
   critic(runDir, run, next) {
-    stopOnDecline(runDir, run, STEPS.critic, 'the coverage critic')
     stopOnCriticBudget(runDir, run, 'critic', 'the critic')
+    stopOnDecline(runDir, run, STEPS.critic, 'the coverage critic')
     return { label: `critic-${next.kind}-w${next.wave}`, part: 'critic', input: criticInput(runDir, run, next) }
   },
   mint(runDir, run, next) {
     const input = mintInput(runDir, run, next)
-    if (input.proposals.length) stopOnDecline(runDir, run, STEPS.mint, 'the minter')
     if (input.proposals.length) stopOnCriticBudget(runDir, run, 'mint', 'the minter')   // with nothing to mint no agent is called, so nothing is gated
+    if (input.proposals.length) stopOnDecline(runDir, run, STEPS.mint, 'the minter')
     return { label: `mint-${input.kind}-w${next.wave}`, part: 'mint', input }
   },
   consolidate: (runDir, run) => ({ label: 'consolidate', part: 'consolidate', input: consolidateInput(runDir, run) }),   // skips itself (and says so) when there is nothing to group or no room
@@ -462,8 +462,8 @@ export function pendingNativeApplication(runDir) {
 // cannot fit one script ends the run as every wave stage does. The dispatch is native-critic.mjs's; this only plans and writes.
 function planCriticPartitionStage(runDir, run, next) {
   const started = Date.now()
-  stopOnDecline(runDir, run, STEPS.critic, 'the coverage critic')
   stopOnCriticBudget(runDir, run, 'critic', 'the critic')
+  stopOnDecline(runDir, run, STEPS.critic, 'the coverage critic')
   let manifest
   try { manifest = planCriticManifest(runDir, run, next, readFileSync(WORKFLOW_FILE, 'utf8')) } catch (e) {
     if (e?.code !== 'STAGE_INPUT_TOO_LARGE') throw e
