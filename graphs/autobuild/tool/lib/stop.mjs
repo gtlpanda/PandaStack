@@ -9,7 +9,8 @@ const UNWIND_LIMIT_MS = 60_000; // sessions get 30 s to end, and the hunt has to
  *   given back, files a session changed are still checked, and what a gate found is still saved. The handler only ends the
  *   sessions, and the process if that work has not returned after `limitMs`.
  * - Anything else (a session, a wait) returns only once it is over: the sessions are ended, then the process.
- * A second request changes nothing.
+ * A second request ends nothing again and sets no new limit. But a Ctrl-C after another stop still counts as one: it
+ * reached the running step too (see cutOff).
  */
 export function stopControl({ log, endSessions, exit, limitMs = UNWIND_LIMIT_MS }) {
   const aborter = new AbortController();
@@ -21,7 +22,10 @@ export function stopControl({ log, endSessions, exit, limitMs = UNWIND_LIMIT_MS 
   return {
     // `autobuild stop` emits the event itself, without a name.
     onSignal(signal = "SIGTERM") {
-      if (requested) return;
+      if (requested) {
+        if (signal === "SIGINT") requested = signal;
+        return;
+      }
       requested = signal;
       aborter.abort();
       log("interrupted; stopping the running session");
@@ -30,7 +34,7 @@ export function stopControl({ log, endSessions, exit, limitMs = UNWIND_LIMIT_MS 
       limit = setTimeout(() => { log(`the run did not end within ${limitMs / 1000} s after the stop; ending it now`); exit(); }, limitMs);
       limit.unref();
     },
-    /** The signal that asked for the stop, or null. */
+    /** The signal that asked for the stop, or null. SIGINT once a Ctrl-C came, also after another stop. */
     get requested() { return requested; },
     /** Aborts at the stop. */
     signal: aborter.signal,
