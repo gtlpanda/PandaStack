@@ -30,7 +30,7 @@ for (const [name, folder] of [['the repo', '.'], ['a folder in the repo', 'home'
 
 // Every path that privateFilesArgs takes from the machine, when it lies in the repo and a commit made it a link. A name in
 // capitals is a variable that leads to the path; `at` is where the link is when the variable leads to a folder above it.
-const HOME_PATHS = ['.local/state', '.local', '.cache', '.npm', '.yarn/berry', '.bun/install/cache', 'go/pkg/mod', '.local/share/pnpm/store']
+const HOME_PATHS = ['.local/state', '.local', '.config', '.cache', '.npm', '.yarn/berry', '.bun/install/cache', 'go/pkg/mod', '.local/share/pnpm/store']
 const VARIABLES = [['HOME'], ['TMPDIR'], ['PATH'], ['PATH', 'bin'], ['PATH', 'store'], ['PNPM_HOME', 'store'], ['XDG_DATA_HOME', 'pnpm/store'], ['GOCACHE'], ['GOMODCACHE'], ['GOPATH'], ['GOPATH', 'pkg/mod'],
   ...['NODE_PATH', 'GOROOT', 'PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'CONDA_PREFIX', 'JAVA_HOME', 'CARGO_HOME', 'RUSTUP_HOME'].map(name => [name])]
 const CASES = [...HOME_PATHS.map(at => ['HOME', at]), ...VARIABLES]

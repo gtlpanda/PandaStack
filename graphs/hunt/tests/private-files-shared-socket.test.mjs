@@ -8,13 +8,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { limitFiles, sandboxEnv, wrapIsolation } from '../skills/bughunt/evidence.mjs'
-import { NO_LIMIT } from './file-limit.mjs'
-
-
-// Old kernels make no overlay in a user namespace. There such a folder comes back as it is.
-const NO_OVERLAY = NO_LIMIT || (spawnSync('unshare', ['-cnpf', '--keep-caps', '--mount-proc', 'sh', '-c',
-  'mount -n -t tmpfs tmpfs /tmp && mkdir /tmp/a /tmp/b /tmp/c && mount -n -t overlay -o lowerdir=/tmp/a:/tmp/b overlay /tmp/c']).status === 0
-  ? false : 'this machine cannot make overlays without root')
+import { NO_LIMIT, NO_OVERLAY } from './file-limit.mjs'
 
 const temporary = async work => {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'shared-socket-')))

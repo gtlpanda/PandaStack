@@ -561,8 +561,8 @@ ledger.
     execute locally.
   - **What the file limit stops:** a tool that must write in your home folder
     outside those folders fails, also when it wants to make a `~/.config` that
-    you do not have. Chromium is the exception: it then gets a private folder.
-    Where Linux cannot make an overlay without root,
+    you do not have. Chromium is the exception: it gets a private folder where it
+    cannot write in `~/.config`. Where Linux cannot make an overlay without root,
     a socket or named pipe in the repo or a tool folder there can be reached, and
     those folders are read-only too: Go gets an empty build cache of its own, and
     `pnpm install` fails with pnpm 10 and 11, which write in their store. A pnpm
