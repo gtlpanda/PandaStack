@@ -59,6 +59,11 @@ intake can replace analysis/fix trees. A retained `native-hunt.lock` or per-targ
 removing the exact stale lock after its owner has stopped; never delete an active
 review's lock. Manual Claude Workflow use must make the same check before intake.
 
+While a hunt runs, its clone's Git config, hooks and HEAD must stay as they are, or
+the hunt ends without a result and its reason names what changed. A new branch that
+tracks a remote writes to that config: add worktrees with
+`git worktree add --no-track`, or work in a separate clone.
+
 Codex uses saved CLI login and Astra/Sol model roles, with host execution replacing
 the runner-model leaf. Its timeout and token accounting differ from Claude's
 USD/turn caps. See the [autobuild reference](../autobuild/tool/README.md).
@@ -328,6 +333,9 @@ a hunter returns nothing → its lens is not_covered, and the disposition become
   - The reproducer writes `repro/F<n>/repro.json` (`{"test_file": ...}`) and
     `repro/F<n>/files/<test_file>`. That is a new test file whose failing
     assertion carries `BUGHUNT-F<n>`.
+  - Where the reproducer may run its own test, it is given that command. In a native
+    Codex hunt only the host runs tests, so it is given `reproductionRules()` instead:
+    how its test will run and be judged, in words.
   - The runner runs `evidence.mjs repro <state dir> F<n>`. The command is fixed
     in code, never chosen by an agent.
   - The gate reads only the last line, `EVIDENCE: <verdict> F<n>`. Then
