@@ -226,21 +226,3 @@ const selected = live === undefined ? construction : ['healthy', 'regression', '
   .map(name => ['fixture ' + name, t => liveCase(name, message => t.diagnostic(message), t.signal)])
 if (live === '1') assert.equal(selected.length, 4)
 await runCases(selected, undefined, { offline: live === undefined })
-// DIAGNOSTIC, taken out again: what the browsers of this machine need in a new home folder.
-if (process.env.SITE_QA_FIXTURE_LIVE && process.env.PLAYWRIGHT_BROWSERS_PATH?.includes('/site-qa.')) {
-  const { spawnSync } = await import('node:child_process'), say = text => console.log(String(text).split('\n').map(line => '# DIAG ' + line).join('\n'))
-  const e = await import('../../hunt/skills/bughunt/evidence.mjs')
-  say(spawnSync('sh', ['-c', 'readlink -f "$(command -v firefox)" "$(command -v google-chrome)"; firefox --version; google-chrome --version; command -v strace geckodriver'], { encoding: 'utf8' }).stdout)
-  const saved = process.env.HOME
-  const commands = { 'what firefox wants to write': `strace -f -qq -e trace=file -o /tmp/trace firefox --headless --screenshot /tmp/shot.png "data:text/html,works" >/dev/null 2>&1; grep -E 'EROFS|O_CREAT|mkdir' /tmp/trace | grep -oE "$HOME/[^\"]*" | cut -d/ -f5-7 | sort | uniq -c | sort -rn | head -40 >/tmp/out`, firefox: 'firefox --headless --screenshot /tmp/shot.png "data:text/html,works" >/tmp/out 2>&1', 'firefox with a profile': 'mkdir -p /tmp/p; firefox --headless --profile /tmp/p --screenshot /tmp/shot.png "data:text/html,works" >/tmp/out 2>&1',
-    chrome: 'google-chrome --headless --disable-gpu --user-data-dir=/tmp/udd --screenshot=/tmp/shot.png "data:text/html,works" >/tmp/out 2>&1' }
-  for (const [name, command] of Object.entries(commands)) for (const mode of ['free', 'limited']) for (const made of name.includes('firefox') && mode === 'limited' ? ['.config,.cache', '.config,.cache,Downloads', '.config,.cache,.mozilla'] : ['']) {
-    const home = process.env.HOME = fs.mkdtempSync(join(saved, 'diag-home-')), own = fs.mkdtempSync('/tmp/diag-own-')
-    for (const folder of made.split(',').filter(Boolean)) fs.mkdirSync(join(home, folder))
-    const files = mode === 'limited' ? e.limitFiles([own], process.cwd()) : { args: null }
-    const [program, ...args] = e.wrapIsolation(['sh', '-c', 'rm -f /tmp/shot.png; ' + command + '; echo "exit $?, picture: $(ls -la /tmp/shot.png 2>&1)"; tail -n 40 /tmp/out | cut -c1-300'], 40_000, files.args)
-    const run = spawnSync(program, args, { cwd: own, encoding: 'utf8', env: { ...e.sandboxEnv(), ...files.env } })
-    say(`== ${name}, ${mode}, home has [${made}]: ${run.status}\n${run.stdout}${run.stderr}\nhome after: ${fs.readdirSync(home, { recursive: true }).filter(path => path.split('/').length < 4).sort().slice(0, 40).join(', ')}`)
-  }
-  process.env.HOME = saved
-}
