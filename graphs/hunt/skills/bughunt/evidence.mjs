@@ -493,6 +493,8 @@ export function reproductionRules({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     package.json: vitest if that package.json lists it, else jest if it lists it, else \`node --test <file>\`. .py runs
     \`python3 -m pytest <file>\` and _test.go runs \`go test\` on the test's folder, both from the repository root.
     Nothing else runs: a .tsx or .jsx test is an ERROR, so write a component's test without JSX, in a .ts or .js file.
+  - Files: your test can write in its copy of the repository and in TMPDIR. Shared folders such as /tmp start empty, and
+    everything else is read-only wherever this machine can make it so.
   - Time: ${timeoutMs / 1000} seconds for each run.
   - Environment: basic variables only, such as PATH, HOME and TMPDIR. The project's own, such as a database URL, are not set.
 How the result is judged:

@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -86,7 +85,8 @@ process.exitCode = status ?? 1
 `
 
 await test('a new version whose test leaves a read-only folder behind loses that pair', { skip: CANNOT_CHECK }, () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-read-only-')))
+  // Not in the temporary folder: a run gets an empty one, and the packages of this project would be missing there.
+  const root = realpathSync(mkdtempSync('/var/tmp/hunt-replay-read-only-'))
   try {
     const at = name => join(root, name)
     versionRepo(at('old'))

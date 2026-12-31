@@ -27,7 +27,8 @@ Usage: node scripts/evals/hunt-replay.mjs --old <checkout> --new <checkout> --it
 --run        Send the steps. Without it only the plan is printed.
 
 The versions are their committed HEADs. The source repositories are only read. Installed packages (node_modules) are
-shared with them, as in a normal hunt, so a test's tool may write its cache there. Everything else is a private copy
+shared with them, as in a normal hunt: a version that does not limit files lets a test's tool write its cache there, and
+one that does hides packages in a temporary folder such as /tmp, so keep the source elsewhere. Everything else is a private copy
 beside the holds, where no step can write, removed at the end. Logs and results are put in --out when the last step ends.
 A step the provider declines ends its item for both versions, and that hunt is never replayed again. So does a
 step that answers without a test, since its reason can be a refusal: the report counts these and gives the reasons.
@@ -51,7 +52,7 @@ function planLines(plan, providers, canCheck) {
       `item ${index + 1}: ${hunt} ${findingId} at ${short(target.head)}${skip ? `; skipped: ${skip}` : '; reproducer, once per version'}`),
     `steps: ${steps} of at most ${options.maxSteps}, for ${items.length - skipped} item(s); ${skipped} skipped`,
     `target: ${options.target ?? 'none'}; output: ${out}`,
-    ...(canCheck ? ['note: a test the model wrote runs as you, with no network but with your write access, as in every hunt'] : []),
+    ...(canCheck ? ['note: a test the model wrote runs as you, with no network. It can write only in its own folders if its version and this host limit that; else wherever you can'] : []),
     ...strayHolds.map(file => `note: ${file} cannot be read and does not say what it holds, so it holds nothing`),
     ...(canCheck ? [] : ['note: this host cannot run reproductions, so results stay unknown and the answer will be inconclusive']),
   ].map(plain)

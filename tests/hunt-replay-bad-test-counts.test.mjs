@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -92,7 +91,8 @@ process.exitCode = status ?? 1
 `
 
 await test('a new version whose tests ran badly, or were put where they cannot be, loses those pairs', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-bad-tests-')))
+  // Not in the temporary folder: a run gets an empty one, and the packages of this project would be missing there.
+  const root = realpathSync(mkdtempSync('/var/tmp/hunt-replay-bad-tests-'))
   try {
     const at = name => join(root, name)
     versionRepo(at('old'))

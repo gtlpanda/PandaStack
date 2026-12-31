@@ -4,7 +4,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -74,7 +73,8 @@ exec unshare "$@"
 `
 
 await test('a pair whose new test got no namespace after a good isolation probe is left out, not counted as a loss', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-namespace-limit-')))
+  // Not in the temporary folder: a run gets an empty one, and the packages of this project would be missing there.
+  const root = realpathSync(mkdtempSync('/var/tmp/hunt-replay-namespace-limit-'))
   try {
     const at = name => join(root, name)
     versionRepo(at('old'))

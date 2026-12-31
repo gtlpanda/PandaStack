@@ -45,7 +45,8 @@ const BROKEN = 'export const add = (a, b) => Number(a) + Number(b)\n'
 
 // Two versions of this checkout whose reproducer instructions differ, and one finished hunt with findings F1 and F2.
 function fixture(changeNew = () => ({}), hunted = { 'index.mjs': BROKEN }) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-')))
+  // Not in the temporary folder: a run gets an empty one, and the packages of this project would be missing there.
+  const root = realpathSync(mkdtempSync('/var/tmp/hunt-replay-'))
   const versionRepo = (name, change) => {
     const dir = join(root, name)
     for (const path of VERSION_FILES) cpSync(join(REPO, path), join(dir, path), { recursive: true })

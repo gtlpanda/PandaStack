@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -93,7 +92,8 @@ if (prompt.includes('multiply turns null into zero')) {
 `
 
 await test('a step left by a killed replay does not write the test that the next replay judges', async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-replay-leftover-')))
+  // Not in the temporary folder: a run gets an empty one, and the packages of this project would be missing there.
+  const root = realpathSync(mkdtempSync('/var/tmp/hunt-replay-leftover-'))
   const at = name => join(root, name), running = []
   try {
     versionRepo(at('old'))
