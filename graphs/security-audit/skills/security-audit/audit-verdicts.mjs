@@ -398,8 +398,12 @@ export function applyValidate({ runDir, run, stage, input, result, event, notes,
   const out = { ...decisions, rounds: { ...decisions.rounds, validate: Math.max(decisions.rounds.validate, input.round) }, entries }
   saveDecisions(runDir, out)
   writeJson(join(runDir, HISTORY_FILE), history)
-  endWithout(runDir, [...declined].map(STEPS.validate))
-  for (const e of entries) if (e.state === 'unvalidated' && !candidateDeclined(runDir, e.fingerprint)) markIncomplete(runDir, e.unresolved)
+  // Whatever this round leaves unvalidated marks the run, each for its own reason: the entry says it, not what is known by now of the step (another run's verifier may have been declined
+  // while this one's answers were unusable). As in applyVerify.
+  const lost = entries.filter(e => e.state === 'unvalidated' && input.candidates.some(c => c.fingerprint === e.fingerprint))
+  const refused = lost.filter(e => e.attempts.at(-1)?.kind === 'declined')
+  endWithout(runDir, refused.map(e => STEPS.validate(e.fingerprint)))
+  for (const e of lost) if (!refused.includes(e)) markIncomplete(runDir, e.unresolved)
   recordSpend(runDir, stage.name, result.budgetSpent)
   writeJson(join(stage.dir, 'result.json'), result)
   const pending = entries.filter(e => e.state === 'pending').length
