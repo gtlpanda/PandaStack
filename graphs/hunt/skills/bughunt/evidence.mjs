@@ -36,8 +36,8 @@
 // committed. Every git call in the fix worktree runs without hooks or
 // fsmonitor, in the sandbox environment.
 // Exit 0 when it ran, 1 on an error it could not run past, 2 on usage.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync, copyFileSync } from 'node:fs'
-import { join, dirname, extname, normalize, relative, basename, resolve, isAbsolute, delimiter } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync, copyFileSync } from 'node:fs'
+import { join, dirname, extname, normalize, relative, basename, resolve, isAbsolute, delimiter, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -350,9 +350,42 @@ function linkPackages(entries, from, to) {
     else if (listsPackages || !entry.name.startsWith('.')) symlinkSync(source, target)
   }
 }
-// What a node_modules path holds, or null when there is no folder that can be read.
-function installedEntries(path) {
-  try { return readdirSync(path, { withFileTypes: true }) }
+// The checkouts of this repo, the deepest first.
+function checkoutsOf(repo) {
+  const listed = git(repo, ['worktree', 'list', '--porcelain']).stdout.split('\n').filter(line => line.startsWith('worktree ')).map(line => line.slice(9))
+  return [...new Set([repo, ...listed].filter(root => existsSync(join(root, '.git'))).map(root => realpathSync(root)))].sort((a, b) => b.length - a.length)
+}
+// Whether the way to a path goes through a link that Git tracks in a checkout of this repo: such a link came with a
+// commit, and could lead to any folder of the user. It follows the path as the kernel does. Any other link is the user's
+// own, such as a node_modules that leads to the one of another checkout. The path must exist.
+function throughCommittedLink(repo, path) {
+  let real = sep, checkouts
+  const names = path.split(sep)
+  while (names.length) {
+    const name = names.shift(), next = name === '..' ? dirname(real) : join(real, name)
+    if (!lstatSync(next).isSymbolicLink()) { real = next; continue }
+    checkouts ??= checkoutsOf(repo)
+    const root = checkouts.find(checkout => next.startsWith(checkout + sep))
+    if (root) {
+      // Git runs at the root and is told where its folder is. In a folder further down it would look for one, and a commit
+      // can hold a folder that Git takes for a repo, with settings that run commands. No commit can hold a .git.
+      // icase: a file system can take Node_Modules for node_modules.
+      const tracked = git(root, [`--git-dir=${join(root, '.git')}`, `--work-tree=${root}`, 'ls-files', '--recurse-submodules', '--', `:(icase,literal)${relative(root, next)}`])
+      if (!tracked.ok || tracked.stdout) return true
+    }
+    const target = readlinkSync(next)
+    if (isAbsolute(target)) real = sep
+    names.unshift(...target.split(sep))
+  }
+  return false
+}
+// What a node_modules path of the repo holds, or null when there is no folder that can be read. A commit does not choose
+// it: what a tracked link leads to is not the repo's packages, and can be so large that the run never starts.
+function installedEntries(repo, path) {
+  try {
+    if (!statSync(path).isDirectory() || throughCommittedLink(repo, path)) return null
+    return readdirSync(path, { withFileTypes: true })
+  }
   catch (error) {
     if (['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES'].includes(error.code)) return null
     throw error
@@ -364,7 +397,7 @@ function linkDeps(repo, dir, pkgDir) {
   for (const d of new Set(['.', pkgDir])) {
     const from = join(repo, d, 'node_modules')
     const to = join(dir, d, 'node_modules')
-    const entries = installedEntries(from)
+    const entries = installedEntries(repo, from)
     if (entries && existsSync(join(dir, d)) && !existsSync(to)) linkPackages(entries, from, to)
   }
 }
@@ -375,7 +408,7 @@ function linkSuiteDeps(repo, dir) {
   for (const pkg of ['.', ...packageDirs(dir)]) {
     const from = join(repo, pkg, 'node_modules')
     const to = join(dir, pkg, 'node_modules')
-    const entries = installedEntries(from)
+    const entries = installedEntries(repo, from)
     if (!entries) continue
     if (existsSync(to)) throw new Error(`suite dependency directory already exists: ${pkg}/node_modules`)
     // Without .pnpm and the package manager's records: a suite may run an install, which would change packages in .pnpm
