@@ -8,7 +8,7 @@ const UNWIND_LIMIT_MS = 60_000; // sessions get 30 s to end, and the hunt has to
  * - Work inside `unwinds()` sees the request itself and returns. The process then ends in the ordinary way, so locks are
  *   given back, files a session changed are still checked, and what a gate found is still saved. The handler only ends the
  *   sessions, and the process if that work has not returned after `limitMs`.
- * - Anything else (a session, a wait) returns only once it is over: the sessions are ended, then the process.
+ * - Anything else (a wait) returns only once it is over: the sessions are ended, then the process.
  * A second request ends nothing again and sets no new limit. But a Ctrl-C after another stop still counts as one: it
  * reached the running step too (see cutOff).
  */
