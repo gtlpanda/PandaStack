@@ -521,6 +521,8 @@ ledger.
     its worktrees, and the user's checkout are never touched. The repo's
     installed packages are linked in when present, one by one, into a
     `node_modules` folder of the export, so a tool's cache there stays private.
+    A link that Git tracks is not followed to them: a commit must not choose the
+    folder. A `node_modules` link of your own, which Git does not track, works.
   - **Environment:** only an allowlist of variables a toolchain needs (`PATH`,
     `HOME`, locale, `TMPDIR`, and the Node, Go, Python, Java, and Rust home
     variables), none of them named like a credential. Nothing else reaches the
