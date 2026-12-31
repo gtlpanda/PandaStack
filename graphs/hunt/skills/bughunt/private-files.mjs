@@ -166,7 +166,7 @@ const mounts = new Map(fs.readFileSync('/proc/self/mountinfo', 'utf8').trimEnd()
 // A view is an overlay: anything else that is writable there would be the user's own folder.
 const allowed = (path, type) => path === '/dev/pts' || path === '/proc' || path.startsWith('/proc/') || open.includes(path) || (views.includes(path) && type === 'overlay')
 const ownRoot = ({ run, home }) => [
-  mounts.get(home)?.type !== 'overlay' && 'the run got no view of ' + home,
+  !(mounts.get(home)?.type === 'overlay' && writable(home)) && 'the run got no view of ' + home,
   fs.statSync('/').uid !== process.getuid() && 'the new root belongs to another user',
   process.cwd() !== run && 'the run does not start in ' + run].filter(Boolean)
 const problem = [...mounts].filter(([path, { options, type }]) => options.includes('rw') && !allowed(path, type) && fs.existsSync(path)).map(([path]) => path + ' is still writable')
