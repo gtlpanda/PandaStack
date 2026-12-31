@@ -69,23 +69,28 @@ export async function deliverSignals() {
 }
 
 /**
- * Runs a spec ({argv, cwd, env, timeoutMs, notes?}) to completion; never throws. With `ownGroup` a Ctrl-C does not reach it:
- * a git that one ends prints nothing, which reads as a changed repository.
+ * spawnSync in a process group of its own, so a Ctrl-C does not reach the command: a git that one ends prints nothing,
+ * which reads as a changed repository.
  */
+export function spawnInOwnGroup(bin, args, options) {
+  const run = () => spawnSync(bin, args, { ...options, detached: true });
+  let result = run();
+  // Only before it was in its own group could Ctrl-C end it, so it has not run yet.
+  for (let retry = 0; result.signal === "SIGINT" && retry < 5; retry += 1) result = run();
+  return result;
+}
+
+/** Runs a spec ({argv, cwd, env, timeoutMs, notes?}) to completion; never throws. `ownGroup`: see spawnInOwnGroup. */
 export function runSpec(spec, options = {}) {
   const started = Date.now();
-  const run = () => spawnSync(spec.argv[0], spec.argv.slice(1), {
+  const result = (options.ownGroup ? spawnInOwnGroup : spawnSync)(spec.argv[0], spec.argv.slice(1), {
     cwd: spec.cwd,
     env: spec.env,
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
     timeout: spec.timeoutMs,
     stdio: options.inherit ? "inherit" : "pipe",
-    detached: options.ownGroup === true,
   });
-  let result = run();
-  // Only before it was in its own group could Ctrl-C end it, so it has not run yet.
-  for (let retry = 0; options.ownGroup && result.signal === "SIGINT" && retry < 5; retry += 1) result = run();
   return { ok: result.status === 0, status: result.status, output: specOutput(spec, result.status, `${result.stdout ?? ""}${result.stderr ?? ""}`, result.error), ms: Date.now() - started,
     ...(endedBySignal({ ...result, timedOut: result.error?.code === "ETIMEDOUT" }) ? { endedBySignal: true } : {}) };
 }
