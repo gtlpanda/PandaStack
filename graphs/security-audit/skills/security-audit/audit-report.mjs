@@ -305,7 +305,7 @@ function finalCriticLines(ctx) {
   const { meta, state, ledger, critic, declined, queued, critics: { last, asked } } = ctx, rules = rulesOf(meta)
   const spent = meta.incomplete_reason === REASONS.critic, refused = step => !spent && declined?.gaps.includes(step)
   const why = step => (spent ? 'the budget no longer covered it' : refused(step) ? `${inline(declined.provider, 40)} declined it` : `hunting stopped (${code(meta.incomplete_reason, 80)})`)
-  const gave = !asked ? 'did not run' : refused(STEPS.critic) ? 'gave no result' : 'gave no usable result, and was not asked again'
+  const gave = !asked ? 'did not run' : refused(STEPS.critic) ? 'gave no result' : 'left no usable result, and was not asked again'
   const said = (kind, wave, c) => `The last critic was the ${plain(kind, 20)} critic of wave ${wave}: it proposed ${plural(list(c.missing_units).length, 'missing unit')} and ${plural(list(c.reassign_ids).length, 'reassignment')}, and said stop ${c.stop === true}.${criticCaveat(kind, rules)}`
   if (last === null) {
     // A run directory without the critic's stage: only stage-state.json and critic.json are left to go by.

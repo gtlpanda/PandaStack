@@ -1,12 +1,14 @@
 // REPORT.md when a critic ran and the minter after it did not: the critic is not said to be missing, and the gaps it found are named. No model is called.
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { fakeAudit, reportOf } from './native-fake-audit.mjs'
 import { gap, critic } from './profile-support.mjs'
 import { fixtureRun, META, STATE, UNIT } from './report-fixtures.mjs'
 import { buildReports, reportContext } from '../skills/security-audit/audit-report.mjs'
+import { loadRun } from '../skills/security-audit/audit-run.mjs'
+import { mintInput } from '../skills/security-audit/audit-stage.mjs'
 import { FINAL_1, FOUND_BY_FINAL, linux, NO_CLAIM, NO_UNITS, POST_1, spend, testCases } from './critic-not-run-cases.mjs'
 
 await testCases({
@@ -69,9 +71,17 @@ await test('the last critic is the newest one whose stage holds a usable result:
   const first = [['critic-post-wave-w1', FOUND], ['mint-post-wave-w1', MINT], ['hunt-w2', {}]]
   for (const [name, stage] of Object.entries({ 'cut off before its result was saved': [undefined], 'gave up': [{ critic: CLEAN.critic }, 1, 'escalate'], 'saved no critic': [{ critic: { stop: true } }] })) {
     const section = sectionOf({ ...run, stages: [...first, ['critic-post-wave-w2', ...stage]] })
-    assert.ok(section.startsWith(`The critic of wave 2 gave no usable result, and was not asked again: the budget no longer covered it. ${POST_1}`), `${name}: ${section}`)
+    assert.ok(section.startsWith(`The critic of wave 2 left no usable result, and was not asked again: the budget no longer covered it. ${POST_1}`), `${name}: ${section}`)
   }
   assert.ok(sectionOf({ ...run, stages: [...first, ['critic-post-wave-w2', undefined, 0]] }).startsWith('The critic of wave 2 did not run: '), 'one that no agent was spent on was not asked')
+})
+await test('a critic.json that is gone is not rebuilt from the critic of another wave', () => {
+  const dir = fixtureRun({ ledger: [A], state: STATE({ last: 'critic', critic_kind: 'post-wave', wave: 2 }) })
+  const save = (name, text) => { mkdirSync(join(dir, 'stages', name), { recursive: true }); writeFileSync(join(dir, 'stages', name, 'result.json'), text) }
+  save('01-critic-post-wave-w1', JSON.stringify({ status: 'done', results: FOUND }))
+  save('02-critic-post-wave-w2', '{')
+  assert.throws(() => mintInput(dir, loadRun(dir), { wave: 2 }), /critic\.json is missing or not what apply wrote/)
+  assert.equal(existsSync(join(dir, 'critic.json')), false)
 })
 await test('a mint-feedback.json nobody can read does not keep the run from its report', () => {
   const dir = { meta: ended('critic_budget_exhausted'), ledger: [A], state: STATE({ critic_kind: 'post-wave', wave: 1 }), stages: [['critic-post-wave-w1', FOUND], ['mint-post-wave-w1', MINT]], attempts: 'damaged' }

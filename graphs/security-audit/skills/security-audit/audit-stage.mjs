@@ -247,7 +247,7 @@ function readCritic(runDir, run) {
   try { critic = readJson(join(runDir, 'critic.json')) } catch { critic = undefined }   // a file that is not JSON is as good as none
   if (valid(critic)) return critic
   const { last } = criticsOf(runDir, run.meta)
-  if (last !== null && last.kind === run.state.critic_kind) {
+  if (last !== null && last.kind === run.state.critic_kind && last.wave === run.state.wave) {
     writeJson(join(runDir, 'critic.json'), last.result)
     return last.result
   }
