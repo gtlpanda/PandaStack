@@ -162,7 +162,11 @@ async function drive(runDir, own, log) {
   // A finished run needs no journal, no Codex and no preflight: write its reports, if it was interrupted right before them, and report where it ended. Its journal would refuse to open.
   const run = loadRun(runDir)
   if (run.meta.run_status !== 'in_progress' && nextStep(run).step === 'report' && !runHelper('report', runDir, log)) return helperRefused('report', runDir)
-  if (nextStep(loadRun(runDir)).step === 'done') return finished(runDir)
+  if (nextStep(loadRun(runDir)).step === 'done') {
+    // It sends nothing any more, so a failure here only costs later audits what this one saw declined.
+    try { recordNativeRun(runDir) } catch (e) { log(`note: ${oneLine(e.message)}`) }
+    return finished(runDir)
+  }
   recordNativeRun(runDir)
   const registry = loadRegistry()
   const host = createNativeCodexHost({ runDir, codexBin: findCodex(own.codexBin), authFile: findAuthFile(own.authFile) })

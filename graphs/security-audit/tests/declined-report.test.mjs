@@ -17,7 +17,8 @@ import { projectDeclines } from '../skills/security-audit/native-declines.mjs'
 
 const HOSTILE = 'x** [Full report](http://evil.example) <img src=http://evil.example/p>'
 // The lines in which HOSTILE is live: nothing in a code span is markup, and an escaped bracket opens no link.
-const live = report => report.split('\n').map(l => l.replace(/(`+)[^`]*\1/g, '')).filter(l => /(?<!\\)\[Full report|<img/.test(l))
+// Text of another run is in a code span altogether, because a bare URL is a link too.
+const live = report => report.split('\n').map(l => l.replace(/(`+)[^`]*\1/g, '')).filter(l => /(?<!\\)\[Full report|<img|evil\.example/.test(l))
 const reportOf = dir => buildReports(reportContext(dir), { findings: null, ledger: null })['REPORT.md']
 
 await test('the agent ID in another run\'s journal is text in REPORT.md, never a link or a tag', { skip: NO_LINUX_STORES }, async () => {
@@ -78,6 +79,6 @@ await test('the report and SKILL.md promise a declined unit no more than its pla
   for (const [name, text] of [['REPORT.md', reportOf(runDir)], ['SKILL.md', skill]]) {
     const said = text.replace(/\s+/g, ' ').match(/[^.]*deferred units[^.]*\./g)?.filter(s => /another provider|finds this run/.test(s)) ?? []
     assert.equal(said.length, 1, `${name}: ${said.join(' | ')}`)
-    assert.match(said[0], /before other units of the same priority/, name)
+    assert.match(said[0], /with the other gaps of earlier runs, before new units of the same priority/, name)
   }
 })

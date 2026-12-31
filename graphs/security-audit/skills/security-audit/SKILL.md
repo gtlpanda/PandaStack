@@ -46,8 +46,8 @@ this is not hostile same-user isolation. Saved Codex login is used through a sym
 
 **A step Codex declines** is a gap, not a failure. It is not sent to Codex again at that commit: not in a retry, not by `resume`, not by a new audit. Never reword
 it, split it or run it by hand. The other work goes on, the run ends `incomplete` (exit 5) with the reason `provider_declined`, and `REPORT.md` lists each such step
-under "Declined by codex". Nobody has to release anything: an audit on another provider at that commit may take the gap, and hunts the deferred units before
-other units of the same priority.
+under "Declined by codex". Nobody has to release anything: an audit on another provider at that commit may take the gap (`--prior` names
+this run if it was kept with `--out`), and ranks the deferred units with the other gaps of earlier runs, before new units of the same priority.
 Two limits, to say when they matter:
 
 - A step is known by its name: a coverage unit by its canonical ID, a candidate or record by its fingerprint. When a new audit's reconnaissance cuts the same

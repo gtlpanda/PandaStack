@@ -127,12 +127,12 @@ function declinedLines(ctx) {
   const out = [], by = inline(provider ?? '', 40)
   if (gaps.length) {
     out.push('', `### Declined by ${by}: ${plural(gaps.length, 'step')}`, '',
-      `This audit went without these. ${by} is not asked for them again at this commit. An audit on another provider may take them: it finds this run and hunts its deferred units before other units of the same priority.`, '')
+      `This audit went without these. ${by} is not asked for them again at this commit. An audit on another provider may take them: it finds this run (name it with --prior if it was kept with --out) and ranks its deferred units with the other gaps of earlier runs, before new units of the same priority.`, '')
     for (const step of gaps) out.push(`- ${declinedWork(step, ctx)}`)
   }
   if (unreadable.length) {
     out.push('', '### Other runs whose journal could not be read', '', `A step ${by} declined in one of these is not known here, so it may have been asked again:`, '')
-    for (const u of unreadable) out.push(`- ${code(u.run, 400)}: ${inline(u.why, 200)}`)
+    for (const u of unreadable) out.push(`- ${code(u.run, 400)}: ${code(u.why, 200)}`)
   }
   return out
 }

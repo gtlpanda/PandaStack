@@ -29,9 +29,11 @@ function stepsOf(runDir, input) {
   return assignedSteps(runDir, input)
 }
 
-/** Whether the run knows that a leaf it is about to send was declined. A hunter is that for any one of its units: they are one prompt, which is not reworded. */
+/** Whether a leaf the run is about to send was declined, by what the journals say now: another audit can have asked since the stage began. A hunter is that for any one of its units: they
+ * are one prompt, which is not reworded. */
 export function isDeclinedLeaf(runDir, input) {
-  const known = readDeclined(runDir)?.known ?? []
+  projectDeclines(runDir)
+  const { known } = readDeclined(runDir)
   return known.length > 0 && stepsOf(runDir, input).some(step => known.includes(step))
 }
 

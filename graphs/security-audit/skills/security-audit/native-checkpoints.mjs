@@ -109,6 +109,7 @@ function buildCheckpoints(runDir, journal, spend) {
       // Every leaf passes here, also one of a stage that was planned before the decline was known. It fails without being sent, and nothing is journaled: it cost nothing, and it was
       // not declined here. The stage's applier finds the step among the known ones and settles it as the gap it is.
       if (isDeclinedLeaf(runDir, binding)) {
+        if (existing) { journal.cancelPrepared(binding.callId); publish() }   // prepared by a call that was killed before it sent anything
         return { state: 'completed', completion: failedCompletion({ selection: binding.selection, code: 'DECLINED_BEFORE', invocationId: binding.callId }) }
       }
       if (readPartialReport(runDir).status !== 'current') return stale()

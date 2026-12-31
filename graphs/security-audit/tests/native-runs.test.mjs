@@ -60,6 +60,25 @@ await test('a run kept outside the repository is known without being named, and 
   assert.equal(synthesisAsked(await f.run()), 1)
 })
 
+await test('a finished run from before the record existed is recorded when it is resumed, and is still reported when it cannot be', linux, async () => {
+  const f = fakeAudit('nr-finished', { decline: '^synth-recon$' }), first = await f.run()
+  const forget = () => {
+    const file = nativeRunFile(first.dir), { id, ...old } = JSON.parse(readFileSync(file, 'utf8'))
+    writeFileSync(file, JSON.stringify(old))
+    assert.ok(!recordedRuns(meta(first.dir).source_ref.commit).runs.includes(first.dir), id)
+  }
+  forget()
+  writeFileSync(join(f.work, 'a-file'), '')
+  process.env.XDG_STATE_HOME = join(f.work, 'a-file')
+  try {
+    const unrecorded = await f.resume(first.dir)
+    assert.equal(unrecorded.code, 5)
+    assert.match(unrecorded.lines.join('\n'), /^note: the run could not be recorded/m)
+  } finally { process.env.XDG_STATE_HOME = STATE_HOME }
+  forget()
+  assert.deepEqual([(await f.resume(first.dir)).code, (await f.run()).sent], [5, []])
+})
+
 await test('a run that cannot be recorded is refused before anything is sent', linux, async () => {
   const f = fakeAudit('nr-unwritable'), file = join(f.work, 'a-file')
   writeFileSync(file, '')
