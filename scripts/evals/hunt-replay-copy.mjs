@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync } from 'node:fs'
 import { cp } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { throughCommittedLink } from '../../graphs/hunt/skills/bughunt/evidence.mjs'
 import { gitEnv } from '../../graphs/hunt/skills/bughunt/git-env.mjs'
 
 export const REPLAY_BRANCH = 'replay', REPLAY_BASE = 'replay-base'
@@ -48,7 +49,8 @@ export function copyHunted({ root, common }, { head, mergeBase }, dir) {
     .filter(path => path.endsWith('/package.json') && !path.split('/').includes('node_modules'))
   for (const folder of new Set(['.', ...manifests.map(dirname)])) {
     const installed = join(root, folder, 'node_modules')
-    if (!existsSync(installed)) continue
+    // The copy no longer shows which links came with a commit, and a normal hunt follows none of those.
+    if (!existsSync(installed) || throughCommittedLink(root, installed)) continue
     mkdirSync(join(dir, folder), { recursive: true })
     symlinkSync(installed, join(dir, folder, 'node_modules'))
   }
