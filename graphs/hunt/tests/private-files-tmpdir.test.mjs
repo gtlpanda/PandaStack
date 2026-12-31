@@ -53,9 +53,9 @@ await test('a temporary folder in the repo that a commit makes a link does not l
   try {
     const own = join(root, 'export'), repo = join(root, 'repo'), link = join(repo, 'tmp')
     for (const folder of [own, repo]) fs.mkdirSync(folder)
-    process.env.TMPDIR = link
-    for (const target of ['.', '/', '/usr', '..']) {
-      fs.symlinkSync(target, link)
+    for (const target of ['.', '/', '/usr', '..', null]) {
+      process.env.TMPDIR = target ? link : 'tmp' // a relative path at last, to a folder
+      if (target) fs.symlinkSync(target, link); else fs.mkdirSync(link)
       const { args, env, problem } = limitFiles([own], repo)
       assert.ok(args, `${target}: ${problem}`)
       const script = `const fs = require('fs'), wrote = folder => { try { fs.writeFileSync(folder + '/probe', 'x'); return 'yes' } catch (error) { return error.code } }
@@ -63,7 +63,7 @@ await test('a temporary folder in the repo that a commit makes a link does not l
       const [program, ...rest] = wrapIsolation([process.execPath, '-e', script, own, repo], 20_000, args)
       const run = spawnSync(program, rest, { cwd: own, env: { ...sandboxEnv(), ...env }, encoding: 'utf8', timeout: 30_000 })
       assert.equal(run.stdout.trim(), '["yes","yes","EROFS"]', target + run.stderr)
-      fs.unlinkSync(link)
+      fs.renameSync(link, join(root, `was-${fs.readdirSync(root).length}`))
     }
   } finally {
     if (TMPDIR === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = TMPDIR

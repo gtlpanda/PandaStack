@@ -39,8 +39,9 @@ function follow(path, untrusted) {
   } catch { return null }
 }
 
-// The user's temporary folder. It can lie in the repo, where a commit can make it a link to any folder: then it is /tmp.
-export const temporaryFolder = repo => follow(tmpdir(), isFolder(repo) ? [realpathSync(repo)] : []) ? tmpdir() : '/tmp'
+// The user's temporary folder. It can lie in the repo, where a commit can make it a link to any folder: then it is /tmp, as
+// it is for a relative path, which means another folder in every program.
+export const temporaryFolder = repo => isFolder(tmpdir()) && follow(tmpdir(), isFolder(repo) ? [realpathSync(repo)] : []) ? tmpdir() : '/tmp'
 
 // Whether a folder holds a socket or a named pipe: a read-only mount does not keep a program from one. What cannot be
 // read, or is too large to look through, counts as one.
