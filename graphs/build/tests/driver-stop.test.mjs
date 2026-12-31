@@ -52,7 +52,9 @@ function fixture(root, deliveryMode) {
       ...process.env, HOME: home, PANDASTACK_PROVIDER: 'claude', PANDASTACK_NOTIFY: '', FAKE_CLAUDE_SCRIPT: script, FAKE_GH_LOG: ghLog,
       HARNESS_BUILD_CLAUDE_BIN: join(FIXTURES, 'fake-claude.mjs'), HARNESS_BUILD_GH: join(FIXTURES, 'fake-gh.mjs'),
       HARNESS_BUILD_VERIFY: verify, HARNESS_BUILD_MAX_SLEEP_MS: '50', HARNESS_BUILD_BUGHUNT: '0', ...env } })
-    return { child, ended: new Promise(resolve => child.on('close', (code, signal) => resolve(code ?? signal))) }
+    // A driver that does not stop must not hold the suite.
+    const timer = setTimeout(() => child.kill('SIGKILL'), 60_000)
+    return { child, ended: new Promise(resolve => child.on('close', (code, signal) => { clearTimeout(timer); resolve(code ?? signal) })) }
   }
   return {
     repo, remote, state, start,
@@ -60,6 +62,15 @@ function fixture(root, deliveryMode) {
     kill: `kill -TERM "$(cat '${state}/driver.pid')"`,
     // What a terminal does: a signal to the driver and the command it runs.
     ctrlC: `kill -INT -- "-$(cat '${state}/driver.pid')"; sleep 5`,
+    // Ctrl-C to the driver and the command it runs, which goes on if it can.
+    press: `kill -INT -- "-$(cat '${state}/driver.pid')"; sleep 0.3`,
+    // A `git` that first does `action` once, at the command `pattern` matches (a bash glob over its arguments).
+    gitThat(pattern, action) {
+      const bin = join(root, 'bin'), real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+      mkdirSync(bin)
+      writeFileSync(join(bin, 'git'), `#!/bin/bash\nif [[ " $* " == ${pattern} && ! -e "${bin}/done" ]]; then touch "${bin}/done"; ${action}; fi\nexec ${real} "$@"\n`, { mode: 0o755 })
+      return { PATH: `${bin}:${process.env.PATH}` }
+    },
     // The driver's own verify, with a stop while it checks `branch`; it ends with `result`.
     stopOn: (branch, result, stop) => `if [ "$(git symbolic-ref --short HEAD)" = ${branch} ]; then ${stop}; echo "VERIFY: ${result}"; else echo "VERIFY: PASS"; fi`,
     status: () => { try { return JSON.parse(readFileSync(join(state, 'status.json'), 'utf8')) } catch { return {} } },
@@ -137,12 +148,58 @@ for (const deliveryMode of ['full', 'pr-first']) for (const stop of ['kill', 'ct
 }, deliveryMode)
 
 await stopTest('a stop during the bug hunt\'s intake is no failure of the hunt', async f => {
-  // The hunt's first command on the repo: Git asks for the merge-base. A Ctrl-C there ends the intake.
-  const bin = join(f.repo, '../bin'), real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
-  mkdirSync(bin)
-  writeFileSync(join(bin, 'git'), `#!/bin/bash\nif [[ " $* " == *" merge-base "* && "$(ps -o args= -p $PPID)" == *intake.mjs* ]]; then ${f.ctrlC}; fi\nexec ${real} "$@"\n`, { mode: 0o755 })
-  f.assertStopped(await f.start([S1, QA], undefined, { HARNESS_BUILD_BUGHUNT: '1', PATH: `${bin}:${process.env.PATH}` }).ended)
+  // The driver asks Git for a merge-base too; only the intake's own question counts here.
+  const env = f.gitThat('*" merge-base "*', `if [[ "$(ps -o args= -p $PPID)" == *intake.mjs* ]]; then ${f.press}; else rm "$(dirname "$0")/done"; fi`)
+  f.assertStopped(await f.start([S1, QA], undefined, { HARNESS_BUILD_BUGHUNT: '1', ...env }).ended)
   assert.match(f.status().message, /intake failed/)
+})
+
+const HUNT = { hunt: 'done', commits: [{ subject: 'bughunt: fix F1', files: { 'src/S1.js': 'export const S1 = 2\n' } }], findings: [{ fix: 'verified' }] }
+for (const [when, pattern] of [['first', 'log --format=%s integration/toy..bughunt/'], ['last', 'checkout -q -f integration/toy']]) for (const stop of ['kill', 'press']) await stopTest(`a stop while the hunt's fixes are checked keeps them (${when} Git command, ${stop})`, async f => {
+  const env = f.gitThat(`*" ${pattern}"*`, f[stop])
+  f.assertStopped(await f.start([S1, QA, HUNT], undefined, { HARNESS_BUILD_BUGHUNT: '1', ...env }).ended)
+  const kept = git(f.repo, 'branch', '--list', '--format=%(refname:short)', 'attempt/bughunt-*')
+  assert.equal(git(f.repo, 'log', '-1', '--format=%s', kept), 'bughunt: fix F1')
+  assert.equal(existsSync(join(f.state, 'bughunt.json')), false, 'the hunt is not recorded as landed')
+})
+
+await stopTest('a Ctrl-C during a check that says PASS lands nothing: a test runner can answer it with exit 0', async f => {
+  f.assertStopped(await f.start([S1, QA], f.stopOn('slice/S1', 'PASS', `trap '' INT; ${f.press}`)).ended)
+  assert.equal(git(f.repo, 'log', '-1', '--format=%s', INTEGRATION), 'blueprint: design and backlog for toy')
+  assert.deepEqual(f.ledger(), {})
+  assert.match(git(f.repo, 'branch', '--list', 'attempt/S1-*'), /attempt\/S1-/, 'its work is kept')
+})
+
+// Its session leaves an edit that is not committed.
+const LEFT = { dev: 'escalate', reason: 'stuck', dirty: { 'README.md': 'half done\n' } }
+for (const command of ['add', 'commit', 'branch -q -f']) await stopTest(`a Ctrl-C while the driver saves unfinished work does not lose it (git ${command})`, async f => {
+  f.assertStopped(await f.start([LEFT], undefined, f.gitThat(`*" ${command} "*`, f.press)).ended)
+  const kept = git(f.repo, 'branch', '--list', '--format=%(refname:short)', 'attempt/S1-*')
+  assert.equal(git(f.repo, 'show', `${kept}:README.md`), 'half done')
+})
+
+await stopTest('work that Git cannot save stays where it is', async f => {
+  const code = await f.start([LEFT], undefined, f.gitThat('*" add "*', 'exit 1')).ended
+  assert.equal(code, 12, JSON.stringify(f.status()))
+  assert.match(f.status().message, /could not be saved \(git add failed: .*left in the working tree on slice\/S1/)
+  assert.equal(readFileSync(join(f.repo, 'README.md'), 'utf8'), 'half done\n')
+  assert.equal(existsSync(join(f.state, 'driver.pid')), false)
+})
+
+for (const deliveryMode of ['full', 'pr-first']) await stopTest(`a stop just before the push pushes nothing (${deliveryMode})`, async f => {
+  f.assertStopped(await f.start([S1, QA], undefined, f.gitThat('*" remote get-url origin "*', f.kill)).ended)
+  assert.match(f.status().message, /every slice landed.*but nothing was pushed; run \/build-app resume/)
+  if (deliveryMode === 'pr-first') assert.ok(f.status().pendingChecks.includes('review'))
+}, deliveryMode)
+
+for (const stop of ['kill', 'press']) await stopTest(`a stop during the preflight is no failed preflight (${stop})`, async f => {
+  f.assertStopped(await f.start([S1], undefined, f.gitThat('*" show integration/toy:docs/backlog.json "*', f[stop])).ended)
+})
+
+await stopTest('a stop when the usage limit is too far away is still a stop', async f => {
+  const limit = { limit: "You've hit your weekly limit · resets in 40h" }
+  f.assertStopped(await f.start([limit], undefined, f.gitThat('*" checkout -q -f "*', f.kill)).ended)
+  assert.match(f.status().message, /the usage limit resets around/)
 })
 
 await stopTest('a stop during a usage-limit probe does not wait for the reset', async f => {
@@ -155,10 +212,9 @@ if [ -e "${claude}.called" ]; then ${f.kill}; sleep 0.5; fi
 touch "${claude}.called"
 exit $code
 `, { mode: 0o755 })
-  const { child, ended } = f.start([{ limit: "You've hit your usage limit" }, { limit: "You've hit your session limit · resets in 5h" }], undefined,
+  const { ended } = f.start([{ limit: "You've hit your usage limit" }, { limit: "You've hit your session limit · resets in 5h" }], undefined,
     { HARNESS_BUILD_CLAUDE_BIN: claude, HARNESS_BUILD_PROBE_MINUTES: '0.001', HARNESS_BUILD_MAX_SLEEP_MS: '60000' })
-  const timer = setTimeout(() => child.kill('SIGKILL'), 30_000)
-  try { f.assertStopped(await ended) } finally { clearTimeout(timer) }
+  f.assertStopped(await ended)
   assert.equal(f.sessions(), 2)
   assert.match(readFileSync(join(f.state, 'logs/driver.log'), 'utf8'), /the probe reports a reset at/)
 })

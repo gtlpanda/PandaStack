@@ -42,14 +42,25 @@ export function isOurs(pid, marker) {
   return ps.status === 0 && ps.stdout.includes(marker)
 }
 
-// Runs a command synchronously; never throws.
-export function run(cmd, args, { cwd, env, timeoutMs = 10 * 60_000, input } = {}) {
-  const r = spawnSync(cmd, args, { cwd, env: env || buildEnv(), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs, input })
+// spawnSync in a process group of its own, so a Ctrl-C does not reach the command: a git that one ends prints nothing,
+// which reads as "no changes", "no commits" or a changed repository.
+export function spawnInOwnGroup(cmd, args, options) {
+  const start = () => spawnSync(cmd, args, { ...options, detached: true })
+  let r = start()
+  // Only before it was in its own group could Ctrl-C end it, so it has not run yet.
+  for (let retry = 0; r.signal === 'SIGINT' && retry < 5; retry += 1) r = start()
+  return r
+}
+
+// Runs a command synchronously; never throws. ownGroup: see spawnInOwnGroup.
+export function run(cmd, args, { cwd, env, timeoutMs = 10 * 60_000, input, ownGroup = false } = {}) {
+  const r = (ownGroup ? spawnInOwnGroup : spawnSync)(cmd, args, { cwd, env: env || buildEnv(), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs, input })
   return { ok: r.status === 0, status: r.status, signal: r.signal, timedOut: r.error?.code === 'ETIMEDOUT', out: `${r.stdout || ''}${r.stderr || ''}`, stdout: r.stdout || '', error: r.error ? r.error.message : null }
 }
 
+// A Ctrl-C ends only a push: it may wait for the network, or for a password.
 export function git(repo, args, opts = {}) {
-  return run('git', ['-C', repo, ...args], opts)
+  return run('git', ['-C', repo, ...args], { ownGroup: args[0] !== 'push', ...opts })
 }
 
 // The last lines of `text`, for a log or a reason.
