@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, load, run } from '../../../scripts/workflow-harness.mjs'
 import { disposition, emptyLedger, ledgerProblems, readLedger, renderReport, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
-import { awaitingFill, fillLedgerPath, fillableProblem, huntAssignments, lensAssignments, openFindings, readFillAttempts, readFillFindings } from '../skills/bughunt/lens-providers.mjs'
+import { awaitingFill, fillLedgerPath, fillableProblem, huntAssignments, lensAssignments, openFindings, readFillAttempts, addedByFill, settledByFill } from '../skills/bughunt/lens-providers.mjs'
 import { markerFor } from '../skills/bughunt/evidence.mjs'
 import { earlierDeclines } from '../skills/bughunt/earlier-declines.mjs'
 import { reviewStatus } from '../skills/bughunt/review-status.mjs'
@@ -196,8 +196,9 @@ const RUNS = { REPRODUCED: [FAILS, atBase(PASSES)], PREEXISTING: [FAILS, atBase(
 const tested = (f, verdict, change = {}) => ({ ...f, verification_status: verdict.toLowerCase(), reproduction_artifact: { ...WROTE, verdict }, test_results: RUNS[verdict],
   history: [...f.history, { field: 'verification_status', from: 'confirmed', to: verdict.toLowerCase(), why: 'evidence' }], ...change })
 const read = (ledger, copies, owed = ['F1']) => {
-  const { settled, extra } = readFillFindings(ledger, { findings: copies, fill: { owed } }, 'claude')
-  return [[...settled].map(([id, f]) => `${id} ${f.verification_status}`), extra.map(f => f.finding_id)]
+  const saved = { status: 'done', runs: [{ status: 'done' }], target: ledger.target, findings: copies, fill: { owed } }
+  const settled = settledByFill(ledger, saved, 'claude'), added = addedByFill(ledger.findings.map(f => settled.get(f.finding_id) ?? f), saved)
+  return [[...settled].map(([id, f]) => `${id} ${f.verification_status}`), added.map(f => f.finding_id)]
 }
 await test('a copy settles the hunt\'s finding when the fill\'s own runs prove its status, and takes only the evidence from it', async () => {
   const ledger = await assignedHunt(BUG({ severity: 'MEDIUM' })), [mine] = ledger.findings

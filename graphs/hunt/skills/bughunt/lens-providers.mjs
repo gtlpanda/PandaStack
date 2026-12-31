@@ -4,7 +4,7 @@
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, writeSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { FILL_STEPS, LENSES, PROVIDERS, REPRODUCE, declinedBy, readLedger, sameFinding, takerOf, testTakerOf } from '../../../../core/skills/findings/findings.mjs'
+import { FILL_STEPS, LENSES, PROVIDERS, REPRODUCE, SEVERITIES, declinedBy, readLedger, sameFinding, takerOf, testTakerOf } from '../../../../core/skills/findings/findings.mjs'
 import { verdictOf } from './evidence.mjs'
 
 // A commit id: SHA-1 (40 hex) or SHA-256 (64 hex) repositories.
@@ -131,28 +131,52 @@ function provenByRuns(f, { head, mergeBase }) {
   return f.reproduction_artifact?.verdict === verdict && (STATUS_FROM[verdict] ?? []).includes(f.verification_status)
 }
 const EVIDENCE_FIELDS = ['verification_status', 'confidence', 'reproduction_artifact', 'test_results']
-const STANDS = f => !f.stale && ['confirmed', 'reproduced'].includes(f.verification_status)
-// {settled, extra}: how a fill's findings are read with the hunt's.
-//   settled: hunt finding id -> that finding with the fill's evidence: same claim, and the fill's own runs prove its status.
-//   extra: findings that count on top: the fill's own, and a bug it proved that the hunt no longer has as one. Any other
-//     copy of a finding it was given is left out: the hunt's own finding stands for it, tested or not.
-export function readFillFindings(ledger, fill, provider) {
+// Why the tests of `fill` say nothing for the hunt in `ledger`, or null: it must have finished, at the hunt's head and merge-base.
+function settlesNothing(ledger, fill) {
+  if (fill.status !== 'done' || fill.runs.at(-1)?.status !== 'done') return 'did not finish'
+  if (fill.target?.head !== ledger.target.head) return 'is at another head'
+  return ledger.target.mergeBase && fill.target.mergeBase === ledger.target.mergeBase ? null : 'is from another merge-base'
+}
+// What a saved fill counts for next to the hunt's findings. What it PROVED never loses weight; what it only carried, a copy of
+// a finding it was given (`owed`), never adds any. Two steps, for all fills in this order, so that no proof is measured
+// against a finding that another test then takes away.
+// 1. {hunt finding id: that finding with the fill's evidence}: the same claim, and the fill's own runs prove its status.
+export function settledByFill(ledger, fill, provider) {
   const open = openFindings(ledger, provider), owed = fill.fill?.owed ?? []
-  const settled = new Map(), extra = []
+  const settled = new Map()
+  if (settlesNothing(ledger, fill)) return settled
   for (const copy of fill.findings) {
-    if (!owed.includes(copy.finding_id)) { extra.push(copy); continue }
-    const mine = open.find(f => f.finding_id === copy.finding_id && sameClaim(f, copy))
+    const mine = owed.includes(copy.finding_id) && open.find(f => f.finding_id === copy.finding_id && sameClaim(f, copy))
     if (mine && provenByRuns(copy, ledger.target)) settled.set(mine.finding_id, { ...mine, ...Object.fromEntries(EVIDENCE_FIELDS.map(key => [key, copy[key]])) })
-    else if (copy.verification_status === 'reproduced' && !ledger.findings.some(f => STANDS(f) && sameFinding(f, copy))) extra.push(copy)
   }
-  return { settled, extra }
+  return settled
+}
+// Whether `f` is the very claim of `copy`, or that claim after the bug was reported again at the same head: mergeFindings then
+// raises its severity and adds evidence and titles.
+const ADDED_TO = ['severity', 'evidence', 'also_reported_as']
+const asSevere = (f, copy) => SEVERITIES.indexOf(f.severity) <= SEVERITIES.indexOf(copy.severity)
+const holdsAll = (list = [], part = []) => part.every(item => list.some(x => isDeepStrictEqual(x, item)))
+const claimOrMore = (f, copy) => CLAIM_FIELDS.every(key => ADDED_TO.includes(key) || isDeepStrictEqual(f[key], copy[key]))
+  && asSevere(f, copy) && holdsAll(f.evidence, copy.evidence) && holdsAll(f.also_reported_as, copy.also_reported_as)
+// 2. The fill's findings that count on top of `findings`, the hunt's after step 1: its own, and a copy it reproduced, unless
+//    the hunt still has that very claim, or one like it that is at least as severe and not repaired (that repair was checked
+//    against another claim's test).
+export function addedByFill(findings, fill) {
+  const owed = fill.fill?.owed ?? []
+  const covers = (f, copy) => claimOrMore(f, copy) || (f.fix_status !== 'verified' && asSevere(f, copy) && sameFinding(f, copy))
+  const stands = (f, copy) => !f.stale && ['confirmed', 'reproduced'].includes(f.verification_status) && covers(f, copy)
+  return fill.findings.filter(copy => !owed.includes(copy.finding_id)
+    || (copy.verification_status === 'reproduced' && !findings.some(f => stands(f, copy))))
 }
 
 const sameLenses = (a, b) => a.length === b.length && a.every(lens => b.includes(lens))
 const lensesOf = steps => steps.filter(step => step !== REPRODUCE)
-// What a saved fill took, as {lenses, owed}, or null when its ledger cannot say; review-status then gives the reason.
-function taken(path, key) {
-  try { const { fill } = readLedger(path, key); return fill ? { lenses: lensesOf(fill.lenses), owed: fill.owed ?? [] } : null } catch { return null }
+// What a saved fill took, as {lenses, owed, unusable: settlesNothing}, or null when its ledger cannot say; review-status then gives the reason.
+function taken(path, ledger) {
+  try {
+    const saved = readLedger(path, ledger.key), { fill } = saved
+    return fill ? { lenses: lensesOf(fill.lenses), owed: fill.owed ?? [], unusable: settlesNothing(ledger, saved) } : null
+  } catch { return null }
 }
 
 // One line per provider that may take lenses or tests a finished hunt left open (openRows): the fill to run (all of them at once,
@@ -167,11 +191,15 @@ export function awaitingFill(ledger, stateDir, started = [], installed = huntIns
     const tests = rows.find(c => c.lens === REPRODUCE)?.findings ?? []
     const lenses = rows.map(c => c.lens), assigned = rows.some(c => c.assignedTo)
     const saved = fillLedgerPath(stateDir, head, to)
-    const filled = existsSync(saved) ? taken(saved, ledger.key) : null
+    const filled = existsSync(saved) ? taken(saved, ledger) : null
+    // With only tests open, the lenses the fill hunted do not matter: review-status asks for them only when a lens is open.
+    const left = lensesOf(lenses), otherLenses = filled && left.length > 0 && !sameLenses(filled.lenses, left)
+    if (filled?.unusable && !left.length) return `HUNT: ${tests.join(',')} without a test: the fill on ${to} at this head `
+      + `(${relative(stateDir, saved)}) ${filled.unusable}, and there is one fill per head`
     const late = filled ? tests.filter(id => !filled.owed.includes(id)) : []
-    if (late.length && sameLenses(filled.lenses, lensesOf(lenses))) return `HUNT: ${late.join(',')} without a test: the fill on ${to} at this head `
+    if (late.length && !otherLenses) return `HUNT: ${late.join(',')} without a test: the fill on ${to} at this head `
       + `(${relative(stateDir, saved)}) took ${[...filled.lenses, ...filled.owed].join(',')} only, and there is one fill per head; review-status reads what it took`
-    if (filled && !sameLenses(filled.lenses, lensesOf(lenses))) return `HUNT: ${lenses.join(',')} stay not covered: the fill on ${to} at this head `
+    if (otherLenses) return `HUNT: ${lenses.join(',')} stay not covered: the fill on ${to} at this head `
       + `(${relative(stateDir, saved)}) hunted ${filled.lenses.join(',') || 'no lens'}, and there is one fill per head; a new full hunt can cover them`
     if (existsSync(saved)) return `HUNT: ${lenses.join(',')} on ${to}: its fill is saved (${relative(stateDir, saved)}); review-status reads it with this hunt`
     const gone = lenses.filter(lens => started.some(s => s.head === head && s.provider === to && s.lenses.includes(lens)))

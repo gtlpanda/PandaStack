@@ -164,7 +164,7 @@ await test('a test the provider declines in this run is open to the other provid
   assert.deepEqual([status(f).disposition, status(f).because, status(f).open], ['changes_requested', ['F1'], ['F1']], 'the lens is covered, and the untested finding still blocks, once')
 }))
 
-await test('after the other provider tested a finding, landing its verified repair clears the review, as it does without a fill', { skip: NO_ISOLATION }, withFixture(async f => {
+await test('after the other provider tested a finding, landing its verified repair clears the review; the repair of one that is only like it does not take the proof away', { skip: NO_ISOLATION }, withFixture(async f => {
   await hunt(f, { decline: ['hunt: security', 'reproduce: F1'], bugs: { logic: [BUG] } })
   assert.equal(fill(f, 'claude', 'security', true).status, 0)
   const at = join(f.prep.stateDir, 'ledger.json'), saved = JSON.parse(readFileSync(at, 'utf8')), hunted = f.git('rev-parse', 'HEAD')
@@ -179,7 +179,8 @@ await test('after the other provider tested a finding, landing its verified repa
     writeLedger(at, { ...saved, findings: [finding] })
     assert.equal(status(f, hunted).disposition, 'changes_requested')
     writeLedger(at, { ...saved, findings: [mine] })
-    assert.deepEqual([status(f, hunted).because, status(f).disposition, status(f).open], [['F1'], 'pass', []], `${copy.verification_status}, ${mine.description}`)
+    const proved = copy !== finding && mine !== repaired ? ['claude:F1'] : []
+    assert.deepEqual([status(f, hunted).because, status(f).disposition, status(f).open], [['F1', ...proved], proved.length ? 'changes_requested' : 'pass', proved], `${copy.verification_status}, ${mine.description}`)
   }
 }))
 
