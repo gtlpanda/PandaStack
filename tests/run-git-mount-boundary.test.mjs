@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
-import { test, NO_LINUX_STORES } from '../scripts/workflow-harness.mjs'
+import { test } from '../scripts/workflow-harness.mjs'
+import { NO_RUN_RECORDS } from './run-store-test-support.mjs'
 import { withTrackedRun } from '../core/skills/run-records/tracking.mjs'
 import { createRunStore } from '../core/skills/run-records/store.mjs'
 
@@ -60,14 +61,14 @@ function ownMount() {
   } catch { return null }
 }
 const shared = ownMount()
-await test('a folder outside Git on its own mount is tracked', { skip: NO_LINUX_STORES || (!shared && 'no writable mount at /dev/shm') },
+await test('a folder outside Git on its own mount is tracked', { skip: NO_RUN_RECORDS || (!shared && 'no writable mount at /dev/shm') },
   () => folders(shared, async o => {
     const found = spawnSync('git', ['-C', o.repo, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } })
     assert.deepEqual([found.status, found.stderr], [128, toMount(dirname(shared))])
     assert.equal(await tracked(o, 'mounted'), true)
   }))
 
-await test('only the two complete messages of git say that there is no repository', { skip: NO_LINUX_STORES }, () => folders(tmpdir(), async o => {
+await test('only the two complete messages of git say that there is no repository', { skip: NO_RUN_RECORDS }, () => folders(tmpdir(), async o => {
   // git runs for the repo and for the runner: a mount point must be a parent of both here.
   const check = (id, message, status, expected) => withFailingGit(o.base, message, status, async () =>
     assert.equal(await tracked(o, id), expected, JSON.stringify([message, status])))
@@ -86,7 +87,7 @@ await test('only the two complete messages of git say that there is no repositor
   for (const status of [0, 1, 129]) await check('status-' + status, toMount('/'), status, false)
 }))
 
-await test('a .git entry beyond the mount, or a controlled search, still refuses', { skip: NO_LINUX_STORES }, () => folders(tmpdir(), async o => {
+await test('a .git entry beyond the mount, or a controlled search, still refuses', { skip: NO_RUN_RECORDS }, () => folders(tmpdir(), async o => {
   await withFailingGit(o.base, toMount(o.base), 128, async () => {
     assert.equal(await tracked(o, 'plain'), true)
     for (const [id, folder] of Object.entries({ above: o.base, own: o.repo })) {
