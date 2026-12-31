@@ -318,7 +318,8 @@ await test('a fill that cannot count is refused before it is recorded: the provi
   ]) withState(ledger, (dir, start) => {
     const r = start(...args)
     assert.equal(r.status, 1, why)
-    assert.match(r.stderr, says, why)
+    // Where no test can run at all (macOS), that is the first reason for every one of them.
+    assert.match(r.stderr, ISOLATION_MISSING ? /it cannot run tests here/ : says, why)
     assert.deepEqual([readFillAttempts(dir), existsSync(join(dir, 'fills'))], [[], false], why)
   })
 })
