@@ -16,7 +16,8 @@ export function toolkitVersion(root, since) {
   const status = ask(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=no'])
   const commit = status.ok && /^# branch\.oid ([a-f0-9]{40}|[a-f0-9]{64})$/m.exec(status.stdout)?.[1]
   if (!commit) return null
-  // The newest entry of HEAD's reflog: the commit and when it was checked out. Without an entry that time is not known.
+  // The newest entry of HEAD's reflog: the commit and the second it was checked out in, which must be over before `since`.
+  // Without an entry that time is not known.
   const [, at, moved] = /^([a-f0-9]+) HEAD@\{(\d+)\}$/m.exec(ask(root, ['log', '-g', '-1', '--no-show-signature', '--date=unix', '--format=%H %gd', 'HEAD']).stdout) ?? []
-  return at === commit && Number(moved) * 1000 <= since ? { commit, localEdits: /^[^#\n]/m.test(status.stdout) } : null
+  return at === commit && (Number(moved) + 1) * 1000 <= since ? { commit, localEdits: /^[^#\n]/m.test(status.stdout) } : null
 }

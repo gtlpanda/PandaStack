@@ -53,7 +53,8 @@ await test('a toolkit that moved after the process started is unknown, also when
   at(now + 100, 'commit', '-qam', 'two')
   const second = git('rev-parse', 'HEAD')
   assert.equal(toolkitVersion(dir, (now + 99) * 1000), null, 'updated during the run: its steps read other instructions')
-  assert.deepEqual(toolkitVersion(dir, (now + 100) * 1000), { commit: second, localEdits: false }, 'updated before the start')
+  assert.deepEqual(toolkitVersion(dir, (now + 101) * 1000), { commit: second, localEdits: false }, 'updated before the start')
+  assert.equal(toolkitVersion(dir, (now + 100) * 1000 + 999), null, 'the same second: Git does not say which came first')
   at(now + 200, 'reset', '-q', '--hard', head)
   assert.equal(toolkitVersion(dir, (now + 150) * 1000), null)
   at(now + 300, 'reset', '-q', '--hard', second)
@@ -118,13 +119,16 @@ console.log(stateDir)
 `
 await test('a native hunt saves the toolkit it ran with, and null when that was updated under it', () => inFolder(root => {
   const kit = join(root, 'kit'), repo = join(root, 'repo'), kitGit = gitIn(kit), git = gitIn(repo)
-  for (const name of spawnSync('git', ['-C', REPO, 'ls-files', '-co', '--exclude-standard', '-z'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean)) {
+  // Tracked files only: other tests make and remove folders in this checkout while this one runs.
+  for (const name of spawnSync('git', ['-C', REPO, 'ls-files', '-z'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean)) {
     if (!existsSync(join(REPO, name))) continue
     mkdirSync(dirname(join(kit, name)), { recursive: true })
     cpSync(join(REPO, name), join(kit, name), { verbatimSymlinks: true })
   }
   writeFileSync(join(kit, 'hunt.mjs'), HUNT)
-  kitGit('init', '-q', '--template='); kitGit('add', '-A'); kitGit('commit', '-qm', 'kit')
+  kitGit('init', '-q', '--template='); kitGit('add', '-A')
+  process.env.GIT_COMMITTER_DATE = `${Math.floor(Date.now() / 1000) - 100} +0000` // in place well before the hunt starts
+  try { kitGit('commit', '-qm', 'kit') } finally { delete process.env.GIT_COMMITTER_DATE }
   mkdirSync(repo)
   git('init', '-q', '--template=', '-b', 'main')
   writeFileSync(join(repo, 'a.mjs'), 'export const a = 1\n'); git('add', '-A'); git('commit', '-qm', 'base')
