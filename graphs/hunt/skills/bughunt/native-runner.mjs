@@ -15,6 +15,7 @@ import { nativeCommonDirectory } from './native-status.mjs';
 import { declinedStart, earlierDeclines } from './earlier-declines.mjs';
 import { archivePath, readHunt } from './land.mjs';
 import { huntGraphInput } from './intake.mjs';
+import { reproductionRules } from './evidence.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { types } from 'node:util';
 import { DECLINED_NOTE, PROVIDERS, emptyLedger, readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence } from '../../../../core/skills/findings/findings.mjs';
@@ -435,7 +436,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   // Codex declined at this commit before: neither is hunted here. recordDeclined names the second kind for what they are.
   const gaps = earlier.lenses.filter(lens => !elsewhere[lens]);
   const left = { ...Object.fromEntries(gaps.map(lens => [lens, PROVIDERS.find(name => name !== 'codex')])), ...elsewhere };
-  const args = { repo, tree, configDir, stateDir, mode, fixBranch, leadAlone: true, provider: 'codex', declined,
+  const args = { repo, tree, configDir, stateDir, mode, fixBranch, leadAlone: true, provider: 'codex', declined, reproductionRules: reproductionRules(),
     ...(Object.keys(left).length ? { elsewhere: left } : {}), ...(earlier.reproductions.length ? { declinedReproductions: earlier.reproductions } : {}) };
   let result = recordDeclined(await graph(agent, parallel, pipeline, name => log(`hunt phase: ${name}`), log, args, null), declined, gaps);
   const protectedChanged = protectedChanges(before, { config: cfg, tree });
