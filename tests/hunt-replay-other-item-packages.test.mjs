@@ -8,6 +8,7 @@ import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gitRead } from '../scripts/evals/hunt-replay-plan.mjs'
 import { test as workflowTest } from '../scripts/workflow-harness.mjs'
+import { replayEnv, replayFolder } from './hunt-replay-folder.mjs'
 
 const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
 const test = direct ? nodeTest : workflowTest
@@ -69,8 +70,8 @@ process.exitCode = status ?? 1
 `
 
 await test('a Codex step cannot change the packages of another item whose repository is in /tmp', () => {
-  // /var/tmp is not one of the folders Codex opens to a step, so it stands in for the home folder.
-  const root = realpathSync(mkdtempSync('/var/tmp/hunt-replay-home-'))
+  // The first item is in no folder that Codex opens to a step. The second one is in /tmp.
+  const root = replayFolder('home')
   const temporary = realpathSync(mkdtempSync('/tmp/hunt-replay-other-item-'))
   try {
     const at = name => join(root, name), second = join(temporary, 'second')
@@ -83,8 +84,7 @@ await test('a Codex step cannot change the packages of another item whose reposi
 
     const { stdout, stderr } = spawnSync(process.execPath, [COMMAND, '--old', at('old'), '--new', at('new'), '--items', at('items.json'),
       '--out', at('out'), '--provider', 'codex', '--model', 'test-model', '--effort', 'high', '--run'],
-    { encoding: 'utf8', env: { ...process.env, TMPDIR: '/tmp', REPLAY_FAKE_DIR: root, PANDASTACK_HUNT_REPLAY_STATE: at('state'),
-      AUTOBUILD_CODEX_BIN: at('cli.mjs') } })
+    { encoding: 'utf8', env: { ...replayEnv(root), TMPDIR: '/tmp', AUTOBUILD_CODEX_BIN: at('cli.mjs') } })
     const output = `${stdout}${stderr}`
     assert.ok(existsSync(at('out/result.json')), `the replay left no result\n${output}`)
     const calls = readFileSync(at('calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))

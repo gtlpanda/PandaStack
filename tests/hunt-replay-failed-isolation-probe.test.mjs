@@ -2,13 +2,14 @@
 // version's evidence recheck asks for one: that host never ran the test, so the pair is not a complete pair.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isolation } from '../graphs/hunt/skills/bughunt/evidence.mjs'
 import { gitRead } from '../scripts/evals/hunt-replay-plan.mjs'
 import { test as workflowTest } from '../scripts/workflow-harness.mjs'
+import { replayEnv, replayFolder } from './hunt-replay-folder.mjs'
 
 const direct = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
 const test = direct ? nodeTest : workflowTest
@@ -69,8 +70,7 @@ exec unshare "$@"
 `
 
 await test('a pair whose new test this host could not isolate is left out, not counted as a loss', () => {
-  // Not in the temporary folder: a run gets an empty one, and the packages of this project would be missing there.
-  const root = realpathSync(mkdtempSync('/var/tmp/hunt-replay-no-namespace-'))
+  const root = replayFolder('no-namespace')
   try {
     const at = name => join(root, name)
     versionRepo(at('old'))
@@ -82,8 +82,7 @@ await test('a pair whose new test this host could not isolate is left out, not c
 
     const { stdout, stderr } = spawnSync(process.execPath, [COMMAND, '--old', at('old'), '--new', at('new'), '--items', at('items.json'),
       '--out', at('out'), '--provider', 'codex', '--model', 'test-model', '--effort', 'high', '--run'],
-    { encoding: 'utf8', env: { ...process.env, PATH: [at('bin'), process.env.PATH].join(delimiter), REPLAY_FAKE_DIR: root,
-      PANDASTACK_HUNT_REPLAY_STATE: at('state'), AUTOBUILD_CODEX_BIN: CLI } })
+    { encoding: 'utf8', env: { ...replayEnv(root), PATH: [at('bin'), process.env.PATH].join(delimiter), AUTOBUILD_CODEX_BIN: CLI } })
     const output = `${stdout}${stderr}`
     assert.ok(existsSync(at('out/result.json')), `the replay left no result\n${output}`)
     const { answer, results: [{ old, new: next }] } = JSON.parse(readFileSync(at('out/result.json'), 'utf8'))
