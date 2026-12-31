@@ -219,6 +219,19 @@ await test('counts autobuild native runs and ordinary Claude results independent
   assert.equal(result.stderr.includes('fill-attempts'), false)
 }))
 
+await test('a fill that wrote only tests has no lens to count and is no unreadable record; one with a lens counts that lens', () => fixture(({ repo, put }) => {
+  const ledger = (key, lenses, coverage) => put('bughunt/' + key + '/fills/fill/ledger.json', {
+    version: 1, key, findings: [], status: 'done', target: { head }, runs: [{ head, status: 'done' }], fill: { provider: 'claude', lenses, owed: ['F1'] }, coverage,
+  })
+  ledger('tests-only', ['reproduce'], [])
+  ledger('both', ['security', 'reproduce'], [{ lens: 'security', provider: 'claude', status: 'covered' }])
+  const result = report(repo, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual([JSON.parse(result.stdout), result.stderr], [[row('claude', 'security', 1)], ''])
+  ledger('empty', ['security'], [])
+  assert.deepEqual(JSON.parse(report(repo, '--json').stdout), [row('claude', 'ledger', 0, 0, 0, 1), row('claude', 'security', 1)])
+}))
+
 await test('attributes a standalone unstamped Claude ledger to the documented workflow', () => fixture(({ repo, put }) => {
   put('bughunt/standard/run.js', '')
   put('bughunt/standard/input.json', {})

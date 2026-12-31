@@ -59,7 +59,8 @@ A lens the project's `autobuild.json` assigns to Claude before the hunt
 (`"bughuntLensProviders": {"security": "claude"}`) is never hunted on Codex: it is
 recorded as not covered, assigned to Claude, and the CLI prints
 `HUNT: awaiting <lens> on claude ...`. The native runner never launches Claude for
-it; any session may run the fill in Claude Code (section 5).
+it; any session may run the fill in Claude Code (section 5). `"reproduce": "claude"`
+there leaves the tests of the confirmed findings to Claude in the same way.
 
 Before a manual Claude Workflow hunt, check the git common directory for
 `native-hunt.lock` or the target state's `native.lock`. If present, stop before
@@ -72,7 +73,8 @@ A step the provider declines is a gap in that one hunt, recorded in the ledger
 
 - **Hunter:** its lens is not covered. The CLI says which provider may take it with
   the fill in section 5; no approval is needed.
-- **Reproducer:** the finding stays confirmed, with no reproduction.
+- **Reproducer:** the finding stays confirmed, with no reproduction. The same fill,
+  with `reproduce` among its lenses, lets the other provider write that test.
 - **Impact map, skeptic, referee or repair:** the hunt ends unfinished, as for any
   other failure. A hunt on another provider may start at once.
 
@@ -262,12 +264,14 @@ are the repairs in `$D/fix`, made by `evidence.mjs`. The report, the
 reproduction tests (under `$D/repro/`), and the fix worktree stay local until
 the human decides what to do with them.
 
-## 5. Fill the lenses left to Claude (`--fill`)
+## 5. Fill the lenses and tests left to Claude (`--fill`)
 
 `--fill` hunts only the lenses a Codex hunt left to Claude, by configuration or because
 Codex declined them, at its head
 and merge-base, in a state dir and ledger of its own; `review-status.mjs` reads
 both ledgers together. Never edit either to fit the other. Fills are discover runs.
+With `reproduce` among the lenses, the fill also writes the tests the hunt left open. It
+keeps the hunt's finding ids, and a finding is settled only by section 4's recheck in `$F`.
 
 1. Take the key, head, merge-base and lenses from the Codex CLI's `HUNT: awaiting`
    line. Check the locks as for any manual hunt. From the same checkout, run
