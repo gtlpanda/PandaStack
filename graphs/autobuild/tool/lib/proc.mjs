@@ -3,7 +3,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { buildEnv as sessionEnv } from "../../../build/skills/build-app/driver/proc.mjs";
+import { buildEnv as sessionEnv, spawnInOwnGroup } from "../../../build/skills/build-app/driver/proc.mjs";
+export { spawnInOwnGroup };
 
 /** The kit's own bin directory, so sessions and gate commands can always run `autobuild`. */
 const KIT_BIN = path.resolve(import.meta.dirname, "..", "bin");
@@ -66,18 +67,6 @@ export function shSpec(config, command, options = {}) {
  */
 export async function deliverSignals() {
   for (let turn = 0; turn < 2; turn += 1) await new Promise((resolve) => setImmediate(resolve));
-}
-
-/**
- * spawnSync in a process group of its own, so a Ctrl-C does not reach the command: a git that one ends prints nothing,
- * which reads as a changed repository.
- */
-export function spawnInOwnGroup(bin, args, options) {
-  const run = () => spawnSync(bin, args, { ...options, detached: true });
-  let result = run();
-  // Only before it was in its own group could Ctrl-C end it, so it has not run yet.
-  for (let retry = 0; result.signal === "SIGINT" && retry < 5; retry += 1) result = run();
-  return result;
 }
 
 /** Runs a spec ({argv, cwd, env, timeoutMs, notes?}) to completion; never throws. `ownGroup`: see spawnInOwnGroup. */

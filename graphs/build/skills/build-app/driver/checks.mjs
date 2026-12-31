@@ -1,13 +1,14 @@
 // The driver's own checks after a slice session. None trusts what the session
 // reports: they read git and run verification themselves.
 import { existsSync, readFileSync } from 'node:fs'
+import { endedBySignal } from '../../../../autobuild/tool/lib/proc.mjs'
 import { git, run, tail } from './proc.mjs'
 
 // Test files, by the rule /dev's test ratio uses (graphs/dev/skills/dev/SKILL.md,
 // section 6); a test fails if the two drift.
 export const TEST_FILE = /(^|\/)(tests?|__tests__)\/|[._](test|spec)\.[a-z]+$|_test\.go$|(^|\/)test_[^\/]*\.py$/
 
-// Returns { problems: [text], testFiles: [this slice's test files] }. Landing
+// Returns { problems: [text], testFiles: [this slice's test files], verify: { ok, endedBySignal } or null when it did not run }. Landing
 // needs no problems.
 // allowEmpty: no commits is fine (the final QA pass may find nothing to fix).
 export function sliceChecks({ repo, integration, branch, sliceId, frozen, verifyCommand, allowEmpty = false, verifyTimeoutMs = 40 * 60_000 }) {
@@ -25,16 +26,18 @@ export function sliceChecks({ repo, integration, branch, sliceId, frozen, verify
   const changed = git(repo, ['diff', '--name-only', '--no-renames', `${integration}...${branch}`]).stdout.split('\n').filter(Boolean)
   const touchedFrozen = changed.filter(f => frozen.includes(f))
   if (touchedFrozen.length) problems.push(`frozen tests from earlier slices changed: ${touchedFrozen.join(', ')}`)
+  let verify = null
   if (!problems.length) {
     const v = run('bash', ['-c', verifyCommand], { cwd: repo, timeoutMs: verifyTimeoutMs })
     const last = v.out.trimEnd().split('\n').pop() || ''
-    if (last !== 'VERIFY: PASS') problems.push(`the driver's own verify did not pass (last line ${JSON.stringify(last)}):\n${tail(v.out, 30)}`)
+    verify = { ok: last === 'VERIFY: PASS', endedBySignal: endedBySignal(v) }
+    if (!verify.ok) problems.push(`the driver's own verify did not pass (last line ${JSON.stringify(last)}):\n${tail(v.out, 30)}`)
     // The next session starts from a clean tree, and /dev --unattended stops on a dirty one.
     const left = git(repo, ['status', '--porcelain']).stdout.trim()
     if (left) problems.push(`the driver's own verify left files git does not ignore: ${left.split('\n').map(l => l.slice(3)).join(', ')} (ignore them in .gitignore)`)
   }
   const testFiles = changed.filter(f => TEST_FILE.test(f) && existsSync(`${repo}/${f}`))
-  return { problems, testFiles }
+  return { problems, testFiles, verify }
 }
 
 // The bug hunt's landing checks live with the hunt (land.mjs), shared with autobuild.
