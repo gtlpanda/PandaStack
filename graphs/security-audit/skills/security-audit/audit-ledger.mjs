@@ -513,12 +513,19 @@ export function mergeWave(runDir, results) {
     const entries = shaped ? result.units.filter(isObj) : []
     const candidates = shaped ? candidateIndex(result) : new Map()
     const mine = new Set(units.map(u => u.coverage_id))
+    // A hunter declined in this run takes all its units along. With only some declined it was another run's hunter, and this one is not sent: its other units did not fail.
+    const heldBack = units.some(u => patched.has(u.coverage_id))
     const stray = entries.filter(e => !mine.has(e.coverage_id)).length
     if (stray) notes.push(`${agent}: ${stray} result entr${stray === 1 ? 'y' : 'ies'} for units it was not assigned, ignored`)
     tally.ignored_entries += stray
     const done = []
     for (const unit of units) {
       if (patched.has(unit.coverage_id)) { notes.push(`${unit.coverage_id} (${agent}): ${patched.get(unit.coverage_id).unresolved[0]}; deferred`); continue }
+      if (heldBack) {
+        patched.set(unit.coverage_id, { ...unit, status: 'planned', agent_id: null })
+        notes.push(`${unit.coverage_id} (${agent}): another unit of the same hunter was declined; planned again, without a failed attempt`)
+        continue
+      }
       const matches = entries.filter(e => e.coverage_id === unit.coverage_id)
       const outcome = !shaped ? { reason: 'no result, or not { units, candidates, hardening, uncovered } arrays' } : matches.length !== 1 ? { reason: `the result lists this unit ${matches.length} times, not once` } : applyUnitResult(unit, matches[0], candidates, runDir)
       if (outcome.unit) { done.push(outcome.unit); continue }

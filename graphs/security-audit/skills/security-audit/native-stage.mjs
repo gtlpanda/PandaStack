@@ -83,9 +83,9 @@ export async function runNativeAuditStage(options) {
     if (partitioned) {
       result = await runCriticPartitions({ runtime, stageDir: plan.stage.dir, input: stageInput, stageInvocationId: plan.invocationId,
         workflowSource: readFileSync(WORKFLOW_FILE, 'utf8') })
-      // What the stage's leaves cost is the journal's row count, the same projection every publication wrote into the spend ledger.
-      result.budgetSpent = readAuditJournal(runDir).rows.filter(r => owned.includes(r.input?.invocationId)).length
     } else result = await runtime.run('security-audit-flow', stageInput, { invocationId: plan.invocationId })
+    // What the stage's leaves cost is the journal's row count, the same projection every publication wrote into the spend ledger: the workflow also counts a leaf that was not sent.
+    result.budgetSpent = readAuditJournal(runDir).rows.filter(r => owned.includes(r.input?.invocationId)).length
     writeJson(plan.returned, result)
     projectDeclines(runDir)
     const applied = apply()

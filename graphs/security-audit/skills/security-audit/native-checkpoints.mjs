@@ -6,6 +6,8 @@ import { assertAuditJournalOwner, readAuditJournal } from './dispatch-journal.mj
 import { publishPartialReport, readPartialReport } from './audit-report.mjs'
 import { readJson, recordSpend } from './audit-run.mjs'
 import { NATIVE_CAPTURE_FILE } from './audit-stage.mjs'
+import { isDeclinedLeaf } from './native-declines.mjs'
+import { failedCompletion } from '../../../../core/skills/native-runtime/completion.mjs'
 import { fields, exact, json, error, fail } from '../../../../core/skills/native-runtime/boundary.mjs'
 
 export function createAuditCheckpoints(options) {
@@ -103,6 +105,11 @@ function buildCheckpoints(runDir, journal, spend) {
         existing = journal.prepare({ id: binding.callId, input: binding }).row
         if (['returned', 'failed'].includes(existing.state)) return { state: 'completed', completion: existing.result }
         if (existing.state !== 'prepared') return { state: 'uncertain' }
+      }
+      // Every leaf passes here, also one of a stage that was planned before the decline was known. It fails without being sent, and nothing is journaled: it cost nothing, and it was
+      // not declined here. The stage's applier finds the step among the known ones and settles it as the gap it is.
+      if (isDeclinedLeaf(runDir, binding)) {
+        return { state: 'completed', completion: failedCompletion({ selection: binding.selection, code: 'DECLINED_BEFORE', invocationId: binding.callId }) }
       }
       if (readPartialReport(runDir).status !== 'current') return stale()
       const blocked = paused()

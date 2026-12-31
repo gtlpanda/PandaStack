@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { CODEX_PROVIDER, CODEX_PROVIDER_CODES } from '../../../../core/skills/native-runtime/codex-provider.mjs'
 import { NATIVE_CAPTURE_FILE, listStages } from './audit-stage.mjs'
 import { isCommitId, readJson } from './audit-run.mjs'
-import { STEPS, recordKnown } from './declined-steps.mjs'
+import { STEPS, readDeclined, recordKnown } from './declined-steps.mjs'
 import { readAuditJournal } from './dispatch-journal.mjs'
 import { recordedRuns } from './native-runs.mjs'
 
@@ -27,6 +27,12 @@ function assignedSteps(runDir, { label, invocationId }) {
 function stepsOf(runDir, input) {
   for (const [pattern, step] of BY_LABEL) { const m = pattern.exec(input.label); if (m) return [step(m)] }
   return assignedSteps(runDir, input)
+}
+
+/** Whether the run knows that a leaf it is about to send was declined. A hunter is that for any one of its units: they are one prompt, which is not reworded. */
+export function isDeclinedLeaf(runDir, input) {
+  const known = readDeclined(runDir)?.known ?? []
+  return known.length > 0 && stepsOf(runDir, input).some(step => known.includes(step))
 }
 
 // The steps Codex declined in the run at `runDir`.

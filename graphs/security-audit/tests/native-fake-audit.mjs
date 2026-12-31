@@ -1,12 +1,13 @@
 // Runs whole native audits of the toy app on the fake `codex`, with chosen leaves declined or failing, and says which leaves were sent. Not a test file.
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { meta, mkRepo, sandbox } from './audit-fixtures.mjs'
+import { init, meta, mkRepo, sandbox } from './audit-fixtures.mjs'
 import './native-state-home.mjs'
 import { TOY_FILES } from './toy-app.mjs'
 import { main } from '../skills/security-audit/audit-native.mjs'
+import { nativeRunFile } from '../skills/security-audit/native-runs.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FAKE = join(HERE, '..', '..', '..', 'tests', 'fixtures', 'fake-source-only-codex.mjs')
@@ -27,10 +28,17 @@ export function fakeAudit(name, { repo = mkRepo(TOY_FILES, name), ...firstRules 
     const code = await main(argv, { log: l => lines.push(l) })
     return { code, lines, sent: sent().slice(before), dir: lines.map(l => /native run (\S+):/.exec(l)?.[1]).find(Boolean) }
   }
+  // A run whose budget pauses it once `grant` agents were sent, wherever in a stage that is.
+  async function pausedAfter(grant) {
+    const { runDir } = init([repo, '--full', '--budget', '60', '--max-parallel', '2'])
+    mkdirSync(dirname(nativeRunFile(runDir)), { recursive: true, mode: 0o700 })
+    writeFileSync(nativeRunFile(runDir), JSON.stringify({ version: 1, grant, maxBudget: 60 }))
+    return { ...await call(['resume', runDir, ...own]), dir: runDir }
+  }
   return {
-    repo, work, answer,
+    repo, work, answer, pausedAfter,
     run: (extra = []) => call(['run', repo, '--full', ...(extra.includes('--budget') ? [] : ['--budget', '60']), '--max-parallel', '2', ...own, ...extra]),
-    resume: dir => call(['resume', dir, ...own]),
+    resume: (dir, extra = []) => call(['resume', dir, ...own, ...extra]),
   }
 }
 
