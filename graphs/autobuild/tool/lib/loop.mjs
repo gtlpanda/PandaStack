@@ -214,7 +214,9 @@ async function runLoopWork(config, options, decisionTrace) {
   }
   const cleanup = () => {
     // A step can answer Ctrl-C with exit 0, and the gate would then remember it as passed.
-    if (stop.requested === "SIGINT") dropCache(config);
+    if (stop.requested === "SIGINT") {
+      try { dropCache(config); } catch (error) { log(`could not remove what the gate remembers of this run; remove that file before the next run: ${error.message}`); }
+    }
     if (readPid(pidFile) === process.pid) rmSync(pidFile, { force: true });
   };
   const stop = stopControl({ log, endSessions: stopSessions, exit: () => { cleanup(); process.exit(130); } });
