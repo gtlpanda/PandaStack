@@ -77,7 +77,8 @@ and either of these holds:
 When a candidate matches a known finding:
 
 - **Same head:** the candidate only adds its hunter to `sources`. A second hunter finding it in the same run counts as a duplicate.
-- **New head:** the finding takes the new location and evidence, and goes back to `candidate` to be verified again. One the skeptic refuted stays refuted.
+- **New head:** the finding takes the new location and evidence, and goes back to `candidate` to be verified again. One the skeptic refuted stays refuted, unless it had gone stale since: then it is verified again too.
+  The finding keeps its title and the higher severity, stale or not. **This is on purpose:** a milder report must not lower a finding that may still be there. The way to clear it is to fix it.
 - **Not re-found at the new head:** a known finding is marked `stale`.
 
 ## Status moves
