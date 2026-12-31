@@ -22,6 +22,19 @@ test("a stop during a session or a wait ends the sessions, then the process, onc
   assert.equal(stop.signal.aborted, true);
 });
 
+test("a Ctrl-C after another stop is known as one, and starts nothing again", async () => {
+  const { stop, calls } = control({ limitMs: 60 });
+  void stop.unwinds(() => new Promise(() => {}));
+  stop.onSignal("SIGTERM");
+  assert.equal(stop.requested, "SIGTERM");
+  await sleep(30);
+  stop.onSignal("SIGINT");
+  assert.equal(stop.requested, "SIGINT");
+  await sleep(45);
+  assert.equal(calls.at(-1), "exit", "the first request's limit holds");
+  assert.equal(calls.filter((line) => line === "sessions ended").length, 1);
+});
+
 test("a stop without a name, as `autobuild stop` sends it, is a stop", async () => {
   const { stop } = control();
   stop.onSignal();
