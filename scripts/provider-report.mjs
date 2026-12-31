@@ -93,6 +93,8 @@ function firstAssignments(result, leaves, lenses) {
 
 const lensOf = label => LENSES.find(name => label === 'hunt: ' + name)
 const listedStep = label => lensOf(label) ?? labelSteps.find(([pattern]) => pattern.test(label))?.[1] ?? 'step'
+// A hunt can send its reproducer to a named endpoint (native-cli.mjs --reproduce-on): that is no step of Codex's.
+const onEndpoint = (run, step) => step === 'reproducer' && /^[a-z][a-z0-9-]{0,31}$/.test(run?.endpoint ?? '') ? `reproducer on endpoint ${run.endpoint}` : step
 const listedDeclines = run => Array.isArray(run?.declined) ? run.declined.filter(label => typeof label === 'string') : []
 const declinedLenses = run => Array.isArray(run?.declined) ? LENSES.filter(lens => run.declined.some(label => lensOf(label) === lens)) : []
 
@@ -106,7 +108,7 @@ function countDeclined(run, count) {
     if (typeof label !== 'string') { count(provider, 'step', 'unknown'); continue }
     const lens = lensOf(label)
     if (lens) lenses.add(lens)
-    count(provider, listedStep(label), 'declined')
+    count(provider, onEndpoint(run, listedStep(label)), 'declined')
   }
   return lenses
 }
@@ -232,7 +234,7 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
   })
   const assignments = nativeAssignments(graph, observed)
   for (const leaf of observed) {
-    leaf.step = leafStep(leaf.id, leaf.row?.label, assignments[hunterSlot(leaf.id)])
+    leaf.step = onEndpoint(graph ?? run, leafStep(leaf.id, leaf.row?.label, assignments[hunterSlot(leaf.id)]))
     leaf.logfile = directory + '/' + leaf.id + '.jsonl'
     try { leaf.protocol = readStepProtocol(common, leaf.logfile, observer, issue, state !== 'ended') }
     catch { // It stays unknown.
@@ -247,7 +249,7 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
   for (const leaf of refused) if (!lenses.includes(leaf.step)) leaf.step = unnamed.shift() ?? leaf.step
 
   // The declines on that list that no log shows: the log is gone, damaged or too long to read.
-  const unlogged = listedDeclines(saved).map(listedStep)
+  const unlogged = listedDeclines(saved).map(label => onEndpoint(saved, listedStep(label)))
   const settle = step => {
     const at = unlogged.findIndex(listed => listed === step || (step === 'hunter' && LENSES.includes(listed)))
     return at === -1 ? null : unlogged.splice(at, 1)[0]

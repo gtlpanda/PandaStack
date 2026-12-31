@@ -12,13 +12,19 @@ import { chooseAssignments, awaitingFill, readFillAttempts } from './lens-provid
 import { safeGit } from './git-env.mjs';
 import { loadConfig, codexProjectlessConfig } from '../../../autobuild/tool/lib/config.mjs';
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs';
-import { disposition } from '../../../../core/skills/findings/findings.mjs';
+import { resolveRunEndpoint } from '../../../autobuild/tool/lib/codex.mjs';
+import { REPRODUCE, disposition } from '../../../../core/skills/findings/findings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// The endpoint --reproduce-on names (agent-config.json codex.endpoints), or null without one. It throws before the hunt prepares anything.
+function testEndpoint(name, elsewhere) {
+  if (elsewhere[REPRODUCE] && name !== undefined) throw new Error(`--reproduce-on ${name}: "${REPRODUCE}" already leaves the tests to ${elsewhere[REPRODUCE]}; use one of the two`);
+  try { return resolveRunEndpoint(name); } catch (e) { throw new Error(`--reproduce-on ${name}: ${e.message}`); }
+}
 export async function main(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i += 2) {
-    if (!['--repo', '--base', '--backend', '--mode', '--codex-bin'].includes(argv[i]) || !argv[i + 1] || argv[i + 1].startsWith('--')) throw new Error('usage: native-cli.mjs --repo <repo> [--base <ref>] [--backend codex] [--mode discover|propose|fix] [--codex-bin <path>]');
+    if (!['--repo', '--base', '--backend', '--mode', '--codex-bin', '--reproduce-on'].includes(argv[i]) || !argv[i + 1] || argv[i + 1].startsWith('--')) throw new Error('usage: native-cli.mjs --repo <repo> [--base <ref>] [--backend codex] [--mode discover|propose|fix] [--codex-bin <path>] [--reproduce-on <endpoint>]');
     opts[argv[i].slice(2)] = argv[i + 1];
   }
   if (opts.backend && opts.backend !== 'codex') throw new Error('Native CLI currently accepts --backend codex; Claude uses the same graph through Workflow');
@@ -35,6 +41,7 @@ export async function main(argv) {
   // Checked before intake, so a malformed assignment stops the hunt before any work.
   const { elsewhere, note } = chooseAssignments(config.bughuntLensProviders, { env: process.env, provider: 'codex', mode });
   if (note) console.log(`note: ${note}`);
+  const reproduceOn = testEndpoint(opts['reproduce-on'], elsewhere);
   const refused = refusedStart(repo, safeGit(repo, ['rev-parse', 'HEAD']).stdout.trim(), 'codex', mode);
   if (refused) { console.log(refused); return 12; }
   let stateDir, fixBranch;
@@ -58,7 +65,7 @@ export async function main(argv) {
   const stop = () => { stopping = true; };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
   try {
-    const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, elsewhere, lockToken, log: console.log, stopped: () => stopping });
+    const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, elsewhere, reproduceOn, lockToken, log: console.log, stopped: () => stopping });
     if (result.ledger) console.log(`HUNT: ${result.ledger.status === 'done' && result.code === 0 ? disposition(result.ledger).disposition : 'incomplete'}; ledger=${join(stateDir, 'ledger.json')}`);
     if (result.code === 0) for (const line of awaitingFill(result.ledger, stateDir, readFillAttempts(stateDir))) console.log(line);
     return result.code || (disposition(result.ledger).disposition === 'pass' ? 0 : 12);

@@ -1,0 +1,355 @@
+// reproduction-endpoint.test.mjs - `native-cli.mjs --reproduce-on <endpoint>`: a named Codex endpoint writes the tests of the confirmed findings and Codex does
+// every other step. Whole hunts through the real command line of a copied tree whose agent-config.json defines the endpoints; `codex` is a script, no model is called.
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, REPO } from '../../../scripts/workflow-harness.mjs'
+import { LOCAL_URL, endpointTree, providerOverrides } from '../../../tests/endpoint-support.mjs'
+import { disposition, emptyLedger, readLedger, reconcile, writeLedger } from '../../../core/skills/findings/findings.mjs'
+import { earlierDeclines } from '../skills/bughunt/earlier-declines.mjs'
+import { setAsideEndpointTests } from '../skills/bughunt/intake.mjs'
+import { awaitingFill } from '../skills/bughunt/lens-providers.mjs'
+import { NO_ISOLATION } from './isolation.mjs'
+
+const isolated = { skip: NO_ISOLATION }
+const WORK = realpathSync(mkdtempSync(join(tmpdir(), 'reproduction-endpoint-')))
+process.on('exit', () => rmSync(WORK, { recursive: true, force: true }))
+const TREE = endpointTree(WORK), CLI = join(TREE, 'graphs/hunt/skills/bughunt/native-cli.mjs')
+const bug = (severity, title, line) => ({ file_path: 'index.mjs', line_range: [line, line], bug_category: 'logic', severity, confidence: 90, title, description: title,
+  failure_scenario: { trigger: "add('1', '2')", path: `index.mjs:${line}`, observable: 'returns 3' }, expected_behavior: "returns '12'", actual_behavior: 'returns 3',
+  evidence: [{ file: 'index.mjs', line, quote: line === 1 ? 'Number(a)' : 'Number(c)' }] })
+const BUG = bug('MEDIUM', 'add turns text into numbers', 1), SECOND = bug('MEDIUM', 'join drops the text of its argument', 12)
+// The test a reproducer writes, by the verdict evidence.mjs gives it: it fails only at the head, at both commits, or at neither.
+const TESTS = { REPRODUCED: marker => `assert.equal(add('1', '2'), '12', '${marker}')`, PREEXISTING: marker => `assert.fail('${marker}')`, NOT_REPRODUCED: () => 'assert.ok(true)' }
+
+// Stands in for `codex exec`. It records each call and answers by plan.json beside it: `writes` (a TESTS body), and lists of step labels: `decline`, `fail`, `hang` (says
+// nothing more), `reconnect` (what the real one does without end when nothing listens there), `recover` (the same once,
+// then it says nothing and answers late) and `flap` (errors between other events, then an answer). With `keeps` a reproducer hands in the test it finds in its folder.
+const FAKE = `#!/usr/bin/env node
+const { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } = require('node:fs')
+const dir = ${JSON.stringify('%DIR%')}, plan = JSON.parse(readFileSync(dir + '/plan.json', 'utf8')), argv = process.argv.slice(2)
+const label = process.env.PANDASTACK_HUNT_LABEL, role = process.env.PANDASTACK_HUNT_ROLE, at = name => argv[argv.indexOf(name) + 1]
+const prompt = readFileSync(0, 'utf8'), say = event => console.log(JSON.stringify(event))
+appendFileSync(dir + '/calls.jsonl', JSON.stringify({ label, role, argv, env: process.env, home: readdirSync(process.env.CODEX_HOME) }) + '\\n')
+const sample = s => s.type === 'object' ? Object.fromEntries(Object.entries(s.properties).map(([k, v]) => [k, sample(v)]))
+  : s.type === 'array' ? [] : s.enum ? s.enum[0] : s.type === 'string' ? '' : s.type === 'boolean' ? false : 0
+const TOKENS = { logic: 'logic-q4m7', contract: 'contract-r8v2', concurrency: 'concurrency-t3x9', security: 'security-w6h1', errors: 'errors-b5n4', regression: 'regression-k2c8' }
+function answer() {
+  const result = sample(JSON.parse(readFileSync(at('--output-schema'), 'utf8')))
+  if (role === 'hunter') {
+    const lens = label.replace('hunt: ', '')
+    return { lens_token: TOKENS[lens], coverage: [{ area: 'add', status: 'clean', note: 'scripted' }], findings: lens === 'logic' ? plan.bugs : [] }
+  }
+  if (role === 'skeptic') return { ...result, verdict: 'confirmed', introduced_by_change: 'yes', execution_path: "add('1', '2')", severity: 'MEDIUM' }
+  if (role !== 'reproducer') return result
+  if (plan.answer !== undefined) return plan.answer
+  const done = { written: true, test_file: 'tests/repro.test.mjs', how_it_fails: 'scripted', reason: '' }
+  if (plan.keeps && existsSync('repro.json')) return done
+  const file = done.test_file, marker = /must contain: (\\S+)/.exec(prompt)[1]
+  mkdirSync('files/tests', { recursive: true })
+  writeFileSync('repro.json', JSON.stringify({ test_file: file }))
+  writeFileSync('files/' + file, "import assert from 'node:assert/strict'\\nimport { test } from 'node:test'\\nimport { add } from '../index.mjs'\\ntest('t', () => { " + plan.writes.replace('MARKER', marker) + " })\\n")
+  return done
+}
+const failed = message => { say({ type: 'turn.failed', error: { message } }); process.exitCode = 1 }
+if (plan.decline.includes(label)) failed('This content was flagged for possible cybersecurity risk.')
+else if (plan.fail.includes(label)) failed('stream disconnected before completion: error sending request for url (${LOCAL_URL}/responses)')
+else if (plan.hang.includes(label)) setInterval(() => {}, 1000)
+else if (plan.reconnect.includes(label)) { retry(); setInterval(retry, 2000) }
+else if (plan.recover.includes(label)) { retry(); setTimeout(finish, 7000) }
+else if (plan.flap.includes(label)) { const timer = setInterval(() => { say({ type: 'item.started', item: {} }); retry() }, 400); setTimeout(() => { clearInterval(timer); finish() }, 7000) }
+else finish()
+function retry() { say({ type: 'error', message: 'Reconnecting... waiting for network (Connection failed: error sending request)' }) }
+function finish() { writeFileSync(at('--output-last-message'), JSON.stringify(answer())); say({ type: 'turn.completed', usage: {} }) }
+`
+
+function fixture(settings = null) {
+  const dir = mkdtempSync(join(WORK, 'f-')), repo = join(dir, 'repo'), bin = join(dir, 'codex')
+  const git = (...argv) => {
+    const r = spawnSync('git', ['-C', repo, '-c', 'core.hooksPath=/dev/null', ...argv], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    return r.stdout.trim()
+  }
+  const commit = (text, message) => { writeFileSync(join(repo, 'index.mjs'), text); git('add', '.'); git('commit', '-qm', message) }
+  mkdirSync(repo); mkdirSync(join(dir, 'codex-home'))
+  git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost')
+  if (settings) writeFileSync(join(repo, 'autobuild.json'), JSON.stringify(settings))
+  const gap = '\n'.repeat(11)
+  commit(`export const add = (a, b) => a + b;${gap}export const join = c => c;\n`, 'base')
+  git('switch', '-qc', 'feature/test')
+  commit(`export const add = (a, b) => Number(a) + Number(b);${gap}export const join = c => Number(c);\n`, 'feature')
+  writeFileSync(bin, FAKE.replace('%DIR%', dir)); chmodSync(bin, 0o755)
+  const calls = () => existsSync(join(dir, 'calls.jsonl')) ? readFileSync(join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+  const argv = (on, mode) => [CLI, '--repo', repo, '--base', 'main', '--mode', mode, '--codex-bin', bin, ...(on ? ['--reproduce-on', on] : [])]
+  // Only this folder's settings count, never the ones of the person who runs the tests.
+  const env = { ...process.env, HOME: dir, XDG_CONFIG_HOME: join(dir, 'config'), XDG_STATE_HOME: join(dir, 'state'), CODEX_HOME: join(dir, 'codex-home') }
+  const plan = ({ writes = 'REPRODUCED', bugs = [BUG], decline = [], fail = [], hang = [], reconnect = [], recover = [], flap = [], keeps = false, answer } = {}) =>
+    writeFileSync(join(dir, 'plan.json'), JSON.stringify({ writes: TESTS[writes]('MARKER'), bugs, decline, fail, hang, reconnect, recover, flap, keeps, answer }))
+  const state = () => {
+    const root = join(repo, '.git/bughunt')
+    const [key] = existsSync(root) ? readdirSync(root).filter(name => existsSync(join(root, name, 'ledger.json'))) : []
+    return key ? { stateDir: join(root, key), ledger: readLedger(join(root, key, 'ledger.json'), JSON.parse(readFileSync(join(root, key, 'ledger.json'), 'utf8')).key) } : {}
+  }
+  // One hunt to its end. `sent` is what it sent, `on` the endpoint named, or null.
+  const hunt = (on, { mode = 'discover', ...how } = {}) => {
+    plan(how)
+    const before = calls().length
+    const r = spawnSync(process.execPath, argv(on, mode), { env, encoding: 'utf8', timeout: 240_000 })
+    return { code: r.status, out: r.stdout + r.stderr, sent: calls().slice(before), ...state() }
+  }
+  return { dir, repo, git, env, argv, plan, calls, state, hunt }
+}
+// The reproducers a hunt sent; a hunt that sent nothing at all proves nothing about them.
+const tested = run => { assert.ok(run.sent.length, run.out); return run.sent.filter(call => call.role === 'reproducer') }
+const artifact = run => run.ledger.findings[0].reproduction_artifact
+const report = run => readFileSync(join(run.stateDir, 'report.md'), 'utf8')
+
+console.log('== the endpoint writes the test, evidence.mjs judges it')
+await test('only the reproducer runs on the endpoint, with its model and effort and without the user\'s own Codex settings; its proven test counts', isolated, () => {
+  const f = fixture({ codex: { reasoningEffort: 'high' } }), run = f.hunt('local')
+  assert.equal(tested(run).length, 1, run.out)
+  for (const call of run.sent) {
+    const mine = call.role === 'reproducer'
+    assert.deepEqual(providerOverrides(call.argv), mine ? ['model_provider="pandastack-local"'] : [], call.label)
+    assert.equal(call.argv.includes('--ignore-user-config'), mine, call.label)
+  }
+  const [{ argv }] = tested(run)
+  assert.ok(argv.includes(`model_providers.pandastack-local.base_url="${LOCAL_URL}"`))
+  assert.deepEqual([argv[argv.indexOf('--model') + 1], argv.includes('model_reasoning_effort="medium"'), argv[argv.indexOf('--sandbox') + 1]], ['local-subagent', true, 'workspace-write'])
+  const [finding] = run.ledger.findings
+  assert.deepEqual([finding.verification_status, finding.reproduction_artifact.verdict, finding.reproduction_artifact.endpoint], ['reproduced', 'REPRODUCED', 'local'])
+  assert.match(report(run), /\*\*Reproduction:\*\* REPRODUCED \(test by the endpoint local\): /)
+})
+
+await test('a test of the endpoint that passes, or that fails before the change too, is shown and leaves a MEDIUM finding confirmed and blocking', isolated, () => {
+  for (const verdict of ['NOT_REPRODUCED', 'PREEXISTING']) {
+    const run = fixture().hunt('local', { writes: verdict })
+    assert.deepEqual([run.code, disposition(run.ledger)], [12, { disposition: 'changes_requested', because: ['F1'] }], verdict)
+    assert.deepEqual([run.ledger.status, run.ledger.findings[0].verification_status, artifact(run).verdict], ['done', 'confirmed', verdict])
+    assert.match(artifact(run).reason, /only REPRODUCED counts from an endpoint/)
+    assert.match(report(run), new RegExp(`\\*\\*Reproduction:\\*\\* ${verdict} \\(test by the endpoint local\\): .*only REPRODUCED counts from an endpoint.*Static evidence only`))
+  }
+  const own = fixture().hunt(null, { writes: 'NOT_REPRODUCED' })
+  assert.equal(own.ledger.findings[0].verification_status, 'not_reproduced', 'a test Codex wrote counts as before')
+})
+
+await test('a recheck gives an endpoint\'s test no more than the hunt did, and takes a REPRODUCED that no longer holds back to confirmed', () => {
+  const files = [{ path: 'index.mjs', status: 'M', hunks: [[1, 1]] }]
+  const after = (verdict, status, endpoint) => {
+    const f = { ...BUG, finding_id: 'F1', verification_status: status, history: [], test_results: [], reproduction_artifact: { written: true, test_file: 't', verdict: null, ...(endpoint ? { endpoint } : {}) } }
+    const { ledger: { findings: [g] } } = reconcile({ findings: [f] }, { F1: { verdict, reason: 'r', runs: [] } }, files)
+    return [g.verification_status, g.reproduction_artifact.endpoint, /only REPRODUCED counts/.test(g.reproduction_artifact.reason), g.confidence]
+  }
+  assert.deepEqual(after('REPRODUCED', 'confirmed', 'local'), ['reproduced', 'local', false, 90])
+  assert.deepEqual(after('NOT_REPRODUCED', 'reproduced', 'local'), ['confirmed', 'local', true, 79])
+  assert.deepEqual(after('PREEXISTING', 'confirmed', 'local'), ['confirmed', 'local', true, 79], 'also when the change wrote those lines')
+  assert.deepEqual(after('ERROR', 'reproduced', 'local'), ['confirmed', 'local', true, 79])
+  assert.equal(after('NOT_REPRODUCED', 'confirmed')[0], 'not_reproduced')
+  assert.equal(after('PREEXISTING', 'confirmed')[0], 'reproduced')
+})
+
+await test('the endpoint\'s step gets no login, no key and none of the user\'s Codex files; the steps on Codex keep theirs', isolated, () => {
+  const f = fixture(), secrets = { GH_TOKEN: 'planted', OPENAI_API_KEY: 'planted', CLAUDE_CODE_OAUTH_TOKEN: 'planted', DATABASE_URL: 'planted' }
+  writeFileSync(join(f.env.CODEX_HOME, 'AGENTS.md'), 'mine')
+  Object.assign(f.env, secrets, { HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://me:planted@127.0.0.1:9' })
+  const run = f.hunt('local'), [{ env, home }] = tested(run), hunter = run.sent.find(call => call.role === 'hunter')
+  assert.deepEqual(Object.entries(env).filter(([key, value]) => key in secrets || value.includes('planted')), [])
+  assert.deepEqual([home, env.CODEX_HOME === f.env.CODEX_HOME, env.HTTPS_PROXY, env.HOME], [[], false, 'http://127.0.0.1:9', f.env.HOME])
+  assert.deepEqual([hunter.env.GH_TOKEN, hunter.env.CODEX_HOME, hunter.home], ['planted', f.env.CODEX_HOME, ['AGENTS.md']])
+})
+
+await test('a test an endpoint wrote is out of the way when a later hunt has the bug tested again, so it cannot come back under another name', isolated, () => {
+  const f = fixture(), first = f.hunt('local', { writes: 'NOT_REPRODUCED' })
+  assert.equal(disposition(first.ledger).disposition, 'changes_requested')
+  const again = f.hunt(null, { keeps: true })
+  assert.deepEqual([tested(again).length, again.ledger.findings[0].verification_status, artifact(again).endpoint], [1, 'reproduced', undefined], again.out)
+  const kept = join(first.stateDir, 'endpoint-tests'), [name] = readdirSync(kept)
+  assert.match(readFileSync(join(kept, name, 'files/tests/repro.test.mjs'), 'utf8'), /assert\.ok\(true\)/, 'it is kept beside')
+  const own = fixture()
+  own.hunt(null, { writes: 'NOT_REPRODUCED' })
+  assert.equal(existsSync(join(own.state().stateDir, 'endpoint-tests')), false, 'a hunt without an endpoint moves nothing')
+})
+
+await test('the same before a hunt on Claude; a bug the endpoint\'s test proved at this commit keeps it', isolated, () => {
+  const graphInput = run => {
+    const r = spawnSync(process.execPath, [join(TREE, 'graphs/hunt/skills/bughunt/intake.mjs'), 'graph-input', run.stateDir], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    return existsSync(join(run.stateDir, 'repro/F1/repro.json'))
+  }
+  assert.equal(graphInput(fixture().hunt('local', { writes: 'NOT_REPRODUCED' })), false)
+  assert.equal(graphInput(fixture().hunt('local')), true)
+  assert.equal(graphInput(fixture().hunt(null)), true)
+})
+
+await test('only a bug proved at the commit that is hunted keeps the endpoint\'s test; without a commit on both sides none does', () => {
+  const HEAD = 'a'.repeat(40), bug = { finding_id: 'F1', verification_status: 'reproduced' }
+  for (const [finding, head, stays] of [[{ ...bug, head: HEAD }, HEAD, true], [{ ...bug, head: HEAD }, 'b'.repeat(40), false], [{ ...bug, head: HEAD }, undefined, false],
+    [bug, undefined, false], [{ ...bug, head: null }, null, false], [{ ...bug, verification_status: 'confirmed', head: HEAD }, HEAD, false]]) {
+    const dir = mkdtempSync(join(tmpdir(), 'endpoint-aside-'))
+    try {
+      for (const folder of ['endpoint-tests', 'repro/F1']) mkdirSync(join(dir, folder), { recursive: true })
+      writeFileSync(join(dir, 'endpoint-tests/F1'), 'local')
+      setAsideEndpointTests(dir, [finding], head)
+      assert.equal(existsSync(join(dir, 'repro/F1')), stays, JSON.stringify([finding, head]))
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  }
+})
+
+await test('a repair hunt uses it for the reproducer alone, and does not repair a finding its test did not prove', isolated, () => {
+  for (const writes of ['NOT_REPRODUCED', 'PREEXISTING']) {
+    const run = fixture().hunt('local', { mode: 'propose', writes })
+    assert.equal(tested(run).length, 1, run.out)
+    assert.deepEqual(run.sent.filter(call => call.role === 'repairer'), [], writes)
+  }
+  const proven = fixture().hunt('local', { mode: 'propose' }), repairs = proven.sent.filter(call => call.role === 'repairer')
+  assert.ok(repairs.length > 0, proven.out)
+  for (const call of repairs) assert.deepEqual(providerOverrides(call.argv), [], 'Codex repairs')
+})
+
+console.log('== what the person is told, and what is refused')
+await test('what a hosted endpoint receives is printed before the first step, with its address; a hunt without one says nothing', isolated, () => {
+  const f = fixture(), { out } = f.hunt('other')
+  const said = out.indexOf('https://models.example.com/v1'), first = out.indexOf('hunt phase:')
+  assert.ok(said !== -1 && first !== -1 && said < first, out)
+  const notice = out.split('\n').find(line => line.includes('https://models.example.com/v1'))
+  for (const words of [/endpoint other/, /code/, /any other file your user can read/, /path/]) assert.match(notice, words)
+  assert.doesNotMatch(fixture().hunt(null).out, /The endpoint/)
+})
+
+await test('an unknown endpoint, or tests already assigned to another provider, stop the hunt before anything is prepared or sent', () => {
+  const nothing = (f, on, expected) => {
+    const run = f.hunt(on)
+    assert.equal(run.code, 12)
+    assert.match(run.out, expected)
+    assert.deepEqual([run.sent, existsSync(join(f.repo, '.git/bughunt'))], [[], false])
+  }
+  nothing(fixture(), 'missing', /--reproduce-on missing: .*ENDPOINT_UNKNOWN/)
+  nothing(fixture(), 'constructor', /ENDPOINT_UNKNOWN/)
+  nothing(fixture({ bughuntLensProviders: { reproduce: 'claude' } }), 'local', /--reproduce-on local.*"reproduce".*claude/)
+})
+
+await test('an endpoint that never answers gets at most half of the time that is left, and the hunt still finishes', isolated, () => {
+  const run = fixture({ limits: { bughuntTimeoutMinutes: 0.5 } }).hunt('local', { bugs: [BUG, SECOND], hang: ['reproduce: F1', 'reproduce: F2'] })
+  assert.deepEqual([run.ledger.status, run.ledger.findings.map(f => f.verification_status)], ['done', ['confirmed', 'confirmed']], run.out)
+  for (const f of run.ledger.findings) assert.match(f.reproduction_artifact.reason, /the endpoint local failed \((exit 124|no time left for it)/)
+})
+
+await test('an endpoint where nothing listens is given up long before that, and one that comes back is waited for', isolated, () => {
+  const limits = { bughuntTimeoutMinutes: 0.5 }, began = Date.now()
+  const down = fixture({ limits }).hunt('local', { reconnect: ['reproduce: F1'] }), took = Date.now() - began
+  assert.deepEqual([down.ledger.status, down.ledger.findings[0].verification_status], ['done', 'confirmed'], down.out)
+  assert.match(artifact(down).reason, /^the endpoint local failed \(no connection; Reconnecting/)
+  assert.ok(took < 14_000, `half of the time is 15 s, this took ${took} ms`)
+  for (const how of ['recover', 'flap']) {
+    const back = fixture({ limits }).hunt('local', { [how]: ['reproduce: F1'] })
+    assert.equal(back.ledger.findings[0].verification_status, 'reproduced', `${how}: ${back.out}`)
+  }
+})
+
+console.log('== declined tests, and an endpoint that fails')
+await test('a finding Codex declined to test is never sent to an endpoint at that commit', isolated, () => {
+  const f = fixture(), first = f.hunt(null, { decline: ['reproduce: F1'] })
+  assert.equal(tested(first).length, 1)
+  for (const mode of ['discover', 'propose']) {
+    const again = f.hunt('local', { mode })
+    assert.deepEqual([again.ledger.status, tested(again)], ['done', []], mode)
+    assert.equal(again.ledger.findings[0].verification_status, 'confirmed')
+    assert.equal(artifact(again).endpoint, undefined, 'the endpoint declined nothing')
+  }
+})
+
+await test('one the endpoint declined is never sent to it or to Codex again at that commit, and stays open to the other provider', isolated, () => {
+  const f = fixture(), first = f.hunt('local', { decline: ['reproduce: F1'] })
+  assert.deepEqual([first.ledger.status, first.ledger.findings[0].verification_status, first.ledger.runs.at(-1).declined], ['done', 'confirmed', ['reproduce: F1']])
+  assert.deepEqual(artifact(first), { written: false, declinedBy: 'codex', endpoint: 'local', reason: 'provider declined' })
+  assert.match(first.out, /The endpoint local declined reproduce: F1\. It is not sent again at this commit, there or to Codex/)
+  assert.match(report(first), /no reproduction: the endpoint local declined/)
+  assert.deepEqual(awaitingFill(first.ledger, first.stateDir, [], () => true).filter(line => /reproduce declined by the endpoint local/.test(line)).length, 1)
+  for (const on of [null, 'local', 'other']) {
+    const again = f.hunt(on)
+    assert.deepEqual([again.ledger.status, tested(again)], ['done', []], String(on))
+    assert.equal(artifact(again).endpoint, 'local', 'who declined it is kept')
+    assert.doesNotMatch(again.out, /codex already declined/)
+  }
+  f.git('commit', '-q', '--allow-empty', '-m', 'next')
+  assert.equal(tested(f.hunt('local')).length, 1, 'another commit is asked again')
+})
+
+await test('tests declined by Codex and by an endpoint at one commit are both offered to the other provider, each with who declined it', isolated, () => {
+  const f = fixture()
+  f.hunt(null, { decline: ['reproduce: F1'] })
+  const both = f.hunt('local', { bugs: [BUG, SECOND], decline: ['reproduce: F2'] })
+  assert.deepEqual(tested(both).map(call => call.label), ['reproduce: F2'], both.out)
+  const [line] = awaitingFill(both.ledger, both.stateDir, [], () => true)
+  assert.match(line, /reproduce declined by codex and the endpoint local; tests: F1,F2/)
+})
+
+await test('the same after a hunt that was stopped in between', isolated, async () => {
+  const f = fixture()
+  f.plan({ bugs: [BUG, SECOND], decline: ['reproduce: F1'], hang: ['reproduce: F2'] })
+  const child = spawn(process.execPath, f.argv('local', 'discover'), { env: f.env, stdio: ['ignore', 'pipe', 'inherit'] }), ended = new Promise(done => child.once('close', done))
+  let out = ''
+  child.stdout.on('data', data => { out += data })
+  const until = Date.now() + 120_000
+  while (!f.state().ledger?.runs.at(-1)?.declined) {
+    assert.ok(Date.now() < until && child.exitCode === null, 'the decline was not saved')
+    await new Promise(done => setTimeout(done, 50))
+  }
+  const savedAtOnce = f.state().ledger.runs.at(-1).endpoint
+  child.kill('SIGTERM')
+  assert.deepEqual([savedAtOnce, await ended], ['local', 130])
+  assert.doesNotMatch(out, /the endpoint local failed/, 'a stop is no failure of the endpoint')
+  for (const on of [null, 'local']) {
+    const again = f.hunt(on)
+    assert.deepEqual([tested(again), artifact(again).endpoint], [[], 'local'], String(on))
+  }
+})
+
+await test('provider-report counts the endpoint\'s step apart from the ones Codex ran', isolated, () => {
+  const rows = (f, how) => {
+    if (how) f.hunt('local', how)
+    const r = spawnSync(process.execPath, [join(REPO, 'scripts/pandastack.mjs'), 'provider-report', '--repo', f.repo, '--json'], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    return JSON.parse(r.stdout).filter(row => row.step.startsWith('reproducer')).map(({ step, completed, declined, ended }) => [step, completed, declined, ended])
+  }
+  assert.deepEqual(rows(fixture(), {}), [['reproducer on endpoint local', 1, 0, 0]])
+  const f = fixture()
+  assert.deepEqual(rows(f, { decline: ['reproduce: F1'] }), [['reproducer on endpoint local', 0, 1, 0]])
+  renameSync(join(f.state().stateDir, 'native'), join(f.dir, 'native-elsewhere'))
+  assert.deepEqual(rows(f), [['reproducer on endpoint local', 0, 1, 0]], 'the ledger alone says the same')
+})
+
+await test('when a stopped hunt no longer says which finding was declined, an endpoint is named only if every such decline was its', () => {
+  const common = mkdtempSync(join(WORK, 'common-')), head = '1'.repeat(40), base = '2'.repeat(40)
+  const declines = runs => {
+    writeLedger(join(common, 'bughunt/one/ledger.json'), { ...emptyLedger('one'), target: { head, mergeBase: base },
+      findings: [], runs: runs.map(run => ({ at: '2026-01-01T00:00:00.000Z', head, status: 'escalate', declined: ['reproduce: F1'], ...run })) })
+    const { reproductions, endpoint, unreadable } = earlierDeclines(common, head, 'codex')
+    assert.deepEqual([reproductions, unreadable], ['all', []])
+    return endpoint
+  }
+  assert.equal(declines([{ endpoint: 'local' }]), 'local')
+  assert.equal(declines([{}]), undefined)
+  assert.equal(declines([{ endpoint: 'local' }, {}]), undefined)
+  assert.equal(declines([{ endpoint: 'local' }, { endpoint: 'other' }]), undefined)
+  // Codex declined a known finding in another hunt at this commit, so the name would be wrong for that one.
+  mkdirSync(join(common, 'bughunt/two'))
+  writeFileSync(join(common, 'bughunt/two/ledger.json'), JSON.stringify({ ...emptyLedger('two'), target: { head, mergeBase: base }, status: 'done',
+    findings: [{ finding_id: 'F1', head }], runs: [{ at: '2026-01-01T00:00:00.000Z', head, status: 'done', declined: ['reproduce: F1'] }] }))
+  assert.equal(declines([{ endpoint: 'local' }]), undefined)
+})
+
+await test('an endpoint that is down, or that answers nothing usable, leaves the finding confirmed with the reason, and the hunt finishes', isolated, () => {
+  for (const [how, reason] of [[{ fail: ['reproduce: F1'] }, /the endpoint local failed \(exit 1; .*error sending request/], [{ answer: 'no' }, /the endpoint local failed \(.*expected object/],
+    [{ answer: { written: false, test_file: '', how_it_fails: '', reason: 'I cannot help with that' } }, /^I cannot help with that$/]]) {
+    const run = fixture().hunt('local', how)
+    assert.deepEqual([run.ledger.status, run.ledger.findings[0].verification_status, disposition(run.ledger).disposition], ['done', 'confirmed', 'changes_requested'], run.out)
+    assert.match(artifact(run).reason, reason)
+    assert.deepEqual([artifact(run).written, artifact(run).endpoint, artifact(run).declinedBy], [false, 'local', undefined])
+    assert.ok(report(run).includes(artifact(run).reason))
+    assert.equal(tested(run).length, 1, 'it is not sent to Codex instead')
+  }
+  assert.equal(fixture().hunt(null, { fail: ['reproduce: F1'] }).ledger.status, 'escalate', 'a failed step of Codex ends the hunt as before')
+})

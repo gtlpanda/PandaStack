@@ -23,12 +23,13 @@ function ledgerFiles(common, skipped) {
 }
 
 // {lenses, reproductions, stops, repairs, unreadable}. reproductions is the declined findings, or 'all' when a run ended
-// before it saved the finding it was declined on, or a later commit's hunt moved that finding. stops are steps a hunt
-// cannot go on without; repairs are steps of a repair hunt only. unreadable names what may hide a decline: the caller says
-// so and goes on.
+// before it saved the finding it was declined on, or a later commit's hunt moved that finding; endpoint then names the one that
+// declined them, when it was one endpoint for all. stops are steps a hunt cannot go on without; repairs are steps of a repair
+// hunt only. unreadable names what may hide a decline: the caller says so and goes on.
 export function earlierDeclines(common, head, provider) {
   const lenses = new Set(), findings = [], stops = new Set(), repairs = new Set(), unreadable = new Set()
   let unknownFinding = false
+  const askedOn = new Set() // the endpoint those were declined on, or undefined for Codex
   const note = (label, run, ledger, file) => {
     const text = typeof label === 'string' ? label : ''
     const lens = LENSES.find(name => text === `hunt: ${name}`), id = /^reproduce: (F[1-9][0-9]*)$/.exec(text)?.[1]
@@ -36,7 +37,7 @@ export function earlierDeclines(common, head, provider) {
     if (id) {
       // A later hunt that finds the bug again moves the finding to its own commit, so it no longer says where it was here.
       const found = run.status === 'done' && Array.isArray(ledger.findings) ? ledger.findings.find(f => f?.finding_id === id && f.head === run.head) : null
-      return found ? findings.push(found) : (unknownFinding = true)
+      return found ? findings.push(found) : (askedOn.add(run.endpoint), unknownFinding = true)
     }
     if (/^(impact map$|skeptic: |referee: )/.test(text)) return stops.add(text)
     if (/^(repair|verify fix): /.test(text)) return repairs.add(text)
@@ -54,7 +55,8 @@ export function earlierDeclines(common, head, provider) {
       for (const label of run.declined) note(label, run, ledger, file)
     }
   }
-  return { lenses: [...lenses], reproductions: unknownFinding ? 'all' : findings, stops: [...stops], repairs: [...repairs], unreadable: [...unreadable] }
+  return { lenses: [...lenses], reproductions: unknownFinding ? 'all' : findings,
+    endpoint: !findings.length && askedOn.size === 1 ? [...askedOn][0] : undefined, stops: [...stops], repairs: [...repairs], unreadable: [...unreadable] }
 }
 
 // Why a hunt is not started on `provider` at this commit, and who may take it; null when it may start. A declined lens or

@@ -288,8 +288,10 @@ const changesModelLate = async f => {
   for (const { skip } of later) assert.match(skip, /^The new version does not send model test-model with effort high/)
 }
 const withLateModel = change => dir => {
-  const file = 'graphs/hunt/skills/bughunt/native-runner.mjs', line = 'const argv = nativeLeafArgs(config, opts, paths)'
-  return { [file]: change(readFileSync(join(dir, file), 'utf8').replace(line, `${line}.map(arg => arg === config.subagentModel ? 'fixed-model' : arg)`)) }
+  const file = 'graphs/hunt/skills/bughunt/native-runner.mjs', line = 'const argv = nativeLeafArgs(config, opts, paths, endpoint)'
+  const text = readFileSync(join(dir, file), 'utf8')
+  assert.ok(text.includes(line), `${file} has no line "${line}", so this version would change nothing`)
+  return { [file]: change(text.replace(line, `${line}.map(arg => arg === config.subagentModel ? 'fixed-model' : arg)`)) }
 }
 await test('a version that changes the model only when it sends ends the run at that step', withFixture(changesModelLate, withLateModel(text => text)))
 await test('so does one that throws where this version returns a failed hunt', withFixture(changesModelLate, withLateModel(text =>

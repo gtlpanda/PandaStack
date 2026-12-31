@@ -112,7 +112,7 @@ function openRows(ledger, tests = true) {
     if (!findings.length) continue
     const assigned = findings.some(f => f.reproduction_artifact.assignedTo === provider)
     add(provider, { lens: REPRODUCE, status: 'not_covered', findings: findings.map(f => f.finding_id),
-      ...(assigned ? { assignedTo: provider } : { declinedBy: findings[0].reproduction_artifact.declinedBy }) })
+      ...(assigned ? { assignedTo: provider } : { decliners: [...new Set(findings.map(f => f.reproduction_artifact).map(t => t.endpoint ? `the endpoint ${t.endpoint}` : t.declinedBy))] }) })
   }
   return rows
 }
@@ -148,6 +148,8 @@ export function readFillFindings(ledger, fill, provider) {
   return { settled, extra }
 }
 
+// Who declined an open row, for a reader; the tests of several findings may have been declined by Codex and by a named endpoint.
+const decliner = row => row.decliners?.join(' and ') ?? declinedBy(row)
 const sameLenses = (a, b) => a.length === b.length && a.every(lens => b.includes(lens))
 const lensesOf = steps => steps.filter(step => step !== REPRODUCE)
 // What a saved fill took, as {lenses, owed}, or null when its ledger cannot say; review-status then gives the reason.
@@ -179,7 +181,7 @@ export function awaitingFill(ledger, stateDir, started = [], installed = huntIns
       + `${lenses.join(',')} stay not covered until a new full hunt covers them`
     const declined = rows.filter(c => !c.assignedTo)
     const why = [assigned ? 'assigned by configuration before the hunt' : null,
-      declined.length ? `${declined.map(c => c.lens).join(',')} declined by ${declinedBy(declined[0])}` : null,
+      ...[...new Set(declined.map(decliner))].map(who => `${declined.filter(c => decliner(c) === who).map(c => c.lens).join(',')} declined by ${who}`),
       tests.length ? `tests: ${tests.join(',')}` : null].filter(Boolean).join('; ')
     if (!assigned && !installed(to)) return `HUNT: ${lenses.join(',')} not covered (${why}); open to any other provider, and /bughunt is installed for none here`
     return `HUNT: awaiting ${lenses.join(',')} on ${to} (${why}); key=${ledger.key} head=${head} `

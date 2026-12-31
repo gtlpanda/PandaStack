@@ -401,7 +401,12 @@ function splitProblem() {
 const DECLINED_REPROS = A.declinedReproductions === 'all' || Array.isArray(A.declinedReproductions) ? A.declinedReproductions : []
 // declined: the step labels the provider declined in this run, a list the native runner adds to as it goes.
 const declinedNow = label => Array.isArray(A.declined) && A.declined.includes(label)
-const reproDeclined = f => DECLINED_REPROS === 'all' || DECLINED_REPROS.some(d => sameFinding(d, f))
+const declinedRepro = f => DECLINED_REPROS === 'all' ? { reproduction_artifact: { endpoint: A.declinedOn } } : DECLINED_REPROS.find(d => sameFinding(d, f))
+const reproDeclined = f => declinedRepro(f) !== undefined
+// reproducerEndpoint: the named endpoint the native runner sends the reproducer to, an unproven model. Its test can only prove a bug: with any
+// verdict but REPRODUCED the finding stays confirmed (findings.mjs reconcile does the same at the recheck).
+const ENDPOINT = typeof A.reproducerEndpoint === 'string' && A.reproducerEndpoint ? { endpoint: A.reproducerEndpoint } : {}
+const ONLY_PROOF_COUNTS = 'only REPRODUCED counts from an endpoint, so the finding stays confirmed'
 // A coverage row for a lens this run hunted names the provider that hunted it.
 const stamped = row => (PROVIDER ? { ...row, provider: PROVIDER } : row)
 const MAX_FINDINGS = posInt(A.maxFindings, DEFAULT_MAX_FINDINGS)
@@ -1028,8 +1033,9 @@ if (REPRO_SKIP_REASON) {
   }
 } else if (askable.length > toRepro.length) log(`reproducing the ${MAX_REPROS} most severe of ${askable.length} confirmed finding(s); the rest keep static evidence only`)
 if (!REPRO_SKIP_REASON) for (const f of confirmed.filter(x => !left?.includes(x) && reproDeclined(x))) {
-  f.reproduction_artifact = { written: false, declinedBy: PROVIDER, reason: 'provider declined' }
-  log(`${f.finding_id}: ${PROVIDER} already declined to reproduce it at this commit; it is not asked again and stays confirmed`)
+  const { endpoint } = declinedRepro(f).reproduction_artifact ?? {}
+  f.reproduction_artifact = { written: false, declinedBy: PROVIDER, ...(endpoint ? { endpoint } : {}), reason: 'provider declined' }
+  log(`${f.finding_id}: its test was already declined at this commit; it is not asked for again and stays confirmed`)
 }
 if (toRepro.length && !overBudget('Reproduce')) {
   phase('Reproduce')
@@ -1041,15 +1047,16 @@ if (toRepro.length && !overBudget('Reproduce')) {
   toRepro.forEach((f, i) => {
     const o = outcomes[i]
     const id = f.finding_id
-    if (!o || !o.r) { f.reproduction_artifact = { written: false, reason: 'the reproducer returned nothing' }; return }
-    if (!o.r.written) { f.reproduction_artifact = { written: false, reason: o.r.reason || 'no reason given' }; return }
-    const art = { written: true, test_file: o.r.test_file, path: `${STATE}/repro/${id}/files/${o.r.test_file}`, how_it_fails: o.r.how_it_fails, verdict: null, reason: '' }
+    if (!o || !o.r) { f.reproduction_artifact = { written: false, ...ENDPOINT, reason: 'the reproducer returned nothing' }; return }
+    if (!o.r.written) { f.reproduction_artifact = { written: false, ...ENDPOINT, reason: o.r.reason || 'no reason given' }; return }
+    const art = { written: true, ...ENDPOINT, test_file: o.r.test_file, path: `${STATE}/repro/${id}/files/${o.r.test_file}`, how_it_fails: o.r.how_it_fails, verdict: null, reason: '' }
     f.reproduction_artifact = art
     const g = gateOf('repro', id, o.out)
     if (!g.verdict) { art.reason = g.reason; return }
     art.verdict = g.verdict
     art.reason = g.reason
     ledger.history.push({ node: 'run', kind: 'repro', finding: id, verdict: g.verdict })
+    if (ENDPOINT.endpoint && g.verdict !== 'REPRODUCED') { art.reason = `${art.reason}; ${ONLY_PROOF_COUNTS}`; return }
     if (g.verdict === 'REPRODUCED') {
       transition(f, 'verification_status', 'reproduced', `evidence.mjs: ${art.reason}`)
       f.confidence = Math.max(f.confidence, REPRODUCED_CONFIDENCE)

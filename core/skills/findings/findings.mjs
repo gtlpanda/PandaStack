@@ -381,6 +381,7 @@ export function saveRun(ledger, intake, result, at, started = null) {
     ...(result.capped !== undefined && result.capped !== false ? { capped: true } : {}),
     ...(fill !== null ? { fill: fillRecord } : {}),
     ...(declined ? { declined: [...declined] } : {}),
+    ...(typeof result.endpoint === 'string' ? { endpoint: result.endpoint } : {}),   // the named endpoint that wrote the tests
   }
   // Ordinary run metadata. A result copied from another intake cannot move
   // its start time forward just because it was saved later.
@@ -407,6 +408,8 @@ export function saveRun(ledger, intake, result, at, started = null) {
 // means the evidence is gone, so the finding falls back to confirmed (static
 // evidence only).
 const FROM_EVIDENCE = { REPRODUCED: 'reproduced', PREEXISTING: 'preexisting', NOT_REPRODUCED: 'not_reproduced', ERROR: 'confirmed' }
+// The test of a named endpoint, an unproven model, can only prove a bug: with any other verdict the finding stays confirmed.
+export const ONLY_PROOF_COUNTS = 'only REPRODUCED counts from an endpoint, so the finding stays confirmed'
 const REPRO_STATUSES = ['confirmed', 'reproduced', 'preexisting', 'not_reproduced']
 
 // The ledger corrected to what the runs show. `evidence` is {F<n>: {verdict,
@@ -427,10 +430,11 @@ export function reconcile(ledger, evidence, files = null) {
     g.test_results = (e.runs || []).map(r => ({ kind: r.kind || 'repro', arm: r.arm, sha: r.sha, exit: r.exit, timedOut: !!r.timedOut, marker: !!r.marker, error: r.error || null }))
     g.reproduction_artifact = { ...(f.reproduction_artifact || {}), verdict: e.verdict, reason: e.reason }
     const wrote = e.verdict === 'PREEXISTING' && touchedByChange(f, files)
-    const to = wrote ? 'reproduced' : FROM_EVIDENCE[e.verdict]
-    if (wrote) g.reproduction_artifact.reason = `${e.reason}; ${WROTE_THESE_LINES}`
+    const unproven = Boolean(g.reproduction_artifact.endpoint) && e.verdict !== 'REPRODUCED'
+    const to = unproven ? 'confirmed' : wrote ? 'reproduced' : FROM_EVIDENCE[e.verdict]
+    if (unproven || wrote) g.reproduction_artifact.reason = `${e.reason}; ${unproven ? ONLY_PROOF_COUNTS : WROTE_THESE_LINES}`
     if (to && to !== f.verification_status) {
-      g.history.push({ field: 'verification_status', from: f.verification_status, to, why: `evidence recheck: ${wrote ? g.reproduction_artifact.reason : e.reason}` })
+      g.history.push({ field: 'verification_status', from: f.verification_status, to, why: `evidence recheck: ${g.reproduction_artifact.reason}` })
       g.verification_status = to
       corrected.push({ finding_id: f.finding_id, from: f.verification_status, to })
     }
@@ -607,8 +611,8 @@ export function renderReport(ledger, evidence = {}) {
     L.push(`- **Status:** ${f.verification_status}; fix ${f.fix_status}`)
     const staticOnly = ['confirmed', 'contested', 'candidate'].includes(f.verification_status) ? ' Static evidence only.' : ''
     if (ra?.written === false && ra.skipped === true) L.push(`- **Reproduction:** skipped: ${ra.reason}.${staticOnly}`)
-    else if (ra && ra.verdict) L.push(`- **Reproduction:** ${ra.verdict}: ${ra.reason}${ra.test_file ? ` (\`${ra.test_file}\`)` : ''}.${staticOnly}`)
-    else if (ra?.written === false && (ra.declinedBy || ra.reason === DECLINED_NOTE)) L.push('- **Reproduction:** confirmed, no reproduction: provider declined. Static evidence only.')
+    else if (ra && ra.verdict) L.push(`- **Reproduction:** ${ra.verdict}${ra.endpoint ? ` (test by the endpoint ${ra.endpoint})` : ''}: ${ra.reason}${ra.test_file ? ` (\`${ra.test_file}\`)` : ''}.${staticOnly}`)
+    else if (ra?.written === false && (ra.declinedBy || ra.reason === DECLINED_NOTE)) L.push(`- **Reproduction:** confirmed, no reproduction: ${ra.endpoint ? `the endpoint ${ra.endpoint}` : 'provider'} declined. Static evidence only.`)
     else if (ra && ra.written === false) L.push(`- **Reproduction:** no test written: ${ra.reason}.${staticOnly}`)
     else if (ra && ra.written === true) L.push(`- **Reproduction:** attempted (\`${ra.test_file}\`), no verdict: ${ra.reason || 'unknown'}.${staticOnly}`)
     else if (staticOnly) L.push(`- **Reproduction:** not attempted.${staticOnly}`)

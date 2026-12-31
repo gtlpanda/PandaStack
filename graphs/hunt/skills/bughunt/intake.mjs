@@ -9,7 +9,7 @@
 // Writes <git common dir>/bughunt/<key>/intake.json and the worktree
 // <git common dir>/bughunt/<key>/tree, prints the intake path, then
 // INTAKE: OK|FAIL. Exit 0 ok, 1 fail, 2 usage.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, realpathSync, mkdtempSync, openSync, readSync, closeSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync, rmSync, realpathSync, mkdtempSync, openSync, readSync, closeSync } from 'node:fs'
 import { basename, dirname, join, posix } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -62,6 +62,20 @@ export const SIGNALS = {
     removed: true,
     path: /(\.proto$|schema|openapi|swagger|\.d\.ts$|(^|\/)api\/|(^|\/)routes?\/|(^|\/)migrations?\/|\.graphql$)/i,
   },
+}
+
+// The folder that says which findings' tests a named endpoint wrote (native-runner.mjs), one file each.
+export const ENDPOINT_TESTS = 'endpoint-tests'
+// Moves those tests there before a new hunt, so that no reproducer finds one in its folder and hands it in as its own. The one
+// that proves a bug at this head stays: the recheck runs it, and the bug is not tested again there.
+export function setAsideEndpointTests(stateDir, findings, head) {
+  const dir = join(stateDir, ENDPOINT_TESTS)
+  for (const id of existsSync(dir) ? readdirSync(dir).filter(name => /^F[1-9][0-9]*$/.test(name)) : []) {
+    const finding = findings.find(f => f.finding_id === id), test = join(stateDir, 'repro', id)
+    if (finding?.verification_status === 'reproduced' && typeof head === 'string' && finding.head === head) continue
+    if (existsSync(test)) renameSync(test, join(dir, `${id}-${Date.now()}`))
+    rmSync(join(dir, id))
+  }
 }
 
 // The readable part of a key: lowercase, safe in a path, starting with a
@@ -393,6 +407,7 @@ function main(argv) {
         throw new Error(`a fill run cannot start: ${dir} is not the hunt's state dir <git common dir>/bughunt/${intake.key}`)
       }
       const ledger = readLedger(join(dir, 'ledger.json'), intake.key)
+      if (!fill) setAsideEndpointTests(dir, ledger.findings, intake.target?.head)
       // A fill starts only when the saved hunt admits it, recorded first: the exclusive record also refuses a race.
       const graphInput = huntGraphInput(intake, fill ? [] : ledger.findings)
       const unfillable = fill && fillableProblem(ledger, intake, fill, dir, readFillAttempts(dir), graphInput.reproductionSkipReason)

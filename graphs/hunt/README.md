@@ -63,6 +63,27 @@ Codex uses saved CLI login and Astra/Sol model roles, with host execution replac
 the runner-model leaf. Its timeout and token accounting differ from Claude's
 USD/turn caps. See the [autobuild reference](../autobuild/tool/README.md).
 
+**A named endpoint for the tests.** Without Claude, another model can still write the
+tests of the confirmed findings: `--reproduce-on <endpoint>`, a name under
+`codex.endpoints` in `agent-config.json`. It is chosen for one hunt, before it starts.
+- Codex does every other step, in all three modes. autobuild and `/build-app` hunts have no such option yet.
+- `evidence.mjs` judges the test as always, but only `REPRODUCED` counts. With any other
+  verdict the finding stays confirmed, so an unproven model cannot clear a bug.
+- What Codex declined at a commit is never sent to an endpoint there, and what an
+  endpoint declined is never sent to it or to Codex again there: PandaStack cannot tell
+  who is behind an address. Claude may still take it with the fill.
+- An endpoint that fails costs only the test. A step that reports nothing but errors is
+  given up after five minutes, or a quarter of its time if that is less. All steps there
+  together get at most half of the hunt's remaining time.
+- The endpoint receives the code the step reads, and Codex tells it the local path of the
+  step's folder. Its model can also ask for any other file your user can read. The hunt
+  prints this first.
+- The step gets no login or key from your environment, and none of your Codex settings or
+  instructions. A proxy whose address holds a login is left out too.
+- The next hunt moves the endpoint's tests to `endpoint-tests/` beside the ledger, so
+  another model cannot hand one in as its own. A test that proves a bug at the same
+  commit stays.
+
 **Leaving a lens to the other provider.** By default a Codex hunt runs every
 lens itself. To leave a lens to Claude before any hunt starts,
 set `bughuntLensProviders` in a repository's `autobuild.json`, or, for every

@@ -11,7 +11,8 @@ G5.2 ships in these pull requests:
   skills take the run's endpoint and pass it to the host, under "A run of several steps" below. It ships in
   parts: **G5.2b-1** is the shared run record and `/dev`; **G5.2b-2a** is `/blueprint` and the two helpers
   every wrapper shares; the later parts are `/release-pr` and the QA loop.
-- **G5.2c:** autobuild, /build-app, the hunt and security-audit.
+- **G5.2c:** autobuild, /build-app, the hunt and security-audit. Its first part is the hunt's reproducer, under
+  "The hunt's reproducer" below.
 
 The key variable is G5.3 (3A). The live pilot is G5.4, which needs the owner's separate approval.
 
@@ -124,6 +125,33 @@ name it is given against the config it reads.
   endpoint on the config it reads (G5.2a), the host never imports the record module, and a moved URL is
   `ENDPOINT_CHANGED` at the next step. The `/blueprint` claim is tested: one process, one read.
 
+## The hunt's reproducer (G5.2c, first part)
+
+`native-cli.mjs --reproduce-on <name>` sends one step of a Codex hunt, the one that writes the test of a confirmed
+finding, to the endpoint. Every other step stays on the account's own provider.
+- **Chosen per hunt.** The flag is the only way: no setting names an endpoint. The name is resolved with
+  `resolveRunEndpoint` before the hunt prepares anything; a hunt has no later step, so there is no record.
+- **What is sent** is printed before the hunt's first step, with the endpoint's address.
+- **The argv** is `codexExecArgs` with the endpoint and its `reproducer` role, and with `--ignore-user-config`, unlike the
+  hunt's other steps. Without it Codex 0.177.4 sent the endpoint an Authorization header that the user's own settings
+  defined for that provider id. The step has a sandbox and no network, so it needs no review gate hook.
+- **The environment** is the one a test run gets (`sandboxEnv`: no login, no key), plus the proxy settings that hold no
+  login, plus an empty `CODEX_HOME`. With the user's own environment and home, Codex 0.177.4 gave the model's shell every
+  variable and sent the user's global `AGENTS.md`. The sandbox still lets that shell read any file the user can read.
+- **Its tests stay its own.** `endpoint-tests/` in the hunt's state directory lists the findings whose test an endpoint
+  wrote. The next hunt, on either provider, first moves those tests there, except one that proves a bug at the same head.
+- **The verdict** is `evidence.mjs`'s. Only `REPRODUCED` changes the finding; with any other verdict it stays
+  confirmed. The finding's `reproduction_artifact.endpoint` names the endpoint, and the recheck applies the same rule.
+- **Declines hold both ways at one commit.** What Codex declined is not sent to an endpoint, and what an endpoint
+  declined is not sent to any endpoint or to Codex: the tool cannot tell who is behind an address. Only a decline in
+  the form Codex reports is known as one.
+- **A failure** leaves the finding confirmed, with the reason, and the hunt goes on. Nothing is sent to Codex instead.
+  Codex 0.177.4 tries an address where nothing listens again without end, so a step that has
+  reported nothing but `error` events for five minutes, or for a quarter of its time if that is less, is stopped when
+  the next one arrives. Codex reports nothing when it has connected again, so silence is not taken for a failure. An endpoint that accepts and says
+  nothing is stopped by the time limits: one session's, and half of the hunt's remaining time for all such steps.
+- **Tests:** `graphs/hunt/tests/reproduction-endpoint.test.mjs`.
+
 ## Selection and binding
 
 `createCodexResolveLeaf(config, endpointName)` resolves the endpoint at creation. An unknown name, or a map
@@ -228,8 +256,8 @@ G5.2b-2a edits:
 ## Not in scope
 
 - **Keys (G5.3):** any endpoint that needs a credential.
-- **Entry points (the rest of G5.2b, and G5.2c):** every entry point other than the graph host, `/dev` and
-  `/blueprint`.
+- **Entry points (the rest of G5.2b, and G5.2c):** every entry point other than the graph host, `/dev`,
+  `/blueprint` and the hunt's reproducer.
 - **`wire_api` other than `responses`.**
 - **Query parameters and extra headers.**
 - **How well open-weight models use Codex's tools.** Untested until the G5.4 pilot.
