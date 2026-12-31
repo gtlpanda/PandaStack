@@ -1,9 +1,9 @@
 #!/bin/sh
 # Makes every file outside a run read-only to it, and its shared folders private and empty. evidence.mjs puts this text in
 # front of the command it runs in a mount namespace of its own (`unshare --mount-proc`), so no mount here is ever seen
-# outside the run. Arguments: the folder for its bookkeeping, then two lists, each the number of its arguments and pairs:
-# the places (kind and path, a folder before what lies in it) and the links in shared folders (path and target). What
-# follows stays for the command. The kinds of a place:
+# outside the run. Arguments: the folder for its bookkeeping, three for a root of its own (see own_root; empty without
+# one), then two lists, each the number of its arguments and pairs: the places (kind and path, a folder before what lies in
+# it) and the links in shared folders (path and target). What follows stays for the command. The kinds of a place:
 #   own      a folder of the run: it writes there
 #   needed   a folder from a shared one that the run reads
 #   private  a shared folder: empty, in memory
@@ -14,14 +14,38 @@
 fail() { echo "the files outside the run could not be made read-only: $1" >&2; exit 125; }
 # mount and umount keep no list of their own (-n): it would be in the run's /run.
 private_folder() { mount -n -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$1" || fail "$1"; }
-stash=${1:?}; shift
+stash=${1:?}; run=$2; export=$3; entries=$4; shift 4
+from=$PWD
+
+# own_root: a new "/" in memory with everything the machine has in its own, at the same paths, and the export also at
+# <run>. "/" and the folders above the home folder are new, so they belong to the user: a program that asks who owns the
+# folders above its files gets no "nobody", which is what root is in here. <entries> has a line for each thing to put in it,
+# a kind and a path: "ro" for a folder, "rw" for one that keeps the permission it has, "link" and "file".
+own_root() {
+  mount -n -t tmpfs -o mode=755,nosuid,nodev tmpfs "$stash" || fail "$stash"
+  # One mkdir for all, because each start of a program counts in the time of a run.
+  printf '%s\n' "$entries" | sed -n 's/^r[ow] /./p' | tr '\n' '\0' | (cd "$stash" && xargs -0 mkdir -p -- ".$run") || fail "$stash"
+  printf '%s\n' "$entries" | while read -r kind entry; do
+    case $kind in
+      ro) mount -n --rbind -o ro "$entry" "$stash$entry" 2>/dev/null || mount -n --rbind "$entry" "$stash$entry";;
+      rw) mount -n --rbind "$entry" "$stash$entry";;
+      link) cp -P -- "$entry" "$stash$entry";;
+      file) : > "$stash$entry" && mount -n --bind "$entry" "$stash$entry";;
+    esac || fail "$entry"
+  done || exit 125
+  # The folder that holds the new root came along with what it lies in.
+  umount -n -l "$stash$stash" 2>/dev/null
+  { cd "$stash" && PATH=$PATH:/usr/sbin:/sbin pivot_root . . && umount -n -l . && cd /; } || fail 'the new root'
+}
+[ -z "$run" ] || own_root
+
 mounts=$(cat /proc/self/mountinfo) || fail /proc/self/mountinfo
 private_folder "$stash"
 mkdir "$stash/empty" || fail "$stash"
 
 # keep <number> <path>: holds a folder in the stash, with the write permission it has now.
 keep() { mkdir "$stash/$1" && mount -n --bind "$2" "$stash/$1" || fail "$2"; }
-# A cache with a mount in it cannot be held. It stays as it is, read-only, and gets no view.
+# A cache or a home folder with a mount in it cannot be held. It stays as it is, read-only, and gets no view.
 views=' '
 keep_view() { mkdir "$stash/$1" || fail "$2"; if mount -n --bind "$2" "$stash/$1" 2>/dev/null; then views="$views$1 "; fi; }
 put_back() { mkdir -p "$2" && mount -n --bind "$stash/$1" "$2" && umount -n "$stash/$1" || fail "$2"; }
@@ -78,6 +102,7 @@ i=2; while [ $i -le "$places" ]; do
   esac
   i=$((i + 2))
 done
+[ -z "$run" ] || mount -n --bind "$export" "$run" || fail "$run"
 private_folder "$stash"
 i=2; while [ $i -le "$links" ]; do
   pair $((links_at + i - 1)) "$@"
@@ -96,5 +121,8 @@ case $cache in /*) mkdir -p "$cache" 2>/dev/null;; *) cache=;; esac
 # and the home folder is read-only. Only Chromium gets another place: with XDG_CONFIG_HOME, a test that sets a HOME of its
 # own would no longer find the settings in it.
 [ -w "${HOME-}/.config" ] || { CHROME_CONFIG_HOME=${TMPDIR:-/tmp}/chrome-config; export CHROME_CONFIG_HOME; }
-# The working directory still points at the mounts from before.
-cd "$PWD" || fail "$PWD"
+# The working directory still points at the mounts from before. In a root of its own the run works in <run>, and what the
+# command says about the export leads there too.
+in_run() { path=$1; [ -z "$run" ] || case $1/ in "$export"/*) path=$run${1#"$export"};; esac; }
+in_run "$from"; cd "$path" || fail "$path"
+i=$#; while [ $i -gt 0 ]; do in_run "$1"; shift; set -- "$@" "$path"; i=$((i - 1)); done

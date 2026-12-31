@@ -44,8 +44,11 @@ await test('no link that a commit holds chooses a folder for a run, whatever pat
       if (at === 'store') fs.writeFileSync(join(chosen, 'pnpm'), '') // a folder of PATH counts for pnpm when it holds pnpm
       fs.symlinkSync(outside, link)
       process.env[name] = name === 'PATH' ? `${at === 'bin' ? link : chosen}:${before}` : chosen
-      const reached = privateFilesArgs([own], repo).args.some(path => path === outside || path.startsWith(outside + '/'))
-      assert.equal(reached, holder === 'user', `${name} ${at}, held by the ${holder}`)
+      const reached = ownRoot => privateFilesArgs([own], repo, ownRoot).args.some(path => path === outside || path.startsWith(outside + '/'))
+      assert.equal(reached(false), holder === 'user', `${name} ${at}, held by the ${holder}`)
+      // A home folder in the repo gives no root of its own.
+      if (name === 'HOME' && holder === 'repo') assert.throws(() => reached(true), /lies in the repo|no home folder/)
+      else assert.equal(reached(true), holder === 'user', `${name} ${at}, held by the ${holder}, in a root of its own`)
     } finally {
       if (before === undefined) delete process.env[name]; else process.env[name] = before
       fs.rmSync(root, { recursive: true, force: true })

@@ -103,10 +103,15 @@ const suiteEnv = files => ({ ...sandboxEnv(), ...limitEnv(files), ...(files.args
 // Without the namespace, killing only the runner left a node --test child
 // spinning forever, and a detached grandchild survived the run.
 let probed = null
+const TIMED = 'timeout -s KILL'
+// The first process of a namespace inherits every process whose parent ended, and has to collect it when it ends: else
+// the run sees it for ever. timeout does not, a shell that waits does. A shell starts a command in the background with
+// SIGINT and SIGQUIT ignored, so env undoes that.
+const COLLECTS = `sh -c 'env --default-signal=INT,QUIT ${TIMED} "$@" & wait $!' sh "$@"`
 // `files`: the `args` of limitFiles, or null for a run that can write wherever the user can. A limited run also gets its
 // own System V queues and shared memory (-i), and no hold on the user's terminal (setsid).
 const namespaceArgv = (argv, seconds, files = null) => ['unshare', files ? '-cnpfi' : '-cnpf', '--keep-caps', '--kill-child', '--mount-proc', 'sh', '-c',
-  (files ? PRIVATE_FILES : '') + 'ip link set lo up || exit 125; exec ' + (files ? 'setsid ' : '') + 'setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all timeout -s KILL "$@"',
+  (files ? PRIVATE_FILES : '') + 'ip link set lo up || exit 125; exec ' + (files ? 'setsid ' : '') + 'setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all ' + (files ? COLLECTS : TIMED + ' "$@"'),
   'sh', ...(files ?? []), String(seconds), ...argv]
 export function isolation() {
   if (probed) return probed
@@ -122,20 +127,29 @@ export function isolation() {
 // The mounts that let a run write only in its `own` folders and a private temporary folder: { args }, or { problem } when
 // this machine cannot make them. They are tried once with a program that looks at the result, so a run is never thought
 // to be limited when it is not. `repo` is what the run reads its packages from. With `args` come `store`, pnpm's store or
-// null, `storeView`: whether the run can write in its view of it, and `env`, for the environment of the run.
-export function limitFiles(own, repo) {
+// null, `storeView`: whether the run can write in its view of it, `env`, for the environment of the run, and `root`:
+// 'own' when the run gets a "/" of its own, else 'machine' and in `rootProblem` why not. `roots`: what to try, in order.
+export function limitFiles(own, repo, roots = ['own', 'machine']) {
   if (!isolation().pidns) return { args: null, problem: 'this machine has no user namespaces' }
-  let files
-  try { files = privateFilesArgs(own, repo) } catch (error) { return { args: null, problem: error.message } }
-  if (!files) return { args: null, problem: 'no shared folder is free for the bookkeeping' }
-  const argv = namespaceArgv([process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open: files.open, views: files.views })], 10, files.args)
-  const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: { ...sandboxEnv(), ...files.env } })
-  let views = null
-  try { views = tried.status === 0 ? JSON.parse(tried.stdout) : null } catch { /* a trial without an answer shows nothing */ }
-  if (Array.isArray(views)) {
-    const store = pnpmStore() // native: a path that isFolder accepts never makes it throw
-    return { args: files.args, env: files.env, store, storeView: store !== null && views.includes(realpathSync.native(store)) }
+  const problems = []
+  for (const root of roots) {
+    const files = tryFiles(own, repo, root === 'own')
+    if (files.args) return { ...files, root, ...(problems.length ? { rootProblem: problems[0] } : {}) }
+    problems.push(files.problem)
   }
+  return { args: null, problem: problems.at(-1) }
+}
+function tryFiles(own, repo, ownRoot) {
+  let files
+  try { files = privateFilesArgs(own, repo, ownRoot) } catch (error) { return { args: null, problem: error.message } }
+  if (!files) return { args: null, problem: 'no shared folder is free for the bookkeeping' }
+  const store = pnpmStore() // native: a path that isFolder accepts never makes it throw
+  const asked = store === null ? [] : [realpathSync.native(store)]
+  const argv = namespaceArgv([process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open: files.open, views: files.views, root: files.root, asked })], 10, files.args)
+  const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: { ...sandboxEnv(), ...files.env } })
+  let writable = null
+  try { writable = tried.status === 0 ? JSON.parse(tried.stdout) : null } catch { /* a trial without an answer shows nothing */ }
+  if (Array.isArray(writable)) return { args: files.args, env: files.env, store, storeView: store !== null && writable.includes(asked[0]) }
   return { args: null, problem: String(tried.stderr || '').trim().split('\n').pop() || tried.error?.message || `the trial ended with exit ${tried.status}` }
 }
 export function wrapIsolation(argv, timeoutMs, files = null) {
@@ -459,7 +473,10 @@ function runArmIn(dir, repo, source, arm, testFile, testText, workDir, timeoutMs
 }
 
 // What a run could write, for its record. `notLimited` gives the line for the report when a run was not limited.
-const filesFields = files => files.args ? { files: 'export-only' } : { files: 'not limited', files_problem: files.problem }
+// `files_root` tells which "/" a limited run had: its 'own', or the 'machine' one and why.
+const filesFields = files => files.args
+  ? { files: 'export-only', files_root: files.root, ...(files.rootProblem ? { files_root_problem: files.rootProblem } : {}) }
+  : { files: 'not limited', files_problem: files.problem }
 const notLimited = runs => runs.filter(run => run?.files === 'not limited').slice(0, 1)
   .map(run => `FILES: not limited. The code of this run could write wherever your user can (${run.files_problem}).`)
 
@@ -549,8 +566,9 @@ export function reproductionRules({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     package.json: vitest if that package.json lists it, else jest if it lists it, else \`node --test <file>\`. .py runs
     \`python3 -m pytest <file>\` and _test.go runs \`go test\` on the test's folder, both from the repository root.
     Nothing else runs: a .tsx or .jsx test is an ERROR, so write a component's test without JSX, in a .ts or .js file.
-  - Files: your test can write in its copy of the repository and in TMPDIR. Shared folders such as /tmp start empty, and
-    everything else is read-only wherever this machine can make it so.
+  - Files: your test can write in its copy of the repository and in TMPDIR. The home folder is a copy that ends with the
+    run, or read-only. Everything else is read-only wherever this machine can make it so. Shared folders such as /tmp
+    start empty. The copy of the repository can lie at /work/suite: use relative paths.
   - Time: ${timeoutMs / 1000} seconds for each run.
   - Environment: basic variables only, such as PATH, HOME and TMPDIR. The project's own, such as a database URL, are not set.
 How the result is judged:
