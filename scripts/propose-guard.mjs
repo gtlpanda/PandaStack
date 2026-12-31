@@ -9,6 +9,10 @@ export const MAX_LINES = 40
 const MAX_TEST_LINES = 300
 export const CATALOG = 'spec/offering-capabilities.json'
 const MAY_CHANGE = /^(?:core|graphs|kit|scripts|docs)\/|^readme\.md$/
+// Programs, and settings that a program reads, may change only when they are here. Each one judges nothing, no judge reaches it by an
+// import or by its name, and it uses no other file of ours: the test looks for all three. A new or unknown program is refused.
+export const PROGRAMS = ['core/skills/gtm-brief/gtm-brief.mjs', 'graphs/seo/skills/seo-check/seo-check.mjs']
+const TEXT = /\.md$/
 // A new test is one file that test-workflow.mjs runs. Another file in a test folder could be a setting of the tests there.
 const NEW_TEST = /^(?:tests|graphs\/[^/]+\/tests)\/[^/]+\.test\.mjs$/
 // A path is printed in a public text.
@@ -18,13 +22,13 @@ const PLAIN = /^[\w@+-][\w.@+-]*(?:\/[\w@+-][\w.@+-]*)*$/
 const JUDGES = [
   ['the rules of every session', /(?:^|\/)(?:claude|agents)(?:\.\w+)*\.md$/],
   ['the hunt', /^graphs\/hunt\/(?!readme\.md$|agents\/(?:reproducer|repairer)\.md$)|^core\/skills\/bug-lenses\//],
-  ['QA and merging', /^graphs\/(?:qa|release)\/(?!readme\.md$|agents\/(?:fixer|scribe)\.md$)|^graphs\/site-qa\//],
+  ['QA and merging', /^graphs\/(?:qa|release)\/(?!readme\.md$|agents\/(?:fixer|scribe)\.md$)|^graphs\/site-qa\/|^kit\/skills\/release\//],
   ['the gate', /^graphs\/autobuild\/tool\//],
   ['a graph\'s pass rules', /^graphs\/[^/]+\/workflows\//],
   ['a judging role', /^core\/agents\/|\/agents\/[^/]*(?:audit|check|merg|qa|review|verif)[^/]*\.md$/],
   ['findings, checks, approvals and declines',
     /^core\/skills\/(?:backlog\/backlog\.mjs$|(?:decisions|findings|harness-review|native-runtime|run-records|verify)\/)/],
-  ['a check', /^scripts\/(?:agent-config|agent-start-policy|bench|check|ci-|lint|skill-lint|test|validate|workflow)/],
+  ['a check', /^scripts\/(?:agent-config|agent-start|bench|check|ci-|lint|skill-lint|test|validate|workflow)/],
   ['how problems and proofs are measured',
     /^scripts\/(?:codex-endpoint-probe|evals\/|evidence|problem|propose|provider-report|review-burden|saved-command)|^docs\/(?:dogfood|evals|evidence|reviews|roadmap)\//],
   ['the checks of a build', /^graphs\/build\/skills\/build-app\/driver\/(?:checks|codex-session|driver|finish|proc|session)\.mjs$|\/hooks\//],
@@ -32,6 +36,8 @@ const JUDGES = [
   ['what an audit or an approval rests on',
     /\/(?:audit-(?:facts|inputs|ledger|profile|run)|blocks|blueprint-(?:decisions|state)|journal-data|upstream|write-docs)\.mjs$/],
   ['a copy that is pinned', /\/vendor\//],
+  ['what a judge reads', /^core\/skills\/(?:backlog|default-stack|knowledge-map|workflow-state)\/|^kit\/skills\/security\/|\/agents\/(?:planner|slicer)\.md$/],
+  ['it runs a graph and acts on its checks', /^graphs\/(?!seo\/)[^/]+\/skills\//],
   ['a judge by its name',
     /\/[^/]*(?:accept|approv|critic|declin|evidence|finding|gate|guard|policy|protection|refus|scope-check|verdict|verify)[^/]*$/],
 ]
@@ -46,7 +52,8 @@ export function notAllowed(path, frozen) {
   if (TEST_FILE.test(name)) return 'an existing test, or one outside the test folders'
   const judge = JUDGES.find(([, pattern]) => pattern.test(name))
   if (judge) return `it judges changes (${judge[0]})`
-  return MAY_CHANGE.test(name) ? null : 'outside the folders a proposal may change'
+  if (!MAY_CHANGE.test(name)) return 'outside the folders a proposal may change'
+  return TEXT.test(name) || PROGRAMS.includes(name) ? null : 'a program or a setting that is not on the list of those that may change'
 }
 
 /**
@@ -89,8 +96,10 @@ function changedFiles(repo, base, commit) {
   return files
 }
 
-// The catalog without its hashes, as text: another order or layout is a change too.
-const withoutHashes = text => text.replace(/("\w*sha256": ?")[a-f0-9]{64}"/gi, '$1"')
+// The catalog with each hash made one same hash, as text: another order or layout is a change too, and so is a hash that is gone.
+const sameHashes = text => text.replace(/("\w*sha256": ?")[a-f0-9]{64}"/gi, `$1${'0'.repeat(64)}"`)
+// The block at the top of a skill or an agent: its tools, model and when it is used.
+const settingsOf = text => /^\s*---\r?\n[\s\S]*?\n---\r?(?:\n|$)/.exec(text)?.[0] ?? ''
 
 function fileRefusal(repo, base, commit, file, frozen) {
   const { path, before, after, status, binary } = file
@@ -98,10 +107,14 @@ function fileRefusal(repo, base, commit, file, frozen) {
   if (!['A', 'M'].includes(status) || !['100644', '100755'].includes(after)) return 'not a regular file'
   if (status !== 'A' && before !== after) return 'its mode changes'
   if (binary) return 'not a text file'
-  const read = revision => withoutHashes(gitText(repo, ['show', `${revision}:${CATALOG}`]))
-  if (path === CATALOG && status === 'M') return read(base) === read(commit) ? null : 'more than its hashes changes'
+  const read = revision => gitText(repo, ['show', `${revision}:${path}`])
+  if (path === CATALOG && status === 'M') return sameHashes(read(base)) === sameHashes(read(commit)) ? null : 'more than its hashes changes'
   if (file.twin) return 'its name differs from another only in case'
-  if (!file.test) return notAllowed(path, frozen)
+  if (!file.test) {
+    const why = notAllowed(path, frozen)
+    if (why || !TEXT.test(path.toLowerCase())) return why
+    return settingsOf(read(commit)) === (status === 'A' ? '' : settingsOf(read(base))) ? null : 'its settings change'
+  }
   return !PLAIN.test(path) ? 'not a plain path' : isFrozen(path.toLowerCase(), frozen) ? 'a frozen path' : null
 }
 
@@ -134,39 +147,48 @@ function copied(reports) {
   return [...rows, ...paths.filter(text => text.length > 5 && text.includes('/')).map(wordsIn)].filter(words => words.length)
 }
 
-// Why the lines a file adds may not become public. Never says which text it was.
-function textRefusal(repo, base, path, lines, names, reported) {
+// Why the lines a file adds may not become public. Never says which text it was. `paths`, those of
+// the base, are public.
+function textRefusal(repo, base, path, lines, { names, reported, paths }) {
   if (lines.some(line => line.length > MAX_LINE)) return `a line is longer than ${MAX_LINE} characters`
   const has = args => safeGit(repo, ['grep', '-qiIw', ...args, base]).ok
   // What the public base already shows is not private.
   const isPublic = text => has(['-F', '-e', text])
-  const isPublicRow = (words, between) => has(['-E', '-e', words.join(between)])
+  const inPath = (words, between) => new RegExp(`(?<![\\p{L}\\p{N}_])${words.join(between)}(?![\\p{L}\\p{N}_])`, 'iu').test(paths)
+  const isPublicName = words => inPath(words, '[ _-]?') || has(['-E', '-e', words.join('[ _-]?')])
+  const isPublicRow = words => inPath(words, '[^\\p{L}\\p{N}\\n]*') || has(['-E', '-e', words.join('[^[:alnum:]]*')])
   const text = lines.join('\n'), said = inRow(wordsIn(text))
   const isSaid = words => said.includes(inRow(words))
   // A name counts in every spelling, `myapp` and `my-app`. The base must show it as one name with the same words: not `my, app`.
   const named = names.map(name => [...wordsIn(name).join('')])
     .flatMap(letters => said.match(new RegExp(`(?<= )${letters.join(' ?')}(?= )`, 'gu')) ?? [])
   const found = [...(text.match(HOME) ?? []), ...(text.match(EMAIL) ?? [])]
-  if (lines.some(line => scrub(line) !== line) || found.some(one => !isPublic(one)) || named.some(name => !isPublicRow(name.split(' '), '[ _-]?'))) return 'it adds private text'
-  if (reported.some(words => isSaid(words) && !isPublicRow(words, '[^[:alnum:]]*'))) return 'it repeats the text of a report'
+  if (lines.some(line => scrub(line) !== line) || found.some(one => !isPublic(one)) || named.some(name => !isPublicName(name.split(' ')))) return 'it adds private text'
+  if (reported.some(words => isSaid(words) && !isPublicRow(words))) return 'it repeats the text of a report'
   return /\.md$/i.test(path) && FILTER.test(lines.join(' ')) ? 'it speaks of a provider\'s filter' : null
+}
+
+// What this machine calls its user. An account that the system does not know has only a home folder.
+function ownNames() {
+  try { return [basename(homedir()), userInfo().username] } catch { return [basename(homedir())] }
 }
 
 /**
  * {files, tests, refusals} of the change from `base` to `commit`. `names` are words and `reports` are texts that must stay
- * on this machine.
+ * on this machine, and so are `own`, the names of its user.
  */
-export function guardChange({ repo, base, commit, names = [], reports = [] }) {
+export function guardChange({ repo, base, commit, names = [], reports = [], own = ownNames() }) {
   const frozen = frozenAt(repo, base), refusals = []
-  const local = [...names, basename(homedir()), userInfo().username].filter(name => typeof name === 'string' && name.length > 2)
-  const reported = copied(reports), present = filesAt(repo, commit).map(path => path.toLowerCase())
+  const priv = { names: [...names, ...own].filter(name => typeof name === 'string' && name.length > 2), reported: copied(reports), paths: filesAt(repo, base).join('\n') }
+  const present = filesAt(repo, commit).map(path => path.toLowerCase())
   const all = changedFiles(repo, base, commit).map(file => ({ ...file, test: file.status === 'A' && NEW_TEST.test(file.path),
     twin: present.filter(path => path === file.path.toLowerCase()).length > 1 }))
-  for (const file of all) {
-    const lines = file.binary ? [] : gitText(repo, [...DIFF, '--unified=0', base, commit, '--', file.path]).split('\n')
-    const added = [file.path, ...lines.filter(line => line.startsWith('+')).map(line => line.slice(1))]
-    const why = fileRefusal(repo, base, commit, file, frozen) ?? textRefusal(repo, base, file.path, added, local, reported)
-    if (why) refusals.push(`${file.path}: ${why}`)
+  for (const [i, file] of all.entries()) {
+    const diff = file.binary ? '' : gitText(repo, [...DIFF, '--unified=0', base, commit, '--', file.path])
+    // From the first @@: the lines above it name the file.
+    const lines = diff.slice(diff.search(/^@@ /m)).split('\n').filter(line => line.startsWith('+')).map(line => line.slice(1))
+    const why = fileRefusal(repo, base, commit, file, frozen) ?? textRefusal(repo, base, file.path, [file.path, ...lines], priv)
+    if (why) refusals.push(`${textRefusal(repo, base, '', [file.path], priv) ? `changed file ${i + 1}` : file.path}: ${why}`)
   }
   const show = ({ path, status, added, removed }) => ({ path, status, added, removed })
   const tests = all.filter(({ test }) => test).map(show)
