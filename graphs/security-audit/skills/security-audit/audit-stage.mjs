@@ -224,8 +224,8 @@ export function criticInput(runDir, run, next) {
   }
 }
 
-// The newest critic that answered, `last`: its kind, wave and result, from the stage that holds all three (stage-state.json has one `wave`, which the next wave moves on), and whether the units
-// for what it found were made (`minted`; a minter's result the ledger refused is saved too, and named in MINT_FEEDBACK). `asked` says a critic was sent after it that gave no usable result.
+// The newest critic that answered, `last`: its kind, wave and result, from the stage that holds all three (stage-state.json has one `wave`, which the next wave moves on), and the stage whose
+// saved result made the units for what it found, or null (`minted`; a minter's result the ledger refused is saved too, and named in MINT_FEEDBACK). `asked` says a critic was sent after it that gave no usable result.
 const CRITIC_STAGE = /^critic-(post-wave|final-clean)-w(\d+)$/
 export function criticsOf(runDir, meta) {
   let refused = new Set()
@@ -235,8 +235,8 @@ export function criticsOf(runDir, meta) {
   const found = stages.filter(st => CRITIC_STAGE.test(st.label)).map(st => ({ ...st, result: answer(st)?.critic })).findLast(st => st.result !== undefined && criticResultProblems(st.result).length === 0)
   const asked = Object.entries(isObj(meta.stage_spend) ? meta.stage_spend : {}).some(([name, agents]) => agents > 0 && Number(/^(\d+)-critic-/.exec(name)?.[1] ?? 0) > (found?.seq ?? 0))
   if (found === undefined) return { last: null, asked }
-  const [, kind, wave] = CRITIC_STAGE.exec(found.label)
-  return { last: { kind, wave: Number(wave), result: found.result, minted: stages.some(st => st.label === `mint-${kind}-w${wave}` && answer(st) !== null && !refused.has(st.name)) }, asked }
+  const [, kind, wave] = CRITIC_STAGE.exec(found.label), mint = stages.findLast(st => st.label === `mint-${kind}-w${wave}`)
+  return { last: { kind, wave: Number(wave), result: found.result, minted: mint && answer(mint) !== null && !refused.has(mint.name) ? mint.name : null }, asked }
 }
 
 // What the critic returned, as apply saved it. When critic.json is missing or damaged after the critic step was saved, the critic stage cannot be run
@@ -375,10 +375,13 @@ const PLANNERS = {
     return { label: `critic-${next.kind}-w${next.wave}`, part: 'critic', input: criticInput(runDir, run, next) }
   },
   mint(runDir, run, next) {
-    const input = mintInput(runDir, run, next)
+    const input = mintInput(runDir, run, next), label = `mint-${input.kind}-w${next.wave}`, { last } = criticsOf(runDir, run.meta), newest = listStages(runDir).at(-1)
+    // A session that ended between saving the minter's result and its step: that work is paid for, and planning it again could stop the hunt for a budget it does not need. Only the newest stage
+    // can be applied, so an older saved result does not hold the run.
+    if (last?.minted && last.minted === newest.name && newest.label === label) refuse(`${last.minted} has a saved result that was not finished: apply it again with audit-stage.mjs apply ${runDir} ${join(runDir, 'stages', last.minted, 'result.json')}`)
     if (input.proposals.length) stopOnCriticBudget(runDir, run, 'mint', 'the minter')   // with nothing to mint no agent is called, so nothing is gated
     if (input.proposals.length) stopOnDecline(runDir, run, STEPS.mint, 'the minter')
-    return { label: `mint-${input.kind}-w${next.wave}`, part: 'mint', input }
+    return { label, part: 'mint', input }
   },
   consolidate: (runDir, run) => ({ label: 'consolidate', part: 'consolidate', input: consolidateInput(runDir, run) }),   // skips itself (and says so) when there is nothing to group or no room
   // A batch of the candidates still pending, as many as one script holds and the budget funds: `next` says validate again until none is.
