@@ -46,7 +46,7 @@ import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
 import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
 import { readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
-import { CHECK_FILES, PRIVATE_FILES, pnpmStore, privateFilesArgs } from './private-files.mjs'
+import { CHECK_FILES, PRIVATE_FILES, pnpmStore, privateFilesArgs, temporaryFolder } from './private-files.mjs'
 import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
 export const VERDICTS = ['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'ERROR']
@@ -226,8 +226,8 @@ function exportTree(repo, sha, dir) {
 // default server.fs.deny has "**/.git/**", so a jsdom or happy-dom vitest run
 // from an export under <repo>/.git/bughunt/ cannot load its own setup or test
 // files ("Cannot find module '/src/...'"); node-environment runs are not checked.
-function privateTempDir(prefix, what) {
-  const parent = realpathSync(tmpdir())
+function privateTempDir(prefix, what, repo) {
+  const parent = realpathSync(temporaryFolder(repo))
   for(let current=parent;;current=dirname(current)){
     if(basename(current)==='.git')throw new Error(`${what} temporary location is inside Git metadata`)
     if(current===dirname(current))break
@@ -238,7 +238,7 @@ function privateTempDir(prefix, what) {
 
 export function createSuiteExport({repo,tree}) {
   if(typeof repo!=='string'||typeof tree!=='string'||! /^[0-9a-f]{40,64}$/.test(tree))throw new Error('Invalid suite export source')
-  const directory=privateTempDir('bughunt-suite-','Suite')
+  const directory=privateTempDir('bughunt-suite-','Suite',repo)
   const env={...sandboxEnv(),GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_AUTHOR_NAME:'bughunt export',GIT_AUTHOR_EMAIL:'export@localhost',GIT_COMMITTER_NAME:'bughunt export',GIT_COMMITTER_EMAIL:'export@localhost'}
   const call=(args,extra={})=>{
     const r=spawnSync('git',['-C',directory,...SAFE_GIT,'-c','commit.gpgsign=false','-c','core.autocrlf=false',...args],{env,encoding:'utf8',timeout:30000,maxBuffer:128*1024*1024,...extra})
@@ -401,7 +401,7 @@ function unsafeTestPath(dir, testFile) {
 // tree of a repair). The export lives in its own temp directory (see
 // privateTempDir), removed after the run; workDir keeps only the capture.
 function runArm(repo, source, arm, testFile, testText, workDir, timeoutMs, marker) {
-  const exportRoot = privateTempDir('bughunt-arm-', 'Reproduction')
+  const exportRoot = privateTempDir('bughunt-arm-', 'Reproduction', repo)
   try { return runArmIn(join(exportRoot, arm), repo, source, arm, testFile, testText, workDir, timeoutMs, marker) }
   finally { rmSync(exportRoot, { recursive: true, force: true }) }
 }
@@ -525,7 +525,7 @@ function recheckAcceptance(stateDir, intake, entry, { timeoutMs = DEFAULT_TIMEOU
     const command = acceptanceArgv(runner.command, entry.test)
     if (command.error) return acceptanceVerdictOf({ error: command.error })
     if (isolation().pidns !== true) return ['ERROR', 'Required non-root execution isolation is unavailable']
-    const exportRoot = privateTempDir('bughunt-acceptance-', 'Acceptance')
+    const exportRoot = privateTempDir('bughunt-acceptance-', 'Acceptance', intake.repo)
     try {
       const dir = join(exportRoot, 'head')
       const error = exportTree(intake.repo, intake.target.head, dir) || unsafeTestPath(dir, entry.test)

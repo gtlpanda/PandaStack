@@ -378,8 +378,8 @@ assert.equal(sum(2, 2), 4, 'BUGHUNT-F1 sum subtracts')
     const limited = files === 'export-only'
     if (folder === 'plain') put(join(repo, 'no-overlay'), ''); else fs.rmSync(join(repo, 'no-overlay'), { force: true })
     const env = { ...process.env, PNPM_HOME: join(root, 'pnpm'), PATH: (folder ? join(root, folder) + delimiter : '') + process.env.PATH }
-    // The temporary folder of the user lies in the repo, and a commit made it a link to the repo itself.
-    if (folder === 'link') { fs.symlinkSync('.', join(repo, 'tmp')); env.TMPDIR = join(repo, 'tmp') }
+    // The temporary folder of the user lies in the repo, and a commit made it a link to a folder where nothing can be made.
+    if (folder === 'link') { fs.symlinkSync('/usr', join(repo, 'tmp')); env.TMPDIR = join(repo, 'tmp') }
     const evidence = action => spawnSync(process.execPath, [join(skill, 'evidence.mjs'), action, state, ...(action === 'recheck' ? [] : ['F1'])], { encoding: 'utf8', env }).stdout.trim().split('\n')
     for (const [action, last] of [['repro', 'EVIDENCE: REPRODUCED F1'], ['fix', 'FIX: PASS F1'], ['recheck', 'RECHECK: PASS']]) {
       const lines = evidence(action)

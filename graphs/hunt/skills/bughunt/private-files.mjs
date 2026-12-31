@@ -39,6 +39,9 @@ function follow(path, untrusted) {
   } catch { return null }
 }
 
+// The user's temporary folder. It can lie in the repo, where a commit can make it a link to any folder: then it is /tmp.
+export const temporaryFolder = repo => follow(tmpdir(), isFolder(repo) ? [realpathSync(repo)] : []) ? tmpdir() : '/tmp'
+
 // Whether a folder holds a socket or a named pipe: a read-only mount does not keep a program from one. What cannot be
 // read, or is too large to look through, counts as one.
 function holdsSocket(folder) {
@@ -67,7 +70,7 @@ function caches(path) {
  * `writable`: the folders the run may write in. `repo`: the repo it reads its packages from.
  * Every shared folder becomes an empty private one. What the user chose for the run is put back at the same path: the repo,
  * the home folder, this checkout and the tools. Nothing in the repo decides what is put back or whether this works. `env`:
- * what the run needs in its environment: another temporary folder, when the way to the user's goes through a link in the repo.
+ * the temporary folder of the run, for its environment.
  */
 export function privateFilesArgs(writable, repo) {
   const realFolders = paths => [...new Set(paths.filter(isFolder).map(path => realpathSync(path)))]
@@ -76,8 +79,8 @@ export function privateFilesArgs(writable, repo) {
   const path = (process.env.PATH ?? '').split(delimiter)
   const routes = paths => paths.filter(isFolder).map(folder => follow(folder, untrusted)).filter(Boolean)
 
-  const temporary = routes([tmpdir()])
-  const shared = realFolders([...SHARED, ...inHome('.local', 'state'), ...temporary.map(route => route.real)])
+  const temporary = temporaryFolder(repo), [route] = routes([temporary])
+  const shared = realFolders([...SHARED, ...inHome('.local', 'state'), temporary])
   const chosen = routes([repo, PANDASTACK, ...inHome()])
   // A tool in <folder>/bin finds the rest of itself in <folder>.
   const tools = routes([...path, ...TOOLCHAIN.flatMap(name => (process.env[name] ?? '').split(delimiter)), dirname(process.execPath)]
@@ -95,10 +98,10 @@ export function privateFilesArgs(writable, repo) {
   const sorted = [...places].sort(([a], [b]) => a.length - b.length)
   const stash = shared.find(folder => sorted.every(([other]) => other === folder || !(inside(folder, other) || inside(other, folder))))
   if (!stash) return null
-  const links = new Map([...chosen, ...tools, ...temporary].flatMap(route => route.links).filter(([link]) => inAny(shared, link)))
+  const links = new Map([...chosen, ...tools, ...(route ? [route] : [])].flatMap(route => route.links).filter(([link]) => inAny(shared, link)))
   const lists = [sorted.filter(([folder]) => folder !== stash).map(([folder, kind]) => [kind, folder]).flat(), [...links].flat()]
   return { args: [stash, ...lists.flatMap(list => [String(list.length), ...list])], open: [...own, ...shared], views,
-    env: temporary.length ? {} : { TMPDIR: '/tmp', TMP: '/tmp', TEMP: '/tmp' } }
+    env: { TMPDIR: temporary } }
 }
 
 // The shell text that makes the mounts. It takes the arguments of privateFilesArgs and leaves the ones after them.
