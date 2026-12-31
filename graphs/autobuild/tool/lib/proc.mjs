@@ -59,10 +59,31 @@ export function shSpec(config, command, options = {}) {
   return { argv: ["bash", "-c", command], cwd: config.root, cwdRel: ".", env: options.env ?? buildEnv(config), timeoutMs: options.timeoutMs ?? SH_TIMEOUT_MS };
 }
 
-/** Runs a spec ({argv, cwd, env, timeoutMs, notes?}) to completion; never throws. */
+/**
+ * Lets a signal that came while this process was blocked (a gate, a test run, a commit) reach its handler, which happens
+ * only in the poll phase of the event loop. Two immediates have one whole poll phase between them, whatever phase the
+ * caller came from. One has not: after a callback of the poll phase it runs before the next poll.
+ */
+export async function deliverSignals() {
+  for (let turn = 0; turn < 2; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * spawnSync in a process group of its own, so a Ctrl-C does not reach the command: a git that one ends prints nothing,
+ * which reads as a changed repository.
+ */
+export function spawnInOwnGroup(bin, args, options) {
+  const run = () => spawnSync(bin, args, { ...options, detached: true });
+  let result = run();
+  // Only before it was in its own group could Ctrl-C end it, so it has not run yet.
+  for (let retry = 0; result.signal === "SIGINT" && retry < 5; retry += 1) result = run();
+  return result;
+}
+
+/** Runs a spec ({argv, cwd, env, timeoutMs, notes?}) to completion; never throws. `ownGroup`: see spawnInOwnGroup. */
 export function runSpec(spec, options = {}) {
   const started = Date.now();
-  const result = spawnSync(spec.argv[0], spec.argv.slice(1), {
+  const result = (options.ownGroup ? spawnInOwnGroup : spawnSync)(spec.argv[0], spec.argv.slice(1), {
     cwd: spec.cwd,
     env: spec.env,
     encoding: "utf8",
@@ -70,7 +91,13 @@ export function runSpec(spec, options = {}) {
     timeout: spec.timeoutMs,
     stdio: options.inherit ? "inherit" : "pipe",
   });
-  return { ok: result.status === 0, status: result.status, output: specOutput(spec, result.status, `${result.stdout ?? ""}${result.stderr ?? ""}`, result.error), ms: Date.now() - started };
+  return { ok: result.status === 0, status: result.status, output: specOutput(spec, result.status, `${result.stdout ?? ""}${result.stderr ?? ""}`, result.error), ms: Date.now() - started,
+    ...(endedBySignal({ ...result, timedOut: result.error?.code === "ETIMEDOUT" }) ? { endedBySignal: true } : {}) };
+}
+
+/** Whether a stop request ended a step: SIGHUP, SIGINT or SIGTERM, or the exit status a shell gives for one. A time limit is no stop. */
+export function endedBySignal({ status, signal, timedOut = false }) {
+  return !timedOut && (["SIGHUP", "SIGINT", "SIGTERM"].includes(signal) || [129, 130, 143].includes(status));
 }
 
 /** A step's output with the spawn error and the meaning of its exit status appended. */
@@ -96,7 +123,7 @@ export function quote(arg) {
 export const SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 
 export function git(config, args) {
-  return sh(config, ["git", ...SAFE_GIT, ...args].map(quote).join(" "));
+  return sh(config, ["git", ...SAFE_GIT, ...args].map(quote).join(" "), { ownGroup: true });
 }
 
 /** The last `chars` characters, starting at a line boundary. */

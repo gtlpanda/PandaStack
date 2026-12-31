@@ -152,12 +152,12 @@ test("runGate reports the buried failure for a failing gate step", t => {
   assert.match(failed.tail, /FAIL critic partitions keep every unit/);
 });
 
-test("the Codex builder's retry feedback and the loop log carry the buried failure", t => {
+test("the Codex builder's retry feedback and the loop log carry the buried failure", async t => {
   const config = gateFixture(t);
   mkdirSync(path.join(config.root, config.stateDir), { recursive: true });
   const docBefore = JSON.parse(readFileSync(path.join(config.root, "features.json"), "utf8"));
   const logs = [];
-  finishCodexBuilder(config, { feature: docBefore.features[0], base: head(config.root), docBefore,
+  await finishCodexBuilder(config, { feature: docBefore.features[0], base: head(config.root), docBefore,
     exitCode: 0, result: { subtype: "success" }, log: message => logs.push(message) });
   const feedback = readFileSync(path.join(config.root, config.stateDir, "codex-feedback.txt"), "utf8");
   assert.match(feedback, /baseline regression suite/);
