@@ -396,6 +396,8 @@ const stamped = row => (PROVIDER ? { ...row, provider: PROVIDER } : row)
 const MAX_FINDINGS = posInt(A.maxFindings, DEFAULT_MAX_FINDINGS)
 const MAX_REPROS = posInt(A.maxRepros, DEFAULT_MAX_REPROS)
 const EVIDENCE_TIMEOUT = Number.isInteger(A.evidenceTimeoutMs) && A.evidenceTimeoutMs > 0 ? A.evidenceTimeoutMs : null
+// Set by a host that runs reproductions itself: how it does, given to the reproducer in place of a check command.
+const REPRODUCTION_RULES = typeof A.reproductionRules === 'string' && A.reproductionRules ? A.reproductionRules : null
 const MAX_REPAIR_ATTEMPTS = posInt(A.maxRepairAttempts, DEFAULT_MAX_REPAIR_ATTEMPTS)
 const APPROVE = new Set(Array.isArray(A.approve) ? A.approve.filter(x => typeof x === 'string') : [])
 const FIX_BRANCH = typeof A.fixBranch === 'string' && A.fixBranch ? A.fixBranch : null
@@ -634,7 +636,7 @@ Your reproduction directory (write only here): ${STATE}/repro/${id}/
   - ${STATE}/repro/${id}/repro.json   {"test_file": "<repo-relative path of the new test>"}
   - ${STATE}/repro/${id}/files/<test_file>   the test
 The failure message of the assertion that catches the bug must contain: ${markerOf(id)}
-Check your test with exactly this command, at most 3 times: ${evidenceCommand(id)}
+${REPRODUCTION_RULES || `Check your test with exactly this command, at most 3 times: ${evidenceCommand(id)}`}
 
 Fill the structured output: written (false when it cannot be reproduced in an automated test, with the reason), test_file, how_it_fails (one line), reason.`
 }
