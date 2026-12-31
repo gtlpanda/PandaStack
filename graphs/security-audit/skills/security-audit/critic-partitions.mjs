@@ -20,7 +20,10 @@ const metadata = ({ itemId, kind, owners, digest }) => ({ itemId, kind, owners, 
 
 function base(input, code) {
   const { identity, shared, items } = exact(input, ['identity', 'shared', 'items'], code)
-  exact(identity, ['runId', 'sourceRef', 'kind', 'wave', 'profile'], code)
+  // idle_wave only when no hunter ran in the wave before the critic (audit-ledger.mjs waveBeforeCritic), so the manifest of a hunted wave has the bytes it always had.
+  const idle = record(identity) && Object.hasOwn(identity, 'idle_wave')
+  exact(identity, ['runId', 'sourceRef', 'kind', 'wave', 'profile', ...(idle ? ['idle_wave'] : [])], code)
+  if (idle) need(Object.values(exact(identity.idle_wave, ['planned', 'critic_before'], code)).every(v => typeof v === 'boolean'), code)
   exact(identity.sourceRef, ['commit', 'tree'], code)
   const { commit, tree } = identity.sourceRef
   need(id(identity.runId) && typeof commit === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) &&
@@ -49,7 +52,7 @@ function base(input, code) {
 
 function graphInput(m, items, critic_context) {
   return { stage: 'critic', part: 'critic', tree: m.shared.tree, maxParallel: 1, execution: m.shared.execution,
-    kind: m.identity.kind, wave: m.identity.wave, hunted: true, architecture_md: m.shared.architecture_md,
+    kind: m.identity.kind, wave: m.identity.wave, hunted: m.identity.idle_wave === undefined, ...(m.identity.idle_wave && { idle_wave: m.identity.idle_wave }), architecture_md: m.shared.architecture_md,
     profile: m.identity.profile, parts: m.shared.parts,
     ledger: items.filter(i => i.kind === 'unit').map(i => i.value),
     candidates: items.filter(i => i.kind === 'candidate').map(i => i.value),
