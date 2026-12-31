@@ -225,7 +225,7 @@ export function criticInput(runDir, run, next) {
 }
 
 // The newest critic that answered, `last`: its kind, wave and result, from the stage that holds all three (stage-state.json has one `wave`, which the next wave moves on), and the stage whose
-// saved result made the units for what it found, or null (`minted`; a minter's result the ledger refused is saved too, and named in MINT_FEEDBACK). `asked` says a critic was sent after it that gave no usable result.
+// saved result made the units for what it found, or null (`minted`; a minter's result the ledger refused is saved too, and named in MINT_FEEDBACK, and by a native run also in the stage's own receipt, which stays when that file is deleted). `asked` says a critic was sent after it that gave no usable result.
 const CRITIC_STAGE = /^critic-(post-wave|final-clean)-w(\d+)$/
 export function criticsOf(runDir, meta) {
   let refused = new Set()
@@ -236,7 +236,7 @@ export function criticsOf(runDir, meta) {
   const asked = Object.entries(isObj(meta.stage_spend) ? meta.stage_spend : {}).some(([name, agents]) => agents > 0 && Number(/^(\d+)-critic-/.exec(name)?.[1] ?? 0) > (found?.seq ?? 0))
   if (found === undefined) return { last: null, asked }
   const [, kind, wave] = CRITIC_STAGE.exec(found.label), mint = stages.findLast(st => st.label === `mint-${kind}-w${wave}`)
-  return { last: { kind, wave: Number(wave), result: found.result, minted: mint && answer(mint) !== null && !refused.has(mint.name) ? mint.name : null }, asked }
+  return { last: { kind, wave: Number(wave), result: found.result, minted: mint && answer(mint) !== null && !refused.has(mint.name) && !receiptSaysRejected(mint) ? mint.name : null }, asked }
 }
 
 // What the critic returned, as apply saved it. When critic.json is missing or damaged after the critic step was saved, the critic stage cannot be run
@@ -453,6 +453,13 @@ export function recordNativeApplication(plan, outcome) {
   writeJson(join(plan.stage.dir, NATIVE_APPLICATION_FILE), {
     version: 1, invocation_id: plan.invocationId, result_sha256: sha256File(join(plan.stage.dir, 'result.json')), outcome,
   })
+}
+// Whether that receipt says the ledger refused this very result. False when it cannot say: pendingNativeApplication is what refuses a damaged one.
+function receiptSaysRejected(stage) {
+  try {
+    const receipt = readJson(join(stage.dir, NATIVE_APPLICATION_FILE))
+    return receipt?.outcome === 'rejected' && receipt.result_sha256 === sha256File(join(stage.dir, 'result.json'))
+  } catch { return false }
 }
 export function pendingNativeApplication(runDir) {
   const stage = listStages(runDir).at(-1)
