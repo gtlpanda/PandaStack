@@ -402,14 +402,15 @@ function unsafeTestPath(dir, testFile) {
 // One test run in a fresh export of `source.sha` (a commit, or the staged
 // tree of a repair). The export lives in its own temp directory (see
 // privateTempDir), removed after the run; workDir keeps only the capture.
-function runArm(repo, source, arm, testFile, testText, workDir, timeoutMs, marker) {
+// `runs` gets the run, with `fields`, also when a later step of it fails.
+function runArm(repo, source, arm, testFile, testText, workDir, timeoutMs, marker, runs, fields = {}) {
   const exportRoot = privateTempDir('bughunt-arm-', 'Reproduction', repo)
-  try { return runArmIn(join(exportRoot, arm), repo, source, arm, testFile, testText, workDir, timeoutMs, marker) }
+  try { return runArmIn(join(exportRoot, arm), repo, source, arm, testFile, testText, workDir, timeoutMs, marker, runs, fields) }
   finally { rmSync(exportRoot, { recursive: true, force: true }) }
 }
-function runArmIn(dir, repo, source, arm, testFile, testText, workDir, timeoutMs, marker) {
+function runArmIn(dir, repo, source, arm, testFile, testText, workDir, timeoutMs, marker, runs, fields) {
   const sha = source.sha
-  const fail = error => ({ arm, sha, exit: null, timedOut: false, marker: false, error, tail: '' })
+  const fail = error => startRecord(runs, { arm, sha, ...fields, error })
   const err = exportTree(repo, sha, dir)
   if (err) return fail(err)
   const unsafe = unsafeTestPath(dir, testFile)
@@ -419,7 +420,7 @@ function runArmIn(dir, repo, source, arm, testFile, testText, workDir, timeoutMs
   linkDeps(repo, dir, packageDirOf(testFile, dir))
   const runner = runnerFor(testFile, dir)
   if (runner.error) return fail(runner.error)
-  return { arm, sha, ...captureRun(repo, dir, runner, workDir, arm, timeoutMs, marker) }
+  return captureRun(repo, dir, runner, workDir, arm, timeoutMs, marker, runs, { arm, sha, ...fields })
 }
 
 // What a run could write, for its record. `notLimited` gives the line for the report when a run was not limited.
@@ -427,8 +428,16 @@ const filesFields = files => files.args ? { files: 'export-only' } : { files: 'n
 const notLimited = runs => runs.filter(run => run?.files === 'not limited').slice(0, 1)
   .map(run => `FILES: not limited. The code of this run could write wherever your user can (${run.files_problem}).`)
 
+// Puts a run on record before its code starts: whatever fails later, the record still says that it ran and what it could
+// write. The result is added to the same object.
+function startRecord(runs, fields) {
+  const run = { exit: null, timedOut: false, marker: false, error: 'the run did not finish', tail: '', ...fields }
+  runs.push(run)
+  return run
+}
+
 // Reproduction and acceptance commands share the same isolated capture path.
-function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker) {
+function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker, runs, fields = {}) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
   // Output goes to a file, not a pipe: a child that keeps the pipe open can
   // never hold the run past its own end.
@@ -436,6 +445,7 @@ function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker) {
   const files = limitFiles([dir, capture.dir], repo)
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--',...runner.argv],seconds,files.args)
   const fd = openSync(outFile, 'wx',0o600)
+  const run = startRecord(runs, { ...fields, ...filesFields(files) })
   const started = Date.now()
   let r
   try {
@@ -450,15 +460,14 @@ function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker) {
   // 126 and 127 are the shell's and timeout's "could not run it": no test ran.
   const notRun = !timedOut && (r.status === 126 || r.status === 127)
   const i = isolation()
-  return {
+  return Object.assign(run, {
     command: runner.argv.map(a => a.replace(dir + '/', '')),
     network: i.network ? `blocked${i.loopback ? ', loopback up' : ''}` : 'not blocked', processes: i.pidns ? 'own PID namespace' : i.timeout ? 'process group' : 'runner only',
-    ...filesFields(files),
     exit: r.status, timedOut, marker: out.includes(marker),
     error: captured.error ? captured.error : r.error && !timedOut ? r.error.message : notRun ? `the runner could not start (exit ${r.status})` : null,
     tail: out.trimEnd().split('\n').slice(-TAIL_LINES).join('\n'),
     log: reference(capture.stateDir,outFile,captured.complete),
-  }
+  })
 }
 
 // The verdict from the two arms. Only a test that passes at the head is
@@ -560,8 +569,7 @@ function recheckAcceptance(stateDir, intake, entry, { timeoutMs = DEFAULT_TIMEOU
         return acceptanceVerdictOf({ error: `the acceptance test is missing or not a regular file at the head: ${entry.test}` })
       }
       linkDeps(intake.repo, dir, packageDirOf(entry.test, dir))
-      const run = captureRun(intake.repo, dir, { argv: command.argv, cwd: dir }, join(stateDir, 'work', 'acceptance'), 'acceptance', timeoutMs)
-      ran.push(run)
+      const run = captureRun(intake.repo, dir, { argv: command.argv, cwd: dir }, join(stateDir, 'work', 'acceptance'), 'acceptance', timeoutMs, undefined, ran)
       // captureResult leaves a missing receipt's error empty for kill statuses.
       // Unless the deadline actually elapsed, that still proves no completion.
       if (!run.log.complete && !run.timedOut && !run.error) run.error = 'Evidence capture did not complete'
@@ -636,17 +644,18 @@ export function repro(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const text = readFileSync(source)
   const marker = markerFor(id)
   const work = join(stateDir, 'work', id)
+  const runs = []
   try {
-    const head = runArm(intake.repo, { sha: intake.target.head }, 'head', testFile, text, work, timeoutMs, marker)
+    const head = runArm(intake.repo, { sha: intake.target.head }, 'head', testFile, text, work, timeoutMs, marker, runs)
     lines.push(`EVIDENCE ${id} runner: ${(head.command || []).join(' ') || 'none'} (network ${head.network || 'n/a'}; ${head.processes || 'n/a'}; files ${head.files || 'n/a'})`)
     lines.push(`EVIDENCE ${id} head ${intake.target.head.slice(0, 7)}: ${head.timedOut ? 'timed out' : head.error ? `error: ${head.error}` : `exit ${head.exit}`}${head.marker ? `, ${marker} seen` : ''}`)
     const needBase = !head.error && !head.timedOut && head.exit !== 0 && head.marker
-    const base = needBase ? runArm(intake.repo, { sha: intake.target.mergeBase }, 'merge-base', testFile, text, work, timeoutMs, marker) : null
+    const base = needBase ? runArm(intake.repo, { sha: intake.target.mergeBase }, 'merge-base', testFile, text, work, timeoutMs, marker, runs) : null
     if (base) lines.push(`EVIDENCE ${id} merge-base ${intake.target.mergeBase.slice(0, 7)}: ${base.timedOut ? 'timed out' : base.error ? `error: ${base.error}` : `exit ${base.exit}`}${base.marker ? `, ${marker} seen` : ''}`)
     const [verdict, reason] = verdictOf(head, base)
-    return done(verdict, reason, { test_file: testFile, runs: [head, base].filter(Boolean).map(r => ({ kind: 'repro', ...r })) })
+    return done(verdict, reason, { test_file: testFile, runs })
   } catch (e) {
-    return done('ERROR', `the run failed: ${e.message}`, { test_file: testFile })
+    return done('ERROR', `the run failed: ${e.message}`, { test_file: testFile, runs })
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -820,15 +829,22 @@ function reproFor(stateDir, id) {
   }
 }
 
-// The repo's own suite (the verify skill) in `dir`, sandboxed. Returns
-// {pass, failing: [step], timedOut, tail}.
-function runSuite(repo, dir, workDir, name, timeoutMs) {
+// The repo's own suite (the verify skill) at one tree, sandboxed. Returns its record from `runs`, with `pass`.
+// `timeLeft` is asked after the export, which takes time too.
+function runSuite(repo, sha, arm, workDir, name, timeLeft, runs) {
+  const exported=createSuiteExport({repo,tree:sha})
+  try{
+    linkSuiteDeps(repo,exported.directory)
+    return runSuiteIn(exported.directory,repo,workDir,name,timeLeft(),runs,{arm,sha})
+  }finally{exported.cleanup()}
+}
+function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
   const capture=armCapture(workDir,name),outFile=capture.path,verifyRoot=join(capture.dir,'verify')
   const files=limitFiles([dir,capture.dir],repo)
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds,files.args)
   mkdirSync(verifyRoot,{mode:0o700})
-  const fd=openSync(outFile,'wx',0o600),started=Date.now();let r
+  const fd=openSync(outFile,'wx',0o600),run=startRecord(runs,{...fields,...filesFields(files)}),started=Date.now();let r
   try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd)}
   const lines=readFileSync(outFile,'utf8').trimEnd().split('\n'),last=lines.at(-1)||''
   const failing=lines.map(l=>l.match(/^  \[(\d+)\] (.+)$/)).filter(m=>m&&m[1]!=='0').map(m=>m[2])
@@ -842,7 +858,8 @@ function runSuite(repo, dir, workDir, name, timeoutMs) {
     // A timed-out verifier may not have emitted its final manifest. Captured bytes remain useful.
     // Missing nested logs cannot produce a successful fix; baseline failure classification still uses the retained suite transcript.
   }catch{error='Verification evidence manifest or capture is invalid'}
-  return {...filesFields(files),exit:r.status,pass:!timedOut&&!error&&r.status===0&&last==='VERIFY: PASS',failing,timedOut,error,log,verification,tail:lines.slice(-TAIL_LINES).join('\n')}
+  Object.assign(run,{exit:r.status,failing,timedOut,error,log,verification,tail:lines.slice(-TAIL_LINES).join('\n')})
+  return {...run,pass:!timedOut&&!error&&r.status===0&&last==='VERIFY: PASS'}
 }
 
 // Prints `<KIND> F<n>: <reason>` then `<KIND>: <verdict> F<n>[ <extra>]`.
@@ -905,19 +922,16 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
     writeFileSync(join(wt.dir, repro.testFile), repro.text)
   }
   const runs = []
-  const suiteExports=[]
   try {
     const tree = stagedTree(wt.dir, work)
     const files = changesOf(wt.dir, tree).map(c => c.path)
     const marker = markerFor(id)
     const armTime = () => Math.min(timeoutMs, time.left())
     if (repro) {
-      const fixed = runArm(intake.repo, { sha: tree }, 'fixed', repro.testFile, repro.text, work, armTime(), marker)
-      runs.push(fixed)
+      const fixed = runArm(intake.repo, { sha: tree }, 'fixed', repro.testFile, repro.text, work, armTime(), marker, runs)
       if (fixed.error || fixed.timedOut) return out('FAIL', `with the repair the reproduction could not finish: ${fixed.error || 'timed out'}`, { tree }, runs)
       if (fixed.exit !== 0) return out('FAIL', `with the repair the reproduction still fails${fixed.marker ? ' with its marker: the bug is still there' : ' (for another reason)'}`, { tree }, runs)
-      const without = runArm(intake.repo, { sha: wt.head }, 'without', repro.testFile, repro.text, work, armTime(), marker)
-      runs.push(without)
+      const without = runArm(intake.repo, { sha: wt.head }, 'without', repro.testFile, repro.text, work, armTime(), marker, runs)
       if (without.error || without.timedOut || without.exit === 0 || !without.marker) return out('FAIL', 'without the repair the reproduction does not fail with its marker, so it cannot tell a fix from no fix', { tree }, runs)
     }
     // The suite with the repair must pass. Without it, the suite decides only
@@ -926,19 +940,13 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
     // is ever committed).
     const suiteTime = () => Math.min(suiteTimeoutMs, time.left() - 5_000)
     if (suiteTime() < 30_000) return out('BLOCKED', 'no time is left in this check for the suite; the suite must fit in what the 9-minute check leaves', { tree }, runs)
-    const fixedExport=createSuiteExport({repo:intake.repo,tree});suiteExports.push(fixedExport)
-    linkSuiteDeps(intake.repo,fixedExport.directory)
-    const withFix=runSuite(intake.repo,fixedExport.directory,work,'suite-fixed',suiteTime())
-    runs.push({ arm: 'suite with the repair', sha: tree, files: withFix.files, files_problem: withFix.files_problem, exit: withFix.exit, timedOut: withFix.timedOut, marker: false, error: withFix.error, failing: withFix.failing, tail: withFix.tail,log:withFix.log,verification:withFix.verification })
+    const withFix=runSuite(intake.repo,tree,'suite with the repair',work,'suite-fixed',suiteTime,runs)
     if (withFix.error) return out('ERROR',withFix.error,{tree},runs)
     if (withFix.pass&&!withFix.verification) return out('ERROR','Missing verification evidence manifest',{tree},runs)
     if (withFix.pass) return out('PASS', `${repro ? 'the reproduction passes with the repair and fails without it; ' : 'no reproduction proved this finding (the human approved it); '}the suite passes`, { tree, files }, runs)
     if (withFix.timedOut) return out('BLOCKED', 'the suite did not finish in the time this check allows', { tree }, runs)
     if (suiteTime() < 30_000) return out('BLOCKED', 'the suite fails with the repair, and no time is left to see whether it failed without it', { tree }, runs)
-    const baseExport=createSuiteExport({repo:intake.repo,tree:wt.head});suiteExports.push(baseExport)
-    linkSuiteDeps(intake.repo,baseExport.directory)
-    const base=runSuite(intake.repo,baseExport.directory,work,'suite-base',suiteTime())
-    runs.push({ arm: 'suite without the repair', sha: wt.head, files: base.files, files_problem: base.files_problem, exit: base.exit, timedOut: base.timedOut, marker: false, error: base.error, failing: base.failing, tail: base.tail,log:base.log,verification:base.verification })
+    const base=runSuite(intake.repo,wt.head,'suite without the repair',work,'suite-base',suiteTime,runs)
     if(base.timedOut)return out('BLOCKED','the baseline suite without the repair timed out; comparison is incomplete',{tree},runs)
     if(base.error)return out('ERROR',base.error,{tree},runs)
     const worse = withFix.failing.filter(step => !base.failing.includes(step))
@@ -947,7 +955,6 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
   } catch (e) {
     return out('ERROR', `the check failed: ${e.message}`, {}, runs)
   } finally {
-    for(const exported of suiteExports)exported.cleanup()
     rmSync(work, { recursive: true, force: true })
   }
 }
@@ -985,8 +992,7 @@ export function adversarial(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, budg
       try { st = lstatSync(src) } catch { return out('FAIL', `the adversarial test is missing at ${src}`, runs) }
       if (!st.isFile() || st.size > MAX_TEST_BYTES) return out('FAIL', `the adversarial test at ${src} must be a regular file under ${MAX_TEST_BYTES} bytes`, runs)
       if (time.left() < 10_000) return out('FAIL', 'no time is left in this check for the remaining adversarial tests', runs)
-      const r = runArm(intake.repo, { sha: checked.tree }, `adversarial-${i + 1}`, file, readFileSync(src), work, Math.min(timeoutMs, time.left()), '\0never')
-      runs.push({ ...r, test_file: file })
+      const r = runArm(intake.repo, { sha: checked.tree }, `adversarial-${i + 1}`, file, readFileSync(src), work, Math.min(timeoutMs, time.left()), '\0never', runs, { test_file: file })
       if (r.error || r.timedOut || r.exit !== 0) return out('FAIL', `${file} fails against the repair: ${r.error || (r.timedOut ? 'timed out' : `exit ${r.exit}`)}`, runs)
     }
     return out('PASS', `${files.length} adversarial test(s) pass against the repair`, runs)
@@ -1070,11 +1076,9 @@ function recheckFix(stateDir, intake, id, sha, branch, opts, ran) {
   const work = join(stateDir, 'work', `${id}-refix`)
   try {
     const marker = markerFor(id)
-    const fixed = runArm(intake.repo, { sha }, 'fixed', repro.testFile, repro.text, work, opts.timeoutMs || DEFAULT_TIMEOUT_MS, marker)
-    ran.push(fixed)
+    const fixed = runArm(intake.repo, { sha }, 'fixed', repro.testFile, repro.text, work, opts.timeoutMs || DEFAULT_TIMEOUT_MS, marker, ran)
     if (fixed.error || fixed.timedOut || fixed.exit !== 0) return { verdict: 'FAIL', reason: `at the fix commit the reproduction does not pass (${fixed.error || (fixed.timedOut ? 'timed out' : `exit ${fixed.exit}`)})` }
-    const without = runArm(intake.repo, { sha: parent }, 'without', repro.testFile, repro.text, work, opts.timeoutMs || DEFAULT_TIMEOUT_MS, marker)
-    ran.push(without)
+    const without = runArm(intake.repo, { sha: parent }, 'without', repro.testFile, repro.text, work, opts.timeoutMs || DEFAULT_TIMEOUT_MS, marker, ran)
     if (without.error || without.timedOut || without.exit === 0 || !without.marker) return { verdict: 'FAIL', reason: 'at the fix commit\'s parent the reproduction does not fail with its marker' }
     return { verdict: 'PASS', reason: 'the reproduction passes at the fix commit and fails at its parent' }
   } catch (e) {
