@@ -187,8 +187,9 @@ function observeEvidence(state, run, snapshots, {
   const bytes = paths.map(readText); bytes.forEach((text, i) => assert.equal(text.includes(marker), runs[i].marker, invalid))
   snapshots.push({ record, startedAt, completedAt: Date.now(), bytes }); return result
 }
+// The packages lie in the repo: of the temporary folder, a run sees no more than that.
 function withBaseFailure(repo, kit, run) {
-  const link = join(repo, 'node_modules'), original = fs.readlinkSync(link), pkg = join(dirname(repo), 'negative-deps', 'playwright')
+  const link = join(repo, 'node_modules'), original = fs.readlinkSync(link), pkg = join(repo, 'negative-deps', 'playwright')
   fs.mkdirSync(pkg, { recursive: true, mode: 0o700 })
   fs.writeFileSync(join(pkg, 'package.json'), '{"main":"entry.mjs"}')
   fs.writeFileSync(join(pkg, 'entry.mjs'), `import { readFileSync } from 'node:fs'
