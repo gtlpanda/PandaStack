@@ -160,7 +160,8 @@ function assertReport(c, r, status) {
   const report = JSON.parse(r.stdout)
   assert.equal(r.stdout, JSON.stringify(report) + '\n', 'one line')
   assert.deepEqual(Object.keys(report), ['status', 'invocationId', 'stateDir'])
-  assert.equal(report.status, status)
+  // The report has no reason, and the ledger that has it is gone with the test.
+  assert.equal(report.status, status, `${report.status}, not ${status}: ${ledgerOf(c).reason}`)
   assert.match(report.invocationId, INVOCATION_ID)
   assert.equal(report.stateDir, c.state)
   assert.equal(ledgerOf(c).status, status, 'the ledger is saved')
