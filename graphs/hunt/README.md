@@ -72,6 +72,9 @@ tests of the confirmed findings: `--reproduce-on <endpoint>`, a name under
 - What Codex declined at a commit is never sent to an endpoint there, and what an
   endpoint declined is never sent to it or to Codex again there: PandaStack cannot tell
   who is behind an address. Claude may still take it with the fill.
+- A model may also refuse in plain words, which nothing marks as a decline. So a finding the
+  endpoint was asked about and did not prove is not sent to that endpoint again at that
+  commit. Codex or another endpoint may test it in the next hunt.
 - An endpoint that fails costs only the test. A step that reports nothing but errors is
   given up after five minutes, or a quarter of its time if that is less. All steps there
   together get at most half of the hunt's remaining time.

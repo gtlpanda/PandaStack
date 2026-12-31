@@ -406,6 +406,10 @@ const reproDeclined = f => declinedRepro(f) !== undefined
 // reproducerEndpoint: the named endpoint the native runner sends the reproducer to, an unproven model. Its test can only prove a bug: with any
 // verdict but REPRODUCED the finding stays confirmed (findings.mjs reconcile does the same at the recheck).
 const ENDPOINT = typeof A.reproducerEndpoint === 'string' && A.reproducerEndpoint ? { endpoint: A.reproducerEndpoint } : {}
+// unprovenReproductions: what that endpoint was asked to test earlier at this commit and did not prove, or 'all' when it is not known which. It may have refused
+// in plain words, so it is not asked again; another provider may be.
+const UNPROVEN = A.unprovenReproductions === 'all' || Array.isArray(A.unprovenReproductions) ? A.unprovenReproductions : []
+const reproUnproven = f => UNPROVEN === 'all' || UNPROVEN.some(u => sameFinding(u, f))
 const ONLY_PROOF_COUNTS = 'only REPRODUCED counts from an endpoint, so the finding stays confirmed'
 // A coverage row for a lens this run hunted names the provider that hunted it.
 const stamped = row => (PROVIDER ? { ...row, provider: PROVIDER } : row)
@@ -1023,7 +1027,7 @@ if (contested.length && !overBudget('Referee')) {
 // ----- reproduce -----
 const confirmed = toTest()
 const left = leaveTests()
-const askable = left ? [] : confirmed.filter(f => !reproDeclined(f))
+const askable = left ? [] : confirmed.filter(f => !reproDeclined(f) && !reproUnproven(f))
 const toRepro = REPRO_SKIP_REASON ? [] : askable.slice(0, MAX_REPROS)
 if (REPRO_SKIP_REASON) {
   log(`Reproductions were skipped on this host. ${REPRO_SKIP_REASON}. Run the hunt on Linux with working isolation to reproduce findings.`)
@@ -1036,6 +1040,10 @@ if (!REPRO_SKIP_REASON) for (const f of confirmed.filter(x => !left?.includes(x)
   const { endpoint } = declinedRepro(f).reproduction_artifact ?? {}
   f.reproduction_artifact = { written: false, declinedBy: PROVIDER, ...(endpoint ? { endpoint } : {}), reason: 'provider declined' }
   log(`${f.finding_id}: its test was already declined at this commit; it is not asked for again and stays confirmed`)
+}
+if (!REPRO_SKIP_REASON) for (const f of confirmed.filter(x => !left?.includes(x) && !reproDeclined(x) && reproUnproven(x))) {
+  f.reproduction_artifact = { written: false, ...ENDPOINT, reason: `the endpoint ${ENDPOINT.endpoint} did not prove it earlier at this commit, so it is not asked again there` }
+  log(`${f.finding_id}: ${f.reproduction_artifact.reason}; another provider may write its test`)
 }
 if (toRepro.length && !overBudget('Reproduce')) {
   phase('Reproduce')

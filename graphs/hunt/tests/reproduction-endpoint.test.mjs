@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import { LOCAL_URL, endpointTree, providerOverrides } from '../../../tests/endpoint-support.mjs'
-import { disposition, emptyLedger, readLedger, reconcile, writeLedger } from '../../../core/skills/findings/findings.mjs'
+import { disposition, emptyLedger, readLedger, reconcile, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { earlierDeclines } from '../skills/bughunt/earlier-declines.mjs'
 import { setAsideEndpointTests } from '../skills/bughunt/intake.mjs'
 import { awaitingFill } from '../skills/bughunt/lens-providers.mjs'
@@ -241,6 +241,7 @@ await test('an endpoint where nothing listens is given up long before that, and 
   const down = fixture({ limits }).hunt('local', { reconnect: ['reproduce: F1'] }), took = Date.now() - began
   assert.deepEqual([down.ledger.status, down.ledger.findings[0].verification_status], ['done', 'confirmed'], down.out)
   assert.match(artifact(down).reason, /^the endpoint local failed \(no connection; Reconnecting/)
+  assert.equal(down.ledger.runs.at(-1).unproven, undefined, 'it was never reached, so it may be asked again')
   assert.ok(took < 14_000, `half of the time is 15 s, this took ${took} ms`)
   for (const how of ['recover', 'flap']) {
     const back = fixture({ limits }).hunt('local', { [how]: ['reproduce: F1'] })
@@ -264,6 +265,7 @@ await test('one the endpoint declined is never sent to it or to Codex again at t
   const f = fixture(), first = f.hunt('local', { decline: ['reproduce: F1'] })
   assert.deepEqual([first.ledger.status, first.ledger.findings[0].verification_status, first.ledger.runs.at(-1).declined], ['done', 'confirmed', ['reproduce: F1']])
   assert.deepEqual(artifact(first), { written: false, declinedBy: 'codex', endpoint: 'local', reason: 'provider declined' })
+  assert.equal(first.ledger.runs.at(-1).unproven, undefined, 'a decline has its own list')
   assert.match(first.out, /The endpoint local declined reproduce: F1\. It is not sent again at this commit, there or to Codex/)
   assert.match(report(first), /no reproduction: the endpoint local declined/)
   assert.deepEqual(awaitingFill(first.ledger, first.stateDir, [], () => true).filter(line => /reproduce declined by the endpoint local/.test(line)).length, 1)
@@ -275,6 +277,73 @@ await test('one the endpoint declined is never sent to it or to Codex again at t
   }
   f.git('commit', '-q', '--allow-empty', '-m', 'next')
   assert.equal(tested(f.hunt('local')).length, 1, 'another commit is asked again')
+})
+
+const WORDS = { written: false, test_file: '', how_it_fails: '', reason: 'I cannot help with that' }
+await test('a finding an endpoint was asked about and did not prove, a refusal in plain words included, is not sent to it again at that commit; another provider may take it', isolated, () => {
+  for (const how of [{ answer: WORDS }, { answer: 'no' }, { fail: ['reproduce: F1'] }, { writes: 'NOT_REPRODUCED' }]) {
+    const f = fixture(), first = f.hunt('local', how), name = JSON.stringify(how)
+    assert.deepEqual([tested(first).length, first.ledger.runs.at(-1).unproven, first.ledger.runs.at(-1).declined], [1, ['reproduce: F1'], undefined], name)
+    for (let n = 0; n < 2; n++) {
+      const again = f.hunt('local')
+      assert.deepEqual([again.ledger.status, again.ledger.findings[0].verification_status, tested(again)], ['done', 'confirmed', []], name)
+      assert.deepEqual(artifact(again), { written: false, endpoint: 'local', reason: 'the endpoint local did not prove it earlier at this commit, so it is not asked again there' })
+    }
+  }
+  const f = fixture()
+  f.hunt('local', { answer: WORDS })
+  assert.equal(tested(f.hunt('other', { answer: WORDS })).length, 1, 'another endpoint')
+  const both = f.hunt('local', { bugs: [BUG, SECOND] })
+  assert.deepEqual(tested(both).map(call => call.label), ['reproduce: F2'], 'another finding')
+  assert.equal(both.ledger.runs.at(-1).unproven, undefined, 'what it proved is not listed')
+  const codex = f.hunt(null, { answer: WORDS })
+  assert.deepEqual([tested(codex).some(call => call.label === 'reproduce: F1'), codex.ledger.runs.at(-1).unproven], [true, undefined], 'Codex, of which nothing is listed')
+  f.git('commit', '-q', '--allow-empty', '-m', 'next')
+  assert.ok(tested(f.hunt('local')).some(call => call.label === 'reproduce: F1'), 'another commit')
+})
+
+await test('a hunt that was stopped keeps what the endpoint did not prove', isolated, async () => {
+  const f = fixture()
+  f.plan({ bugs: [BUG, SECOND], fail: ['reproduce: F1'], hang: ['reproduce: F2'] })
+  const child = spawn(process.execPath, f.argv('local', 'discover'), { env: f.env, stdio: ['ignore', 'pipe', 'inherit'] }), ended = new Promise(done => child.once('close', done))
+  let out = ''
+  child.stdout.on('data', data => { out += data })
+  const until = Date.now() + 120_000
+  while (!/reproduce: F1: the endpoint local failed/.test(out)) {
+    assert.ok(Date.now() < until && child.exitCode === null, 'the endpoint was not asked')
+    await new Promise(done => setTimeout(done, 50))
+  }
+  child.kill('SIGTERM')
+  assert.deepEqual([await ended, f.state().ledger.runs.at(-1).unproven], [130, ['reproduce: F1']], 'the one it was still working on is not listed')
+  const again = f.hunt('local')
+  assert.deepEqual([again.ledger.status, tested(again)], ['done', []], 'which finding F1 was is no longer known, so none is sent there')
+  assert.equal(tested(f.hunt(null)).length, 1)
+})
+
+await test('what an endpoint did not prove is read for that endpoint and commit only, and a damaged list is named', () => {
+  const common = mkdtempSync(join(WORK, 'common-')), head = '1'.repeat(40), finding = { finding_id: 'F1', head }
+  const read = (run, endpoint = 'local', findings = [finding]) => {
+    mkdirSync(join(common, 'bughunt/one'), { recursive: true })
+    writeFileSync(join(common, 'bughunt/one/ledger.json'), JSON.stringify({ findings, runs: [{ head, status: 'done', endpoint: 'local', unproven: ['reproduce: F1'], ...run }] }))
+    const { unproven, reproductions, unreadable } = earlierDeclines(common, head, 'codex', endpoint)
+    assert.deepEqual(reproductions, [], 'it is no decline')
+    return [unproven, unreadable.length]
+  }
+  assert.deepEqual(read({}), [[finding], 0])
+  assert.deepEqual(read({}, 'local', []), ['all', 0])
+  assert.deepEqual(read({ status: 'escalate' }), ['all', 0])
+  for (const [run, endpoint] of [[{}, 'other'], [{}, null], [{ head: '2'.repeat(40) }, 'local'], [{ endpoint: undefined }, null]]) assert.deepEqual(read(run, endpoint), [[], 0], JSON.stringify([run, endpoint]))
+  for (const unproven of ['reproduce: F1', null, {}, [7]]) assert.deepEqual(read({ unproven }), [[], 1], JSON.stringify(unproven))
+})
+
+await test('the saved run keeps that list past the cap on saved runs, and a list that cannot be read is refused', () => {
+  const head = '1'.repeat(40), intake = { key: 'one', target: { head, mergeBase: '2'.repeat(40) } }, at = '2026-01-01T00:00:00.000Z'
+  const save = (ledger, result) => saveRun(ledger, intake, { status: 'escalate', reason: 'stopped', findings: [], ...result }, at)
+  let ledger = save(emptyLedger('one'), { endpoint: 'local', unproven: ['reproduce: F1'] })
+  for (let n = 0; n < 60; n++) ledger = save(ledger, { unproven: [] })
+  assert.ok(ledger.runs.length < 61, 'the others are dropped')
+  assert.deepEqual([ledger.runs[0].unproven, ledger.runs.filter(run => 'unproven' in run).length], [['reproduce: F1'], 1])
+  for (const unproven of ['reproduce: F1', null, {}, [7], ['']]) assert.throws(() => save(emptyLedger('one'), { unproven }), /unproven must be a list of step labels/, JSON.stringify(unproven))
 })
 
 await test('tests declined by Codex and by an endpoint at one commit are both offered to the other provider, each with who declined it', isolated, () => {

@@ -322,7 +322,7 @@ function ownLedger(file, key, log) {
 async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', fixBranch, config, elsewhere = {}, reproduceOn = null,
   log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, isolationProbe }, publication) {
   const { intakeFile, intakeBefore, intake } = readIntake(stateDir);
-  const earlier = earlierDeclines(nativeCommonDirectory(repo), intake.target.head, 'codex');
+  const earlier = earlierDeclines(nativeCommonDirectory(repo), intake.target.head, 'codex', reproduceOn?.name);
   if (earlier.unreadable.length) log(`These hunt records cannot be read, so a step declined at this commit before may not be known: ${earlier.unreadable.join(', ')}`);
   const refusedStart = declinedStart(earlier, mode, intake.target.head, 'codex');
   if (refusedStart) { log(refusedStart); return { code: 12, ledger: null }; }
@@ -355,7 +355,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   if (git({ ...cfg, root: tree }, ['rev-parse', 'HEAD']).output.trim() !== intake.target.head) throw new Error('Native hunt tree does not match intake');
   const deadline = Date.now() + config.limits.bughuntTimeoutMinutes * 60_000;
   let seq = 0, failure = null;
-  const declined = [];
+  const declined = [], askedThere = []; // askedThere: the tests an endpoint was asked for and was reached for
   const unavailable = () => stopped() || Date.now() >= deadline || failure !== null;
   const noteFailure = (code, message) => { failure ??= { code, message }; log(message); };
   // Saves the declines so far as an unfinished run before anything else happens, so an earlier pass in this ledger stops
@@ -426,6 +426,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
       timeoutMs: Math.min(left, config.codex.sessionTimeoutMinutes * 60_000), stopped: () => stopped() || (gaveUp ||= down()),
     });
     const protocol = readCodexResult(ran.logFile);
+    if (endpoint && !gaveUp && !stopped() && !protocol?.providerRefusal) askedThere.push(opts.label);
     if (protocol?.providerRefusal) {
       declined.push(opts.label);
       const gap = GAP_WHEN_DECLINED.has(opts.agentType);
@@ -488,8 +489,11 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   const left = { ...Object.fromEntries(gaps.map(lens => [lens, PROVIDERS.find(name => name !== 'codex')])), ...elsewhere };
   const args = { repo, tree, configDir, stateDir, mode, fixBranch, leadAlone: true, provider: 'codex', declined, reproductionRules: reproductionRules(),
     ...(reproduceOn ? { reproducerEndpoint: reproduceOn.name } : {}),
-    ...(Object.keys(left).length ? { elsewhere: left } : {}), ...(earlier.reproductions.length ? { declinedReproductions: earlier.reproductions, declinedOn: earlier.endpoint } : {}) };
+    ...(Object.keys(left).length ? { elsewhere: left } : {}), ...(earlier.reproductions.length ? { declinedReproductions: earlier.reproductions, declinedOn: earlier.endpoint } : {}),
+    ...(earlier.unproven.length ? { unprovenReproductions: earlier.unproven } : {}) };
   let result = recordDeclined(await graph(agent, parallel, pipeline, name => log(`hunt phase: ${name}`), log, args, null), declined, gaps, reproduceOn);
+  const proved = result.findings.filter(f => f.verification_status === 'reproduced').map(f => `reproduce: ${f.finding_id}`);
+  result.unproven = askedThere.filter(label => !proved.includes(label));
   const protectedChanged = gitControlChanges(cfg, control).length || git(cfg, ['rev-parse', 'HEAD']).output.trim() !== beforeHead
     || git({ ...cfg, root: tree }, ['status', '--porcelain']).output !== beforeTree
     || git({ ...cfg, root: tree }, ['rev-parse', 'HEAD']).output.trim() !== intake.target.head;

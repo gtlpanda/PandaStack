@@ -352,6 +352,9 @@ export function saveRun(ledger, intake, result, at, started = null) {
   // A decline that cannot be read is refused, never dropped: without it the step could be sent to that provider again.
   const declined = Array.isArray(result.declined) && !result.declined.length ? undefined : result.declined
   if (declined !== undefined && !isStepList(declined)) throw new Error('the run result\'s declined must be a list of step labels')
+  // The same for what a named endpoint was asked to test and did not prove.
+  const unproven = Array.isArray(result.unproven) && !result.unproven.length ? undefined : result.unproven
+  if (unproven !== undefined && !isStepList(unproven)) throw new Error('the run result\'s unproven must be a list of step labels')
   const finished = result.status === 'done'
   const next = finished
     ? {
@@ -382,6 +385,7 @@ export function saveRun(ledger, intake, result, at, started = null) {
     ...(fill !== null ? { fill: fillRecord } : {}),
     ...(declined ? { declined: [...declined] } : {}),
     ...(typeof result.endpoint === 'string' ? { endpoint: result.endpoint } : {}),   // the named endpoint that wrote the tests
+    ...(unproven ? { unproven: [...unproven] } : {}),
   }
   // Ordinary run metadata. A result copied from another intake cannot move
   // its start time forward just because it was saved later.
@@ -397,8 +401,8 @@ export function saveRun(ledger, intake, result, at, started = null) {
       && lenses.every(lens => next.coverage.some(c => c.lens === lens)
         && result.history.some(h => h.node === 'hunt' && h.lens === lens && !h.discarded))
   }
-  // A run with a declined step is kept past the cap: it is the lasting record of that decline.
-  next.runs = [...(ledger.runs || []), run].filter((r, i, all) => r?.declined || i >= all.length - MAX_RUNS)
+  // A run with a declined step, or with one an endpoint did not prove, is kept past the cap: it is the lasting record of that.
+  next.runs = [...(ledger.runs || []), run].filter((r, i, all) => r?.declined || r?.unproven || i >= all.length - MAX_RUNS)
   return next
 }
 
