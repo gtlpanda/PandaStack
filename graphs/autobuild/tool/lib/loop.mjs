@@ -213,6 +213,8 @@ async function runLoopWork(config, options, decisionTrace) {
     return 11;
   }
   const cleanup = () => {
+    // A step can answer Ctrl-C with exit 0, and the gate would then remember it as passed.
+    if (stop.requested === "SIGINT") dropCache(config);
     if (readPid(pidFile) === process.pid) rmSync(pidFile, { force: true });
   };
   const stop = stopControl({ log, endSessions: stopSessions, exit: () => { cleanup(); process.exit(130); } });
@@ -519,12 +521,12 @@ async function runLoopWork(config, options, decisionTrace) {
             return 4;
           }
           for (const line of reuseLines(hostGate)) log(`host gate: ${line}`);
-          if (hostGate.ok) {
-            outcome = "PASSED";
-            log(`host gate: PASS (${gateLine(hostGate)})`);
-          } else if (cutOff(await stop.check(), hostGate.steps)) {
+          if (cutOff(await stop.check(), hostGate.steps)) {
             log("host gate: not judged, the stop cut it off");
             revert(notGated);
+          } else if (hostGate.ok) {
+            outcome = "PASSED";
+            log(`host gate: PASS (${gateLine(hostGate)})`);
           } else {
             const feedback = hostGate.steps.filter((step) => !step.ok).map((step) => `${step.name}: ${step.tail}`).join("\n");
             writeFileSync(statePath(config, HOST_FEEDBACK), JSON.stringify({ feature: feature.id, feedback }));
@@ -615,8 +617,11 @@ async function runLoopWork(config, options, decisionTrace) {
   } finally {
     cleanup();
     stop.dispose();
-    process.off("SIGINT", stop.onSignal);
-    process.off("SIGTERM", stop.onSignal);
+    // After a stop they stay: a second Ctrl-C must not end the process while its run is still being recorded.
+    if (!stop.requested) {
+      process.off("SIGINT", stop.onSignal);
+      process.off("SIGTERM", stop.onSignal);
+    }
   }
 }
 

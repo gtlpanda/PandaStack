@@ -19,7 +19,8 @@ export function stopControl({ log, endSessions, exit, limitMs = UNWIND_LIMIT_MS 
     try { return await work(); } finally { unwinding -= 1; }
   };
   return {
-    onSignal(signal) {
+    // `autobuild stop` emits the event itself, without a name.
+    onSignal(signal = "SIGTERM") {
       if (requested) return;
       requested = signal;
       aborter.abort();
@@ -41,11 +42,10 @@ export function stopControl({ log, endSessions, exit, limitMs = UNWIND_LIMIT_MS 
 }
 
 /**
- * Whether the stop may have failed these steps, and not the work, so they say nothing about it. Ctrl-C reaches the running
- * step too, and some test runners answer it with a plain exit 1, so after one no failure counts. Another stop reaches only
- * the loop, unless a signal ended the step.
+ * Whether the stop may have cut these steps off, so their result says nothing about the work. Ctrl-C reaches the running
+ * step too, and a step can answer it with a plain exit 1 or even 0, so after one no result counts. Another stop reaches
+ * only the loop, unless a signal ended a step.
  */
 export function cutOff(requested, steps) {
-  const failed = steps.filter((step) => !step.ok);
-  return Boolean(requested) && failed.length > 0 && (requested === "SIGINT" || failed.some((step) => step.endedBySignal));
+  return requested === "SIGINT" || (Boolean(requested) && steps.some((step) => !step.ok && step.endedBySignal));
 }

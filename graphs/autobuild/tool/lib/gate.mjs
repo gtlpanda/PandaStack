@@ -67,12 +67,11 @@ export function gitControlDigest(config) {
   const own = dir("--git-dir");
   const roots = [path.join(common, "config"), path.join(common, "hooks"), path.join(common, "info"), path.join(own, "config.worktree")];
   // SAFE_GIT deliberately overrides hooksPath. Read the actual setting separately.
-  const hooks = spawnSync("git", ["-c", "core.fsmonitor=false", "config", "--path", "--get", "core.hooksPath"],
-    { cwd: config.root, env: buildEnv(config), encoding: "utf8" });
+  const hooks = sh(config, "git -c core.fsmonitor=false config --path --get core.hooksPath 2>/dev/null", { ownGroup: true });
   if (hooks.status === 0) {
     // A custom hooksPath can be the repository root or a shared directory.
     // Inspect Git hook entrypoints only, never traverse arbitrary directories.
-    const dir = path.resolve(config.root, hooks.stdout.replace(/\n$/, ""));
+    const dir = path.resolve(config.root, hooks.output.replace(/\n$/, ""));
     for (const name of ["applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit",
       "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase",
       "post-checkout", "post-merge", "pre-push", "pre-auto-gc", "post-rewrite",

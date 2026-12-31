@@ -55,7 +55,8 @@ async function nextRunGoesOn(root, script = [{ build: "F-1" }], env = {}, code =
 // Ctrl-C with a plain exit 1, so the step does too. The stop comes once, while the file `armed` is there.
 const STOPS = [
   { how: "SIGTERM to the loop", signal: (pid) => `kill -TERM ${pid}` },
-  { how: "SIGTERM to the loop, with a run registry", signal: (pid) => `kill -TERM ${pid}`, registry: true },
+  // The loop looks for that request 4 times a second.
+  { how: "autobuild stop, with a run registry", signal: () => `"${process.execPath}" "${CLI}" stop $(ls "$HOME/.local/state/pandastack/autobuild/host" | grep -xE '[a-f0-9]{32}'); sleep 0.5`, registry: true },
   { how: "Ctrl-C to the group", signal: (pid) => `trap 'exit 1' INT; kill -INT -- -${pid}; sleep 5`, ctrlC: true },
 ];
 for (const { how, signal, registry, ctrlC = false } of STOPS) {
@@ -211,7 +212,7 @@ for (const { how, signal, registry, ctrlC = false } of STOPS) {
     const env = { AUTOBUILD_BUGHUNT: "1", AUTOBUILD_BACKEND: backend, AUTOBUILD_CLAUDE_BIN: "/no/claude", [`AUTOBUILD_${backend.toUpperCase()}_BIN`]: session };
     const { code, log } = await runLoop(root, [], env, async (loop) => {
       while (!existsSync(pidFile) && loop.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 20));
-      if (ctrlC) process.kill(-loop.pid, "SIGINT"); else loop.kill("SIGTERM");
+      if (ctrlC) process.kill(-loop.pid, "SIGINT"); else execFileSync("bash", ["-c", signal(loop.pid)], { env: { ...process.env, HOME: homeOf(root) }, stdio: "ignore" });
     });
     assert.equal(code, 130, log);
     assert.throws(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0), { code: "ESRCH" }, "the session still runs");
@@ -241,6 +242,32 @@ for (const { how, signal, registry, ctrlC = false } of STOPS) {
     const { code, log } = await runLoop(root, [{ build: "F-1" }, { review: true, files: { ".husky/_/pre-commit": "#!/bin/sh\n" } }], CODEX);
     assert.equal(code, 4, log);
     assert.match(log, /GIT CONTROL FILES CHANGED[\s\S]*\.husky\/_\/pre-commit/);
+  });
+
+  if (ctrlC) stopTest("a step that answers with exit 0 is no pass, and is not remembered as one", async (root) => {
+    const ran = state(root, "ran");
+    configure(root, { claudeGate: "host", gateCache: true, gate: [{ name: "stop the loop", command: `echo ran >> "${ran}"; ${stopOnce(root).replace("exit 1", "exit 0")}` }] });
+    const { code, log } = await runLoop(root, [{ build: "F-1" }]);
+    assert.equal(code, 130, log);
+    assert.equal(passes(root), false);
+    await nextRunGoesOn(root);
+    assert.ok(readFileSync(ran, "utf8").split("ran").length > 2, "the next run runs the step again");
+  });
+
+  if (ctrlC) stopTest("a gate, pressed twice, still exits 130 and reads no changed repository", async (root) => {
+    for (const pause of [5, 20, 60]) {
+      writeFileSync(state(root, "armed"), "");
+      if (pause === 5) configure(root, { claudeGate: "host", gate: [{ name: "stop the loop", command: `touch "${state(root, "running")}"; ${stopOnce(root).replace("sleep 5", "exit 1")}` }] });
+      rmSync(state(root, "running"), { force: true });
+      const { code, log } = await runLoop(root, [{ build: "F-1" }], {}, async (loop) => {
+        while (existsSync(state(root, "armed")) && loop.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 2));
+        await new Promise((resolve) => setTimeout(resolve, pause));
+        try { process.kill(-loop.pid, "SIGINT"); } catch { /* it has ended */ }
+      });
+      assert.equal(code, 130, `${pause} ms: ${log}`);
+      assert.equal(passes(root), false);
+    }
+    await nextRunGoesOn(root);
   });
 
   if (ctrlC) stopTest("gate steps that run side by side judges none of them", async (root) => {

@@ -1,5 +1,6 @@
 // The rules of a stop request: who ends the process, the way out when nothing does, and which failed steps it may explain.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { endedBySignal, runSpec } from "../lib/proc.mjs";
@@ -19,6 +20,12 @@ test("a stop during a session or a wait ends the sessions, then the process, onc
   assert.deepEqual(calls, ["interrupted; stopping the running session", "sessions ended", "exit"]);
   assert.equal(stop.requested, "SIGINT");
   assert.equal(stop.signal.aborted, true);
+});
+
+test("a stop without a name, as `autobuild stop` sends it, is a stop", async () => {
+  const { stop } = control();
+  stop.onSignal();
+  assert.equal(await stop.check(), "SIGTERM");
 });
 
 test("work that unwinds ends by itself: no exit, and the request stays known", async () => {
@@ -57,13 +64,13 @@ test("a run that ended keeps no timer that could end the process later", async (
   assert.equal(calls.includes("exit"), false);
 });
 
-test("only a failure that the stop can explain is cut off", () => {
+test("only what the stop can explain is cut off", () => {
   const passed = { ok: true }, failed = { ok: false }, killed = { ok: false, endedBySignal: true };
   for (const [requested, steps, expected] of [
     [null, [failed], false], [null, [killed], false], // a step can end by a signal without any stop
     ["SIGTERM", [passed, failed], false], ["SIGTERM", [passed, killed], true],
     ["SIGINT", [passed, failed], true], ["SIGINT", [killed], true],
-    ["SIGINT", [passed], false], ["SIGTERM", [], false],
+    ["SIGINT", [passed], true], ["SIGTERM", [passed], false], ["SIGTERM", [], false], [null, [], false],
   ]) assert.equal(cutOff(requested, steps), expected, JSON.stringify([requested, steps]));
 });
 
@@ -74,4 +81,12 @@ test("a step ended by a stop request is told apart from one that failed, crashed
   for (const script of ["exit 0", "exit 1", "exit 2", "exit 127", "exit 128", "exit 137", "kill -KILL $$", "kill -SEGV $$"]) assert.equal(run(script), false, script);
   assert.equal(run("sleep 5", 100), false, "a time limit");
   assert.equal(endedBySignal({ status: null, signal: null }), false);
+});
+
+test("a command in a group of its own is not ended by a Ctrl-C to the caller's group", () => {
+  // detached: a group for the caller, so the signal does not reach this test.
+  const script = `import { runSpec } from ${JSON.stringify(import.meta.resolve("../lib/proc.mjs"))}; process.on("SIGINT", () => {});
+    for (const ownGroup of [true, false]) console.log(ownGroup, runSpec({ argv: ["bash", "-c", "kill -INT -- -" + process.pid + "; sleep 0.2; echo done"], cwd: "/", env: process.env, timeoutMs: 5000 }, { ownGroup }).output.trim())`;
+  const { stdout, stderr } = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", detached: true });
+  assert.deepEqual(stdout.trim().split("\n"), ["true done", "false"], stderr);
 });

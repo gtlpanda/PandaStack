@@ -68,17 +68,24 @@ export async function deliverSignals() {
   for (let turn = 0; turn < 2; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
-/** Runs a spec ({argv, cwd, env, timeoutMs, notes?}) to completion; never throws. */
+/**
+ * Runs a spec ({argv, cwd, env, timeoutMs, notes?}) to completion; never throws. With `ownGroup` a Ctrl-C does not reach it:
+ * a git that one ends prints nothing, which reads as a changed repository.
+ */
 export function runSpec(spec, options = {}) {
   const started = Date.now();
-  const result = spawnSync(spec.argv[0], spec.argv.slice(1), {
+  const run = () => spawnSync(spec.argv[0], spec.argv.slice(1), {
     cwd: spec.cwd,
     env: spec.env,
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
     timeout: spec.timeoutMs,
     stdio: options.inherit ? "inherit" : "pipe",
+    detached: options.ownGroup === true,
   });
+  let result = run();
+  // Only before it was in its own group could Ctrl-C end it, so it has not run yet.
+  for (let retry = 0; options.ownGroup && result.signal === "SIGINT" && retry < 5; retry += 1) result = run();
   return { ok: result.status === 0, status: result.status, output: specOutput(spec, result.status, `${result.stdout ?? ""}${result.stderr ?? ""}`, result.error), ms: Date.now() - started,
     ...(endedBySignal({ ...result, timedOut: result.error?.code === "ETIMEDOUT" }) ? { endedBySignal: true } : {}) };
 }
@@ -111,7 +118,7 @@ export function quote(arg) {
 export const SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 
 export function git(config, args) {
-  return sh(config, ["git", ...SAFE_GIT, ...args].map(quote).join(" "));
+  return sh(config, ["git", ...SAFE_GIT, ...args].map(quote).join(" "), { ownGroup: true });
 }
 
 /** The last `chars` characters, starting at a line boundary. */
