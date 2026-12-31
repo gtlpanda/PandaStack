@@ -4,6 +4,7 @@ import { basename } from 'node:path'
 import { scrub } from '../core/skills/papercut/papercut.mjs'
 import { TEST_FILE } from '../graphs/build/skills/build-app/driver/checks.mjs'
 import { safeGit } from '../graphs/hunt/skills/bughunt/git-env.mjs'
+import { viewsOf } from './propose-views.mjs'
 
 export const MAX_LINES = 40
 const MAX_TEST_LINES = 300
@@ -129,6 +130,8 @@ function fileRefusal(repo, base, commit, file, frozen) {
 
 // A path in a home folder. `~/.name` is where tools keep their settings, which our docs name.
 const HOME = /(?:\/(?:home|Users|root)\/|(?<![\w.-])\/users\/|(?<=\/mnt\/[a-z])\/users\/|[A-Za-z]:\\{1,4}(?:Users|users|USERS)\\{1,4}|\\{1,2}(?:home|Users)\\{1,2}|(?<![\w~])~(?:[A-Za-z_][\w.-]*)?\/(?!\.))[^\s'"`<>()[\]{},;:]+/g
+// `/home/\w+`, `/home/.*` and `/home/$USER` name nobody. The flags of a regex literal are no name either.
+const namesNobody = path => !/[\p{L}\p{N}]/u.test(path.replace(/\\[dswDSWbBp]|\$[A-Z_]+|(?<=[/*+?])\/[dgimsuvy]+$/g, '').replace(/(?:home|users|root)[/\\]+/gi, ''))
 // The last part starts with a letter: `name@1.2.3` and `name@1.0.0-beta` are packages.
 const EMAIL = /[\p{L}\p{N}_.+-]+@(?:[\p{L}\p{N}_-]+\.)+\p{L}[\p{L}\p{N}_-]*/gu
 const MAX_LINE = 2000
@@ -150,35 +153,42 @@ function fiveWords(spaced) {
 }
 // A path without what stands around it: brackets, quotes, `--file=`, a line number. The whole word counts too: a folder can have brackets.
 const PATH = /[\p{L}\p{N}_.@~+-]*(?:[/\\]+[\p{L}\p{N}_.@+-]+)+/gu
-// What a change could copy from a report: five words in a row, or a path.
+// Two neighbours of a path are enough to know it, so that nothing glued to one end hides the rest. Two numbers are not.
+function pairsOf(path) {
+  const parts = path.split(/[/\\]+/)
+  return parts.slice(1).map((part, i) => [parts[i], part]).filter(pair => pair.every(part => /[\p{L}\p{N}]/u.test(part)) && /\p{L}/u.test(pair.join(''))).map(pair => pair.join('/'))
+}
+// What a change could copy from a report: five words in a row, a path, or two neighbours of a path.
 function copied(reports) {
-  const texts = reports.filter(text => typeof text === 'string').map(text => text.normalize('NFC'))
-  const spaced = texts.map(text => text.split(/\s+/))
-  const rows = spaced.flatMap(fiveWords), paths = [...spaced.flat().filter(word => word.includes('/')), ...texts.flatMap(text => text.match(PATH) ?? [])]
-  return [...rows, ...paths.filter(path => path.length > 5).map(wordsIn)].filter(words => words.length)
+  const texts = reports.filter(text => typeof text === 'string').flatMap(viewsOf), spaced = texts.map(text => text.split(/\s+/))
+  const paths = [...spaced.flat().filter(word => word.includes('/')), ...texts.flatMap(text => text.match(PATH) ?? [])]
+  const rows = [...spaced.flatMap(fiveWords), ...paths.flatMap(path => [path, ...pairsOf(path)]).filter(path => path.length > 5).map(wordsIn)]
+  return [...new Set(rows.filter(words => words.length).map(inRow))].map(row => row.trim().split(' '))
 }
 
 // Why the lines a file adds may not become public. Never says which text it was. `paths`, those of
 // the base, are public.
 function textRefusal(repo, base, path, lines, { names, reported, paths }) {
   if (lines.some(line => line.length > MAX_LINE)) return `a line is longer than ${MAX_LINE} characters`
-  const has = args => safeGit(repo, ['grep', '-qiIw', ...args, base]).ok
-  // What the public base already shows is not private.
-  const isPublic = text => has(['-F', '-e', text])
+  const has = (pattern, flags = '-qiIwE') => safeGit(repo, ['grep', flags, '-e', pattern, base]).ok
+  // What the public base already shows is not private, also when it stands there with a \ before its signs. It must be the
+  // whole name there: `/home/a-b` does not show `/home/a`.
+  const spelled = text => text.replace(/[!-/:-@[-`{-~]/g, sign => (/[\\^]/.test(sign) ? `\\\\*\\${sign}` : `\\\\*[${sign}]`))
+  const isPublic = text => has(`(^|[^[:alnum:]_])${spelled(text)}($|[.-]*($|[^[:alnum:]_.-]))`, '-qiIE')
   const inPath = (words, between) => new RegExp(`(?<![\\p{L}\\p{N}_])${words.join(between)}(?![\\p{L}\\p{N}_])`, 'iu').test(paths)
-  const isPublicName = words => inPath(words, '[ _-]?') || has(['-E', '-e', words.join('[ _-]?')])
-  const isPublicRow = words => inPath(words, '[^\\p{L}\\p{N}\\n]*') || has(['-E', '-e', words.join('[^[:alnum:]]*')])
-  const text = lines.join('\n'), said = inRow(wordsIn(text))
-  const isSaid = words => said.includes(inRow(words))
+  const isPublicName = words => inPath(words, '[ _-]?') || has(words.join('[ _-]?'))
+  const isPublicRow = words => inPath(words, '[^\\p{L}\\p{N}\\n]*') || has(words.join('[^[:alnum:]]*'))
+  const views = viewsOf(lines.join('\n')), said = [...new Set(views.map(view => inRow(wordsIn(view))))]
+  const isSaid = words => said.some(row => row.includes(inRow(words)))
   // A name counts in every spelling, `myapp` and `my-app`. The base must show it as one name with the same words: not `my, app`.
-  const named = names.map(name => [...wordsIn(name).join('')])
-    .flatMap(letters => said.match(new RegExp(`(?<= )${letters.join(' ?')}(?= )`, 'gu')) ?? [])
-  // 'one' + 'two' is one text.
-  const joined = text.replace(/['"`]\s*\+\s*['"`]/g, '')
-  const found = [...(joined.match(HOME) ?? []), ...(joined.match(EMAIL) ?? [])]
-  if (lines.some(line => scrub(line) !== line) || found.some(one => !isPublic(one)) || named.some(name => !isPublicName(name.split(' ')))) return 'it adds private text'
+  const named = names.map(name => new RegExp(`(?<= )${[...wordsIn(name).join('')].join(' ?')}(?= )`, 'gu')).flatMap(name => said.flatMap(row => row.match(name) ?? []))
+  // A path, an address and a secret stand in one line, and most lines are the same in every view.
+  const read = [...new Set(views.flatMap(view => view.split('\n')))]
+  const homes = read.flatMap(line => line.match(HOME) ?? []).filter(path => !namesNobody(path)).map(path => path.replace(/[/.]+$/, ''))
+  const found = new Set([...homes, ...read.flatMap(line => line.match(EMAIL) ?? [])])
+  if (read.some(line => scrub(line) !== line) || [...found].some(one => !isPublic(one)) || named.some(name => !isPublicName(name.split(' ')))) return 'it adds private text'
   if (reported.some(words => isSaid(words) && !isPublicRow(words))) return 'it repeats the text of a report'
-  return /\.md$/i.test(path) && FILTER.test(lines.join(' ')) ? 'it speaks of a provider\'s filter' : null
+  return /\.md$/i.test(path) && views.some(view => FILTER.test(view.replaceAll('\n', ' '))) ? 'it speaks of a provider\'s filter' : null
 }
 
 // What this machine calls its user. An account that the system does not know has only a home folder.

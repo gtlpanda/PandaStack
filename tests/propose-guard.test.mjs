@@ -8,10 +8,9 @@ import { test as nodeTest } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { guardChange, notAllowed, ownTool, PROGRAMS } from '../scripts/propose-guard.mjs'
 import { REPO, test as workflowTest } from '../scripts/workflow-harness.mjs'
+import { gitEnv, refused, repository, TOOL } from './propose-guard-support.mjs'
 
 const test = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url ? nodeTest : workflowTest
-// Without GIT_DIR and the like: with them, as in a hook, these commands would write to the repository they name.
-const gitEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
 const tracked = spawnSync('git', ['-C', REPO, 'ls-files', '-z'], { env: gitEnv, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\0').filter(Boolean)
 const { frozen } = JSON.parse(readFileSync(join(REPO, 'autobuild.json'), 'utf8'))
 
@@ -169,41 +168,6 @@ await test('a tool is ours only by an exact name in our own files', () => {
   for (const name of ['agent-config', 'dev server', 'gh pr edit', 'bash profile (fnm cd hook)', 'some-app server/scripts/gc.mjs', 'mygc.mjs',
     'evidence.mjs fix', 'guard.mjs', 'gc', 'toy-app.mjs', 'SKILL.md', '', '/', null, 7, {}]) assert.equal(own(name), null, String(name))
 })
-
-// A program on the list, and a text.
-const TOOL = 'core/skills/gtm-brief/gtm-brief.mjs'
-function repository(fn) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'propose-guard-')))
-  const git = (...args) => {
-    const run = spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null', '-c', 'core.excludesFile=/dev/null', ...args],
-      { encoding: 'utf8', env: gitEnv })
-    assert.equal(run.status, 0, run.stderr)
-    return run.stdout.trim()
-  }
-  const put = (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text) }
-  const commit = () => { git('add', '-A'); git('commit', '-q', '--allow-empty', '-m', 'x'); return git('rev-parse', 'HEAD') }
-  try {
-    git('init', '-q', '--template=')
-    put('autobuild.json', JSON.stringify({ frozen: ['spec', 'scripts/locked.mjs', 'tests/locked.test.mjs'] }))
-    put('spec/offering-capabilities.json', JSON.stringify({ status: 'ok', assets: [{ source: 'a', sha256: 'a'.repeat(64) }] }))
-    put(TOOL, 'one\ntwo\nthree\npublic-project\n')
-    put('docs/shown.md', 'It reads /home/shown/path.txt and says five words, of a message here.\nIt calls readFile(x, { yz }) and has nothing to do.\n')
-    put('scripts/locked.mjs', 'x\n')
-    put('tests/old.test.mjs', 'old\n')
-    const base = commit()
-    // `own` is given: the names of this machine and its user decide no test.
-    const change = (edit, names = [], reports = [], own = []) => {
-      git('checkout', '-q', '--detach', base)
-      edit()
-      return guardChange({ repo: root, base, commit: commit(), names, reports, own })
-    }
-    return fn({ root, git, put, change, base })
-  } finally { rmSync(root, { recursive: true, force: true }) }
-}
-const refused = (result, pattern) => {
-  assert.equal(result.refusals.length, 1, JSON.stringify(result.refusals))
-  assert.match(result.refusals[0], pattern)
-}
 
 await test('a small change with a new test passes, and is described from the diff', () => repository(({ put, change }) => {
   const result = change(() => { put(TOOL, 'one\n2\nthree\npublic-project\n'); put('tests/new.test.mjs', 'x\n'.repeat(100)) })
