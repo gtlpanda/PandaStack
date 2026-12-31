@@ -109,7 +109,8 @@ const UNREPRODUCED_CAP = 79   // no finding claims more until a test reproduces 
 const REPRODUCED_CONFIDENCE = 90   // a reproduced finding claims at least this
 const NEAR_LINES = 5          // two reports this close in one file can be the same bug
 // Allowed status moves. A new head sends every finding that was not refuted
-// back to 'candidate' (mergeFindings), outside this table.
+// back to 'candidate' (mergeFindings), outside this table; so does a report of
+// a refuted one that had gone stale.
 const MOVES = {
   verification_status: {
     candidate: ['refuted', 'confirmed', 'contested'],
@@ -190,7 +191,7 @@ function nextFindingId(findings) {
 // re-run never duplicates one: on the same head it only adds its source (a
 // second hunter in this run counts as a duplicate); on a new head the finding
 // takes the new location and evidence and goes back to 'candidate' to be
-// verified again, unless it was refuted. Its reproduction, test results, and
+// verified again, unless it was refuted and had not gone stale since. Its reproduction, test results, and
 // fix belonged to the old head, so they are cleared and its confidence drops
 // back under the cap. Known findings at another head that nothing re-found are
 // marked stale. Returns { findings, added, merged }.
@@ -227,13 +228,14 @@ function mergeFindings(known, candidates, head) {
     }
     seenThisRun.add(match.finding_id)
     if (match.head !== head) {
+      const checkAgain = match.stale || match.verification_status !== 'refuted'
       Object.assign(match, {
         line_range: [...c.line_range], evidence: c.evidence.map(e => ({ ...e })), description: c.description,
         failure_scenario: { ...c.failure_scenario }, head, stale: false,
         reproduction_artifact: null, test_results: [], fix_status: 'none', fix_artifact: null,
         confidence: Math.min(match.confidence, UNREPRODUCED_CAP),
       })
-      if (match.verification_status !== 'refuted') {
+      if (checkAgain) {
         match.history.push({ field: 'verification_status', from: match.verification_status, to: 'candidate', why: `re-found at a new head ${head}` })
         match.verification_status = 'candidate'
       }
