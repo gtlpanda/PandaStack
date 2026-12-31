@@ -57,7 +57,14 @@ export function commandContext(common, directory, intake) {
   for (const path of [intake?.tree, intake?.repo]) {
     if (typeof path === 'string' && isAbsolute(path)) review.push(resolve(path))
   }
-  return { candidates, review: review.filter(Boolean).flatMap(path => [path, physical(path)].filter(Boolean)) }
+  const { mergeBase } = intake?.target ?? {}
+  return { candidates, review: review.filter(Boolean).flatMap(path => [path, physical(path)].filter(Boolean)), mergeBase }
+}
+
+/** Whether a command's whole output is Git's answer that a file of the change is not in `mergeBase`: exit 128 of `git show`. */
+export function saysNewFile(output, mergeBase) {
+  const revision = /^fatal: path '[^\n]+' exists on disk, but not in '([a-f0-9]{40}|[a-f0-9]{64})'\n?$/.exec(output)?.[1]
+  return revision !== undefined && revision === mergeBase
 }
 
 const valueOptions = {
@@ -145,12 +152,13 @@ function commandName(command, output) {
  * {tool, failed, unread, files} of a saved command. `failed` is null when that is not known. `unread` marks an exit other
  * than 0 of a command that cannot be read with certainty, so what it means is not known. Its `tool` is null.
  */
-export function commandFacts({ command, exit, output }, context) {
+export function commandFacts({ command, exit, output, newFile = false }, context) {
   const read = readSavedCommand(command)
   const name = commandName(read, output)
   const known = Number.isInteger(exit) && exit >= 0
   let failed = null
   if (known && exit === 0) failed = false
+  else if (exit === 128 && newFile && name?.tool === 'git show') failed = false
   else if (known && name) failed = exit !== 1 ? true : name.answers === null ? null : !name.answers
   const files = new Set()
   if (failed === false && context && read) {

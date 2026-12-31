@@ -2,7 +2,7 @@
 import { basename, dirname, join, resolve } from 'node:path'
 import { AGENTS, printable, readReports, scrub, summarize } from '../core/skills/papercut/papercut.mjs'
 import { nativeCommonDirectory } from '../graphs/hunt/skills/bughunt/native-status.mjs'
-import { commandContext, commandFacts } from './problem-commands.mjs'
+import { commandContext, commandFacts, saysNewFile } from './problem-commands.mjs'
 import { readIntake, scanHuntRecords, writeReport } from './provider-report.mjs'
 
 const usage = 'Usage: pandastack problems [--repo PATH]... [--json]'
@@ -115,7 +115,8 @@ function huntProblems(common, tally, badExits, diagnostic) {
       // Keep only the facts: the command text of a long history does not fit in memory.
       const exit = event.type === 'item.completed' ? item.exit_code : null
       const output = typeof item.aggregated_output === 'string' ? item.aggregated_output.length > 0 : null
-      leaf.set(item.id, { exit, ...commandFacts({ command: item.command, exit, output }, contextOf(dirname(path))) })
+      const context = contextOf(dirname(path)), newFile = saysNewFile(item.aggregated_output, context.mergeBase)
+      leaf.set(item.id, { exit, ...commandFacts({ command: item.command, exit, output, newFile }, context) })
     },
   })
   for (const { provider, step, outcome, path, alternate, othersUnknown, saved } of steps) {
