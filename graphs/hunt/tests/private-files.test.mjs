@@ -140,7 +140,8 @@ const cache = '/mnt/a:b,c\\\\d e=f', repo = cache + '/repo', own = cache + '/exp
 for (const folder of folders) fs.mkdirSync(folder, { recursive: true })
 fs.writeFileSync(cache + '/old', 'before')
 const script = "const fs = require('fs'); let old = 'before'; try { fs.writeFileSync(process.argv[1] + '/old', 'by the run'); old = fs.readFileSync(process.argv[1] + '/old', 'utf8') } catch {}; console.log(JSON.stringify([old, ...process.argv.slice(1).map(path => { try { fs.writeFileSync(path + '/new', 'x'); return 'yes' } catch (error) { return error.code } })]))"
-for (const path of [cache, repo, repo + '/inside']) {
+// The last one has a mount in it, so it cannot become a view.
+for (const path of [cache, repo, repo + '/inside', '/mnt/mounted']) {
   process.env.GOCACHE = path
   const { args, problem } = limitFiles([own], repo)
   if (!args) { out.push(problem); continue }
@@ -149,10 +150,10 @@ for (const path of [cache, repo, repo + '/inside']) {
   fs.rmSync(own + '/new', { force: true })
 }
 console.log(JSON.stringify(out))`
-  const setup = 'mount -n -t tmpfs tmpfs /mnt && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"'
+  const setup = 'mount -n -t tmpfs tmpfs /mnt && mkdir -p /mnt/mounted/sub && mount -n -t tmpfs tmpfs /mnt/mounted/sub && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"'
   const out = JSON.parse(command('unshare', ['-cm', '--keep-caps', 'sh', '-c', setup, 'sh', process.execPath, '--input-type=module', '-e', inner]))
   const outside = ['before', false, false, false, true], readOnly = ['before', 'EROFS', 'EROFS', 'EROFS', 'yes', ...outside]
-  assert.deepEqual(out, [['by the run', 'yes', 'EROFS', 'EROFS', 'yes', ...outside], readOnly, readOnly])
+  assert.deepEqual(out, [['by the run', 'yes', 'EROFS', 'EROFS', 'yes', ...outside], readOnly, readOnly, readOnly])
 })
 
 await test('a tool behind links finds the rest of itself', { skip: NO_LIMIT }, () => temporary(root => {
@@ -283,6 +284,22 @@ await test('one mount that stays writable means that the run is not limited', { 
   }
 }))
 
+await test('a run whose mounts cannot be read does not start, also when the trial could read them', { skip: NO_LIMIT }, () => temporary(root => {
+  const own = join(root, 'export'), repo = join(root, 'repo'), tools = join(root, 'tools'), broken = join(own, 'broken'), PATH = process.env.PATH
+  for (const folder of [own, repo]) fs.mkdirSync(folder)
+  put(join(tools, 'awk'), `#!/bin/sh\n[ ! -e ${broken} ] || exit 2\nexec ${command('sh', ['-c', 'command -v awk'])} "$@"\n`, 0o755)
+  try {
+    process.env.PATH = tools + delimiter + PATH
+    const { args, problem } = limitFiles([own], repo)
+    assert.ok(args, problem)
+    fs.writeFileSync(broken, '')
+    const [program, ...rest] = wrapIsolation(['touch', join(own, 'started')], 20_000, args)
+    const run = spawnSync(program, rest, { cwd: own, env: sandboxEnv(), encoding: 'utf8' })
+    assert.equal(run.status, 125, run.stdout + run.stderr)
+    assert.equal(fs.existsSync(join(own, 'started')), false)
+  } finally { process.env.PATH = PATH }
+}))
+
 await test('extra mounts: one with a space in its path becomes read-only, one with a path that cannot be read stops the limit', { skip: NO_LIMIT }, () => temporary(root => {
   const own = join(root, 'export'), repo = join(root, 'repo'), extra = { 'with space': 'EROFS', 'with 2 digits 7': 'EROFS', 'with\ttab': null, 'with\\backslash': null, 'with\nline': null }
   for (const folder of [own, repo]) fs.mkdirSync(folder)
@@ -338,6 +355,9 @@ if (install !== (!suite || (limited && !view) ? 'false' : undefined) || (limited
   put(join(state, 'repro/F1/repro.json'), '{"test_file":"tests/f1.test.mjs"}')
   put(join(state, 'repro/F1/files/tests/f1.test.mjs'), `import assert from 'node:assert/strict'
 import { sum } from '../sum.mjs'
+import fs from 'node:fs'
+import os from 'node:os'
+fs.rmdirSync(fs.mkdtempSync(os.tmpdir() + '/f1-'))
 assert.equal(sum(2, 2), 4, 'BUGHUNT-F1 sum subtracts')
 `)
   put(join(repo, 'node_modules/.modules.yaml'), '{\n  "storeDir": "/the user/store/v11",\n  "skipped": []\n}')
@@ -354,10 +374,12 @@ assert.equal(sum(2, 2), 4, 'BUGHUNT-F1 sum subtracts')
   put(join(root, 'plain/mount'), `#!/bin/sh\ncase " $* " in *' overlay '*) exit 32;; esac\nexec ${command('sh', ['-c', 'command -v mount'])} "$@"\n`, 0o755)
   // One that gives the run a writable folder in place of the view.
   put(join(root, 'swaps/mount'), `#!/bin/sh\nfor last; do :; done\ncase " $* " in *userxattr*) exec ${command('sh', ['-c', 'command -v mount'])} -n -t tmpfs tmpfs "$last";; esac\nexec ${command('sh', ['-c', 'command -v mount'])} "$@"\n`, 0o755)
-  for (const [folder, files] of [[null, 'export-only'], ['plain', 'export-only'], ['fails', 'not limited'], ['lies', 'not limited'], ['swaps', 'not limited']]) {
+  for (const [folder, files] of [[null, 'export-only'], ['plain', 'export-only'], ['fails', 'not limited'], ['lies', 'not limited'], ['swaps', 'not limited'], ['link', 'export-only']]) {
     const limited = files === 'export-only'
-    if (folder === 'plain') put(join(repo, 'no-overlay'), '')
+    if (folder === 'plain') put(join(repo, 'no-overlay'), ''); else fs.rmSync(join(repo, 'no-overlay'), { force: true })
     const env = { ...process.env, PNPM_HOME: join(root, 'pnpm'), PATH: (folder ? join(root, folder) + delimiter : '') + process.env.PATH }
+    // The temporary folder of the user lies in the repo, and a commit made it a link to the repo itself.
+    if (folder === 'link') { fs.symlinkSync('.', join(repo, 'tmp')); env.TMPDIR = join(repo, 'tmp') }
     const evidence = action => spawnSync(process.execPath, [join(skill, 'evidence.mjs'), action, state, ...(action === 'recheck' ? [] : ['F1'])], { encoding: 'utf8', env }).stdout.trim().split('\n')
     for (const [action, last] of [['repro', 'EVIDENCE: REPRODUCED F1'], ['fix', 'FIX: PASS F1'], ['recheck', 'RECHECK: PASS']]) {
       const lines = evidence(action)

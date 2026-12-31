@@ -552,6 +552,7 @@ ledger.
     execute locally.
   - **What the file limit stops:** a tool that must write in your home folder
     outside those caches fails. Where Linux cannot make an overlay without root,
+    a socket or named pipe in the repo or a tool folder there can be reached, and
     the caches are read-only too: Go gets an empty build cache of its own, and
     `pnpm install` fails with pnpm 10 and 11, which write in their store. A pnpm
     store that is set in pnpm's own configuration is not found.

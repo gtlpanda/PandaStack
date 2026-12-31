@@ -47,3 +47,26 @@ for (const [name, arrange] of Object.entries(cases)) await test(`a run is limite
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+await test('a temporary folder in the repo that a commit makes a link does not lift the limit', { skip: NO_LIMIT }, () => {
+  const root = fs.realpathSync(fs.mkdtempSync('/tmp/private-files-tmpdir-')), TMPDIR = process.env.TMPDIR
+  try {
+    const own = join(root, 'export'), repo = join(root, 'repo'), link = join(repo, 'tmp')
+    for (const folder of [own, repo]) fs.mkdirSync(folder)
+    process.env.TMPDIR = link
+    for (const target of ['.', '/', '/usr', '..']) {
+      fs.symlinkSync(target, link)
+      const { args, env, problem } = limitFiles([own], repo)
+      assert.ok(args, `${target}: ${problem}`)
+      const script = `const fs = require('fs'), wrote = folder => { try { fs.writeFileSync(folder + '/probe', 'x'); return 'yes' } catch (error) { return error.code } }
+        console.log(JSON.stringify([require('os').tmpdir(), ...process.argv.slice(1)].map(wrote)))`
+      const [program, ...rest] = wrapIsolation([process.execPath, '-e', script, own, repo], 20_000, args)
+      const run = spawnSync(program, rest, { cwd: own, env: { ...sandboxEnv(), ...env }, encoding: 'utf8', timeout: 30_000 })
+      assert.equal(run.stdout.trim(), '["yes","yes","EROFS"]', target + run.stderr)
+      fs.unlinkSync(link)
+    }
+  } finally {
+    if (TMPDIR === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = TMPDIR
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

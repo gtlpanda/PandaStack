@@ -85,14 +85,14 @@ export function sandboxEnv(base = process.env) {
   return Object.assign(env, { CI: 'true', NO_COLOR: '1' })
 }
 // A limited run gets no hard links from pnpm's store, and pnpm would use a new, empty one: it is told to keep the user's.
-const storeEnv = files => files.args && files.store ? { pnpm_config_store_dir: files.store } : {}
+const limitEnv = files => files.args ? { ...files.env, ...(files.store ? { pnpm_config_store_dir: files.store } : {}) } : {}
 const NO_INSTALL = { pnpm_config_verify_deps_before_run: 'false' }
 // For a run of one test, which gets the repo's .pnpm. pnpm may install before it runs a script, which would write into
 // those packages through the links.
-const packagesEnv = files => ({ ...sandboxEnv(), ...storeEnv(files), ...NO_INSTALL })
+const packagesEnv = files => ({ ...sandboxEnv(), ...limitEnv(files), ...NO_INSTALL })
 // For a suite, whose own install stays in its export. pnpm 10 and 11 cannot install without writing in the store, so where
 // the run cannot do that pnpm starts no install by itself.
-const suiteEnv = files => ({ ...sandboxEnv(), ...storeEnv(files), ...(files.args && !files.storeView ? NO_INSTALL : {}) })
+const suiteEnv = files => ({ ...sandboxEnv(), ...limitEnv(files), ...(files.args && !files.storeView ? NO_INSTALL : {}) })
 
 // What this machine can isolate, probed once. Measured on WSL2 (2026-11-06):
 // - unshare -rnpf --kill-child gives a fresh PID namespace, so every process a
@@ -122,17 +122,17 @@ export function isolation() {
 // The mounts that let a run write only in its `own` folders and a private temporary folder: { args }, or { problem } when
 // this machine cannot make them. They are tried once with a program that looks at the result, so a run is never thought
 // to be limited when it is not. `repo` is what the run reads its packages from. With `args` come `store`, pnpm's store or
-// null, and `storeView`: whether the run can write in its view of it.
+// null, `storeView`: whether the run can write in its view of it, and `env`, for the environment of the run.
 export function limitFiles(own, repo) {
   if (!isolation().pidns) return { args: null, problem: 'this machine has no user namespaces' }
   let files
   try { files = privateFilesArgs(own, repo) } catch (error) { return { args: null, problem: error.message } }
   if (!files) return { args: null, problem: 'no shared folder is free for the bookkeeping' }
   const argv = namespaceArgv([process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open: files.open, views: files.views })], 10, files.args)
-  const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: sandboxEnv() })
+  const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: { ...sandboxEnv(), ...files.env } })
   if (tried.status === 0) {
     const store = pnpmStore() // native: a path that isFolder accepts never makes it throw
-    return { args: files.args, store, storeView: store !== null && JSON.parse(tried.stdout).includes(realpathSync.native(store)) }
+    return { args: files.args, env: files.env, store, storeView: store !== null && JSON.parse(tried.stdout).includes(realpathSync.native(store)) }
   }
   return { args: null, problem: String(tried.stderr || '').trim().split('\n').pop() || tried.error?.message || `the trial ended with exit ${tried.status}` }
 }

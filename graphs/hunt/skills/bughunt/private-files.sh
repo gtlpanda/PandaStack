@@ -20,6 +20,9 @@ mkdir "$stash/empty" || fail "$stash"
 
 # keep <number> <path>: holds a folder in the stash, with the write permission it has now.
 keep() { mkdir "$stash/$1" && mount -n --bind "$2" "$stash/$1" || fail "$2"; }
+# A cache with a mount in it cannot be held. It stays as it is, read-only, and gets no view.
+views=' '
+keep_view() { mkdir "$stash/$1" || fail "$2"; if mount -n --bind "$2" "$stash/$1" 2>/dev/null; then views="$views$1 "; fi; }
 put_back() { mkdir -p "$2" && mount -n --bind "$stash/$1" "$2" && umount -n "$stash/$1" || fail "$2"; }
 # Through an overlay a socket or a named pipe of the user leads nowhere, also one that is made later. Without it the
 # folder comes back as it is.
@@ -39,16 +42,21 @@ view() {
 # argument n and second to the one after it.
 pair() { shift "$1"; first=$1; second=$2; }
 places=$1; links_at=$((places + 2)); pair "$links_at" "$@"; links=$first
-# hold <kind> <arguments>: keeps every place of that kind.
+# hold <kind> <keep or keep_view> <arguments>: keeps every place of that kind.
 hold() {
-  wanted=$1; shift
-  i=2; while [ $i -le "$places" ]; do pair "$i" "$@"; [ "$first" != "$wanted" ] || keep "$i" "$second"; i=$((i + 2)); done
+  wanted=$1; keeper=$2; shift 2
+  i=2; while [ $i -le "$places" ]; do
+    pair "$i" "$@"
+    if [ "$first" = "$wanted" ]; then "$keeper" "$i" "$second"; fi
+    i=$((i + 2))
+  done
 }
-hold own "$@"
+hold own keep "$@"
 
 # Every other mount becomes read-only. A path is written with \040 for a space; other codes are not expected.
 # Of mounts at one path only the last can be reached, and the others would be refused.
-printf '%s\n' "$mounts" | awk '{ last[$5] = $0 } END { for (path in last) print last[path] }' | while read -r _ _ _ _ target options _; do
+mounts=$(printf '%s\n' "$mounts" | awk '{ last[$5] = $0 } END { for (path in last) print last[path] }') && [ -n "$mounts" ] || fail 'the list of mounts'
+printf '%s\n' "$mounts" | while read -r _ _ _ _ target options _; do
   case $target in /proc|/proc/*) continue;; *\\0[!4]*|*\\04[!0]*|*\\[!0]*) fail "$target";; esac
   case ",$options," in *,ro,*) continue;; esac
   while :; do case $target in *'\040'*) target="${target%%'\040'*} ${target#*'\040'}";; *) break;; esac; done
@@ -58,14 +66,14 @@ printf '%s\n' "$mounts" | awk '{ last[$5] = $0 } END { for (path in last) print 
 done || exit 125
 
 # From here a folder that is held is read-only, because its mount is.
-hold needed "$@"; hold view "$@"
+hold needed keep "$@"; hold view keep_view "$@"
 i=2; while [ $i -le "$places" ]; do
   pair "$i" "$@"
   case $first in
     own) put_back "$i" "$second";;
     needed) put_back_needed "$i" "$second";;
     private) mkdir -p "$second" && private_folder "$second";;
-    view) view "$i" "$second";;
+    view) case $views in *" $i "*) view "$i" "$second";; esac;;
   esac
   i=$((i + 2))
 done
