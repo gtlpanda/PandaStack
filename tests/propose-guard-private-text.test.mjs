@@ -70,7 +70,7 @@ await test('a name with an accent is private, and public, in both of its forms',
 await test('a home path of public words is private as soon as it names something', () => repository(({ put, commit, made, guardWritten }) => {
   const shown = made(() => put('docs/more.md', 'See /home/mkowal-bot/readme and /home/other.person/x.\n'))
   const lines = ['read $HOME/work/client/x.txt', 'read ${HOME}/clients/acme/notes', 'read ~/work/client/x.txt', 'read ~kowal/.ssh/config', 'cd /home/\\dkowal/x', 's#/Users/\\wkowal/#x#', 'cd /home/mkowal/', 'cd /home/mkowal now', 'cd /home/other',
-    '/home/$USER/clients/acme', '/home/${USER}/clients', '/home/<user>/clients/billing/notes', '/home/{user}/clients', '/home/[user]/clients', '/home/$(whoami)/clients', '/Users/<your-name>/clients', '$HOME/<project>/clients', 'C:\\Users\\<user>\\clients', '/home/gimmy', '~/gym', 'cd /home//gus', 'ls ~//dvimu', 'ls /home/*/sid', 'ls /home/?/dvimu']
+    '/home/$USER/clients/acme', '/home/${USER}/clients', '/home/<user>/clients/billing/notes', '/home/{user}/clients', '/home/[user]/clients', '/home/$(whoami)/clients', '/Users/<your-name>/clients', '$HOME/<project>/clients', 'C:\\Users\\<user>\\clients', 'C:\\Users\\c\\', '/home/gimmy', '~/gym', 'cd /home//gus', 'ls ~//dvimu', 'ls /home/*/sid', 'ls /home/?/dvimu']
   lines.forEach((text, i) => put(`docs/new-${i}.md`, text + '\n'))
   assert.deepEqual(guardWritten(shown, commit()).refusals, lines.map((_, i) => `docs/new-${i}.md: it adds private text`).sort())
 }))
@@ -91,7 +91,7 @@ await test('a file with a private name is refused, and its name is not printed',
 await test('what only looks private passes', () => repository(({ put, commit, made, guardWritten }) => {
   const shown = made(() => put('docs/more.md', 'Ask desk@public.test. See src/index.js and usr/bin/env.\nIn /home/public/notes\u2014v2.txt and /home/public/\u{1f680}.log\n'))
   const innocent = [
-    '/\\/home\\/.*\\//', '/^\\/root\\/.+$/', '/\\/Users\\/|\\/home\\//i', "new RegExp('/home/.*')", "'/home/\\\\w+'", '/home/$USER/', '/home/${USER}/', '/home/<user>/', '/home/{user}/', '/home/[user]', '/home/$(whoami)/.', '/home/<your-name>/ and clients', '~/<project>', '/home/[a-z]+/', 'if (/\\/home\\//.test(dir)) return', '/\\/(?:home|Users)\\/[^/]+\\//', '$HOME/.config', '${HOME}/.config/x', '$HOME',
+    '/\\/home\\/.*\\//', '/^\\/root\\/.+$/', '/\\/Users\\/|\\/home\\//i', "new RegExp('/home/.*')", "'/home/\\\\w+'", '/home/$USER/', '/home/${USER}/', '/home/<user>/', '/home/{user}/', '/home/[user]', '/home/$(whoami)/.', '/home/<your-name>/ and clients', 'C:\\Users\\<user>\\', 'c:\\\\Users\\\\{user}', 'C:\\Users\\$USER\\', '~/<project>', '/home/[a-z]+/', 'if (/\\/home\\//.test(dir)) return', '/\\/(?:home|Users)\\/[^/]+\\//', '$HOME/.config', '${HOME}/.config/x', '$HOME',
     'In /home/public/notes\u2014v2.txt and', 'In /home/public/\u{1f680}.log and', '/home/public/notes.', 'read(/home/public/notes(more))', 'desk@public.test', '/\\S+@\\S+\\.\\S+/', '/[\\w.]+@[\\w.]+\\.[a-z]+/', "'~/.config/x'", 'on [main] and [K]',
     "'50%20off'", 'printf("%d/%s\\n", a, b)', "text.split('\\n')", "'\\u001b[31mred\\u001b[0m'", 'left-pad@1.2.3', 'git log -Sword --format=%H%x00', 'a/b or c/d', '100% of 5 % and %zz %ff', '\\u{110000} \\xZZ',
     '"/home/public/notes"', 'src/index.js', 'see x/../ledger or 1/22/333', '#!/usr/bin/env node', 'in the clients folder', 'the ledger.js file', 'quiet tool never answered']

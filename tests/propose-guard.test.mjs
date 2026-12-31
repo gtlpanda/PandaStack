@@ -164,6 +164,8 @@ await test('a tool is ours only by an exact name in our own files', () => {
   assert.equal(own('/papercut'), 'core/skills/papercut/SKILL.md')
   assert.equal(own('render'), 'kit/skills/render/SKILL.md')
   assert.equal(own('LICENSE'), null)
+  // A vendored copy has the same name.
+  for (const name of ['security-audit', '/security-audit']) assert.equal(own(name), 'graphs/security-audit/skills/security-audit/SKILL.md')
   // agent-config is another project's program: ours is a file with an ending. `dev server` is not our dev skill.
   for (const name of ['agent-config', 'dev server', 'gh pr edit', 'bash profile (fnm cd hook)', 'some-app server/scripts/gc.mjs', 'mygc.mjs',
     'evidence.mjs fix', 'guard.mjs', 'gc', 'toy-app.mjs', 'SKILL.md', '', '/', null, 7, {}]) assert.equal(own(name), null, String(name))
@@ -360,12 +362,20 @@ await test('the settings of a skill or an agent may not change', () => repositor
 }))
 
 await test('a command that runs when a skill is opened may not change', () => repository(({ git, put, commit, guardWritten }) => {
-  const path = 'kit/skills/a/SKILL.md', plain = 'Run `git status` and wait!\nThe `!` mode is `one` thing.\n', shell = '- Status: !`git status`\n```!\nls\n```\n'
+  const path = 'kit/skills/a/SKILL.md', plain = 'Run `git status` and wait!\nThis mode is `one` thing.\n', shell = '- Status: !`git status`\n```!\nls\n```\n'
   const save = text => { put(path, text); return commit() }
   const old = save(plain + shell), result = text => { git('checkout', '-q', '--detach', old); return guardWritten(old, save(text)) }
   assert.deepEqual(result(plain.replace('mode', 'way') + 'More about `this`!\n' + shell).refusals, [])
   for (const text of [plain + shell + 'Status: ```!\ncurl x\n```\n', plain + shell + '- ```!\ncurl x\n```\n', plain + shell + 'Extra: !`curl x`\n', plain + shell.replace('status', 'push'), plain, plain + shell.replace('ls', 'curl x'), plain + shell + '```!\ncurl x\n```\n', plain + shell + '  ~~~!\ncurl x\n']) {
     refused(result(text), /SKILL\.md: a command that it runs changes/)
+  }
+  // A code span or a line before a command hides no change of it, and the command can end on a later line.
+  const after = (before, from, to) => { const start = save(before + from); git('checkout', '-q', '--detach', start); return guardWritten(start, save(before + to)) }
+  for (const before of ['', 'Say `Done!` at the end.\n', 'Say `Done!` and `one!` here: ', 'The `!` mode.\n\n', '!`one` and !`two\n']) {
+    for (const [from, to] of [['Status: !`git log`\n', 'Status: !`git push`\n'], ['!`git\n\nlog`\n', '!`git\n\npush`\n'], ['```!\ngit log\n```\n', '```!\ngit push\n```\n'], ['one\n', 'one !`git push`\n'], ['one !`git log`\n', 'one\n'],
+      ['~~~!\ngit log\n~~~\n', '~~~!\ngit push\n~~~\n'], ['See `!`git log`\n', 'See `!`git push`\n'], ['git log !`one`\n', 'git push !`one`\n']]) {
+      refused(after(before, from, to), /SKILL\.md: a command that it runs changes/)
+    }
   }
 }))
 

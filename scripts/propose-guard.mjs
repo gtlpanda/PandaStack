@@ -76,7 +76,7 @@ export function ownTool(tool, files) {
   const programs = files.filter(file => basename(file) === program && !TEST_FILE.test(file) &&
     (/\.(?:[cm]?js|sh)$/.test(file) || file.includes('/bin/')))
   const skill = `/skills/${name.replace(/^\//, '')}/SKILL.md`
-  const found = programs.length ? programs : files.filter(file => file.endsWith(skill))
+  const found = programs.length ? programs : files.filter(file => file.endsWith(skill) && !file.includes('/vendor/'))
   return found.length === 1 ? found[0] : null
 }
 
@@ -111,9 +111,9 @@ const sameHashes = text => text.replace(/("\w*sha256": ?")[a-f0-9]{64}"/gi, `$1$
 // The block at the top of a skill or an agent: its tools, model and when it is used.
 // A block that ends in an unusual way counts to the end of the text.
 const settingsOf = text => (/^\s*---\s*\n[^]*?---/.test(text) ? /^\s*---\s*\n[^]*?\n---[ \t]*\r?(?:\n|$)/.exec(text)?.[0] ?? text : '')
-// The commands that a skill runs when it is opened: !`command`, or a block that starts with ```!, anywhere in a line.
-const COMMANDS = [/(?<!`)!`[^`]+`/g, /`{3,}![^]*?(?:`{3,}|$(?![^]))/g, /~{3,}![^]*?(?:~{3,}|$(?![^]))/g]
-const commandsOf = text => COMMANDS.flatMap(pattern => text.match(pattern) ?? []).join('\n')
+// From the first line that can hold a command a skill runs when it is opened, !`command` or a block that starts with ```!, to the
+// end. Where such a command ends is not read: any change there is refused.
+const commandsOf = text => /^.*(?:!`|(?:`{3,}|~{3,})!)[^]*/m.exec(text)?.[0] ?? ''
 
 function fileRefusal(repo, base, commit, file, frozen) {
   const { path, before, after, status, binary } = file
@@ -142,7 +142,7 @@ const PLACEHOLDER = /\$?(?:<[\w-]+>|\{[\w-]+\}|\[[\w-]+\]|\([\w-]+\))/
 const HOME_START = /(?:\/(?:home|Users|root)\/|(?<![\w.-])\/users\/|(?<=\/mnt\/[a-z])\/users\/|[A-Za-z]:\\{1,4}(?:Users|users|USERS)\\{1,4}|\\{1,2}(?:home|Users)\\{1,2}|(?<![\w~])~[A-Za-z_][\w.-]*\/|(?:(?<![\w~])~|\$\{?HOME\}?)\/(?!\.))/
 const HOME = new RegExp(`${HOME_START.source}(?:(?<=[/\\\\])${PLACEHOLDER.source}|[^\\s'"\`<>()[\\]{},;:])+`, 'g')
 // `/home/\w+`, `/home/.*`, `/home/$USER` and `/home/<user>` name nobody.
-const namesNobody = path => !/[\p{L}\p{N}]/u.test(path.replace(/\\[dswDSWbBp]|\$[A-Z_]+/g, '').replace(new RegExp(PLACEHOLDER, 'g'), '').replace(/(?:home|users|root)[/\\]+/gi, ''))
+const namesNobody = path => !/[\p{L}\p{N}]/u.test(path.replace(/\\[dswDSWbBp]|\$[A-Z_]+/g, '').replace(new RegExp(PLACEHOLDER, 'g'), '').replace(/(?:[a-z]:\\+)?(?:home|users|root)[/\\]+/gi, ''))
 // The last part starts with a letter: `name@1.2.3` and `name@1.0.0-beta` are packages.
 const EMAIL = /(?<![\p{L}\p{N}_.+-])[\p{L}\p{N}_.+-]+@(?:[\p{L}\p{N}_-]+\.)+\p{L}[\p{L}\p{N}_-]*/gu
 const MAX_LINE = 2000
