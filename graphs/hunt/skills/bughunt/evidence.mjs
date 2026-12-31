@@ -374,32 +374,47 @@ function checkoutsOf(repo) {
   const listed = git(repo, ['worktree', 'list', '--porcelain']).stdout.split('\n').filter(line => line.startsWith('worktree ')).map(line => line.slice(9))
   return [...new Set([repo, ...listed].filter(root => existsSync(join(root, '.git'))).map(root => realpathSync(root)))].sort((a, b) => b.length - a.length)
 }
+// Whether Git tracks a link at this place in one of the checkouts. The place is asked as it is written: Git knows it in its
+// index, also where a link of the user now stands for one of the folders above it.
+function isCommittedLink(checkouts, place) {
+  const root = checkouts.find(checkout => place.startsWith(checkout + sep))
+  if (!root) return false
+  // Git runs at the root and is told where its folder is. In a folder further down it would look for one, and a commit
+  // can hold a folder that Git takes for a repo, with settings that run commands. No commit can hold a .git.
+  // icase: a file system can take Node_Modules for node_modules.
+  const path = relative(root, place)
+  const tracked = git(root, [`--git-dir=${join(root, '.git')}`, `--work-tree=${root}`, 'ls-files', '-z', '--recurse-submodules', '--', `:(icase,literal)${path}`])
+  // Where the user put a link in place of a tracked folder, Git lists the files below it, and no link.
+  return !tracked.ok || tracked.stdout.split('\0').some(file => file && file.split('/').length === path.split(sep).length)
+}
 // Whether the way to a path goes through a link that Git tracks in a checkout of this repo: such a link came with a
 // commit, and could lead to any folder of the user. It follows the path as the kernel does. Any other link is the user's
-// own, such as a node_modules that leads to the one of another checkout. The path must exist.
+// own, such as a node_modules that leads to the one of another checkout, or a folder that was moved to another disk. What
+// lies below such a link has more than one place, and Git is asked about each of them. The path must exist.
 export function throughCommittedLink(repo, path) {
-  let real = sep, checkouts
-  const names = path.split(sep)
-  while (names.length) {
-    const name = names.shift(), next = name === '..' ? dirname(real) : join(real, name)
-    if (!lstatSync(next).isSymbolicLink()) { real = next; continue }
-    checkouts ??= checkoutsOf(repo)
-    const root = checkouts.find(checkout => next.startsWith(checkout + sep))
-    if (root) {
-      // Git runs at the root and is told where its folder is. In a folder further down it would look for one, and a commit
-      // can hold a folder that Git takes for a repo, with settings that run commands. No commit can hold a .git.
-      // icase: a file system can take Node_Modules for node_modules.
-      const place = relative(root, next)
-      const tracked = git(root, [`--git-dir=${join(root, '.git')}`, `--work-tree=${root}`, 'ls-files', '-z', '--recurse-submodules', '--', `:(icase,literal)${place}`])
-      // Where the user put a link in place of a tracked folder, Git lists the files below it, and no link.
-      if (!tracked.ok || tracked.stdout.split('\0').some(file => file && file.split('/').length === place.split(sep).length)) return true
+  let checkouts
+  // `at`: the real folder, and every place under which the way came to it. Null once a committed link was met.
+  const follow = (at, names) => {
+    for (const name of names) {
+      if (name === '' || name === '.') continue
+      if (name === '..') {
+        const real = dirname(at.real)
+        at = { real, places: [...new Set([real, ...at.places.map(place => dirname(place)).filter(place => realpathSync(place) === real)])] }
+        continue
+      }
+      const real = join(at.real, name), places = at.places.map(place => join(place, name))
+      if (!lstatSync(real).isSymbolicLink()) { at = { real, places }; continue }
+      checkouts ??= checkoutsOf(repo)
+      if (places.some(place => isCommittedLink(checkouts, place))) return null
+      const target = readlinkSync(real), end = follow(isAbsolute(target) ? TOP : at, target.split(sep))
+      if (!end) return null
+      at = { real: end.real, places: [...new Set([...end.places, ...places])] }
     }
-    const target = readlinkSync(next)
-    if (isAbsolute(target)) real = sep
-    names.unshift(...target.split(sep))
+    return at
   }
-  return false
+  return follow(TOP, path.split(sep)) === null
 }
+const TOP = { real: sep, places: [sep] }
 // What a node_modules path of the repo holds, or null when there is no folder that can be read. A commit does not choose
 // it: what a tracked link leads to is not the repo's packages, and can be so large that the run never starts.
 function installedEntries(repo, path) {

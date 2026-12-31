@@ -1,7 +1,7 @@
 // A replay gives the test of a finding the same packages as a normal hunt, also when Git tracks a node_modules link.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test as nodeTest } from 'node:test'
@@ -79,5 +79,33 @@ await test('a replay follows a tracked node_modules link only where a normal hun
     const verdicts = hunt => Object.fromEntries(Object.entries(cases).map(([name, hunts]) => [name, hunts[hunt].verdict]))
     assert.deepEqual(verdicts('replay'), verdicts('normal'),
       `BUGHUNT-F2 a replay follows a tracked node_modules link that a normal hunt refuses: ${JSON.stringify(cases, null, 2)}`)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+await test('a replay copy gets no packages through a tracked link below a folder that the user moved', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'hunt-copy-moved-folder-')))
+  try {
+    const repo = join(root, 'source')
+    put(join(root, 'shared/node_modules/outer/index.js'), '')
+    for (const app of ['app', 'own']) put(join(repo, app, 'package.json'), '{}')
+    symlinkSync(join(root, 'shared/node_modules'), join(repo, 'app/node_modules'))
+    gitRead(repo, ['init', '-q', '-b', 'main'])
+    gitRead(repo, ['add', '-f', '.'])
+    gitRead(repo, ['-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', 'commit', '-qm', 'base'])
+    const head = gitRead(repo, ['rev-parse', 'HEAD'])
+    symlinkSync(join(root, 'shared/node_modules'), join(repo, 'own/node_modules')) // the user's own: not tracked
+    mkdirSync(join(root, 'data'))
+    for (const app of ['app', 'own']) { renameSync(join(repo, app), join(root, 'data', app)); symlinkSync(join(root, 'data', app), join(repo, app)) }
+
+    const copy = join(root, 'copy')
+    // The commit without the link: what is in the copy then came from the user's folders.
+    gitRead(repo, ['checkout', '-q', '--orphan', 'plain'])
+    gitRead(repo, ['rm', '-q', '--cached', 'app/node_modules'])
+    gitRead(repo, ['-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', 'commit', '-qm', 'plain'])
+    const plain = gitRead(repo, ['rev-parse', 'HEAD'])
+    gitRead(repo, ['symbolic-ref', 'HEAD', 'refs/heads/main'])
+    gitRead(repo, ['read-tree', head])
+    copyHunted({ root: repo, common: join(repo, '.git') }, { head: plain, mergeBase: plain }, copy)
+    assert.deepEqual(['app', 'own'].map(app => existsSync(join(copy, app, 'node_modules/outer'))), [false, true])
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

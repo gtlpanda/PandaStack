@@ -93,7 +93,7 @@ export function privateFilesArgs(writable, repo, ownRoot = false) {
   const home = ownRoot ? homeToView(routes(inHome())[0]?.real, shared, untrusted) : null
   const quiet = folder => !inAny(shared, folder) || !holdsSocket(folder)
   const views = realFolders(routes(caches(path)).map(route => route.real)).filter(folder => !untrusted.some(other => other === folder || inside(other, folder)) && quiet(folder))
-    .filter(folder => !home || (folder !== home && !inside(home, folder)))
+    .filter(folder => !home || !shownBy(home, shared, folder))
   if (home) views.push(home)
   // Only what lies in a private folder, or in a view, has to be put back.
   const needed = realFolders(chosen.map(route => route.real)).filter(folder => inAny([...shared, ...views], folder))
@@ -114,6 +114,10 @@ export function privateFilesArgs(writable, repo, ownRoot = false) {
   return { args: [stash, ...rootArgs, ...lists.flatMap(list => [String(list.length), ...list])], open: [...own, ...shared, ...(root ? [root.run] : [])], shared, views, root,
     env: { TMPDIR: temporary } }
 }
+
+// Whether the view of the home folder shows this folder. An empty shared folder in the home folder hides what lies in it.
+const shownBy = (home, shared, folder) => folder === home
+  || (inside(home, folder) && !shared.some(hidden => inside(home, hidden) && (hidden === folder || inside(hidden, folder))))
 
 // The home folder, when it can be a view as a whole.
 function homeToView(home, shared, untrusted) {
