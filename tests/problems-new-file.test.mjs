@@ -24,9 +24,9 @@ function failures(fn) {
     assert.equal(real.status, 128)
     const state = join(root, '.git/bughunt/sample'), run = join(state, 'native/hunt-1')
     mkdirSync(run, { recursive: true })
-    const count = ({ command = `git show ${base}:added.txt`, exit = 128, output = real.stderr, target = { head: base, mergeBase: base } } = {}) => {
-      writeFileSync(join(state, 'intake.json'), JSON.stringify({ repo: root, target }))
-      writeFileSync(join(run, 'result.json'), '{"status":"pass","history":[]}')
+    const count = ({ command = `git show ${base}:added.txt`, exit = 128, output = real.stderr, mergeBase = base } = {}) => {
+      writeFileSync(join(state, 'intake.json'), JSON.stringify({ repo: root, target: { head: base, mergeBase: base } }))
+      writeFileSync(join(run, 'result.json'), JSON.stringify({ status: 'pass', history: [], mergeBase }))
       writeFileSync(join(run, '001-skeptic.jsonl'), [1, 2, 3].map(id => JSON.stringify({ type: 'item.completed',
         item: { id: String(id), type: 'command_execution', command, exit_code: exit, aggregated_output: output } })).join('\n') + '\n{"type":"turn.completed"}\n')
       const listed = spawnSync(process.execPath, [cli, 'problems', '--repo', root, '--json'], { encoding: 'utf8', env: { ...process.env, PANDASTACK_PAPERCUT_DIR: join(root, 'none') } })
@@ -46,11 +46,12 @@ await test('tests/problems-new-file.test.mjs — a file that is new in the chang
 await test('every other exit 128 is still a failed command', () => failures(({ count, base, real }) => {
   const other = 'b'.repeat(40)
   assert.equal(count({ output: `fatal: path 'typo' does not exist in '${base}'\n` }), 3)
-  assert.equal(count({ target: { head: base, mergeBase: other } }), 3, 'another commit than the merge-base')
-  assert.equal(count({ target: null }), 3, 'a hunt that names no merge-base')
-  assert.equal(count({ target: { mergeBase: 'HEAD' }, output: real.replace(base, 'HEAD') }), 3)
+  assert.equal(count({ mergeBase: other }), 3, 'another commit than the merge-base')
+  assert.equal(count({ mergeBase: null }), 3, 'a hunt that names no merge-base')
+  assert.equal(count({ mergeBase: 'HEAD', output: real.replace(base, 'HEAD') }), 3)
   assert.equal(count({ output: `other text\n${real}` }), 3, 'more than Git\'s one line')
   assert.equal(count({ output: `${real}fatal: bad object\n` }), 3)
+  assert.equal(count({ output: `Schwerwiegend: Pfad 'added.txt' existiert auf dem Datenträger, aber nicht in '${base}'\n` }), 3, 'a translated message is not recognized')
   assert.equal(count({ output: '' }), 3)
   assert.equal(count({ output: null }), 3)
   assert.equal(count({ exit: 1 }), 3)

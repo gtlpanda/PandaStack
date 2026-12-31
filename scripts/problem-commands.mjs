@@ -1,5 +1,5 @@
 // Classify saved shell command metadata and recognize explicit reads of PandaStack files.
-import { readdirSync, realpathSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { readSavedCommand } from './saved-command.mjs'
 
@@ -44,7 +44,21 @@ function gitExitIsAnswer({ subcommand, args }, output) {
   return flags.every(({ literal }) => literal) ? false : null
 }
 
-export function commandContext(common, directory, intake) {
+// The checkouts Git lists beside the main one. A hunt can have run in any of them, and its record does not say in which.
+// So when PandaStack itself is hunted and also installed from one of them, that run's reads of the installed files are not listed.
+function linkedWorktrees(common) {
+  let names
+  try { names = readdirSync(join(common, 'worktrees')) } catch { return [] }
+  return names.flatMap(name => {
+    try { return [dirname(resolve(common, 'worktrees', name, readFileSync(join(common, 'worktrees', name, 'gitdir'), 'utf8').trimEnd()))] } catch { return [] }
+  })
+}
+
+/**
+ * What the commands of one run are read with. `intake` is the latest one of its branch, and can be from a later run.
+ * `mergeBase` is the one this run saved in its own result; without it no exit 128 is taken as an answer.
+ */
+export function commandContext(common, directory, intake, mergeBase) {
   const state = resolve(common, directory, '../..')
   const repro = join(state, 'repro')
   let findings
@@ -53,11 +67,10 @@ export function commandContext(common, directory, intake) {
     .flatMap(entry => [join(repro, entry.name), join(repro, entry.name, 'adversarial')])
   const tree = join(state, 'tree')
   const candidates = [tree, join(state, 'fix'), ...work].filter(dir => physical(dir))
-  const review = [tree, join(state, 'fix'), basename(common) === '.git' ? dirname(common) : null]
+  const review = [tree, join(state, 'fix'), basename(common) === '.git' ? dirname(common) : null, ...linkedWorktrees(common)]
   for (const path of [intake?.tree, intake?.repo]) {
     if (typeof path === 'string' && isAbsolute(path)) review.push(resolve(path))
   }
-  const { mergeBase } = intake?.target ?? {}
   return { candidates, review: review.filter(Boolean).flatMap(path => [path, physical(path)].filter(Boolean)), mergeBase }
 }
 

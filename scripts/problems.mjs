@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { AGENTS, printable, readReports, scrub, summarize } from '../core/skills/papercut/papercut.mjs'
 import { nativeCommonDirectory } from '../graphs/hunt/skills/bughunt/native-status.mjs'
 import { commandContext, commandFacts, saysNewFile } from './problem-commands.mjs'
-import { readIntake, scanHuntRecords, writeReport } from './provider-report.mjs'
+import { readIntake, readRunResult, scanHuntRecords, writeReport } from './provider-report.mjs'
 
 const usage = 'Usage: pandastack problems [--repo PATH]... [--json]'
 const help = 'Reads saved hunt records and local papercuts. An rg or grep exit 1 is a normal search result.\n' +
@@ -80,7 +80,9 @@ function huntProblems(common, tally, badExits, diagnostic) {
   const steps = [], commands = new Map(), contexts = new Map(), unfinished = new Set()
   const note = (path, message, extra) => diagnostic(join(common, path), message, extra)
   const contextOf = directory => {
-    if (!contexts.has(directory)) contexts.set(directory, commandContext(common, directory, readIntake(common, directory)))
+    if (!contexts.has(directory)) {
+      contexts.set(directory, commandContext(common, directory, readIntake(common, directory), readRunResult(common, directory)?.mergeBase))
+    }
     return contexts.get(directory)
   }
   scanHuntRecords(common, {
