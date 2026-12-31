@@ -18,6 +18,9 @@ import { impactRecord, impactRecordProblems } from './impact-paths.mjs'
 const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
 const BLOCKING = ['CRITICAL', 'HIGH']
 const LENSES = ['logic', 'contract', 'concurrency', 'security', 'errors', 'regression']
+// The step that writes the test of a confirmed finding. A hunt can leave it to another provider, as it can a lens.
+const REPRODUCE = 'reproduce'
+const FILL_STEPS = [...LENSES, REPRODUCE]
 // Who can run a lens. A split hunt assigns a lens to one of them by configuration before the hunt.
 const PROVIDERS = ['codex', 'claude']
 const CONFIDENCE_FLOOR = 60   // a candidate below this is dropped before anyone spends a call on it
@@ -25,7 +28,8 @@ const UNREPRODUCED_CAP = 79   // no finding claims more until a test reproduces 
 const REPRODUCED_CONFIDENCE = 90   // a reproduced finding claims at least this
 const NEAR_LINES = 5          // two reports this close in one file can be the same bug
 // Allowed status moves. A new head sends every finding that was not refuted
-// back to 'candidate' (mergeFindings), outside this table.
+// back to 'candidate' (mergeFindings), outside this table; so does a report of
+// a refuted one that had gone stale.
 const MOVES = {
   verification_status: {
     candidate: ['refuted', 'confirmed', 'contested'],
@@ -106,7 +110,7 @@ function nextFindingId(findings) {
 // re-run never duplicates one: on the same head it only adds its source (a
 // second hunter in this run counts as a duplicate); on a new head the finding
 // takes the new location and evidence and goes back to 'candidate' to be
-// verified again, unless it was refuted. Its reproduction, test results, and
+// verified again, unless it was refuted and had not gone stale since. Its reproduction, test results, and
 // fix belonged to the old head, so they are cleared and its confidence drops
 // back under the cap. Known findings at another head that nothing re-found are
 // marked stale. Returns { findings, added, merged }.
@@ -143,13 +147,14 @@ function mergeFindings(known, candidates, head) {
     }
     seenThisRun.add(match.finding_id)
     if (match.head !== head) {
+      const checkAgain = match.stale || match.verification_status !== 'refuted'
       Object.assign(match, {
         line_range: [...c.line_range], evidence: c.evidence.map(e => ({ ...e })), description: c.description,
         failure_scenario: { ...c.failure_scenario }, head, stale: false,
         reproduction_artifact: null, test_results: [], fix_status: 'none', fix_artifact: null,
         confidence: Math.min(match.confidence, UNREPRODUCED_CAP),
       })
-      if (match.verification_status !== 'refuted') {
+      if (checkAgain) {
         match.history.push({ field: 'verification_status', from: match.verification_status, to: 'candidate', why: `re-found at a new head ${head}` })
         match.verification_status = 'candidate'
       }
@@ -193,7 +198,7 @@ function transition(f, field, to, why) {
 // ---- end shared ----
 
 export {
-  SEVERITIES, BLOCKING, LENSES, PROVIDERS, CONFIDENCE_FLOOR, UNREPRODUCED_CAP, REPRODUCED_CONFIDENCE, MOVES,
+  SEVERITIES, BLOCKING, LENSES, REPRODUCE, FILL_STEPS, PROVIDERS, CONFIDENCE_FLOOR, UNREPRODUCED_CAP, REPRODUCED_CONFIDENCE, MOVES,
   candidateProblems, sameFinding, mergeFindings, transition, touchedByChange, WROTE_THESE_LINES,
 }
 
@@ -220,6 +225,23 @@ export const declinedBy = row => row?.status !== 'not_covered' ? null : row.decl
 // The one rule for who may take a lens this hunt left uncovered: the provider it was assigned to, else, for a declined
 // lens, the one that did not decline it. Null when the lens is open to nobody by this rule.
 export const takerOf = row => row?.assignedTo ?? (declinedBy(row) ? PROVIDERS.find(p => p !== declinedBy(row)) : null)
+// The same rule for the test of a finding: only a confirmed one whose test was assigned elsewhere or declined is open.
+export const testTakerOf = f => {
+  const test = f?.reproduction_artifact
+  if (!test || test.written !== false || f.stale || f.verification_status !== 'confirmed') return null
+  const known = provider => PROVIDERS.includes(provider) ? provider : undefined
+  return takerOf({ status: 'not_covered', assignedTo: known(test.assignedTo), declinedBy: known(test.declinedBy) })
+}
+// Why a ledger's or a result's fill claim is malformed, or null. owed: the ids of the hunt's findings a reproduce fill was given.
+function fillClaimProblem(fill) {
+  const distinct = list => Array.isArray(list) && list.length > 0 && new Set(list).size === list.length
+  if (!fill || typeof fill !== 'object' || !distinct(fill.lenses) || !fill.lenses.every(x => FILL_STEPS.includes(x)) || !PROVIDERS.includes(fill.provider)) {
+    return `fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`
+  }
+  if (!fill.lenses.includes(REPRODUCE)) return fill.owed === undefined ? null : `fill.owed goes only with ${REPRODUCE}`
+  return distinct(fill.owed) && fill.owed.every(id => typeof id === 'string' && /^F[1-9][0-9]*$/.test(id)) ? null
+    : `a ${REPRODUCE} fill must list the distinct ids of its findings in owed`
+}
 const isStepList = d => Array.isArray(d) && d.length > 0 && d.every(x => typeof x === 'string' && x)
 
 // Problems with a ledger, as plain strings; empty means it is sound.
@@ -232,13 +254,12 @@ export function ledgerProblems(l) {
   if (typeof l.key !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(l.key)) p.push(`key must be a slug, got ${JSON.stringify(l.key)}`)
   if (!Array.isArray(l.findings)) return [...p, 'findings must be a list']
   if (!Array.isArray(l.runs)) p.push('runs must be a list')
-  if (l.fill !== undefined && !(l.fill && typeof l.fill === 'object' && Array.isArray(l.fill.lenses) && l.fill.lenses.length
-    && l.fill.lenses.every(x => LENSES.includes(x)) && new Set(l.fill.lenses).size === l.fill.lenses.length && PROVIDERS.includes(l.fill.provider))) {
-    p.push(`fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
-  }
+  const fillProblem = l.fill === undefined ? null : fillClaimProblem(l.fill)
+  if (fillProblem) p.push(fillProblem)
   if (!Array.isArray(l.coverage)) p.push('coverage must be a list')
   else l.coverage.forEach((c, i) => {
     if (!c || typeof c !== 'object') return void p.push(`coverage[${i}] must be an object`)
+    if (c.lens === REPRODUCE) p.push(`coverage[${i}]: ${REPRODUCE} is no lens; the findings say which tests are open`)
     if (!COVERAGE_STATUSES.includes(c.status)) p.push(`coverage[${i}].status must be one of ${COVERAGE_STATUSES.join(', ')}`)
     if ('provider' in c && !PROVIDERS.includes(c.provider)) p.push(`coverage[${i}].provider must be one of ${PROVIDERS.join(', ')}`)
     if ('declinedBy' in c) {
@@ -325,10 +346,11 @@ export function saveRun(ledger, intake, result, at, started = null) {
   // or null is a fill claim).
   const fill = result.fill === undefined || result.fill === null ? null : result.fill
   if (fill !== null && (ledger.runs || []).length) throw new Error('a fill saves its own ledger; this ledger already holds a run')
-  if (fill !== null && (!fill || typeof fill !== 'object' || !Array.isArray(fill.lenses) || !fill.lenses.length || !fill.lenses.every(x => LENSES.includes(x))
-    || new Set(fill.lenses).size !== fill.lenses.length || !PROVIDERS.includes(fill.provider))) {
-    throw new Error(`a fill must name distinct lenses and a provider (${PROVIDERS.join(' or ')})`)
-  }
+  const fillProblem = fill === null ? null : fillClaimProblem(fill)
+  if (fillProblem) throw new Error(fillProblem.startsWith('a ') ? fillProblem : `a ${fillProblem}`)
+  const lost = result.status === 'done' ? (fill?.owed ?? []).filter(id => !result.findings.some(f => f?.finding_id === id)) : []
+  if (lost.length) throw new Error(`the fill lost the findings it was given: ${lost.join(', ')}`)
+  const fillRecord = fill && { lenses: [...fill.lenses], provider: fill.provider, ...(fill.owed ? { owed: [...fill.owed] } : {}) }
   // A decline that cannot be read is refused, never dropped: without it the step could be sent to that provider again.
   const declined = Array.isArray(result.declined) && !result.declined.length ? undefined : result.declined
   if (declined !== undefined && !isStepList(declined)) throw new Error('the run result\'s declined must be a list of step labels')
@@ -345,7 +367,7 @@ export function saveRun(ledger, intake, result, at, started = null) {
     : { ...ledger, target: ledger.target || intake.target }
   next.status = result.status || null
   next.reason = result.reason || null
-  if (fill !== null) next.fill = { lenses: [...fill.lenses], provider: fill.provider }
+  if (fill !== null) next.fill = fillRecord
   if (finished) {
     if (result.reproductionSkipReason) next.reproductionSkipReason = result.reproductionSkipReason
     else delete next.reproductionSkipReason
@@ -359,7 +381,7 @@ export function saveRun(ledger, intake, result, at, started = null) {
     // bughunt-flow sets capped when it dropped new findings over its cap: the list this run saved is not every finding
     // it made. Any value but undefined or false counts. (incomplete, any node that returned nothing, drops no finding.)
     ...(result.capped !== undefined && result.capped !== false ? { capped: true } : {}),
-    ...(fill !== null ? { fill: { lenses: [...fill.lenses], provider: fill.provider } } : {}),
+    ...(fill !== null ? { fill: fillRecord } : {}),
     ...(declined ? { declined: [...declined] } : {}),
   }
   // Ordinary run metadata. A result copied from another intake cannot move
@@ -367,8 +389,8 @@ export function saveRun(ledger, intake, result, at, started = null) {
   if (finished && typeof intake.at === 'string' && result.startedAt === intake.at) {
     const lenses = next.routing?.lenses, routed = intake.lenses?.routed
     run.startedAt = intake.at
-    // A split hunt (a run with an assigned lens, or a fill) is never an ordinary full hunt.
-    run.full = fill === null && !next.coverage.some(c => c.assignedTo) && result.head === run.head && !result.incremental && !result.budgetStop && !result.incomplete
+    // A split hunt (a run that left a lens or a test to another provider, or a fill) is never an ordinary full hunt.
+    run.full = fill === null && !next.coverage.some(c => c.assignedTo) && !next.findings.some(f => f.head === run.head && f.reproduction_artifact?.assignedTo) && result.head === run.head && !result.incremental && !result.budgetStop && !result.incomplete
       && !intake.target.skipped?.operatorGlobs?.length
       && Array.isArray(lenses) && Array.isArray(routed) && routed.every(lens => lenses.includes(lens))
       && Array.isArray(result.history) && result.history.some(h => h.node === 'impact') && !result.history.some(h => h.error)
