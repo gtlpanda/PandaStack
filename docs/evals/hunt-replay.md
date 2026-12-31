@@ -34,14 +34,17 @@ This prints the plan and sends nothing. **`--run` starts real, paid model steps.
 - **Same inputs:** the step gets the saved finding and the skeptic's or referee's saved reason. A finding on a change to
   documents only is replayed as if the impact map had asked for its hunter, as it did then.
 - **Sources are only read.** Work happens in private copies, removed at the end and on a stop signal. A stop before
-  the first step leaves no `--out`, so the same command can run again. The exception is installed `node_modules`: they are shared with the source, as in a normal hunt, so a test
-  tool that writes a cache there writes in the source's folder.
+  the first step leaves no `--out`, so the same command can run again. The exception is installed `node_modules`: they are
+  shared with the source, as in a normal hunt. With a version that does not limit what a test writes, a tool that writes a
+  cache there writes in the source's folder.
+- **Keep the source out of temporary folders.** A version that limits what a test writes gives it an empty `/tmp`, so the
+  shared packages of a source in there are missing, and every test that needs one ends as `ERROR`.
 
 - **The host runs nothing a model step can write to.** The copies and logs are in a private folder beside the holds, wherever
   `--out` is, and are put in `--out` only after the last step. Codex steps get no extra writable folders from your Codex
   settings. They lose the temporary folders too if the holds, a version or any hunted repository of the replay is in one.
-  **Not covered:** the test a model wrote, when `evidence.mjs` runs it. As in every hunt, it has no network but can
-  write wherever you can, also in the copies.
+  **Not covered:** the test a model wrote, when `evidence.mjs` runs it. It has no network. If its version limits files and
+  this host can do that, it writes only in its own folders; else it can write wherever you can, also in the copies.
 
 A hold is one file in `~/.local/state/pandastack/hunt-replay/holds`, named after its branch and commit. One marked
 `pending` means the answer was lost, for example because the replay was killed. One marked
