@@ -556,8 +556,9 @@ ledger.
   - **A root of its own:** where Linux allows it, the run also gets a new `/`,
     and its export lies at `/work/suite`. Your whole home folder is a view: the
     run can write anywhere in it but in the repo, and all of that stays in
-    memory and is gone when it ends. A test in a run sees `/` and `/home` as
-    yours: it cannot conclude who owns them on your machine.
+    memory and is gone when it ends. A test in a run sees the root folder and
+    the ones above your home folder as yours: it cannot conclude who owns them on
+    your machine.
   - **Which limit a run had** is in its record. First a root of its own is tried
     (`files_root: "own"`), then the same limit on the root of the machine
     (`files_root: "machine"`, with the reason in `files_root_problem`), for
