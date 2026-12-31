@@ -17,7 +17,7 @@ import { FINDINGS_FAILED } from './audit-run.mjs'
 import { HISTORY_FILE, MAX_REPLACEMENT_ROUNDS, MAX_TRIES, RECORD_UNRESOLVED, agentId, commitFindings, decisionsOf, finalRecords, finishRun, historyOf, materialChanges, needsPhase5, recordAgent, recordProblems, retained, saveDecisions, transitionProblem } from './audit-findings.mjs'
 import { parts } from './blocks.mjs'
 import { bounded, syncLedger } from './audit-verdicts.mjs'
-import { STEPS, declinedBy, endWithout, isDeclined } from './declined-steps.mjs'
+import { STEPS, declinedBy, endWithout, isDeclined, markLost } from './declined-steps.mjs'
 
 const isObj = v => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isText = v => typeof v === 'string' && v.trim() !== ''
@@ -38,9 +38,11 @@ const idOf = e => (slotOf(e) === 'phase5' ? agentId('r', e.n, { attempt: triesIn
 const stepOf = e => (slotOf(e) === 'phase5' ? STEPS.verify : STEPS.replacement)(e.fingerprint)   // its name in declined-steps.mjs
 const subjectOf = e => (slotOf(e) === 'phase5' ? e.record : e.phase5.replacement.record)
 
+const markRemovedLost = (runDir, entries) => markLost(runDir, entries.filter(e => e.phase5?.state === 'removed').map(e => ({ step: stepOf(e), reason: e.phase5.reason })))
 export function verifyInput(runDir, run) {
   let decisions = decisionsOf(runDir)
   if (!decisions) refuse('decisions.json is missing: write-findings ran without validation')
+  markRemovedLost(runDir, decisions.entries)
   // findings.json is derived from decisions.json. It lags when a write after a saved decision failed (a rename, a validator timeout, a crash): rebuild it from the
   // decisions instead of refusing forever. A rebuild that fails again throws, and the next plan tries again.
   if (!isDeepStrictEqual(finalRecords(decisions), run.findings)) {
@@ -189,10 +191,7 @@ export function applyVerify({ runDir, run, stage, input, result, event, notes, r
   saveDecisions(runDir, out)
   writeJson(join(runDir, HISTORY_FILE), history)
   const removed = entries.filter(e => e.phase5?.state === 'removed' && input.items.some(i => i.fingerprint === e.fingerprint))
-  // Told from the entry, not from this call: applied again after a crash, the entries are already removed.
-  const lost = removed.filter(e => e.phase5.attempts.at(-1)?.kind === 'declined')
-  endWithout(runDir, lost.map(stepOf))
-  for (const e of removed) if (!lost.includes(e)) markIncomplete(runDir, e.phase5.reason)
+  markRemovedLost(runDir, removed)
   // A replacement applied or a record removed changes the final records: the ledger says which candidate is unresolved, findings.json is rewritten through both validators.
   // Compared with the file on disk, not with the decisions as they were: an apply that is run again after a crash finds its decisions already saved and findings.json not.
   let writeFailed = false

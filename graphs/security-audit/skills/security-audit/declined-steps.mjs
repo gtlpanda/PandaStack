@@ -49,3 +49,12 @@ export function endWithout(runDir, steps) {
   if (steps.length) markIncomplete(runDir, PROVIDER_DECLINED)
   return why
 }
+/**
+ * Marks the run for what it has lost, each `{ step, reason }` for its own reason: a declined one is a gap, any other its reason to be incomplete. Told from the saved entries, not from what is
+ * known by now of a step, and harmless to repeat: a planner calls it first, because the step before it can have been cut off between saving a loss and marking the run for it.
+ */
+export function markLost(runDir, lost) {
+  const why = declinedBy(runDir), declined = lost.filter(l => l.reason === why)
+  endWithout(runDir, declined.map(l => l.step))
+  for (const l of lost) if (!declined.includes(l)) markIncomplete(runDir, l.reason)
+}
