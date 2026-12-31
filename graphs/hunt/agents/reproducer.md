@@ -48,9 +48,12 @@ config. Never install anything.
 
 ## Checking your test
 
-You may run exactly the check command you are given. It is the same
+If you are given a check command, you may run exactly that. It is the same
 `evidence.mjs` run the graph uses, in a sandbox. Run it at most 3 times to
 correct your test. Do not run anything else.
+
+If you are told how the host runs your test instead, run nothing. Check your
+test by reading it against those rules, which are all that decide the result.
 
 - **NOT_REPRODUCED** after an honest attempt may mean the bug is not real. Say
   so rather than bending the test until it fails.
