@@ -100,14 +100,14 @@ test("frozen input changes still block before any focused command", t => {
 });
 
 
-test("Codex builder reports commit-only success without claiming broad review passed", t => {
+test("Codex builder reports commit-only success without claiming broad review passed", async t => {
   const { config } = fixture(t);
   config.deliveryMode = "pr-first";
   mkdirSync(path.join(config.root, config.stateDir), { recursive: true });
   const docBefore = JSON.parse(readFileSync(path.join(config.root, "features.json"), "utf8"));
   const base = head(config.root), logs = [];
   writeFileSync(path.join(config.root, "PROGRESS.md"), "# progress\n## current — focused implementation\n");
-  finishCodexBuilder(config, { feature: docBefore.features[0], base, docBefore,
+  await finishCodexBuilder(config, { feature: docBefore.features[0], base, docBefore,
     exitCode: 0, result: { subtype: "success" }, log: message => logs.push(message) });
   assert.notEqual(head(config.root), base);
   assert.equal(JSON.parse(readFileSync(path.join(config.root, "features.json"), "utf8")).features[0].passes, true);
@@ -115,7 +115,7 @@ test("Codex builder reports commit-only success without claiming broad review pa
   assert.doesNotMatch(logs.join("\n"), /host gate: PASS|review: PASS/);
 });
 
-test("Codex review still uses full gate and cannot commit a fabricated review pass", t => {
+test("Codex review still uses full gate and cannot commit a fabricated review pass", async t => {
   const { config } = fixture(t);
   config.deliveryMode = "pr-first";
   // Existing passes-only fixture edit is excluded from this review-only case.
@@ -127,7 +127,7 @@ test("Codex review still uses full gate and cannot commit a fabricated review pa
   config.commitGate = [{ name: "focused", command: "exit 0" }];
   const base = head(config.root), logs = [];
   writeFileSync(path.join(config.root, "PROGRESS.md"), "# progress\nreview notes\n");
-  finishCodexReview(config, { base, exitCode: 0, result: { subtype: "success" }, log: message => logs.push(message) });
+  await finishCodexReview(config, { base, exitCode: 0, result: { subtype: "success" }, log: message => logs.push(message) });
   assert.equal(head(config.root), base);
   assert.match(logs.join("\n"), /host gate: FAIL[\s\S]*full review regression/);
   assert.doesNotMatch(logs.join("\n"), /PASS/);

@@ -205,7 +205,7 @@ test("the gate's memory lives outside the project, and dropping it forgets every
   assert.deepEqual(calls(), ["a"]);
 });
 
-test("Codex: the post-review gate reuses the passes of the tree the review did not change, and says from which commit", (t) => {
+test("Codex: the post-review gate reuses the passes of the tree the review did not change, and says from which commit", async (t) => {
   const { root, config, calls, reset } = fixture(t, { gate: ["a", "b"] });
   config.gateCache = true;
   config.backend = "codex";
@@ -214,7 +214,7 @@ test("Codex: the post-review gate reuses the passes of the tree the review did n
   reset();
   appendFileSync(path.join(root, "PROGRESS.md"), "\nREVIEW 2026-11-12: no drift or defects found\n");
   const logs = [];
-  finishCodexReview(config, { base, exitCode: 0, result: { subtype: "success" }, log: (line) => logs.push(line) });
+  await finishCodexReview(config, { base, exitCode: 0, result: { subtype: "success" }, log: (line) => logs.push(line) });
   assert.deepEqual(calls(), [], "no gate command ran again for a progress-only review");
   assert.match(logs.join("\n"), new RegExp(`review gate: reused 2 PASS result\\(s\\) from ${base.slice(0, 12)}`));
   assert.match(execFileSync("git", ["-C", root, "log", "-1", "--format=%s"], { encoding: "utf8" }), /^chore\(review\)/);
@@ -432,7 +432,7 @@ test("the Stop hook's block reason keeps the failing output when later steps wer
   assert.match(reason, /THE-REAL-FAILURE-LINE\s*$/, "the end of the reason is the end of the failing output");
 });
 
-test("Codex host gate: an affected-scope pass commits the feature and logs what it skipped", (t) => {
+test("Codex host gate: an affected-scope pass commits the feature and logs what it skipped", async (t) => {
   const { root, config, calls } = fixture(t, { gate: ["api", "web"] });
   config.gate[1].paths = ["web/**"];
   config.backend = "codex";
@@ -441,7 +441,7 @@ test("Codex host gate: an affected-scope pass commits the feature and logs what 
   const base = head(root), logs = [];
   writeFileSync(path.join(root, "PROGRESS.md"), "# progress\n## current — built\n");
   writeFileSync(path.join(root, "impl.js"), "1\n");
-  const summary = finishCodexBuilder(config, { feature: docBefore.features[0], base, docBefore, exitCode: 0, result: { subtype: "success" }, log: (line) => logs.push(line), scope: "affected" });
+  const summary = await finishCodexBuilder(config, { feature: docBefore.features[0], base, docBefore, exitCode: 0, result: { subtype: "success" }, log: (line) => logs.push(line), scope: "affected" });
   assert.equal(summary.scope, "affected");
   assert.deepEqual(calls(), ["test:tests/current.test", "api"]);
   assert.match(logs.join("\n"), /Codex host gate: web: skipped \(no path match\)/);
