@@ -69,11 +69,13 @@ export function prBody(backlog, ledger, qaLine, huntLine = null, backend = 'clau
 }
 
 // Pushes the integration branch and returns the open PR's URL, creating the PR
-// when there is none. Throws with the reason.
-export function pushAndOpenPr({ repo, integration, base, gh, title, body, draft = false }) {
+// when there is none. Throws with the reason. A stop during the push opens no PR.
+export async function pushAndOpenPr({ repo, integration, base, gh, title, body, draft = false, stopRequested = async () => false }) {
   if (!git(repo, ['remote', 'get-url', 'origin']).ok) throw new Error('the repo has no origin remote')
   const push = git(repo, ['push', '-q', '-u', 'origin', integration], { timeoutMs: 10 * 60_000 })
   if (!push.ok) throw new Error(`git push failed: ${push.out.trim().slice(0, 500)}`)
+  const noPrAfterStop = async () => { if (await stopRequested()) throw new Error(`${integration} was pushed before the stop, and no PR was opened`) }
+  await noPrAfterStop()
   const open = run(gh, ['pr', 'list', '--head', integration, '--state', 'open', '--json', draft ? 'url,isDraft' : 'url', ...(draft ? [] : ['--jq', '.[0].url'])], { cwd: repo, timeoutMs: 120_000 })
   if (draft) {
     if (!open.ok) throw new Error('could not inspect existing draft PRs; review remains pending')
@@ -85,6 +87,7 @@ export function pushAndOpenPr({ repo, integration, base, gh, title, body, draft 
       return prs[0].url
     }
   } else if (open.ok && open.stdout.trim()) return open.stdout.trim()
+  await noPrAfterStop()
   const made = run(gh, ['pr', 'create', ...(draft ? ['--draft'] : []), '--base', base, '--head', integration, '--title', title, '--body', body], { cwd: repo, timeoutMs: 120_000 })
   const url = made.stdout.trim().split('\n').pop() || ''
   if (!made.ok || !/^https?:\/\//.test(url)) throw new Error(`gh pr create failed: ${made.out.trim().slice(0, 500)}`)

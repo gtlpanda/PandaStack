@@ -48,6 +48,7 @@ import {
 } from './codex-session.mjs'
 import { readCodexResult } from '../../../../autobuild/tool/lib/codex.mjs'
 import { deliverSignals } from '../../../../autobuild/tool/lib/proc.mjs'
+import { cutOff } from '../../../../autobuild/tool/lib/stop.mjs'
 import { detectHostProvider } from '../../../../../core/skills/native-runtime/host-provider.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -190,9 +191,10 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     const r = run('bash', ['-c', `${cfg.notify} "$1"`, 'notify', `build-app ${app}: ${message}`], { timeoutMs: 60_000 })
     if (!r.ok) log(`notify failed (exit ${r.status}): ${r.out.trim().slice(0, 300)}`)
   }
+  let stopping = null // the signal that asked for a stop
   // Waits end early on a stop, so a stop during an hours-long limit wait is prompt.
   let wake = () => {}
-  const sleepMs = ms => new Promise(r => {
+  const sleepMs = ms => stopping ? Promise.resolve() : new Promise(r => {
     const t = setTimeout(r, Math.min(ms, cfg.maxSleepMs))
     wake = () => { clearTimeout(t); r() }
   })
@@ -210,10 +212,9 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
   // A Codex build's session is codex itself or one of the native CLIs it runs.
   if ([cfg.bin, ...(codex ? ['qa-loop.mjs', 'native-cli.mjs'] : [])].some(marker => isOurs(orphan, marker))) { log(`a session an earlier driver started (pid ${orphan}) is still running in ${repo}; stop it first`); return EXIT.locked }
   writeFileSync(files.pid, String(process.pid))
-  let stopping = false
-  const onSignal = () => {
+  const onSignal = (signal = 'SIGTERM') => {
     if (stopping) return
-    stopping = true
+    stopping = signal
     log('stop requested; ending the running session')
     wake()
     stopSessions().catch(() => {})
@@ -225,6 +226,10 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     await deliverSignals()
     return stopping
   }
+  // An end because one of the driver's own commands (Git, gh, the hunt's intake) failed. Ctrl-C reaches those too, so after a
+  // stop it is a stop. Never for changed Git control files: a later run would not notice them.
+  const failed = async (code, state_, message, extra) => await stopRequested()
+    ? end(EXIT.stopped, 'stopped', `stopped by request; ${message}`) : end(code, state_, message, extra)
 
   // A fresh branch from integration for an attempt. One left by a driver that
   // died mid-attempt is kept first, never reset. Returns the attempt's time
@@ -289,9 +294,9 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
         log(`bug hunt skipped: ${prep.skip}`)
         return { line: `The bug hunt did not run: ${prep.skip}.` }
       }
-      if (prep.error === 'intake') return { ended: end(EXIT.brake, 'braked', `the bug hunt's intake failed (${prep.detail}); every slice and the final QA stay landed: run /build-app resume to retry it`) }
-      if (prep.error === 'intake-json') return { ended: end(EXIT.brake, 'braked', `the bug hunt's intake wrote no readable intake.json: ${prep.detail}`) }
-      if (prep.error === 'worktree') return { ended: end(EXIT.gitState, 'failed', `could not create the bug hunt's fix worktree on ${prep.branch}`) }
+      if (prep.error === 'intake') return { ended: await failed(EXIT.brake, 'braked', `the bug hunt's intake failed (${prep.detail}); every slice and the final QA stay landed: run /build-app resume to retry it`) }
+      if (prep.error === 'intake-json') return { ended: await failed(EXIT.brake, 'braked', `the bug hunt's intake wrote no readable intake.json: ${prep.detail}`) }
+      if (prep.error === 'worktree') return { ended: await failed(EXIT.gitState, 'failed', `could not create the bug hunt's fix worktree on ${prep.branch}`) }
       rmSync(files.stopFailure, { force: true })
       writeJson(files.guard, { repo, frozen: frozenFiles(ledger), writable: [], writableDirs: [prep.stateDir] })
       logFile = join(logs, `bughunt-${stamp}.jsonl`)
@@ -317,8 +322,8 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     }
     const landed = await landHunt({ repo, integration, prep, frozen: frozenFiles(ledger), verifyCommand: cfg.verifyCommand, ledger: hl, stopped: () => stopping })
     if (landed.stopped) return { ended: end(EXIT.stopped, 'stopped', keep(`stopped by request during the bug hunt's checks (${huntCost}); every slice and the final QA stay landed`)) }
-    if (landed.problems) return { ended: end(EXIT.brake, 'braked', keep(`the bug hunt's fixes did not pass the driver's checks (${huntCost}): ${landed.problems.join('; ')}`)) }
-    if (landed.ffFailed) return { ended: end(EXIT.gitState, 'failed', keep(`the bug hunt's fixes could not be fast-forwarded onto ${integration}`)) }
+    if (landed.problems) return { ended: await failed(EXIT.brake, 'braked', keep(`the bug hunt's fixes did not pass the driver's checks (${huntCost}): ${landed.problems.join('; ')}`)) }
+    if (landed.ffFailed) return { ended: await failed(EXIT.gitState, 'failed', keep(`the bug hunt's fixes could not be fast-forwarded onto ${integration}`)) }
     const line = bughuntLine(hl, landed.commits > 0)
     writeJson(files.hunt, { head: git(repo, ['rev-parse', integration]).stdout.trim(), line })
     log(`bug hunt: ${landed.commits} verified fix(es) landed on ${integration} (${huntCost})`)
@@ -337,18 +342,18 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       if (noPr) return end(EXIT.done, 'ready_for_pr', `Every slice landed on ${integration}; --no-pr, so nothing was pushed. ${pending}`, { pendingChecks })
       let pr
       try {
-        pr = pushAndOpenPr({ repo, integration, base, gh: cfg.gh, draft: true,
+        pr = await pushAndOpenPr({ repo, integration, base, gh: cfg.gh, stopRequested, draft: true,
           title: `${app}: draft built from the backlog`,
           body: prBody(backlog, ledger, 'Pending: final QA and full regressions must run in the PR before merge.', 'Pending: bug hunt and review must complete before merge.', cfg.backend) })
       } catch (e) {
-        return end(EXIT.pr, 'failed', `Every slice landed, but draft PR delivery failed: ${e.message}. ${pending}`, { pendingChecks })
+        return await failed(EXIT.pr, 'failed', `Every slice landed, but draft PR delivery failed: ${e.message}. ${pending}`, { pendingChecks })
       }
       return end(EXIT.done, 'awaiting_review', `Draft PR is open: ${pr}. ${pending}`, { pr, draft: true, pendingChecks })
     }
     const branch = 'slice/final'
     log(`every slice landed on ${integration}; final QA over the whole branch against ${base}`)
     const stamp = freshBranch('final', branch)
-    if (!stamp) return end(EXIT.gitState, 'failed', `could not create ${branch} from ${integration}`)
+    if (!stamp) return await failed(EXIT.gitState, 'failed', `could not create ${branch} from ${integration}`)
     rmSync(files.finalQa, { force: true })
     rmSync(files.stopFailure, { force: true })
     // The one file in .git the QA session writes: its report.
@@ -407,10 +412,9 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     const checks = sliceChecks({ repo, integration, branch, sliceId: 'final', frozen: frozenFiles(ledger), verifyCommand: cfg.verifyCommand, allowEmpty: true })
     if (report.status !== 'done' || checks.problems.length) {
       setAside(repo, branch, integration, attempt, log)
-      if (await stopRequested()) return end(EXIT.stopped, 'stopped', `stopped by request during the final QA (${qaCost}${foundBy(checks)}); every slice stays landed`)
-      return end(EXIT.brake, 'braked', `the final QA did not pass (${qaCost}; ${report.status}${report.reason ? `: ${report.reason}` : ''}${foundBy(checks)}); every slice stays landed`)
+      return await failed(EXIT.brake, 'braked', `the final QA did not pass (${qaCost}; ${report.status}${report.reason ? `: ${report.reason}` : ''}${foundBy(checks)}); every slice stays landed`)
     }
-    if (!(git(repo, ['checkout', '-q', integration]).ok && git(repo, ['merge', '-q', '--ff-only', branch]).ok)) return end(EXIT.gitState, 'failed', `the final QA fixes could not be fast-forwarded onto ${integration}`)
+    if (!(git(repo, ['checkout', '-q', integration]).ok && git(repo, ['merge', '-q', '--ff-only', branch]).ok)) return await failed(EXIT.gitState, 'failed', `the final QA fixes could not be fast-forwarded onto ${integration}`)
     git(repo, ['branch', '-q', '-D', branch])
     const fixes = git(repo, ['log', '--format=%s', `${base}..${integration}`]).stdout.split('\n').filter(s => s.startsWith('final: ')).length
     const qaLine = `The QA graph ran once over the whole branch against \`${base}\`: ${report.reason || 'done'}${fixes ? ` (${fixes} fix commit${fixes > 1 ? 's' : ''})` : ' (nothing to fix)'}.`
@@ -426,9 +430,9 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     if (noPr) return end(EXIT.done, 'done', `every slice landed on ${integration}, the final QA passed${cfg.bughunt ? ', and the bug hunt ran' : ''}; --no-pr, so nothing was pushed`)
     let pr
     try {
-      pr = pushAndOpenPr({ repo, integration, base, gh: cfg.gh, title: `${app}: built from the backlog`, body: prBody(backlog, ledger, qaLine, huntLine, cfg.backend) })
+      pr = await pushAndOpenPr({ repo, integration, base, gh: cfg.gh, stopRequested, title: `${app}: built from the backlog`, body: prBody(backlog, ledger, qaLine, huntLine, cfg.backend) })
     } catch (e) {
-      return end(EXIT.pr, 'failed', `every slice landed and the final QA passed, but ${e.message}; push ${integration} and open the PR by hand, or run /build-app resume`)
+      return await failed(EXIT.pr, 'failed', `every slice landed and the final QA passed, but ${e.message}; push ${integration} and open the PR by hand, or run /build-app resume`)
     }
     return end(EXIT.done, 'done', `every slice landed on ${integration}, the final QA passed, and the PR is open: ${pr}`, { pr })
   }
@@ -477,7 +481,7 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       // that died mid-attempt is kept first, never reset.
       const branch = `slice/${slice.id}`
       const stamp = freshBranch(slice.id, branch)
-      if (!stamp) return end(EXIT.gitState, 'failed', `could not create ${branch} from ${integration}`)
+      if (!stamp) return await failed(EXIT.gitState, 'failed', `could not create ${branch} from ${integration}`)
       rmSync(files.devLedger, { force: true })
       rmSync(files.stopFailure, { force: true })
       writeJson(files.guard, { repo, frozen: frozenFiles(ledger) })
@@ -572,8 +576,8 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       }
       const checks = sliceChecks({ repo, integration, branch, sliceId: slice.id, frozen: frozenFiles(ledger), verifyCommand: cfg.verifyCommand })
       checks.problems.unshift(...hostProblems)
-      // A Ctrl-C ends the driver's own verify as well: that is no failed attempt of the slice.
-      if (report?.status === 'done' && checks.problems.length && await stopRequested()) {
+      // Checks that the stop cut off are no failed attempt of the slice.
+      if (report?.status === 'done' && checks.problems.length && cutOff(await stopRequested(), checks.verify ? [checks.verify] : [])) {
         setAside(repo, branch, integration, attempt, log)
         return end(EXIT.stopped, 'stopped', `stopped by request during the checks of ${slice.id} (${cost}${foundBy(checks)}); its work is kept on attempt/${attempt}`)
       }
@@ -581,7 +585,7 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       ledger = recordOutcome(ledger, slice.id, outcome)
       if (outcome.kind === 'landed') {
         const landed = git(repo, ['checkout', '-q', integration]).ok && git(repo, ['merge', '-q', '--ff-only', branch]).ok
-        if (!landed) return end(EXIT.gitState, 'failed', `${slice.id} passed its checks but could not be fast-forwarded onto ${integration}; nothing was recorded`)
+        if (!landed) return await failed(EXIT.gitState, 'failed', `${slice.id} passed its checks but could not be fast-forwarded onto ${integration}; nothing was recorded`)
         // A crash right here is repaired by reconcile() on the next run.
         writeLedger(files.ledger, ledger)
         git(repo, ['branch', '-q', '-D', branch])

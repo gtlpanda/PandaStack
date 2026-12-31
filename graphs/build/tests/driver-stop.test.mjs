@@ -9,6 +9,7 @@ import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 
 const DRIVER = join(REPO, 'graphs/build/skills/build-app/driver/driver.mjs')
 const FIXTURES = join(REPO, 'graphs/build/tests/fixtures')
+const FAKE_CODEX = join(REPO, 'acceptance/codex-parity/cp-02f-fake-codex.cjs')
 const APP = 'toy', INTEGRATION = `integration/${APP}`
 const S1 = { dev: 'done', commits: [{ subject: 'S1: C1: build S1', files: { 'src/S1.js': 'export const S1 = 1\n' } }] }
 const QA = { qa: 'done' }
@@ -44,24 +45,30 @@ function fixture(root, deliveryMode) {
   git(repo, 'commit', '-qm', 'blueprint: design and backlog for toy')
 
   const state = join(repo, '.git/harness-build', APP), script = join(root, 'script.json'), ghLog = join(root, 'gh.log')
-  const start = (steps, verify = 'echo "VERIFY: PASS"') => {
+  const start = (steps, verify = 'echo "VERIFY: PASS"', env = {}, flags = []) => {
     if (steps) writeFileSync(script, JSON.stringify(steps))
-    const child = spawn(process.execPath, [DRIVER, 'run', '--repo', repo, '--app', APP, '--pr'], { stdio: 'ignore', env: {
+    // detached: a process group of its own, as a terminal gives it, so a Ctrl-C to it does not reach this test.
+    const child = spawn(process.execPath, [DRIVER, 'run', '--repo', repo, '--app', APP, '--pr', ...flags], { stdio: 'ignore', detached: true, env: {
       ...process.env, HOME: home, PANDASTACK_PROVIDER: 'claude', PANDASTACK_NOTIFY: '', FAKE_CLAUDE_SCRIPT: script, FAKE_GH_LOG: ghLog,
       HARNESS_BUILD_CLAUDE_BIN: join(FIXTURES, 'fake-claude.mjs'), HARNESS_BUILD_GH: join(FIXTURES, 'fake-gh.mjs'),
-      HARNESS_BUILD_VERIFY: verify, HARNESS_BUILD_MAX_SLEEP_MS: '50', HARNESS_BUILD_BUGHUNT: '0' } })
+      HARNESS_BUILD_VERIFY: verify, HARNESS_BUILD_MAX_SLEEP_MS: '50', HARNESS_BUILD_BUGHUNT: '0', ...env } })
     return { child, ended: new Promise(resolve => child.on('close', (code, signal) => resolve(code ?? signal))) }
   }
   return {
-    repo, state, start,
-    // What a user's `kill` or Ctrl-C does, while the driver's own verify runs on `branch`; the verify ends with `result`.
-    stopOn: (branch, result) => `if [ "$(git symbolic-ref --short HEAD)" = ${branch} ]; then kill -TERM "$(cat '${state}/driver.pid')"; echo "VERIFY: ${result}"; else echo "VERIFY: PASS"; fi`,
+    repo, remote, state, start,
+    // What `driver.mjs stop` does: a signal to the driver alone.
+    kill: `kill -TERM "$(cat '${state}/driver.pid')"`,
+    // What a terminal does: a signal to the driver and the command it runs.
+    ctrlC: `kill -INT -- "-$(cat '${state}/driver.pid')"; sleep 5`,
+    // The driver's own verify, with a stop while it checks `branch`; it ends with `result`.
+    stopOn: (branch, result, stop) => `if [ "$(git symbolic-ref --short HEAD)" = ${branch} ]; then ${stop}; echo "VERIFY: ${result}"; else echo "VERIFY: PASS"; fi`,
     status: () => { try { return JSON.parse(readFileSync(join(state, 'status.json'), 'utf8')) } catch { return {} } },
+    ledger: () => { try { return JSON.parse(readFileSync(join(state, 'ledger.json'), 'utf8')).slices } catch { return {} } },
     sessions: () => readFileSync(`${script}.calls`, 'utf8').trim().split('\n').length,
-    assertStopped(code) {
+    assertStopped(code, { pushed = false } = {}) {
       assert.equal(code, 130, JSON.stringify(this.status()))
       assert.equal(this.status().state, 'stopped')
-      assert.equal(git(remote, 'branch', '--format=%(refname:short)'), 'main', 'nothing is pushed')
+      assert.equal(git(remote, 'branch', '--format=%(refname:short)'), pushed ? `${INTEGRATION}\nmain` : 'main', 'what is pushed')
       assert.equal(existsSync(ghLog), false, 'gh is not asked for a PR')
       assert.equal(existsSync(join(state, 'driver.pid')), false, 'the lock is gone')
       assert.equal(existsSync(join(state, 'session.pid')), false, 'no session is left')
@@ -77,28 +84,36 @@ const stopTest = (name, body, deliveryMode) => test(name, async () => {
 })
 
 for (const deliveryMode of ['full', 'pr-first']) await stopTest(`a stop during the check of the last slice starts and pushes nothing more (${deliveryMode})`, async f => {
-  const code = await f.start([S1, QA], f.stopOn('slice/S1', 'PASS')).ended
+  const code = await f.start([S1, QA], f.stopOn('slice/S1', 'PASS', f.kill)).ended
   f.assertStopped(code)
   assert.equal(f.sessions(), 1, 'no final QA session')
   assert.match(git(f.repo, 'log', '-1', '--format=%s', INTEGRATION), /^S1: /, 'a slice that passed its checks stays landed')
 }, deliveryMode)
 
-await stopTest('a stop that ends the check of a slice is no failed attempt of the slice', async f => {
-  const code = await f.start([S1, QA], f.stopOn('slice/S1', 'FAIL')).ended
+await stopTest('a Ctrl-C that ends the check of a slice is no failed attempt of the slice', async f => {
+  const code = await f.start([S1, QA], f.stopOn('slice/S1', 'FAIL', f.ctrlC)).ended
   f.assertStopped(code)
-  // The ledger is first written when an attempt counts.
-  assert.equal(existsSync(join(f.state, 'ledger.json')), false, 'no attempt is recorded')
+  assert.deepEqual(f.ledger(), {}, 'no attempt is recorded')
   assert.match(git(f.repo, 'branch', '--list', 'attempt/S1-*'), /attempt\/S1-/, 'its work is kept')
-  assert.match(f.status().message, /the driver's checks: .*VERIFY: FAIL/s, 'what the checks found is said')
+  assert.match(f.status().message, /the driver's checks: .*verify did not pass/s, 'what the checks found is said')
+})
+
+await stopTest('a check that really failed is recorded for the next attempt, also when a stop came', async f => {
+  const code = await f.start([S1, QA], f.stopOn('slice/S1', 'FAIL', f.kill)).ended
+  f.assertStopped(code)
+  assert.equal(f.ledger().S1.escalations, 1)
+  assert.equal(f.sessions(), 1, 'no second attempt')
 })
 
 await stopTest('a stop during the final QA session ends that session and the driver', async f => {
   const { child, ended } = f.start([S1, { hang: true }])
-  await until(() => f.status().slice === 'final' && existsSync(join(f.state, 'session.pid')))
-  const session = Number(readFileSync(join(f.state, 'session.pid'), 'utf8'))
+  let session = 0
   try {
-    // The lock is held: a second driver starts nothing.
-    assert.equal(await f.start(null).ended, 11)
+    await until(() => {
+      try { session = Number(readFileSync(join(f.state, 'session.pid'), 'utf8')) } catch { session = 0 }
+      return f.status().slice === 'final' && session > 0
+    })
+    assert.equal(readFileSync(join(f.state, 'driver.pid'), 'utf8'), String(child.pid), 'the lock is held')
     const asked = Date.now()
     child.kill('SIGTERM')
     f.assertStopped(await ended)
@@ -107,10 +122,64 @@ await stopTest('a stop during the final QA session ends that session and the dri
     assert.ok(Date.now() - asked < 20_000, `the driver stayed for ${Date.now() - asked} ms`)
   } finally {
     child.kill('SIGKILL')
-    if (alive(session)) process.kill(session, 'SIGKILL')
+    if (session > 0 && alive(session)) process.kill(session, 'SIGKILL')
   }
 })
 
-for (const result of ['PASS', 'FAIL']) await stopTest(`a stop during the check of the final QA pushes nothing (${result})`, async f => {
-  f.assertStopped(await f.start([S1, QA], f.stopOn('slice/final', result)).ended)
+for (const [how, result, stop] of [['SIGTERM', 'PASS', 'kill'], ['SIGTERM', 'FAIL', 'kill'], ['Ctrl-C', 'FAIL', 'ctrlC']]) await stopTest(`a stop during the check of the final QA pushes nothing (${how}, ${result})`, async f => {
+  f.assertStopped(await f.start([S1, QA], f.stopOn('slice/final', result, f[stop])).ended)
+})
+
+// The remote runs this while it receives the push.
+for (const deliveryMode of ['full', 'pr-first']) for (const stop of ['kill', 'ctrlC']) await stopTest(`a stop during the push opens no PR (${stop}, ${deliveryMode})`, async f => {
+  writeFileSync(join(f.remote, 'hooks/pre-receive'), `#!/bin/bash\n${f[stop]}\n`, { mode: 0o755 })
+  f.assertStopped(await f.start([S1, QA]).ended, { pushed: stop === 'kill' })
+}, deliveryMode)
+
+await stopTest('a stop during the bug hunt\'s intake is no failure of the hunt', async f => {
+  // The hunt's first command on the repo: Git asks for the merge-base. A Ctrl-C there ends the intake.
+  const bin = join(f.repo, '../bin'), real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'git'), `#!/bin/bash\nif [[ " $* " == *" merge-base "* && "$(ps -o args= -p $PPID)" == *intake.mjs* ]]; then ${f.ctrlC}; fi\nexec ${real} "$@"\n`, { mode: 0o755 })
+  f.assertStopped(await f.start([S1, QA], undefined, { HARNESS_BUILD_BUGHUNT: '1', PATH: `${bin}:${process.env.PATH}` }).ended)
+  assert.match(f.status().message, /intake failed/)
+})
+
+await stopTest('a stop during a usage-limit probe does not wait for the reset', async f => {
+  // The first session hits the limit without a time, the probe names one far away and the stop comes before it ends.
+  const claude = join(f.repo, '../claude.sh')
+  writeFileSync(claude, `#!/bin/bash
+trap '' TERM
+"${join(FIXTURES, 'fake-claude.mjs')}" "$@"; code=$?
+if [ -e "${claude}.called" ]; then ${f.kill}; sleep 0.5; fi
+touch "${claude}.called"
+exit $code
+`, { mode: 0o755 })
+  const { child, ended } = f.start([{ limit: "You've hit your usage limit" }, { limit: "You've hit your session limit · resets in 5h" }], undefined,
+    { HARNESS_BUILD_CLAUDE_BIN: claude, HARNESS_BUILD_PROBE_MINUTES: '0.001', HARNESS_BUILD_MAX_SLEEP_MS: '60000' })
+  const timer = setTimeout(() => child.kill('SIGKILL'), 30_000)
+  try { f.assertStopped(await ended) } finally { clearTimeout(timer) }
+  assert.equal(f.sessions(), 2)
+  assert.match(readFileSync(join(f.state, 'logs/driver.log'), 'utf8'), /the probe reports a reset at/)
+})
+
+await stopTest('a stop during the final QA on Codex ends the model process too, not only the QA loop', async f => {
+  const box = join(f.repo, '../codex'), codex = join(box, 'codex'), leafPid = join(box, 'leaf.pid')
+  mkdirSync(box)
+  const reply = { status: 'done', reason: 'done', questions: [] }
+  writeFileSync(join(box, 'script.json'), JSON.stringify({ roles: [{ role: 'S1', prefix: 'UNATTENDED BUILD (PandaStack /build-app, Codex). Slice S1:' }],
+    replies: { S1: { json: JSON.stringify(reply), writes: { 'src/S1.js': 'export const S1 = 1\n' } } } }))
+  // The QA loop's own model calls do not get the driver's environment: that one hangs.
+  writeFileSync(codex, `#!/bin/bash\nif [ -z "$FAKE_CODEX_DIR" ]; then echo $$ > "${leafPid}"; exec sleep 300; fi\nexec "${process.execPath}" "${FAKE_CODEX}" "$@"\n`, { mode: 0o755 })
+  const { child, ended } = f.start(null, undefined, { HARNESS_BUILD_CODEX_BIN: codex, FAKE_CODEX_DIR: box }, ['--backend', 'codex'])
+  let leaf = 0
+  try {
+    await until(() => { try { leaf = Number(readFileSync(leafPid, 'utf8')) } catch { leaf = 0 } return leaf > 0 })
+    child.kill('SIGTERM')
+    f.assertStopped(await ended)
+    assert.equal(alive(leaf), false, 'the model process ended')
+  } finally {
+    child.kill('SIGKILL')
+    if (leaf > 0 && alive(leaf)) process.kill(leaf, 'SIGKILL')
+  }
 })
