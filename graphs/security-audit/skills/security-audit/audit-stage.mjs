@@ -125,13 +125,28 @@ function feedbackFor(runDir, file, scope) {
 
 const notResearched = why => `This area was not researched: ${why}.`   // the limit the synthesizer is told of a researcher the run goes without
 
+// What a researcher answered in an earlier round of this run that was refused because another one failed, by area; a later round that has it takes its place. Only an answer with a fact that
+// holds: without one the area is as good as not answered.
+function earlierAnswers(runDir) {
+  const answers = new Map()
+  for (const st of listStages(runDir).filter(x => x.done && x.label === 'recon-facts')) {
+    const facts = readJson(join(st.dir, 'result.json'))?.results?.facts, { skip = {} } = readJson(join(st.dir, 'input.json')) ?? {}
+    for (const f of Array.isArray(facts) ? facts : []) if (isObj(f) && RECON_IDS.includes(f.agent) && !Object.hasOwn(skip, f.agent)) answers.set(f.agent, f)
+  }
+  if (!answers.size) return answers
+  const { facts } = checkFacts(join(runDir, 'tree'), RECON_IDS.map(id => answers.get(id) ?? { agent: id, items: [], limits: [] }))
+  for (const f of facts) if (!f.items.length) answers.delete(f.agent)
+  return answers
+}
+
 // The stage input for one part of recon: plain data, the text upstream's own files hold (blocks.mjs slices it, nothing here retypes it).
 export function reconInput(runDir, meta, part) {
   const base = { stage: 'recon', part, tree: join(runDir, 'tree'), maxParallel: meta.limits.max_parallel, execution: { capability: meta.execution_capability, blockers: meta.execution_blockers } }
   const p = parts()
   if (part === 'facts') {
-    const declined = RECON_IDS.filter(id => isDeclined(runDir, STEPS.recon(id)))
-    const why = declined.length ? leaveOut(runDir, declined.map(STEPS.recon)) : null
+    // None of the declined is asked; one that has answered here already is no gap, and the applier puts its answer back.
+    const declined = RECON_IDS.filter(id => isDeclined(runDir, STEPS.recon(id))), answered = declined.length ? earlierAnswers(runDir) : new Map()
+    const why = declined.length ? leaveOut(runDir, declined.filter(id => !answered.has(id)).map(STEPS.recon)) : null
     return { ...base, ...(declined.length && { skip: Object.fromEntries(declined.map(id => [id, notResearched(why)])) }), parts: Object.fromEntries(RECON_IDS.map(id => [`recon${id}`, p[`recon${id}`].text])) }
   }
   return {
@@ -275,7 +290,7 @@ function stopOnDecline(runDir, run, step, who) {
 // Without a synthesizer, or without any researcher, there is nothing to hunt: the run ends with its report.
 function stopReconOnDecline(runDir, part) {
   const areas = RECON_IDS.map(STEPS.recon)
-  const steps = isDeclined(runDir, STEPS.synthesis) ? [STEPS.synthesis] : part === 'facts' && areas.every(s => isDeclined(runDir, s)) ? areas : []
+  const steps = isDeclined(runDir, STEPS.synthesis) ? [STEPS.synthesis] : part === 'facts' && areas.every(s => isDeclined(runDir, s)) && !earlierAnswers(runDir).size ? areas : []
   if (!steps.length) return
   const why = endWithout(runDir, steps)
   appendEvent(runDir, { cmd: 'plan', stage: 'recon', result: 'refused', reason: PROVIDER_DECLINED, part })
@@ -293,13 +308,14 @@ function settleDeclined({ runDir, run, stage, input, result, event, notes }) {
   }
   if (input.part === 'facts') {
     // An area that was left out from the start came back with a placeholder, not with facts.
-    const got = isObj(result.results) && Array.isArray(result.results.facts) ? result.results.facts.filter(f => isObj(f) && !Object.hasOwn(input.skip ?? {}, f.agent)) : []
+    const now = isObj(result.results) && Array.isArray(result.results.facts) ? result.results.facts.filter(f => isObj(f) && !Object.hasOwn(input.skip ?? {}, f.agent)) : []
+    const got = [...now, ...[...earlierAnswers(runDir).values()].filter(f => isDeclined(runDir, STEPS.recon(f.agent)) && !now.some(n => n.agent === f.agent))]
     const missing = RECON_IDS.filter(id => !got.some(f => f.agent === id))
-    // Nothing missing, or another failure among them: the next plan asks that researcher again, and leaves out the declined ones.
-    if (!missing.length || !missing.every(id => isDeclined(runDir, STEPS.recon(id)))) return null
+    // Every one answered in this round, or another failure among the missing: the next plan asks that researcher again, and leaves out the declined ones.
+    if (now.length === RECON_IDS.length || !missing.every(id => isDeclined(runDir, STEPS.recon(id)))) return null
     if (!got.length) return finish(missing.map(STEPS.recon), 'nothing can be hunted, and the run ends with its report', endWithout)
     const why = leaveOut(runDir, missing.map(STEPS.recon))
-    notes.push(`reconnaissance goes on without ${missing.join(', ')}: ${why}`)
+    if (missing.length) notes.push(`reconnaissance goes on without ${missing.join(', ')}: ${why}`)
     const facts = RECON_IDS.map(id => got.find(f => f.agent === id) ?? { agent: id, items: [], limits: [notResearched(why)] })
     return APPLIERS.recon({ runDir, run, stage, input, result: { ...result, status: 'done', results: { part: 'facts', facts } }, event, notes })
   }
@@ -549,7 +565,9 @@ function refuseResult({ runDir, stage, result, event, file, scope, problems, wha
 const APPLIERS = {
   recon({ runDir, stage, input, result, event, notes }) {
     if (input.part === 'facts') {
-      const { facts, dropped } = checkFacts(join(runDir, 'tree'), result.results.facts)
+      const answered = input.skip ? earlierAnswers(runDir) : new Map()
+      const returned = Array.isArray(result.results.facts) ? result.results.facts.map(f => (Object.hasOwn(input.skip ?? {}, f?.agent) && answered.get(f.agent)) || f) : result.results.facts
+      const { facts, dropped } = checkFacts(join(runDir, 'tree'), returned)
       const kept = facts.reduce((n, f) => n + f.items.length, 0)
       for (const f of facts) {
         const mine = dropped.filter(d => d.agent === f.agent)

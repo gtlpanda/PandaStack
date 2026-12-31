@@ -55,3 +55,19 @@ for (const [name, [fail, step, steps]] of Object.entries(FAILED_TWICE)) {
     assert.match(reportOf(run.dir), /### Declined by codex: [1-9]/)
   })
 }
+
+// Three researchers answered in a round that was refused because the fourth failed. Then one of the three is seen declined, or all four are.
+for (const [name, rules, late, gaps, code] of [
+  ['one of them, while the fourth answers the second time', { failFirst: '^recon-1a$' }, ['1b'], [], 0],
+  ['all four, so that nobody is asked again', { fail: '^recon-1a$' }, ['1a', '1b', '1c', '1d'], [STEPS.recon('1a')], 5],
+]) {
+  await test(`researchers who answered in a refused round and are then seen declined, ${name}: what they answered is used, and only the one that never answered is a gap`, linux, async () => {
+    const run = await fakeAudit('dl-answered', rules).run([], (line, dir) => { if (/^recon: refused: /.test(line)) seenElsewhere(dir, late.map(STEPS.recon)) })
+    assert.equal(run.code, code, run.lines.join('\n'))
+    assert.deepEqual(gapsOf(run.dir), gaps)
+    assert.equal(run.sent.filter(l => l === 'recon-1b').length, 1)
+    const facts = readJsonFile(run.dir, 'recon-facts.json').facts
+    for (const id of ['1b', '1c', '1d']) assert.ok(facts.find(f => f.agent === id).items.length > 0, `the facts of ${id}`)
+    assert.ok(run.sent.some(l => /^h1-/.test(l)), 'the run hunts')
+  })
+}
