@@ -137,16 +137,20 @@ function settlesNothing(ledger, fill) {
   if (fill.target?.head !== ledger.target.head) return 'is at another head'
   return ledger.target.mergeBase && fill.target.mergeBase === ledger.target.mergeBase ? null : 'is from another merge-base'
 }
+// The finding among `findings`, the hunt's, that `copy` of a saved fill was given for: the same id and the very same claim. An
+// id alone says nothing: a later hunt may have raised the finding, or started its ids again and given this one to another bug.
+const givenFor = (findings, fill, copy) => ((fill.fill?.owed ?? []).includes(copy.finding_id)
+  ? findings.find(f => f.finding_id === copy.finding_id && sameClaim(f, copy)) : undefined)
 // What a saved fill counts for next to the hunt's findings. What it PROVED never loses weight; what it only carried, a copy of
 // a finding it was given (`owed`), never adds any. Two steps, for all fills in this order, so that no proof is measured
 // against a finding that another test then takes away.
 // 1. {hunt finding id: that finding with the fill's evidence}: the same claim, and the fill's own runs prove its status.
 export function settledByFill(ledger, fill, provider) {
-  const open = openFindings(ledger, provider), owed = fill.fill?.owed ?? []
+  const open = openFindings(ledger, provider)
   const settled = new Map()
   if (settlesNothing(ledger, fill)) return settled
   for (const copy of fill.findings) {
-    const mine = owed.includes(copy.finding_id) && open.find(f => f.finding_id === copy.finding_id && sameClaim(f, copy))
+    const mine = givenFor(open, fill, copy)
     if (mine && provenByRuns(copy, ledger.target)) settled.set(mine.finding_id, { ...mine, ...Object.fromEntries(EVIDENCE_FIELDS.map(key => [key, copy[key]])) })
   }
   return settled
@@ -172,12 +176,12 @@ export function addedByFill(findings, fill) {
 const sameLenses = (a, b) => a.length === b.length && a.every(lens => b.includes(lens))
 const lensesOf = steps => steps.filter(step => step !== REPRODUCE)
 // What a saved fill took of the hunt in `ledger`, as {lenses, owed, unusable: settlesNothing}, or null when its ledger cannot say; review-status then gives
-// the reason. `owed` leaves out a finding whose claim is another one by now (a later hunt raised it, or used its id again): step 1 does not settle that.
+// the reason. `owed` lists only findings it still stands for (givenFor), as step 1 settles no other.
 function taken(path, ledger) {
   try {
     const saved = readLedger(path, ledger.key), { fill } = saved
-    const sameNow = id => saved.findings.some(copy => copy.finding_id === id && ledger.findings.some(f => f.finding_id === id && sameClaim(f, copy)))
-    return fill ? { lenses: lensesOf(fill.lenses), owed: (fill.owed ?? []).filter(sameNow), unusable: settlesNothing(ledger, saved) } : null
+    const owed = saved.findings.filter(copy => givenFor(ledger.findings, saved, copy)).map(copy => copy.finding_id)
+    return fill ? { lenses: lensesOf(fill.lenses), owed, unusable: settlesNothing(ledger, saved) } : null
   } catch { return null }
 }
 
@@ -196,7 +200,7 @@ export function awaitingFill(ledger, stateDir, started = [], installed = huntIns
     const filled = existsSync(saved) ? taken(saved, ledger) : null
     // With only tests open, the lenses the fill hunted do not matter: review-status asks for them only when a lens is open.
     const left = lensesOf(lenses), otherLenses = filled && left.length > 0 && !sameLenses(filled.lenses, left)
-    if (filled?.unusable && !left.length) return `HUNT: ${tests.join(',')} without a test: the fill on ${to} at this head `
+    if (filled?.unusable && tests.length && !otherLenses) return `HUNT: ${left.length ? `${left.join(',')} not covered and ` : ''}${tests.join(',')} without a test: the fill on ${to} at this head `
       + `(${relative(stateDir, saved)}) ${filled.unusable}, and there is one fill per head`
     const took = filled && [...filled.lenses, ...filled.owed].join(',')
     const late = filled ? tests.filter(id => !filled.owed.includes(id)) : []

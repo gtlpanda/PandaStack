@@ -109,6 +109,12 @@ try {
     assert.equal(review(raised, fill(base, [COPY(base)['not reproduced']])), HUNTS)
   })
 
+  await test('the very same claim under another id is not what the fill was given: it settles nothing, and the line says so', () => {
+    const now = hunt([bug({ finding_id: 'F2', ...LEFT })]), saved = fill(base, [COPY(base)['not reproduced']])
+    assert.equal(review(now, saved), 'changes_requested F2')
+    assert.match(awaitingFill(now, state)[0], /^HUNT: F2 without a test: .* took no test of a finding as it is now/)
+  })
+
   await test('a finding of the fill itself always counts, from any merge-base and whatever the hunt has there', () => {
     const own = bug({ finding_id: 'F2' })
     for (const mergeBase of [base, oldBase]) {
@@ -151,8 +157,16 @@ try {
     const older = bug({ ...COPY(base)['not reproduced'], severity: 'LOW' })
     assert.match(line(fill(base, [older])), /^HUNT: F1 without a test: .* took no test of a finding as it is now, and there is one fill per head; review-status reads what it took$/)
     assert.match(line(fill(base, [older], {}, claim({ lenses: ['errors', 'reproduce'] }))), /^HUNT: F1 without a test: .* took errors only, and there is one fill per head/)
+    // The hunt has the very claim, but the fill was not given it: it is a finding of the fill's own.
+    assert.match(line(fill(base, [shown], {}, claim({ owed: ['F2'] }))), /^HUNT: F1 without a test: .* took no test of a finding as it is now/)
     // A lens is open too, and the fill took neither: then the lens decides.
     open.coverage.push({ lens: 'security', status: 'not_covered', assignedTo: 'claude', note: '', areas: 0 })
     assert.match(line(fill(base, [], {}, claim({ lenses: ['errors'], owed: undefined }))), /^HUNT: security,reproduce stay not covered: .* hunted errors, and there is one fill per head; a new full hunt can cover them$/)
+    assert.match(line(fill(base, [], { status: 'escalate', reason: 'stopped' }, claim({ lenses: ['errors'], owed: undefined }))), /^HUNT: security,reproduce stay not covered: .* hunted errors, and/)
+    // It took both and did not finish: neither is settled.
+    const both = claim({ lenses: ['security', 'reproduce'] })
+    for (const [saved, why] of [[fill(base, [], { status: 'escalate', reason: 'stopped' }, both), 'did not finish'], [fill(oldBase, [shown], {}, both), 'is from another merge-base']]) {
+      assert.match(line(saved), new RegExp(`^HUNT: security not covered and F1 without a test: the fill on claude at this head \\(.*\\) ${why}, and there is one fill per head$`))
+    }
   })
 } finally { rmSync(repo, { recursive: true, force: true }) }

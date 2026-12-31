@@ -728,6 +728,20 @@ function everyStepFailed(node, who, what, names) {
   return error ? `${who} failed for every ${what} (${names.join(', ')}): ${error.error}${installHintFor(error.error)}`
     : `${who} returned no result for every ${what} (${names.join(', ')})`
 }
+// Why a run whose steps all gave nothing ends, or null when it goes on: one step answered, or the provider declined each one
+// (a gap another provider may fill). `asked` holds one {node, who, what, names, answers} per stage that started.
+function nothingAnswered(asked) {
+  const failed = asked.filter(({ node, names }) => !names.every(name => declinedNow(`${node}: ${name}`)))
+  if (!failed.length || asked.some(({ answers }) => answers.some(Boolean))) return null
+  return failed.map(({ node, who, what, names }) => everyStepFailed(node, who, what, names)).join('; ')
+}
+// What the record says of one step that gave nothing. A fill adds the error, since nobody can start it again at this head to
+// see it: cut short and without the session's agent names, because the report can become the text of a pull request.
+function returnedNothing(who, label) {
+  const row = ONLY && !declinedNow(label) ? ledger.history.find(h => h.label === label && typeof h.error === 'string') : null
+  const error = row ? oneLine(row.error).replace(/ ?Available agents:.*$/i, '').slice(0, 200) : ''
+  return `the ${who} returned nothing${error ? `: ${error}` : ''}`
+}
 // Why the impact mapper gave no map, for an escalation.
 function mapperFailure() {
   const error = firstRecordedError('impact')
@@ -814,9 +828,11 @@ async function huntLenses(list, promptOf) {
 }
 const beforeHunt = budget && budget.total ? budget.remaining() : null
 const hunts = await huntLenses(lenses, huntPrompt)
-// A lens the provider declined is a gap another provider may fill, so a hunt where every hunter was declined still finishes.
-if (hunts.every(h => !h) && !lenses.every(lens => declinedNow(`hunt: ${lens}`))) {
-  return finish('escalate', everyStepFailed('hunt', 'hunter', 'lens', lenses))
+const huntersAsked = { node: 'hunt', who: 'hunter', what: 'lens', names: lenses, answers: hunts }
+// A fill that owes tests goes on: they do not depend on a hunter, and no second fill starts at this head (see Reproduce).
+if (!OWED.length) {
+  const why = nothingAnswered([huntersAsked])
+  if (why) return finish('escalate', why)
 }
 
 // ----- follow-up -----
@@ -856,7 +872,7 @@ const candidates = []
 lenses.forEach((lens, i) => {
   const h = hunts[i]
   if (!h) {
-    ledger.coverage.push(stamped({ lens, status: 'not_covered', note: 'the hunter returned nothing', areas: 0 }))
+    ledger.coverage.push(stamped({ lens, status: 'not_covered', note: returnedNothing('hunter', `hunt: ${lens}`), areas: 0 }))
     return
   }
   if (h.lens_token !== LENS_TOKENS[lens]) {
@@ -1034,21 +1050,25 @@ if (!REPRO_SKIP_REASON) for (const f of confirmed.filter(x => !left?.includes(x)
   f.reproduction_artifact = { written: false, declinedBy: PROVIDER, reason: 'provider declined' }
   log(`${f.finding_id}: ${PROVIDER} already declined to reproduce it at this commit; it is not asked again and stays confirmed`)
 }
+let outcomes = null
 if (toRepro.length && !overBudget('Reproduce')) {
   phase('Reproduce')
-  const outcomes = await pipeline(
+  outcomes = await pipeline(
     toRepro,
     f => reviewNode('reproduce', `reproduce: ${f.finding_id}`, reproPrompt(f), REPRO_SCHEMA),
     (r, f) => (r && r.written ? reviewNode('run', `run: ${f.finding_id}`, runPrompt(f), RUN_SCHEMA).then(out => ({ r, out, ran: true })) : { r, out: null, ran: false }),
   )
-  // A fill that only writes tests did nothing when no reproducer answered: like a hunt whose every hunter failed, it is not finished.
-  if (!lenses.length && outcomes.every(o => !o?.r) && !toRepro.every(f => declinedNow(`reproduce: ${f.finding_id}`))) {
-    return finish('escalate', everyStepFailed('reproduce', 'reproducer', 'finding', toRepro.map(f => f.finding_id)))
-  }
+}
+// A fill that owes tests is not finished when neither a hunter nor a reproducer of it answered.
+if (OWED.length) {
+  const why = nothingAnswered([huntersAsked, ...(outcomes ? [{ node: 'reproduce', who: 'reproducer', what: 'finding', names: toRepro.map(f => f.finding_id), answers: outcomes.map(o => o?.r) }] : [])])
+  if (why) return finish('escalate', why)
+}
+if (outcomes) {
   toRepro.forEach((f, i) => {
     const o = outcomes[i]
     const id = f.finding_id
-    if (!o || !o.r) { f.reproduction_artifact = { written: false, reason: 'the reproducer returned nothing' }; return }
+    if (!o || !o.r) { f.reproduction_artifact = { written: false, reason: returnedNothing('reproducer', `reproduce: ${id}`) }; return }
     if (!o.r.written) { f.reproduction_artifact = { written: false, reason: o.r.reason || 'no reason given' }; return }
     const art = { written: true, test_file: o.r.test_file, path: `${STATE}/repro/${id}/files/${o.r.test_file}`, how_it_fails: o.r.how_it_fails, verdict: null, reason: '' }
     f.reproduction_artifact = art
