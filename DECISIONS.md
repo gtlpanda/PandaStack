@@ -1370,3 +1370,12 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   The owner approved adding `tests/a.test.js` to the frozen CP-02f sample
   plan's `files` because its `tests` already names that path. This lets the
   fixture reach the unchanged plan-byte and dispatch assertions.
+
+- D144 (2026-12-30, RUN-RECORDS-MAC) Run records work on macOS (extends D22).
+  macOS has no /proc/self/fd, and Node has no openat. Each store operation
+  runs in a short child process, which may change its own directory: it opens
+  every path component without following links, enters it, and compares device
+  and inode with the open descriptor before it goes on. Record I/O is then
+  relative to that directory. A mismatch ends in IO_ERROR with nothing written
+  elsewhere. Linux and WSL keep the D22 anchors. The decision queue and the
+  audit journal stay on Linux, because SQLite opens its files by path name.

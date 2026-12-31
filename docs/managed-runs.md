@@ -86,6 +86,16 @@ path.
 - **Where it works:** run records work on macOS, Linux and WSL. Linux and WSL use
   `/proc/self/fd` directory anchors; macOS runs each operation in a short child
   process that checks every directory it enters. Both fail closed if a check fails.
+- **What is weaker on macOS:**
+  - **Moved folders:** Linux holds each folder open and keeps using it even if another
+    process moves it. macOS enters a folder by name and then checks that it is the same
+    one. If it was swapped in between, the record is refused, not written elsewhere.
+  - **Letter case:** most macOS volumes treat `Run-1` and `run-1` as one name. The store
+    refuses a run or event id whose file is stored in another letter case.
+  - **Speed:** every operation starts a Node process, so it costs more than on Linux.
+- **Linked folders:** a store path that goes through a symbolic link is refused on every
+  system. On macOS `/tmp` and `/var` are such links: use `/private/tmp`, or a folder in
+  your home directory.
 - **Not on macOS yet:** the decision queue, and the security audit's journal and
   partial reports, need Linux or WSL.
 - **Syncing:** writes synchronize the directory parents and the publication
