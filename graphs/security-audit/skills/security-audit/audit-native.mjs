@@ -213,10 +213,12 @@ async function drive(runDir, own, log) {
           return { code: 3, line: `AUDIT: PAUSED blockers=${blockers.join(',')}; ${how}` }
         }
         if (!(e instanceof Refusal)) return { code: 1, line: `AUDIT: FAIL ${oneLine(e?.code ?? e?.message)} at ${next.step}; run ${runDir} is left as it is` }
-        // A refusal is a rejected result or a gate: ask `next` again, as the skill says, and stop on a third identical failure in a row.
+        // A refusal is a rejected result or a gate: ask `next` again, as the skill says, and stop on a third identical failure in a row. A gate that settled the step (a decline, a spent
+        // budget) has moved the run on: that is no failure of the step it closed.
+        log(`${next.step}: refused: ${oneLine(e.message)}`)
+        if (JSON.stringify(nextStep(loadRun(runDir))) !== JSON.stringify(next)) { lastRefused = null; refusals = 0; continue }
         refusals = lastRefused === next.step ? refusals + 1 : 1
         lastRefused = next.step
-        log(`${next.step}: refused: ${oneLine(e.message)}`)
         if (refusals >= MAX_SAME_STEP_REFUSALS) return { code: 1, line: `AUDIT: FAIL ${next.step} was refused ${refusals} times in a row; run ${runDir} is left as it is` }
       }
     }

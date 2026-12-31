@@ -7,6 +7,7 @@ import { init, meta, mkRepo, sandbox } from './audit-fixtures.mjs'
 import './native-state-home.mjs'
 import { TOY_FILES } from './toy-app.mjs'
 import { main } from '../skills/security-audit/audit-native.mjs'
+import { recordKnown } from '../skills/security-audit/declined-steps.mjs'
 import { nativeRunFile } from '../skills/security-audit/native-runs.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -23,10 +24,11 @@ export function fakeAudit(name, { repo = mkRepo(TOY_FILES, name), ...firstRules 
   chmodSync(bin, 0o755)
   const sent = () => (existsSync(sentFile) ? readFileSync(sentFile, 'utf8').trim().split('\n').filter(Boolean) : [])
   const own = ['--codex-bin', bin, '--auth-file', auth]
-  async function call(argv) {
-    const lines = [], before = sent().length
-    const code = await main(argv, { log: l => lines.push(l) })
-    return { code, lines, sent: sent().slice(before), dir: lines.map(l => /native run (\S+):/.exec(l)?.[1]).find(Boolean) }
+  // `onLine(line, dir)` sees each line as it is written: a place to change something in the middle of the run.
+  async function call(argv, onLine = () => {}) {
+    const lines = [], before = sent().length, dirOf = () => lines.map(l => /native run (\S+):/.exec(l)?.[1]).find(Boolean)
+    const code = await main(argv, { log: l => { lines.push(l); onLine(l, dirOf()) } })
+    return { code, lines, sent: sent().slice(before), dir: dirOf() }
   }
   // A run whose budget pauses it once `grant` agents were sent, wherever in a stage that is.
   async function pausedAfter(grant) {
@@ -37,11 +39,13 @@ export function fakeAudit(name, { repo = mkRepo(TOY_FILES, name), ...firstRules 
   }
   return {
     repo, work, answer, pausedAfter,
-    run: (extra = []) => call(['run', repo, '--full', ...(extra.includes('--budget') ? [] : ['--budget', '60']), '--max-parallel', '2', ...own, ...extra]),
+    run: (extra = [], onLine) => call(['run', repo, '--full', ...(extra.includes('--budget') ? [] : ['--budget', '60']), '--max-parallel', '2', ...own, ...extra], onLine),
     resume: (dir, extra = []) => call(['resume', dir, ...own, ...extra]),
   }
 }
 
+// What reading the journal of another audit leaves behind when Codex declined these steps in it.
+export const seenElsewhere = (dir, steps) => recordKnown(dir, { provider: 'codex', own: [], known: steps, unreadable: [] })
 export const reportOf = dir => readFileSync(join(dir, 'REPORT.md'), 'utf8')
 
 // What holds for every declined step, whatever it was: the run ends incomplete because of it, with its report; each agent was sent once; resuming sends nothing; and a new audit at the
