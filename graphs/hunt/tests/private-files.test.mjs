@@ -389,6 +389,8 @@ assert.equal(sum(2, 2), 4, 'BUGHUNT-F1 sum subtracts')
   put(join(root, 'swaps/mount'), `#!/bin/sh\nfor last; do :; done\ncase " $* " in *userxattr*) exec ${command('sh', ['-c', 'command -v mount'])} -n -t tmpfs tmpfs "$last";; esac\nexec ${command('sh', ['-c', 'command -v mount'])} "$@"\n`, 0o755)
   for (const [folder, files] of [[null, 'export-only'], ['plain', 'export-only'], ['fails', 'not limited'], ['lies', 'not limited'], ['swaps', 'not limited'], ['link', 'export-only']]) {
     const limited = files === 'export-only'
+    // Each round is a hunt of its own: that files were not limited stays on record for a head.
+    fs.rmSync(join(state, 'evidence'), { recursive: true, force: true })
     if (folder === 'plain') put(join(repo, 'no-overlay'), ''); else fs.rmSync(join(repo, 'no-overlay'), { force: true })
     const env = { ...process.env, PNPM_HOME: join(root, 'pnpm'), PATH: (folder ? join(root, folder) + delimiter : '') + process.env.PATH }
     // The temporary folder of the user lies in the repo, and a commit made it a link to a folder where nothing can be made.

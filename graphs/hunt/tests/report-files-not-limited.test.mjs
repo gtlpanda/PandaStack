@@ -76,7 +76,7 @@ await test('the report says that files were not limited in an acceptance run', {
   const text = report()
   assert.ok(says.test(text), `the report does not say that the acceptance test ran with files not limited:\n${text}`)
 
-  const record = join(state, 'evidence/recheck.json')
-  fs.writeFileSync(record, fs.readFileSync(record, 'utf8').replaceAll(intake.target.head, '0'.repeat(40)))
+  const record = head => join(state, `evidence/files-not-limited-${head}.json`)
+  fs.renameSync(record(intake.target.head), record('0'.repeat(40)))
   assert.doesNotMatch(report(), says, 'a run of another head is not in this report')
 }))

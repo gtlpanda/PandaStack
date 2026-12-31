@@ -45,7 +45,7 @@ import { invocation, reference, verifyManifest, noSymlinks, STEP_LIMIT } from '.
 import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
 import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
-import { readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
+import { addFilesNotLimited, readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
 import { CHECK_FILES, PRIVATE_FILES, pnpmStore, privateFilesArgs, temporaryFolder } from './private-files.mjs'
 import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
@@ -428,6 +428,12 @@ const filesFields = files => files.args ? { files: 'export-only' } : { files: 'n
 const notLimited = runs => runs.filter(run => run?.files === 'not limited').slice(0, 1)
   .map(run => `FILES: not limited. The code of this run could write wherever your user can (${run.files_problem}).`)
 
+// Writes down, for the report, that a run at this head is not limited. Before its code starts, so nothing that fails later
+// can lose it, and again after it, because that code could have removed the file.
+function noteFiles(stateDir, files) {
+  if (!files.args) addFilesNotLimited(join(stateDir, 'evidence'), readIntake(stateDir).target.head, files.problem)
+}
+
 // Puts a run on record before its code starts: whatever fails later, the record still says that it ran and what it could
 // write. The result is added to the same object.
 function startRecord(runs, fields) {
@@ -444,6 +450,7 @@ function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker, runs, f
   const capture=armCapture(workDir,name),outFile=capture.path
   const files = limitFiles([dir, capture.dir], repo)
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--',...runner.argv],seconds,files.args)
+  noteFiles(capture.stateDir, files)
   const fd = openSync(outFile, 'wx',0o600)
   const run = startRecord(runs, { ...fields, ...filesFields(files) })
   const started = Date.now()
@@ -452,6 +459,7 @@ function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker, runs, f
     r = spawnSync(argv[0], argv.slice(1), { cwd: runner.cwd, env: packagesEnv(files), stdio: ['ignore', fd, fd], timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs, killSignal: 'SIGKILL' })
   } finally {
     closeSync(fd)
+    noteFiles(capture.stateDir, files)
   }
   const captured=captureResult(capture,r)
   const out = readFileSync(outFile, 'utf8')
@@ -589,14 +597,12 @@ export function readEvidenceRecord(stateDir, id) {
   try { return JSON.parse(readFileSync(join(stateDir, 'evidence', `${id}.json`), 'utf8')) } catch { return { finding_id: id, runs: [] } }
 }
 function writeEvidence(stateDir, id, kind, runs, fields) {
-  const { head } = readIntake(stateDir).target
   const record = readEvidenceRecord(stateDir, id)
   const at = new Date().toISOString()
   if (kind === 'repro') Object.assign(record, fields, { at })
   else record[kind] = { ...fields, at }
   record.finding_id = id
-  // `at_head` says which head the hunt was at: a repair can be on file without a reproduction.
-  const stored = runs.map(r => ({ kind, ...r, at_head: head }))
+  const stored = runs.map(r => ({ kind, ...r }))
   record.runs = [...(record.runs || []).filter(r => (r.kind || 'repro') !== kind), ...stored]
   mkdirSync(join(stateDir, 'evidence'), { recursive: true })
   const path = join(stateDir, 'evidence', `${id}.json`)
@@ -716,10 +722,6 @@ export function recheck(stateDir, opts = {}) {
   }
   for (const c of corrected) lines.push(`RECHECK ${c.finding_id}: corrected ${c.from} -> ${c.to}`)
   lines.push(corrected.length ? `RECHECK: CORRECTED ${corrected.length}` : 'RECHECK: PASS')
-  // The report reads this too: an acceptance test and a fix that was committed before have no record of their own.
-  const at_head = intake.target.head
-  mkdirSync(join(stateDir, 'evidence'), { recursive: true })
-  writeFileSync(join(stateDir, 'evidence', 'recheck.json'), JSON.stringify({ runs: ran.map(({ arm, files, files_problem }) => ({ arm, files, files_problem, at_head })) }, null, 2) + '\n')
   return { checked, corrected: corrected.length, lines, files: notLimited(ran) }
 }
 
@@ -844,8 +846,9 @@ function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   const files=limitFiles([dir,capture.dir],repo)
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds,files.args)
   mkdirSync(verifyRoot,{mode:0o700})
+  noteFiles(capture.stateDir,files)
   const fd=openSync(outFile,'wx',0o600),run=startRecord(runs,{...fields,...filesFields(files)}),started=Date.now();let r
-  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd)}
+  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd);noteFiles(capture.stateDir,files)}
   const lines=readFileSync(outFile,'utf8').trimEnd().split('\n'),last=lines.at(-1)||''
   const failing=lines.map(l=>l.match(/^  \[(\d+)\] (.+)$/)).filter(m=>m&&m[1]!=='0').map(m=>m[2])
   const timedOut=Boolean(r.error?.code==='ETIMEDOUT'||((r.signal==='SIGKILL'||r.status===137||r.status===124)&&Date.now()-started>=seconds*1000-100))
