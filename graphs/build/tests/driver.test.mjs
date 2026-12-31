@@ -225,8 +225,8 @@ await test('billing stops (9), auth stops (10), a far reset pauses (8); none is 
 await test('an API that stays overloaded pauses the build (7) and never counts against the slice', () => {
   const root = one()
   const over = { error: 'API Error: Repeated 529 Overloaded errors' }
-  const { code } = drive(root, [over, over, over, over])
-  assert.equal(code, 7)
+  const { code, out } = drive(root, [over, over, over, over])
+  assert.equal(code, 7, out)
   assert.equal(existsSync(join(stateDir(root), 'ledger.json')), false, 'nothing counted')
   assert.equal(status(root).state, 'paused')
 })

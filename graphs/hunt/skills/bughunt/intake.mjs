@@ -128,13 +128,13 @@ export function resolveTarget(repo, opts) {
     const out = must(run('gh', ['pr', 'view', opts.pr, '--json', 'number,title,body,baseRefName,headRefOid,url'], { cwd: repo }), `gh pr view ${opts.pr}`)
     let pr
     try { pr = JSON.parse(out) } catch { throw new Error(`gh pr view ${opts.pr} printed no JSON`) }
-    if (!hasCommit(repo, pr.headRefOid)) must(git(repo, ['fetch', '--no-tags', '--quiet', 'origin', `pull/${pr.number}/head`]), `fetching PR #${pr.number}`)
+    if (!hasCommit(repo, pr.headRefOid)) must(git(repo, ['fetch', '--no-tags', '--quiet', 'origin', `pull/${pr.number}/head`], { ownGroup: false }), `fetching PR #${pr.number}`)
     // A stale origin/<base> would put other people's merged work into the
     // review, so the base the PR merges into is refreshed first. Offline, the
     // local copy is used and the intake says so.
     const baseName = opts.base || pr.baseRefName
     const fetched = /^[A-Za-z0-9._/-]+$/.test(baseName) && !baseName.startsWith('origin/')
-      ? git(repo, ['fetch', '--no-tags', '--quiet', 'origin', `+refs/heads/${baseName}:refs/remotes/origin/${baseName}`]).ok
+      ? git(repo, ['fetch', '--no-tags', '--quiet', 'origin', `+refs/heads/${baseName}:refs/remotes/origin/${baseName}`], { ownGroup: false }).ok
       : false
     return {
       kind: 'pr', key: `pr-${pr.number}`, label: `PR #${pr.number}`, pr: pr.number, title: pr.title, url: pr.url,
