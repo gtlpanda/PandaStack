@@ -111,7 +111,9 @@ await test('sockets and pipes in the home folder and the shared folders lead now
   } finally { for (const path of made) fs.rmSync(path, { recursive: true, force: true }) }
 }, { ownHome: true }))
 
-await test('a mount in the home folder means no root of its own: the run says so, and that mount is read-only', { skip: NO_OWN_ROOT }, () => {
+// A home folder that is an overlay itself, as in a container or a run, must not be taken for the view.
+const HOMES = { 'on a disk': 'mkdir -p /mnt/home/disk', 'an overlay': 'mkdir -p /mnt/home /mnt/lower/disk /mnt/upper /mnt/work && mount -n -t overlay -o userxattr,lowerdir=/mnt/lower,upperdir=/mnt/upper,workdir=/mnt/work overlay /mnt/home' }
+for (const [kind, makeHome] of Object.entries(HOMES)) await test(`a mount in the home folder means no root of its own: the run says so, and that mount is read-only (${kind})`, { skip: NO_OWN_ROOT }, () => {
   const inner = `import { limitFiles, wrapIsolation, sandboxEnv } from ${JSON.stringify(EVIDENCE)}
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -121,7 +123,7 @@ const files = limitFiles(['/mnt/export'], '/mnt/repo')
 const script = ${JSON.stringify(WROTE + "console.log(JSON.stringify(['/mnt/home/x', '/mnt/home/disk/x'].map(wrote)))")}
 const [program, ...args] = wrapIsolation([process.execPath, '-e', script], 20000, files.args)
 console.log(JSON.stringify([files.root, files.rootProblem, JSON.parse(spawnSync(program, args, { cwd: '/mnt/export', env: sandboxEnv(), encoding: 'utf8' }).stdout)]))`
-  const setup = 'mount -n -t tmpfs tmpfs /mnt && mkdir -p /mnt/home/disk && mount -n -t tmpfs tmpfs /mnt/home/disk && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"'
+  const setup = 'mount -n -t tmpfs tmpfs /mnt && ' + makeHome + ' && mount -n -t tmpfs tmpfs /mnt/home/disk && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"'
   const result = spawnSync('unshare', ['-cm', '--keep-caps', 'sh', '-c', setup, 'sh', process.execPath, '--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 60_000 })
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), ['machine', 'the run got no view of /mnt/home', ['EROFS', 'EROFS']])
