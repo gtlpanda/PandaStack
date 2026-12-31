@@ -211,7 +211,7 @@ for (const { how, signal, registry, ctrlC = false } of STOPS) {
     chmodSync(session, 0o755);
     const env = { AUTOBUILD_BUGHUNT: "1", AUTOBUILD_BACKEND: backend, AUTOBUILD_CLAUDE_BIN: "/no/claude", [`AUTOBUILD_${backend.toUpperCase()}_BIN`]: session };
     const { code, log } = await runLoop(root, [], env, async (loop) => {
-      while (!existsSync(pidFile) && loop.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 20));
+      while (!existsSync(pidFile) && loop.exitCode === null && loop.signalCode === null) await new Promise((resolve) => setTimeout(resolve, 20));
       if (ctrlC) process.kill(-loop.pid, "SIGINT"); else execFileSync("bash", ["-c", signal(loop.pid)], { env: { ...process.env, HOME: homeOf(root) }, stdio: "ignore" });
     });
     assert.equal(code, 130, log);
@@ -228,12 +228,13 @@ for (const { how, signal, registry, ctrlC = false } of STOPS) {
     return {
       env: { ...(backend === "codex" ? CODEX : {}), [`AUTOBUILD_${backend.toUpperCase()}_BIN`]: session },
       stopIt: async (loop) => {
-        while (!existsSync(pidFile) && loop.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 20));
+        while (!existsSync(pidFile) && loop.exitCode === null && loop.signalCode === null) await new Promise((resolve) => setTimeout(resolve, 20));
         if (ctrlC) process.kill(-loop.pid, "SIGINT"); else execFileSync("bash", ["-c", signal(loop.pid)], { env: { ...process.env, HOME: homeOf(root) }, stdio: "ignore" });
       },
       assertEnded: () => assert.throws(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0), { code: "ESRCH" }, "the session still runs"),
     };
   };
+  const change = (file, from, to) => { const text = readFileSync(file, "utf8"); assert.ok(text.includes(from)); writeFileSync(file, text.replace(from, to)); };
   const later = (root) => [{ name: "later gate", command: `touch "${state(root, "gate-ran")}"` }];
 
   stopTest("a session that has committed its feature leaves no feature passed without a gate", async (root) => {
@@ -270,8 +271,7 @@ for (const { how, signal, registry, ctrlC = false } of STOPS) {
   stopTest("a session that marked its feature and did not commit it", async (root) => {
     configure(root, {});
     const { env, stopIt } = staying(root, "claude");
-    const session = env.AUTOBUILD_CLAUDE_BIN;
-    writeFileSync(session, readFileSync(session, "utf8").replace("[ -e", `[ ! -e "${state(root, "armed")}" ] || git reset -q --soft HEAD~1\n[ -e`));
+    change(env.AUTOBUILD_CLAUDE_BIN, "[ -e", `[ ! -e "${state(root, "armed")}" ] || git reset -q --soft HEAD~1\n[ -e`);
     const { code, log } = await runLoop(root, [{ build: "F-1" }], env, stopIt);
     assert.equal(code, 130, log);
     assert.equal(passes(root), false);
@@ -290,6 +290,37 @@ for (const { how, signal, registry, ctrlC = false } of STOPS) {
     assert.doesNotMatch(subjects(root), /feat\(F-1\)/);
     assert.ok(existsSync(path.join(root, "F-1.done")), "the work is kept");
     await nextRunGoesOn(root, undefined, CODEX);
+  });
+
+  stopTest("a session that leaves Git locked says that the flag is not committed", async (root) => {
+    configure(root, { claudeGate: "host" });
+    const { env, stopIt } = staying(root, "claude"), lock = path.join(root, ".git/index.lock");
+    change(env.AUTOBUILD_CLAUDE_BIN, "[ -e", `[ ! -e "${state(root, "armed")}" ] || touch "${lock}"\n[ -e`);
+    const { code, log } = await runLoop(root, [{ build: "F-1" }], env, stopIt);
+    assert.equal(code, 130, log);
+    assert.equal(passes(root), false);
+    assert.match(log, /F-1 was not gated, the run was stopped; its passes flag is taken back in the working tree, but Git could not commit that: [\s\S]*index\.lock/);
+    rmSync(lock);
+    await nextRunGoesOn(root);
+  });
+
+  stopTest("a Codex session whose work the provider declined does not hide that", async (root) => {
+    const { env, stopIt, assertEnded } = staying(root, "codex");
+    change(env.AUTOBUILD_CODEX_BIN, " || exit", "");
+    const { code, log } = await runLoop(root, [{ error: "This content was flagged for possible cybersecurity risk." }], env, stopIt);
+    assert.equal(code, 15, log);
+    assertEnded();
+  });
+
+  for (const hook of [false, true]) stopTest(`a Codex review that has left other files${hook ? " and a Git hook" : ""}`, async (root) => {
+    configure(root, reviewing);
+    await runLoop(root, [{ build: "F-1" }], { ...CODEX, AUTOBUILD_MAX_SLEEP_MS: "0" });
+    const { env, stopIt, assertEnded } = staying(root, "codex");
+    const { code, log } = await runLoop(root, [{ review: true, files: { "scratch.txt": "x", ...(hook ? { ".git/hooks/pre-commit": "#!/bin/sh\n" } : {}) } }], env, stopIt);
+    assert.equal(code, hook ? 4 : 130, log);
+    assertEnded();
+    if (!hook) assert.match(log, /review: Codex review changed files beyond the progress file/);
+    assert.equal(existsSync(state(root, "loop.pid")), false);
   });
 
   for (const backend of ["claude", "codex"]) stopTest(`a ${backend} review session starts nothing more`, async (root) => {
@@ -364,7 +395,7 @@ for (const { how, signal, registry, ctrlC = false } of STOPS) {
       if (pause === 5) configure(root, { claudeGate: "host", gate: [{ name: "stop the loop", command: `touch "${state(root, "running")}"; ${stopOnce(root).replace("sleep 5", "exit 1")}` }] });
       rmSync(state(root, "running"), { force: true });
       const { code, log } = await runLoop(root, [{ build: "F-1" }], {}, async (loop) => {
-        while (existsSync(state(root, "armed")) && loop.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 2));
+        while (existsSync(state(root, "armed")) && loop.exitCode === null && loop.signalCode === null) await new Promise((resolve) => setTimeout(resolve, 2));
         await new Promise((resolve) => setTimeout(resolve, pause));
         try { process.kill(-loop.pid, "SIGINT"); } catch { /* it has ended */ }
       });

@@ -281,8 +281,15 @@ async function runLoopWork(config, options, decisionTrace) {
         }
         const control = gitControlDigest(config);
         const cacheBefore = cacheDigest(config);
-        const review = await stop.unwinds(() => runReview(config, { since: lastReviewSha, iteration, runId, log, cacheBefore, stopRequested: stop.check }));
+        let review, reviewError = null;
+        try { review = await stop.unwinds(() => runReview(config, { since: lastReviewSha, iteration, runId, log, cacheBefore, stopRequested: stop.check })); }
+        catch (error) {
+          // A review that the stop ended may have left more than its notes. That is said, and the checks below still run.
+          if (!stop.requested) throw error;
+          reviewError = error;
+        }
         if (controlTampered(config, control, "review", log)) return 4;
+        if (reviewError) { log(`review: ${reviewError.message}`); return 0; }
         if (review.code === 15) return 15;
         if (await stop.check()) return 0;
         const { verdict } = review;
@@ -474,13 +481,13 @@ async function runLoopWork(config, options, decisionTrace) {
         if (!stoppedInSession && options.budget && exitCode === 0 && result?.subtype === "success") await overlap(config, true);
         const finished = await finishCodexBuilder(config, { feature, base, docBefore: doc, exitCode, result, log, scope: gateScope, stopRequested: stop.check });
         if (finished === 4) return 4;
-        if (stop.requested) return 130;
         if (finished && typeof finished === "object") hostGate = finished;
       }
       if (classifyOutcome({ result }).kind === 'provider_refusal') {
         log('provider_refusal/nonretryable: Provider declined this work; automatic retry is blocked.');
         return 15;
       }
+      if (config.backend === "codex" && stop.requested) return 130;
       const committed = git(config, ["log", `${base}..HEAD`, "--format=%s"]).output.split("\n").some((line) => line.startsWith(`feat(${feature.id}):`));
       const passes = featureById(readFeatures(config), feature.id).passes === true;
       const blockerNow = readBlockers(readProgress(config)).has(feature.id);
@@ -491,7 +498,9 @@ async function runLoopWork(config, options, decisionTrace) {
           const fresh = readFeatures(config);
           featureById(fresh, feature.id).passes = false;
           writeFeatures(config, fresh);
-          if (git(config, ["add", config.featuresFile]).ok) git(config, ["commit", "-q", "-m", `chore(autobuild): ${feature.id} ${why}; passes reverted`]);
+          let saved = git(config, ["add", config.featuresFile]);
+          if (saved.ok) saved = git(config, ["commit", "-q", "-m", `chore(autobuild): ${feature.id} ${why}; passes reverted`]);
+          if (!saved.ok) log(`${feature.id} ${why}; its passes flag is taken back in the working tree, but Git could not commit that: ${saved.output.trim()}`);
         };
         // Codex: gated and committed by the host (finishCodexBuilder). Claude: the Stop hook's gate counts only when it
         // finished, passed, and ran on the tree that was committed. A hook that timed out, was cut off, or (claudeGate
@@ -499,7 +508,8 @@ async function runLoopWork(config, options, decisionTrace) {
         const hookCovered = () => {
           // Ctrl-C reached that gate too, and a step can answer it with exit 0.
           if (stoppedInSession === "SIGINT") return false;
-          const lastGate = readSession(config)?.lastGate;
+          let lastGate = null;
+          try { lastGate = readSession(config)?.lastGate; } catch { /* half written by a hook the stop ended: no gate finished */ }
           return config.claudeGate !== "host" && lastGate?.ok === true && lastGate.focused !== true && typeof lastGate.tree === "string" && lastGate.tree === treeDigest(config);
         };
         const check = stoppedInSession ? [] : runFeatureTests(config, [feature]);
