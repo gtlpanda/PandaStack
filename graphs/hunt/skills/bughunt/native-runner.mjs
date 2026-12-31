@@ -107,6 +107,13 @@ export function nativeLeafArgs(config, opts, paths, endpoint = null) {
   });
 }
 
+// Whether anything came back from the model of a step: an item in its event log that is not a message of Codex itself.
+function answered(logFile) {
+  return readFileSync(logFile, 'utf8').split('\n').some(line => {
+    try { const event = JSON.parse(line); return String(event?.type).startsWith('item.') && event.item?.type !== 'error'; } catch { return false; }
+  });
+}
+
 // Whether a step's Codex has done nothing but report errors for `limitMs`: with an endpoint that is down it tries again without end.
 // Read from the finished lines of its event log. True only when a new error arrives, because Codex says nothing when it has
 // connected again; any other event starts the time again.
@@ -356,14 +363,17 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   const deadline = Date.now() + config.limits.bughuntTimeoutMinutes * 60_000;
   let seq = 0, failure = null;
   const declined = [], askedThere = []; // askedThere: the tests an endpoint was asked for and was reached for
+  const unproven = findings => askedThere.filter(label => !findings.some(f => f.verification_status === 'reproduced' && label === `reproduce: ${f.finding_id}`));
   const unavailable = () => stopped() || Date.now() >= deadline || failure !== null;
   const noteFailure = (code, message) => { failure ??= { code, message }; log(message); };
+  // Saves an unfinished run that says which steps were declined, and which tests an endpoint was asked for and did not prove (`open`).
+  const saveSteps = (file, onto, reason, open = []) => writeLedger(file,
+    saveRun(onto, intake, { status: 'escalate', reason, mode, findings: [], declined: [...declined], unproven: open, endpoint: reproduceOn?.name }, new Date().toISOString(), started));
   // Saves the declines so far as an unfinished run before anything else happens, so an earlier pass in this ledger stops
   // counting at once, and a hunt that is killed leaves them recorded. The run saved at the end takes this one's place.
   // When that ledger cannot take them, they go into a file of their own beside it, which earlier-declines.mjs reads too.
   const saveDeclines = () => {
-    const reason = `Declined by the provider: ${declined.join(', ')}. The hunt is not finished.`;
-    const save = (file, onto) => writeLedger(file, saveRun(onto, intake, { status: 'escalate', reason, mode, findings: [], declined: [...declined], endpoint: reproduceOn?.name }, new Date().toISOString(), started));
+    const save = (file, onto) => saveSteps(file, onto, `Declined by the provider: ${declined.join(', ')}. The hunt is not finished.`);
     try {
       if (ledgerText() !== ledgerBefore) throw new Error('it was changed during the hunt'); // kept for the check at the end
       save(ledgerFile, prior);
@@ -426,7 +436,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
       timeoutMs: Math.min(left, config.codex.sessionTimeoutMinutes * 60_000), stopped: () => stopped() || (gaveUp ||= down()),
     });
     const protocol = readCodexResult(ran.logFile);
-    if (endpoint && !gaveUp && !stopped() && !protocol?.providerRefusal) askedThere.push(opts.label);
+    if (endpoint && (!gaveUp || answered(ran.logFile)) && !stopped() && !protocol?.providerRefusal) askedThere.push(opts.label);
     if (protocol?.providerRefusal) {
       declined.push(opts.label);
       const gap = GAP_WHEN_DECLINED.has(opts.agentType);
@@ -492,13 +502,13 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
     ...(Object.keys(left).length ? { elsewhere: left } : {}), ...(earlier.reproductions.length ? { declinedReproductions: earlier.reproductions, declinedOn: earlier.endpoint } : {}),
     ...(earlier.unproven.length ? { unprovenReproductions: earlier.unproven } : {}) };
   let result = recordDeclined(await graph(agent, parallel, pipeline, name => log(`hunt phase: ${name}`), log, args, null), declined, gaps, reproduceOn);
-  const proved = result.findings.filter(f => f.verification_status === 'reproduced').map(f => `reproduce: ${f.finding_id}`);
-  result.unproven = askedThere.filter(label => !proved.includes(label));
+  result.unproven = unproven(result.findings);
   const protectedChanged = gitControlChanges(cfg, control).length || git(cfg, ['rev-parse', 'HEAD']).output.trim() !== beforeHead
     || git({ ...cfg, root: tree }, ['status', '--porcelain']).output !== beforeTree
     || git({ ...cfg, root: tree }, ['rev-parse', 'HEAD']).output.trim() !== intake.target.head;
   if (readFileSync(intakeFile, 'utf8') !== intakeBefore || ledgerText() !== ledgerBefore) {
     log('Native hunt changed host-owned intake or ledger; preserving state for inspection');
+    if (result.unproven.length) saveSteps(archivePath(stateDir, `unproven-${Date.now()}`), emptyLedger(intake.key), 'The ledger was changed during the hunt.', result.unproven);
     return { code: 4, ledger: null };
   }
   if (protectedChanged) {
@@ -529,6 +539,12 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
     writeLedger(ledgerFile, ledger);
     return ledger;
   };
+  // The ledger as the recheck left it. A test it took back proved nothing.
+  const rechecked = () => {
+    const ledger = readLedger(ledgerFile, intake.key), open = unproven(ledger.findings);
+    ledger.runs.at(-1).unproven = open.length ? open : undefined;
+    return ledger;
+  };
   saveUnfinished(next, result.status === 'done' ? because('Host evidence recheck and report are pending') : result.reason);
   if (failure) return { code: failure.code, ledger: next };
   // A run that did not finish kept the earlier head's findings: their reproductions must not run at this head.
@@ -536,16 +552,16 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
     const checked = await command(process.execPath, [join(HERE, 'evidence.mjs'), 'recheck', stateDir], 'recheck');
     if (checked.code !== 0 || !/^RECHECK: (PASS|CORRECTED [0-9]+)$/.test(checked.stdout.trim().split('\n').pop())) {
       // Keep recheck corrections, and leave the covering run explicitly incomplete.
-      const incomplete = saveUnfinished(readLedger(ledgerFile, intake.key), because('Native hunt evidence recheck did not complete'));
+      const incomplete = saveUnfinished(rechecked(), because('Native hunt evidence recheck did not complete'));
       return { code: stopped() ? 130 : 12, ledger: incomplete };
     }
   }
   if (stopped() || Date.now() >= deadline) {
     const why = stopped() ? 'Native hunt stopped after recheck' : 'Native hunt deadline exceeded after recheck';
-    const incomplete = saveUnfinished(readLedger(ledgerFile, intake.key), because(why));
+    const incomplete = saveUnfinished(rechecked(), because(why));
     return { code: stopped() ? 130 : 12, ledger: incomplete };
   }
-  const completed = readLedger(ledgerFile, intake.key);
+  const completed = rechecked();
   completed.status = result.status; completed.reason = result.reason;
   completed.runs[completed.runs.length - 1].status = result.status;
   completed.runs[completed.runs.length - 1].reason = result.reason;

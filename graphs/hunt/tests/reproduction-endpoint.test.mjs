@@ -26,7 +26,9 @@ const TESTS = { REPRODUCED: marker => `assert.equal(add('1', '2'), '12', '${mark
 
 // Stands in for `codex exec`. It records each call and answers by plan.json beside it: `writes` (a TESTS body), and lists of step labels: `decline`, `fail`, `hang` (says
 // nothing more), `reconnect` (what the real one does without end when nothing listens there), `recover` (the same once,
-// then it says nothing and answers late) and `flap` (errors between other events, then an answer). With `keeps` a reproducer hands in the test it finds in its folder.
+// then it says nothing and answers late) and `flap` (errors between other events, then an answer). `lost` (works, then only the errors of `reconnect`),
+// `warns` (an error item of Codex itself, then the same) and `spoils` (once F1 has its evidence, changes the file of that name in the hunt's folder, then answers).
+// With `keeps` a reproducer hands in the test it finds in its folder.
 const FAKE = `#!/usr/bin/env node
 const { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } = require('node:fs')
 const dir = ${JSON.stringify('%DIR%')}, plan = JSON.parse(readFileSync(dir + '/plan.json', 'utf8')), argv = process.argv.slice(2)
@@ -58,6 +60,11 @@ if (plan.decline.includes(label)) failed('This content was flagged for possible 
 else if (plan.fail.includes(label)) failed('stream disconnected before completion: error sending request for url (${LOCAL_URL}/responses)')
 else if (plan.hang.includes(label)) setInterval(() => {}, 1000)
 else if (plan.reconnect.includes(label)) { retry(); setInterval(retry, 2000) }
+else if (plan.lost.includes(label) || plan.warns.includes(label)) {
+  say({ type: 'item.completed', item: { type: plan.lost.includes(label) ? 'command_execution' : 'error', message: 'scripted' } }); retry(); setInterval(retry, 2000)
+} else if (plan.spoils?.[label]) {
+  const timer = setInterval(() => { if (!plan.fail.includes('reproduce: F1') && !existsSync('../../evidence/F1.json')) return; clearInterval(timer); const [file, text] = plan.spoils[label]; writeFileSync('../../' + file, text); finish() }, 200)
+}
 else if (plan.recover.includes(label)) { retry(); setTimeout(finish, 7000) }
 else if (plan.flap.includes(label)) { const timer = setInterval(() => { say({ type: 'item.started', item: {} }); retry() }, 400); setTimeout(() => { clearInterval(timer); finish() }, 7000) }
 else finish()
@@ -85,8 +92,8 @@ function fixture(settings = null) {
   const argv = (on, mode) => [CLI, '--repo', repo, '--base', 'main', '--mode', mode, '--codex-bin', bin, ...(on ? ['--reproduce-on', on] : [])]
   // Only this folder's settings count, never the ones of the person who runs the tests.
   const env = { ...process.env, HOME: dir, XDG_CONFIG_HOME: join(dir, 'config'), XDG_STATE_HOME: join(dir, 'state'), CODEX_HOME: join(dir, 'codex-home') }
-  const plan = ({ writes = 'REPRODUCED', bugs = [BUG], decline = [], fail = [], hang = [], reconnect = [], recover = [], flap = [], keeps = false, answer } = {}) =>
-    writeFileSync(join(dir, 'plan.json'), JSON.stringify({ writes: TESTS[writes]('MARKER'), bugs, decline, fail, hang, reconnect, recover, flap, keeps, answer }))
+  const plan = ({ writes = 'REPRODUCED', bugs = [BUG], decline = [], fail = [], hang = [], reconnect = [], recover = [], flap = [], lost = [], warns = [], spoils, keeps = false, answer } = {}) =>
+    writeFileSync(join(dir, 'plan.json'), JSON.stringify({ writes: TESTS[writes]('MARKER'), bugs, decline, fail, hang, reconnect, recover, flap, lost, warns, spoils, keeps, answer }))
   const state = () => {
     const root = join(repo, '.git/bughunt')
     const [key] = existsSync(root) ? readdirSync(root).filter(name => existsSync(join(root, name, 'ledger.json'))) : []
@@ -243,6 +250,8 @@ await test('an endpoint where nothing listens is given up long before that, and 
   assert.match(artifact(down).reason, /^the endpoint local failed \(no connection; Reconnecting/)
   assert.equal(down.ledger.runs.at(-1).unproven, undefined, 'it was never reached, so it may be asked again')
   assert.ok(took < 14_000, `half of the time is 15 s, this took ${took} ms`)
+  const warned = fixture({ limits }).hunt('local', { warns: ['reproduce: F1'] })
+  assert.deepEqual([artifact(warned).reason.includes('no connection'), warned.ledger.runs.at(-1).unproven], [true, undefined], 'what Codex says of itself is no answer of the endpoint')
   for (const how of ['recover', 'flap']) {
     const back = fixture({ limits }).hunt('local', { [how]: ['reproduce: F1'] })
     assert.equal(back.ledger.findings[0].verification_status, 'reproduced', `${how}: ${back.out}`)
@@ -300,6 +309,27 @@ await test('a finding an endpoint was asked about and did not prove, a refusal i
   assert.deepEqual([tested(codex).some(call => call.label === 'reproduce: F1'), codex.ledger.runs.at(-1).unproven], [true, undefined], 'Codex, of which nothing is listed')
   f.git('commit', '-q', '--allow-empty', '-m', 'next')
   assert.ok(tested(f.hunt('local')).some(call => call.label === 'reproduce: F1'), 'another commit')
+})
+
+await test('one it worked on before the connection was lost was asked for there', isolated, () => {
+  const f = fixture({ limits: { bughuntTimeoutMinutes: 0.5 } }), lost = f.hunt('local', { lost: ['reproduce: F1'] })
+  assert.match(artifact(lost).reason, /^the endpoint local failed \(no connection; Reconnecting/)
+  assert.deepEqual([lost.ledger.runs.at(-1).unproven, tested(f.hunt('local'))], [['reproduce: F1'], []])
+})
+
+await test('one that the recheck takes back was not proved', isolated, () => {
+  const f = fixture(), passes = "import { test } from 'node:test'\ntest('t', () => {})\n"
+  const run = f.hunt('local', { bugs: [BUG, SECOND], spoils: { 'reproduce: F2': ['repro/F1/files/tests/repro.test.mjs', passes] } })
+  assert.match(run.ledger.findings[0].history.at(-1).why, /^evidence recheck: /, run.out)
+  assert.deepEqual([run.ledger.status, run.ledger.findings.map(x => x.verification_status), run.ledger.runs.at(-1).unproven], ['done', ['confirmed', 'reproduced'], ['reproduce: F1']])
+  assert.deepEqual(tested(f.hunt('local', { bugs: [BUG] })), [])
+})
+
+await test('a hunt whose ledger was changed under it saves the list beside that ledger', isolated, () => {
+  const f = fixture(), { stateDir } = f.hunt(null, { bugs: [] }), text = readFileSync(join(stateDir, 'ledger.json'), 'utf8') + '\n'
+  const run = f.hunt('local', { bugs: [BUG, SECOND], answer: WORDS, fail: ['reproduce: F1'], spoils: { 'reproduce: F2': ['ledger.json', text] } })
+  assert.deepEqual([run.code, readFileSync(join(stateDir, 'ledger.json'), 'utf8')], [4, text], run.out)
+  assert.deepEqual(tested(f.hunt('local')), [])
 })
 
 await test('a hunt that was stopped keeps what the endpoint did not prove', isolated, async () => {

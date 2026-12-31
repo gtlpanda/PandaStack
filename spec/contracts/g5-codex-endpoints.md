@@ -148,8 +148,9 @@ finding, to the endpoint. Every other step stays on the account's own provider.
 - **What it did not prove is not asked there again at that commit.** A refusal in plain words is not marked as a decline. So
   the hunt's saved run lists, in `unproven`, every finding whose test the endpoint was asked for and that did not end
   `REPRODUCED`, for whatever reason. A later hunt at that commit does not send those to the same endpoint; Codex or another
-  endpoint may take them. When a stopped hunt no longer says which finding it was, none is sent there. A step that never
-  reached the endpoint is not listed. A hunt that is killed outright saves no list.
+  endpoint may take them. When a stopped hunt no longer says which finding it was, or a later
+  commit's hunt moved it, none is sent there. A step that is given up and brought nothing back from the endpoint is not
+  listed. A hunt that is killed outright saves no list.
 - **A failure** leaves the finding confirmed, with the reason, and the hunt goes on. Nothing is sent to Codex instead.
   Codex 0.177.4 tries an address where nothing listens again without end, so a step that has
   reported nothing but `error` events for five minutes, or for a quarter of its time if that is less, is stopped when
