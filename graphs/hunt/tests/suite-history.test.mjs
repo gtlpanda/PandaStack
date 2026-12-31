@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
+import { NO_LIMIT } from './file-limit.mjs'
 import { NO_ISOLATION } from './isolation.mjs'
 
 const BUGHUNT = join(REPO, 'graphs/hunt/skills/bughunt')
@@ -18,9 +19,10 @@ const git = (cwd, ...args) => {
 const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text) }
 
 // Repairs nothing real: changes one file in the fix worktree of a hunt and returns what the check says. `suite` makes the
-// repo's test from the id of its first commit. `worktree`: the hunt runs in a linked worktree of the repo.
-function checked(suite, { worktree = false } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'suite-history-'))), main = join(root, 'main'), repo = worktree ? join(root, 'linked') : main
+// repo's test from the id of its first commit. `from`: the hunt runs in the repo itself, in a linked 'worktree' of it, or in a
+// 'shared' clone, which borrows the objects of the repo.
+function checked(suite, from = 'repo') {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), `suite "history" \\ é-`))), main = join(root, 'main'), repo = from === 'repo' ? main : join(root, 'other')
   try {
     mkdirSync(main)
     git(main, 'init', '-q', '-b', 'main')
@@ -28,7 +30,11 @@ function checked(suite, { worktree = false } = {}) {
     put(join(main, 'value.mjs'), 'export const value = "of the first commit"\n')
     git(main, 'add', '.'); git(main, 'commit', '-qm', 'first')
     const first = git(main, 'rev-parse', 'HEAD')
-    if (worktree) git(main, 'worktree', 'add', '-q', '-b', 'feature', repo); else git(main, 'checkout', '-q', '-b', 'feature')
+    if (from === 'worktree') git(main, 'worktree', 'add', '-q', '-b', 'feature', repo)
+    else {
+      if (from === 'shared') git(root, 'clone', '-q', '--shared', main, repo)
+      git(repo, 'checkout', '-q', '-b', 'feature')
+    }
     put(join(repo, 'value.mjs'), 'export const value = "of the feature"\n')
     put(join(repo, 'tests/suite.test.mjs'), suite(first))
     git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'feature')
@@ -51,15 +57,18 @@ await test('the suite reads an older commit of its repo, and its own history is 
   assert.deepEqual(git('show', '${first}:value.mjs'), [0, 'export const value = "of the first commit"\\n'])
   assert.deepEqual(git('rev-list', '--all', '--count'), [0, '1\\n'])
   assert.deepEqual(git('status', '--porcelain'), [0, ''])
+  // A test can work in a clone of its own repo.
+  assert.deepEqual(git('clone', '-q', '.', process.env.TMPDIR + '/clone'), [0, ''])
+  assert.deepEqual(git('-C', process.env.TMPDIR + '/clone', 'show', '${first}:value.mjs'), [0, 'export const value = "of the first commit"\\n'])
 })\n`)
   assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
 })
 
-await test('where the run does not see the objects of the repo, Git works as before and says nothing', { skip: NO_ISOLATION }, () => {
+for (const from of ['worktree', 'shared']) await test(`where the run does not see all objects of the repo, Git works as before and says nothing (${from})`, { skip: NO_LIMIT }, () => {
   const out = checked(first => `${HEADER}test('no history', () => {
   assert.notEqual(git('cat-file', '-e', '${first}')[0], 0)
   assert.deepEqual(git('status', '--porcelain'), [0, ''])
-})\n`, { worktree: true })
+})\n`, from)
   assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
 })
 

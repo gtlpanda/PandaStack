@@ -397,8 +397,9 @@ a hunter returns nothing → its lens is not_covered, and the disposition become
       never into a suite-only check);
     - the suite does not fit the time the check allows.
   - **What the suite sees of Git:** its export is a repo with one commit. It can
-    also read the older commits of your repo by their id, unless your repo is a
-    worktree whose main repo lies in a shared folder, such as the temporary one.
+    also read the older commits of your repo by their id. Not when some of them
+    lie outside your repo in a shared folder, such as the temporary one: that
+    can be so for a worktree or a clone made with `--shared`.
   - **A 9-minute budget.** One `fix` call has 9 minutes of wall clock in all,
     because the runner agent's Bash call allows 10. A repo whose suite takes
     longer than about 4 minutes cannot be repaired by `/bughunt`; the finding is

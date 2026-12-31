@@ -902,13 +902,27 @@ function runSuite(repo, sha, arm, workDir, name, timeLeft, runs) {
     return runSuiteIn(exported.directory,repo,workDir,name,timeLeft(),runs,{arm,sha})
   }finally{exported.cleanup()}
 }
+// The folder with the objects of a repo and the ones it borrows from. Null when that cannot be told for sure.
+function objectStores(objects, stores = []) {
+  if (stores.includes(objects)) return stores
+  stores.push(objects)
+  const list = join(objects, 'info', 'alternates')
+  if (!existsSync(list)) return stores
+  for (const line of readFileSync(list, 'utf8').split('\n').filter(line => line && !line.startsWith('#'))) {
+    const next = resolve(objects, line)
+    if (line.startsWith('"') || !existsSync(next) || !objectStores(realpathSync(next), stores)) return null
+  }
+  return stores
+}
 // A suite can test with older commits of its repo. The export has one commit; with this it can also read what the repo
-// holds, by name. Its own history stays that one commit. Not where the run does not see the repo's objects (a worktree of a
-// repo in a shared folder): Git would then complain at each command.
+// holds, by name. Its own history stays that one commit. Not where the run does not see all of it, such as for a worktree of
+// a repo in a shared folder: Git would then complain at each command. The path is not quoted, because `git clone` copies
+// this line and takes a quoted path for a relative one.
 function linkHistory(repo, dir, hidden) {
-  const objects = realpathSync(objectDirectory(repo, sandboxEnv())), within = (folder, path) => path.startsWith(folder + '/')
-  if (hidden.some(folder => within(folder, objects)) && !within(realpathSync(repo), objects)) return
-  writeFileSync(join(dir, '.git', 'objects', 'info', 'alternates'), quotedPath(objects) + '\n', { flag: 'wx' })
+  const objects = realpathSync(objectDirectory(repo, sandboxEnv())), root = realpathSync(repo), within = (folder, path) => path.startsWith(folder + '/')
+  const seen = path => within(root, path) || !hidden.some(folder => within(folder, path))
+  if (objects.includes('\n') || !objectStores(objects)?.every(seen)) return
+  writeFileSync(join(dir, '.git', 'objects', 'info', 'alternates'), objects + '\n', { flag: 'wx' })
 }
 function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
@@ -937,12 +951,12 @@ function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   return {...run,pass:!timedOut&&!error&&r.status===0&&last==='VERIFY: PASS'}
 }
 
-// What the steps of a suite that ended red have printed, from the logs that its check kept.
-function redOutput(stateDir, run) {
-  if (!run.verification) return ''
+// The names of the red tests of a suite, from the logs that its check kept of each step.
+function redTestsOf(stateDir, run) {
+  if (!run.verification) return []
   const manifest = join(stateDir, run.verification.path)
-  return JSON.parse(readFileSync(manifest, 'utf8')).steps.filter(step => step.exitCode !== 0)
-    .map(step => readFileSync(join(dirname(manifest), step.log.path), 'utf8')).join('\n')
+  const red = JSON.parse(readFileSync(manifest, 'utf8')).steps.filter(step => step.exitCode !== 0)
+  return [...new Set(red.flatMap(step => redTests(readFileSync(join(dirname(manifest), step.log.path), 'utf8'))))]
 }
 
 // Prints `<KIND> F<n>: <reason>` then `<KIND>: <verdict> F<n>[ <extra>]`.
@@ -1034,7 +1048,7 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
     if(base.error)return out('ERROR',base.error,{tree},runs)
     const worse = withFix.failing.filter(step => !base.failing.includes(step))
     if (base.pass || worse.length) return out('FAIL', `the repair breaks the suite: ${worse.length ? worse.join('; ') : 'it passes without the repair and fails with it'}`, { tree }, runs)
-    const red = redTests(redOutput(stateDir, base))
+    const red = redTestsOf(stateDir, base)
     return out('BLOCKED', `the suite already fails without the repair, at ${base.failing.join('; ') || 'a step it could not name (no stack detected?)'}, so this machine cannot judge a repair with it${red.length ? ` (red without the repair: ${listed(red)})` : ''}; a regression inside those steps cannot be told apart, so this repair is left for a human`, { tree }, runs)
   } catch (e) {
     return out('ERROR', `the check failed: ${e.message}`, {}, runs)
