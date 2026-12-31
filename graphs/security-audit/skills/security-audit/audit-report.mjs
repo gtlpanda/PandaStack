@@ -117,17 +117,22 @@ const DECLINED_WORK = {
   recon: area => `reconnaissance area ${code(area, 20)}`, unit: (id, ctx) => `the hunt of ${unitsOf(ctx.ledger, [id]).map(labelOf)[0] ?? code(id, 400)}`,
   validate: fp => `the validation of candidate ${code(fp)}`, verify: fp => `the final check of record ${code(fp)}`, replacement: fp => `the check of the replacement of record ${code(fp)}`,
 }
+function declinedWork(step, ctx) {
+  const [kind] = step.split(':', 1)
+  return Object.hasOwn(DECLINED_WORK, kind) ? DECLINED_WORK[kind](step.slice(kind.length + 1), ctx) : `the step ${code(step, 400)}`
+}
+// Steps and reasons can come from another run's journal, which is not this audit's own text: all of it is escaped.
 function declinedLines(ctx) {
   const { gaps = [], unreadable = [], provider } = ctx.declined ?? {}
   const out = [], by = inline(provider ?? '', 40)
   if (gaps.length) {
     out.push('', `### Declined by ${by}: ${plural(gaps.length, 'step')}`, '',
-      `This audit went without these. ${by} is not asked for them again at this commit. An audit on another provider may take them: it finds this run and hunts its deferred units first.`, '')
-    for (const step of gaps) { const [kind] = step.split(':', 1); out.push(`- ${DECLINED_WORK[kind](step.slice(kind.length + 1), ctx)}`) }
+      `This audit went without these. ${by} is not asked for them again at this commit. An audit on another provider may take them: it finds this run and hunts its deferred units before other units of the same priority.`, '')
+    for (const step of gaps) out.push(`- ${declinedWork(step, ctx)}`)
   }
   if (unreadable.length) {
     out.push('', '### Other runs whose journal could not be read', '', `A step ${by} declined in one of these is not known here, so it may have been asked again:`, '')
-    for (const u of unreadable) out.push(`- ${code(u.run, 400)}: ${plain(u.why, 200)}`)
+    for (const u of unreadable) out.push(`- ${code(u.run, 400)}: ${inline(u.why, 200)}`)
   }
   return out
 }
