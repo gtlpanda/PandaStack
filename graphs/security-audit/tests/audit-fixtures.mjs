@@ -30,7 +30,8 @@ export function mkRepo(files = FILES, name = 'repo') {
   sh(dir, 'init', '-q', '-b', 'main')
   for (const [p, text] of Object.entries(files)) put(join(dir, p), text)
   sh(dir, 'add', '-A')
-  sh(dir, 'commit', '-qm', 'base')
+  // The folder is in the message so that no two projects share a commit id, not even two made in the same second.
+  sh(dir, 'commit', '-qm', `base ${dir}`)
   return dir
 }
 export const init = (args, cwd = sandbox) => {
