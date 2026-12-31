@@ -6,6 +6,7 @@
 //
 // declined.json: { version: 1, provider, known: [step], gaps: [step], unreadable: [{ run, why }] }. `known` is every step the provider declined at this commit; `gaps` are the ones
 // this run goes without: every step declined in it, and each it needed that another run saw declined. The report names them, and they keep the run from being complete; `unreadable` are other runs whose journal could not be read.
+// One that had paid for no agent then is marked `starting: true`: it looks like a damaged run until its journal is written, so it is only named until the next look.
 import { join } from 'node:path'
 import { endingReason, markIncomplete, readJson, refuse, writeJson } from './audit-run.mjs'
 
@@ -33,11 +34,12 @@ export const isDeclined = (runDir, step) => readDeclined(runDir)?.known.includes
 export const declinedBy = runDir => `declined by ${readDeclined(runDir)?.provider ?? 'the provider'}`
 
 const union = (a, b) => [...new Set([...a, ...b])]
-/** Adds what the journals say: { provider, own, known, unreadable }, `own` being what was declined in this run, which it goes without whatever happens next. Nothing is ever taken back. */
+/** Adds what the journals say: { provider, own, known, unreadable }, `own` being what was declined in this run, which it goes without whatever happens next. Nothing is ever taken back, but for a
+ * run that was only starting: whether that one can be read is asked again each time. */
 export function recordKnown(runDir, { provider, own, known, unreadable }) {
   const had = readDeclined(runDir) ?? { version: 1, provider, known: [], gaps: [], unreadable: [] }
-  const seen = new Set(had.unreadable.map(u => u.run))
-  writeJson(join(runDir, DECLINED_FILE), { ...had, known: union(had.known, [...own, ...known]), gaps: union(had.gaps, own), unreadable: [...had.unreadable, ...unreadable.filter(u => !seen.has(u.run))] })
+  const still = had.unreadable.filter(u => u.starting !== true), seen = new Set(still.map(u => u.run))
+  writeJson(join(runDir, DECLINED_FILE), { ...had, known: union(had.known, [...own, ...known]), gaps: union(had.gaps, own), unreadable: [...still, ...unreadable.filter(u => !seen.has(u.run))] })
 }
 /** The run goes without these declined steps. Returns the reason to give wherever one is missed: "declined by <provider>". */
 export function leaveOut(runDir, steps) {
