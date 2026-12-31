@@ -56,12 +56,13 @@ export function pnpmStore() {
   const { PNPM_HOME: pnpm, XDG_DATA_HOME: data } = process.env
   return [pnpm && join(pnpm, 'store'), data && join(data, 'pnpm', 'store'), ...inHome('.local', 'share', 'pnpm', 'store')].find(path => path && isFolder(path)) ?? null
 }
-// The caches that the tools of a hunt write in, also when they only read a package: Go, uv, npm, yarn, bun and pnpm.
+// The folders in the home folder that programs write in, also when they only read a package or start: the settings, which
+// Chromium does not start without, and the caches of Go, uv, npm, yarn, bun and pnpm.
 function caches(path) {
   const { GOCACHE, GOMODCACHE, GOPATH = '' } = process.env
   // pnpm can keep its store next to its own bin folder.
   const besidePnpm = path.filter(folder => existsSync(join(folder, 'pnpm'))).flatMap(folder => [join(folder, 'store'), join(dirname(folder), 'store')])
-  return [...inHome('.cache'), ...inHome('.npm'), ...inHome('.yarn', 'berry'), ...inHome('.bun', 'install', 'cache'), ...inHome('go', 'pkg', 'mod'), pnpmStore(), GOCACHE, GOMODCACHE,
+  return [...inHome('.config'), ...inHome('.cache'), ...inHome('.npm'), ...inHome('.yarn', 'berry'), ...inHome('.bun', 'install', 'cache'), ...inHome('go', 'pkg', 'mod'), pnpmStore(), GOCACHE, GOMODCACHE,
     ...GOPATH.split(delimiter).filter(Boolean).map(folder => join(folder, 'pkg', 'mod')), ...besidePnpm].filter(Boolean)
 }
 

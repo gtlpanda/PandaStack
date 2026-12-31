@@ -549,9 +549,9 @@ ledger.
     private. They hold nothing but the repo and the tools on your `PATH` that
     lie in them, read-only. A link in the repo never adds a folder to them: a
     `node_modules` that is a link into the temporary folder leads nowhere in a
-    run. Your caches (`~/.cache`, `~/.npm`, pnpm's store, Go's modules and the
-    like) look writable, but what a run writes there stays in memory and is
-    gone when it ends. The run gets terminals and System V queues of its own.
+    run. Your settings (`~/.config`) and your caches (`~/.cache`, `~/.npm`,
+    pnpm's store, Go's modules and the like) look writable, but what a run
+    writes there stays in memory and is gone when it ends. The run gets terminals and System V queues of its own.
     Where the mounts cannot be made, the run goes on without this limit: its
     record has `files: "not limited"` and the reason, the output has a line
     that starts with `FILES: not limited`, and the hunt report says so too.
@@ -560,9 +560,11 @@ ledger.
     in your home folder. Run `/bughunt` only on changes you are willing to
     execute locally.
   - **What the file limit stops:** a tool that must write in your home folder
-    outside those caches fails. Where Linux cannot make an overlay without root,
+    outside those folders fails, also when it wants to make a `~/.config` that
+    you do not have. Chromium is the exception: it then gets a private folder.
+    Where Linux cannot make an overlay without root,
     a socket or named pipe in the repo or a tool folder there can be reached, and
-    the caches are read-only too: Go gets an empty build cache of its own, and
+    those folders are read-only too: Go gets an empty build cache of its own, and
     `pnpm install` fails with pnpm 10 and 11, which write in their store. A pnpm
     store that is set in pnpm's own configuration is not found.
   - **Tool probes never run the change's code.** "Is pytest installed?" is

@@ -7,7 +7,8 @@
 #   own      a folder of the run: it writes there
 #   needed   a folder from a shared one that the run reads
 #   private  a shared folder: empty, in memory
-#   view     a cache of the user: the run sees it and can write, but what it writes stays in memory and ends with the run
+#   view     a cache or the settings of the user: the run sees it and can write, but what it writes stays in memory and
+#            ends with the run
 # Any step that fails ends the run with exit 125 before the command starts, except a view: that folder stays read-only.
 # Nothing is ever deleted here: at the end a new empty folder is mounted over the bookkeeping.
 fail() { echo "the files outside the run could not be made read-only: $1" >&2; exit 125; }
@@ -91,5 +92,9 @@ shift $((links_at + links))
 cache=${GOCACHE:-${HOME-}/.cache/go-build}
 case $cache in /*) mkdir -p "$cache" 2>/dev/null;; *) cache=;; esac
 [ -w "$cache" ] || { GOCACHE=${TMPDIR:-/tmp}/go-build; export GOCACHE; }
+# Chromium ends at its start where it cannot make a folder for its crash reports in ~/.config. That folder can be missing,
+# and the home folder is read-only. Only Chromium gets another place: with XDG_CONFIG_HOME, a test that sets a HOME of its
+# own would no longer find the settings in it.
+[ -w "${HOME-}/.config" ] || { CHROME_CONFIG_HOME=${TMPDIR:-/tmp}/chrome-config; export CHROME_CONFIG_HOME; }
 # The working directory still points at the mounts from before.
 cd "$PWD" || fail "$PWD"
