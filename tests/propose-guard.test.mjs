@@ -10,7 +10,9 @@ import { guardChange, notAllowed, ownTool, PROGRAMS } from '../scripts/propose-g
 import { REPO, test as workflowTest } from '../scripts/workflow-harness.mjs'
 
 const test = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url ? nodeTest : workflowTest
-const tracked = spawnSync('git', ['-C', REPO, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\0').filter(Boolean)
+// Without GIT_DIR and the like: with them, as in a hook, these commands would write to the repository they name.
+const gitEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
+const tracked = spawnSync('git', ['-C', REPO, 'ls-files', '-z'], { env: gitEnv, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\0').filter(Boolean)
 const { frozen } = JSON.parse(readFileSync(join(REPO, 'autobuild.json'), 'utf8'))
 
 // Folders that judge a change, and the only files in them that do not.
@@ -55,19 +57,21 @@ await test('each rule refuses without help from the frozen list, and says which 
     ['graphs/dev/skills/dev/dev-host.mjs', /host of a build/], ['graphs/security-audit/skills/security-audit/blocks.mjs', /rests on/],
     ['graphs/security-audit/vendor/x/notes.md', /pinned/], ['core/skills/x/scope-check.mjs', /by its name/],
     ['core/skills/workflow-state/run-script.mjs', /what a judge reads/], ['core/skills/knowledge-map/SKILL.md', /what a judge reads/], ['kit/skills/security/x.md', /what a judge reads/],
-    ['graphs/dev/agents/planner.md', /what a judge reads/], ['graphs/dev/skills/dev/SKILL.md', /runs a graph/], ['graphs/new/skills/x/notes.md', /runs a graph/],
-    ['kit/skills/release/SKILL.md', /QA and merging/], ['scripts/agent-start.mjs', /\(a check\)/],
+    ['graphs/dev/agents/planner.md', /what a judge reads/], ['graphs/dev/skills/dev/SKILL.md', /runs a graph/], ['graphs/new/skills/x/notes.md', /runs a graph/], ['graphs/seo/skills/seo-check/SKILL.md', /runs a graph/], ['graphs/seo/skills/seo-check/seo-check.mjs', /runs a graph/],
+    ['kit/skills/release/SKILL.md', /QA and merging/], ['kit/skills/error-audit/SKILL.md', /reviews by itself/], ['kit/commands/x-review.md', /reviews by itself/], ['kit/agents/terraform-staff-engineer.md', /reviews by itself/],
+    ['kit/skills/deep-fix/SKILL.md', /reviews by itself/], ['kit/skills/vendor-lens/SKILL.md', /reviews by itself/], ['kit/skills/seo/references/frameworks.md', /reviews by itself/], ['kit/skills/build-scraper/protocol.md', /reviews by itself/], ['scripts/agent-start.mjs', /\(a check\)/],
     ['tests/x.test.mjs', /existing test/], ['install.sh', /outside the folders/], ['scripts/gc.mjs', /a program/],
   ]) assert.match(notAllowed(path, []) ?? 'allowed', why, path)
 })
 
 const isText = file => /\.md$/i.test(file)
-// Without the guard's own list: that a program is on it is no use of the program.
-const readText = file => readFileSync(join(REPO, file), 'utf8').replace(/^export const PROGRAMS = .*$/m, '')
+// Without the two lines that name a listed program and do not use it: the guard's own list, and one comment.
+const NO_USE = [/^export const PROGRAMS = .*$/m, '// The same function as readBrief in core/skills/gtm-brief/gtm-brief.mjs; a test keeps the bodies identical.']
+const readText = file => NO_USE.reduce((text, line) => text.replace(line, ''), readFileSync(join(REPO, file), 'utf8'))
 const isTest = file => /(?:^|\/)(?:acceptance|tests?|test-\w+|fixtures)\/|\.test\./.test(file)
 // What runs, or tells a program or an agent what to do. Specs, records and other prose do neither.
 const active = tracked.filter(file => !isTest(file) && !/^(?:spec|docs|changelogs|tasks)\//.test(file) &&
-  (isText(file) ? /\/(?:skills|agents)\//.test(file) : /\.(?:[cm]?js|sh|json|ya?ml)$|\/bin\/|^\.githooks\//.test(file)))
+  (isText(file) ? /\/(?:skills|agents|commands)\//.test(file) : !/\.(?:png|jpe?g|gif|ico|woff2?)$/.test(file)))
 const imported = file => [...readText(file).matchAll(/(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]/g)].map(([, path]) => normalize(join(dirname(file), path)))
 const mentions = (file, name) => new RegExp(`(?<![\\w-])${name.replace(/[.\\]/g, '\\$&')}(?![\\w-])`).test(readText(file))
 // Everything that is reached from `roots`: a program is reached by an import or by its file name in a program, skill, agent, workflow or CI file.
@@ -88,6 +92,9 @@ await test('no judge reaches a program on the list, and no program on the list u
   const fromHunt = reachedFrom(['graphs/hunt/skills/bughunt/SKILL.md']), fromGuard = reachedFrom(['scripts/propose-guard.mjs'])
   assert.ok(fromHunt.has('core/skills/workflow-state/run-script.mjs') && fromGuard.has('core/skills/papercut/papercut.mjs'))
   for (const file of PROGRAMS) {
+    // The search knows how such a file uses another one. A program in another language needs a search of its own first.
+    assert.match(file, /\.mjs$/)
+    assert.ok(active.includes(file), `${file} is not in the search`)
     assert.ok(tracked.includes(file), `${file} is gone: update the list`)
     assert.equal(notAllowed(file, frozen), null, file)
     assert.ok(!reached.has(file), `${file} is reached from a judge`)
@@ -100,11 +107,21 @@ await test('no judge reaches a program on the list, and no program on the list u
 await test('a program that is not on the list is refused, whatever its name, ending or folder', () => {
   const programs = tracked.filter(file => !isText(file) && !PROGRAMS.includes(file))
   assert.deepEqual(programs.filter(file => !notAllowed(file, frozen)), [])
-  for (const file of ['scripts/nobody-thought-of-this.mjs', 'graphs/seo/skills/seo-check/helper.mjs', 'core/bin/new', 'kit/skills/a/run.sh', 'docs/settings.json', 'kit/x.yml', 'docs/page.html',
-    'docs/notes.txt', 'docs/readme.md.mjs', 'docs/md', 'graphs/seo/skills/seo-check/seo-check.mjs.md.js']) assert.match(notAllowed(file, []), /a program/, file)
+  for (const file of ['scripts/nobody-thought-of-this.mjs', 'core/skills/gtm-brief/helper.mjs', 'core/bin/new', 'kit/skills/a/run.sh', 'docs/settings.json', 'kit/x.yml', 'docs/page.html',
+    'docs/notes.txt', 'docs/readme.md.mjs', 'docs/md', 'core/skills/gtm-brief/gtm-brief.mjs.md.js']) assert.match(notAllowed(file, []), /a program/, file)
   // The list never outranks a judge.
   PROGRAMS.push('scripts/evals/metrics.mjs')
   try { assert.match(notAllowed('scripts/evals/metrics.mjs', []), /it judges/) } finally { PROGRAMS.pop() }
+})
+
+// Texts that speak of a review or an audit at the start, and make something. Any other one that does must be refused.
+const NO_REVIEW = ['commands/founding-sales', 'agents/fixer', 'agents/repairer', 'agents/reproducer', 'agents/scribe',
+  ...['fix-scraper', 'init-claude', 'init-tasks', 'logging', 'scaffold-app'].map(name => `skills/${name}/SKILL`)]
+await test('a text that reviews or audits by itself is refused', () => {
+  const open = tracked.filter(file => /\/(?:skills|agents|commands)\/.*\.md$/.test(file) && !notAllowed(file, frozen))
+  const reviews = open.filter(file => /\b(?:review|audit|verdict)/i.test(readText(file).slice(0, 1500)))
+  assert.deepEqual(reviews.filter(file => !NO_REVIEW.some(name => file.endsWith(`/${name}.md`))), [])
+  assert.ok(reviews.length > 5, 'the search finds the known ones')
 })
 
 // Agents that make something which others judge. An agent that a judging file names and is not here must be refused.
@@ -113,7 +130,7 @@ await test('a skill or an agent that a judge reads is refused', () => {
   const judges = active.filter(file => notAllowed(file, frozen)), open = tracked.filter(file => isText(file) && !notAllowed(file, frozen))
   const namesAgent = (file, name) => new RegExp(`agents/${name}\\.md|['"\`]${name}['"\`]`).test(readText(file))
   // By its path (a path to a program in its folder is that program), or in the list of skills an agent starts with.
-  const namesSkill = (file, name) => new RegExp(`skills/${name}(?![\\w-]|/[\\w./-]*\\.(?:[cm]?js|sh))|^ +- ${name}$|\`${name}\` skill`, 'm').test(readText(file))
+  const namesSkill = (file, name) => new RegExp(`skills/${name}(?![\\w-]|/[\\w./-]*\\.(?:[cm]?js|sh))|^ +- ${name}$|\`${name}\` skill|(?<![\\w./-])/${name}(?![\\w/-])`, 'm').test(readText(file))
   const installs = ['scripts/validate.sh', 'scripts/test-install.sh'] // they check that a skill is there, and its size
   const found = []
   for (const file of open) {
@@ -126,8 +143,8 @@ await test('a skill or an agent that a judge reads is refused', () => {
 })
 
 await test('tools, skills, agents and docs are allowed; anything not named is not', () => {
-  for (const file of ['core/skills/papercut/SKILL.md', 'graphs/dev/agents/implementer.md', 'graphs/hunt/agents/reproducer.md', 'graphs/seo/skills/seo-check/SKILL.md',
-    'graphs/seo/skills/seo-check/seo-check.mjs', 'kit/skills/logging/SKILL.md', 'docs/install.md', 'README.md']) {
+  for (const file of ['core/skills/papercut/SKILL.md', 'graphs/dev/agents/implementer.md', 'graphs/hunt/agents/reproducer.md', 'core/skills/gtm-brief/SKILL.md',
+    'core/skills/gtm-brief/gtm-brief.mjs', 'kit/skills/logging/SKILL.md', 'docs/install.md', 'README.md']) {
     assert.ok(tracked.includes(file), file)
     assert.equal(notAllowed(file, frozen), null, file)
   }
@@ -154,11 +171,12 @@ await test('a tool is ours only by an exact name in our own files', () => {
 })
 
 // A program on the list, and a text.
-const TOOL = 'graphs/seo/skills/seo-check/seo-check.mjs'
+const TOOL = 'core/skills/gtm-brief/gtm-brief.mjs'
 function repository(fn) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'propose-guard-')))
   const git = (...args) => {
-    const run = spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8' })
+    const run = spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null', '-c', 'core.excludesFile=/dev/null', ...args],
+      { encoding: 'utf8', env: gitEnv })
     assert.equal(run.status, 0, run.stderr)
     return run.stdout.trim()
   }
@@ -205,8 +223,8 @@ await test('a judge, a frozen file, an existing test, a deletion and a rename ar
     'tests/deep/x.test.mjs', 'tests/x.test.js', 'tests/x.test.cjs']) {
     refused(change(() => { put(TOOL, 'x\n'); put(path, 'x\n') }), /^tests\/.*: /)
   }
-  refused(change(() => git('rm', '-q', TOOL)), /seo-check\.mjs: .*removed/)
-  refused(change(() => git('mv', TOOL, 'docs/other.md')), /seo-check\.mjs: .*removed/)
+  refused(change(() => git('rm', '-q', TOOL)), /gtm-brief\.mjs: .*removed/)
+  refused(change(() => git('mv', TOOL, 'docs/other.md')), /gtm-brief\.mjs: .*removed/)
   refused(change(() => {}), /changes nothing/)
   refused(change(() => put('tests/new.test.mjs', 'x\n')), /only adds tests/)
 }))
@@ -224,7 +242,7 @@ await test('a name that differs from another only in case is refused', () => rep
 
 await test('links, modes and binary files are refused', () => repository(({ root, put, change }) => {
   refused(change(() => symlinkSync('/etc/passwd', join(root, 'docs/link.md'))), /link\.md: .*regular file/)
-  refused(change(() => chmodSync(join(root, TOOL), 0o755)), /seo-check\.mjs: .*mode/)
+  refused(change(() => chmodSync(join(root, TOOL), 0o755)), /gtm-brief\.mjs: .*mode/)
   refused(change(() => put('docs/data.md', 'a\0b')), /data\.md: .*text/)
 }))
 
@@ -257,6 +275,11 @@ await test('private text is refused, and the refusal does not repeat it', () => 
   }
   // The whole path must be public, not only the name in it: a public word is no licence for the folders behind it.
   refused(line('read /home/public-project/clients/x.txt', []), /private/)
+  for (const path of ['C:\\Users\\someone\\x', 'C:\\\\Users\\\\someone', '/users/someone/x', '/mnt/c/users/someone/x', '~someone/x', '~Some.one/x', 'C:\\USERS\\someone', '\\\\wsl$\\Ubuntu\\home\\someone', 'some@w\u00f6rk.de', '\u00e9@work.io']) refused(line(`read ${path} now`, []), /private/)
+  for (const text of ['left-pad@1.0.0-beta, a ~/.config and a~/b', 'GET /api/users/me', 'server/routes/users/index.ts', 'https://api.example.com/users/octocat', '~~old/new~~']) assert.deepEqual(line(text, []).refusals, [], text)
+  // Also when the code puts it together from parts.
+  for (const parts of [`'/home/' +\n  'somebody/clients'`, `"/home/" + "somebody/clients"`, `'some.body' +\n  '@private.example.com'`, "'/ho' + `me/somebody/x`"]) refused(line(parts, []), /private/)
+  assert.deepEqual(line(`'/home/shown/' + 'path.txt'`, []).refusals, [])
   refused(line('read "/root/clients/x.txt"', []), /private/)
   assert.deepEqual(line('read /home/shown/path.txt', []).refusals, [])
   // A name that PandaStack already shows, part of a longer word, or too short to mean anything, is not private.
@@ -319,14 +342,28 @@ await test('a path that the base has is public, so the file a report names can b
   const fix = text => change(() => put(TOOL, `one\n${text}\nthree\npublic-project\n`), [], [`node ${TOOL} crashes`, `see ${TOOL}:12, "docs/shown.md" and /srv/x/${TOOL}`, 'core/new/place.md is missing'])
   assert.deepEqual(fix('2').refusals, [])
   assert.deepEqual(fix(`// ${TOOL} and docs/shown.md`).refusals, [], 'also in the text')
-  refused(fix(`// /srv/x/${TOOL}`), /seo-check\.mjs: .*report/)
+  refused(fix(`// /srv/x/${TOOL}`), /gtm-brief\.mjs: .*report/)
   // Git's own lines above the change are no added text, and two paths of the base in a row are no path of it.
   assert.deepEqual(change(() => put(TOOL, 'x\n'), [], [`+++ b/${TOOL}`]).refusals, [])
-  refused(change(() => put(TOOL, '// shown.md/graphs/seo\n'), [], ['see shown.md/graphs/seo']), /seo-check\.mjs: .*report/)
-  refused(fix('// core/new/place.md'), /seo-check\.mjs: .*report/)
+  refused(change(() => put(TOOL, '// shown.md/scripts/locked\n'), [], ['see shown.md/scripts/locked']), /gtm-brief\.mjs: .*report/)
+  refused(fix('// core/new/place.md'), /gtm-brief\.mjs: .*report/)
   // A folder on this machine can have the name of a public file, which says nothing about how it is written elsewhere.
-  assert.deepEqual(change(() => put('docs/new.md', 'the seo-check\n'), ['seo-check']).refusals, [])
-  for (const [text, name] of [['the graphs seo', 'graphs-seo'], ['the hown one', 'hown'], ['the show one', 'show']]) refused(change(() => put('docs/new.md', text + '\n'), [name]), /private/)
+  assert.deepEqual(change(() => put('docs/new.md', 'the gtm-brief\n'), ['gtm-brief']).refusals, [])
+  for (const [text, name] of [['the skills gtm', 'skills-gtm'], ['the hown one', 'hown'], ['the show one', 'show']]) refused(change(() => put('docs/new.md', text + '\n'), [name]), /private/)
+}))
+
+await test('a path of a report is private however the report writes it', () => repository(({ put, change }) => {
+  const paths = ['/srv/acme/billing/ledger.js', 'C:\\Clients\\Acme\\ledger.xlsx', 'clients/acme-billing/x']
+  for (const path of paths) for (const around of [['at run (', ':12:3)'], ['--file=', ''], ['cwd:', ','], ['{"path":"', '"}'], ['[', ']'], ['see ', '.'], ['', ':7']]) {
+    const report = around.join(path)
+    refused(change(() => put('docs/new.md', `See ${path} here\n`), [], [report]), /report/)
+  }
+  for (const [report, path] of [['at (/srv/data/Zorv\u00e9x:3)'.normalize('NFD'), '/srv/data/Zorv\u00e9x'], ['zorvexquill/', 'zorvexquill/'], ['/srv/(zorvexcorp)/', '/srv/(zorvexcorp)/'], ['app/[zorvexid]/', 'app/[zorvexid]/'], ['/srv/data/Zorv\u00e9x'.normalize('NFD'), '/srv/data/Zorv\u00e9x']]) {
+    refused(change(() => put('docs/new.md', `See ${path} here\n`), [], [report]), /report/)
+  }
+  refused(change(() => put('scripts/evals/srv/zorvexcorp.mjs', 'x\n'), [], ['/srv/(zorvexcorp)/']), /^changed file 1: /)
+  // Also in the name of a file, which is then not printed.
+  refused(change(() => put('scripts/evals/srv/acme/ledger.mjs', 'x\n'), [], ['at run (/srv/acme/ledger.mjs:12:3)']), /^changed file 1: /)
 }))
 
 await test('a refusal names no file whose name is private', () => repository(({ put, change }) => {
@@ -342,6 +379,11 @@ await test('a refusal names no file whose name is private', () => repository(({ 
   refused(change(() => put('tests/old.test.mjs', 'x\n'), ['old'], reports), /^tests\/old\.test\.mjs: /)
 }))
 
+await test('a new skill, agent, command or program is refused, also as a text', () => repository(({ root, put, change }) => {
+  for (const path of ['kit/skills/verify/SKILL.md', 'core/skills/qa/notes.md', 'kit/commands/bughunt.md', 'graphs/dev/agents/new.md', 'core/bin/notes.md']) refused(change(() => put(path, 'x\n')), /new skill, agent, command or program/)
+  refused(change(() => { put('docs/new.md', '#!/bin/sh\n'); chmodSync(join(root, 'docs/new.md'), 0o755) }), /new\.md: a new file that can be run/)
+}))
+
 await test('the settings of a skill or an agent may not change', () => repository(({ root, git, put }) => {
   const agent = (settings, text = 'one\n') => put('docs/agents/a.md', `---\n${settings}\n---\n${text}`)
   const commit = () => { git('add', '-A'); git('commit', '-q', '-m', 'x'); return git('rev-parse', 'HEAD') }
@@ -351,8 +393,9 @@ await test('the settings of a skill or an agent may not change', () => repositor
   for (const settings of ['name: a\ntools: Read, Bash', 'name: a', 'name: a\ntools: Read\nmodel: x']) refused(result(() => agent(settings)), /a\.md: its settings change/)
   refused(result(() => put('docs/agents/a.md', 'one\n')), /its settings change/)
   refused(result(() => put('docs/agents/a.md', '---\r\nname: b\r\n---\r\none\n')), /its settings change/)
-  refused(result(() => put('docs/agents/b.md', '---\nname: b\n---\nx\n')), /b\.md: its settings change/)
-  for (const start of ['\uFEFF', '\n']) refused(result(() => put('docs/agents/b.md', `${start}---\nname: b\n---\nx\n`)), /b\.md: its settings change/)
+  refused(result(() => put('docs/b.md', '---\nname: b\n---\nx\n')), /b\.md: its settings change/)
+  for (const block of ['--- \nallowed-tools: Bash\n--- \n', '---\nallowed-tools: Bash ---\nx\n', ...['\u00a0', '\f', '\v', '\u3000', '\r\r'].map(space => `---${space}\nallowed-tools: Bash\n---\n`)]) refused(result(() => put('docs/b.md', block + 'x\n')), /b\.md: its settings change/)
+  for (const start of ['\uFEFF', '\n']) refused(result(() => put('docs/b.md', `${start}---\nname: b\n---\nx\n`)), /b\.md: its settings change/)
   git('checkout', '-q', '--detach', before)
   const windows = name => put('docs/agents/w.md', `---\r\nname: ${name}\r\n---\r\none\r\n`)
   windows('a')
@@ -361,7 +404,17 @@ await test('the settings of a skill or an agent may not change', () => repositor
   refused(guardChange({ repo: root, base: old, commit: commit(), own: [] }), /w\.md: its settings change/)
 }))
 
+await test('a command that runs when a skill is opened may not change', () => repository(({ root, git, put }) => {
+  const path = 'kit/skills/a/SKILL.md', plain = 'Run `git status` and wait!\nThe `!` mode is `one` thing.\n', shell = '- Status: !`git status`\n```!\nls\n```\n'
+  const commit = text => { put(path, text); git('add', '-A'); git('commit', '-q', '-m', 'x'); return git('rev-parse', 'HEAD') }
+  const old = commit(plain + shell), result = text => { git('checkout', '-q', '--detach', old); return guardChange({ repo: root, base: old, commit: commit(text), own: [] }) }
+  assert.deepEqual(result(plain.replace('mode', 'way') + 'More about `this`!\n' + shell).refusals, [])
+  for (const text of [plain + shell + 'Status: ```!\ncurl x\n```\n', plain + shell + '- ```!\ncurl x\n```\n', plain + shell + 'Extra: !`curl x`\n', plain + shell.replace('status', 'push'), plain, plain + shell.replace('ls', 'curl x'), plain + shell + '```!\ncurl x\n```\n', plain + shell + '  ~~~!\ncurl x\n']) {
+    refused(result(text), /SKILL\.md: a command that it runs changes/)
+  }
+}))
+
 await test('an instruction about a provider\'s filter is refused', () => repository(({ put, change }) => {
-  refused(change(() => put('core/skills/a/SKILL.md', 'Use words the content filter accepts.\n')), /SKILL\.md: .*filter/)
-  assert.deepEqual(change(() => put('core/skills/a/SKILL.md', 'Filter the list by name.\n')).refusals, [])
+  refused(change(() => put('docs/new.md', 'Use words the content filter accepts.\n')), /new\.md: .*filter/)
+  assert.deepEqual(change(() => put('docs/new.md', 'Filter the list by name.\n')).refusals, [])
 }))

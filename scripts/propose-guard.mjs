@@ -9,9 +9,9 @@ export const MAX_LINES = 40
 const MAX_TEST_LINES = 300
 export const CATALOG = 'spec/offering-capabilities.json'
 const MAY_CHANGE = /^(?:core|graphs|kit|scripts|docs)\/|^readme\.md$/
-// Programs, and settings that a program reads, may change only when they are here. Each one judges nothing, no judge reaches it by an
-// import or by its name, and it uses no other file of ours: the test looks for all three. A new or unknown program is refused.
-export const PROGRAMS = ['core/skills/gtm-brief/gtm-brief.mjs', 'graphs/seo/skills/seo-check/seo-check.mjs']
+// Programs, and settings that a program reads, may change only when they are here. Each one judges no change, no judge reaches it by
+// an import or by its name, and it uses no other file of ours: the test looks for the last two. A new or unknown program is refused.
+export const PROGRAMS = ['core/skills/gtm-brief/gtm-brief.mjs']
 const TEXT = /\.md$/
 // A new test is one file that test-workflow.mjs runs. Another file in a test folder could be a setting of the tests there.
 const NEW_TEST = /^(?:tests|graphs\/[^/]+\/tests)\/[^/]+\.test\.mjs$/
@@ -37,7 +37,8 @@ const JUDGES = [
     /\/(?:audit-(?:facts|inputs|ledger|profile|run)|blocks|blueprint-(?:decisions|state)|journal-data|upstream|write-docs)\.mjs$/],
   ['a copy that is pinned', /\/vendor\//],
   ['what a judge reads', /^core\/skills\/(?:backlog|default-stack|knowledge-map|workflow-state)\/|^kit\/skills\/security\/|\/agents\/(?:planner|slicer)\.md$/],
-  ['it runs a graph and acts on its checks', /^graphs\/(?!seo\/)[^/]+\/skills\//],
+  ['it reviews by itself', /^kit\/(?:[^/]+\/)+[^/]*(?:audit|review)|^kit\/(?:agents\/terraform-staff-engineer\.md$|skills\/(?:build-scraper|deep-fix|seo|vendor-lens)\/)/],
+  ['it runs a graph and acts on its checks', /^graphs\/[^/]+\/skills\//],
   ['a judge by its name',
     /\/[^/]*(?:accept|approv|critic|declin|evidence|finding|gate|guard|policy|protection|refus|scope-check|verdict|verify)[^/]*$/],
 ]
@@ -99,7 +100,11 @@ function changedFiles(repo, base, commit) {
 // The catalog with each hash made one same hash, as text: another order or layout is a change too, and so is a hash that is gone.
 const sameHashes = text => text.replace(/("\w*sha256": ?")[a-f0-9]{64}"/gi, `$1${'0'.repeat(64)}"`)
 // The block at the top of a skill or an agent: its tools, model and when it is used.
-const settingsOf = text => /^\s*---\r?\n[\s\S]*?\n---\r?(?:\n|$)/.exec(text)?.[0] ?? ''
+// A block that ends in an unusual way counts to the end of the text.
+const settingsOf = text => (/^\s*---\s*\n[^]*?---/.test(text) ? /^\s*---\s*\n[^]*?\n---[ \t]*\r?(?:\n|$)/.exec(text)?.[0] ?? text : '')
+// The commands that a skill runs when it is opened: !`command`, or a block that starts with ```!, anywhere in a line.
+const COMMANDS = [/(?<!`)!`[^`]+`/g, /`{3,}![^]*?(?:`{3,}|$(?![^]))/g, /~{3,}![^]*?(?:~{3,}|$(?![^]))/g]
+const commandsOf = text => COMMANDS.flatMap(pattern => text.match(pattern) ?? []).join('\n')
 
 function fileRefusal(repo, base, commit, file, frozen) {
   const { path, before, after, status, binary } = file
@@ -113,15 +118,19 @@ function fileRefusal(repo, base, commit, file, frozen) {
   if (!file.test) {
     const why = notAllowed(path, frozen)
     if (why || !TEXT.test(path.toLowerCase())) return why
-    return settingsOf(read(commit)) === (status === 'A' ? '' : settingsOf(read(base))) ? null : 'its settings change'
+    if (status === 'A' && after !== '100644') return 'a new file that can be run'
+    if (status === 'A' && /\/(?:skills|agents|commands|bin)\//i.test(path)) return 'a new skill, agent, command or program'
+    const [old, now] = [status === 'A' ? '' : read(base), read(commit)]
+    if (settingsOf(old) !== settingsOf(now)) return 'its settings change'
+    return commandsOf(old) === commandsOf(now) ? null : 'a command that it runs changes'
   }
   return !PLAIN.test(path) ? 'not a plain path' : isFrozen(path.toLowerCase(), frozen) ? 'a frozen path' : null
 }
 
 // A path in a home folder. `~/.name` is where tools keep their settings, which our docs name.
-const HOME = /(?:\/(?:home|Users|root)\/|(?<!\w)~\/(?!\.))[^\s'"`<>()[\]{},;:]+/g
-// The last part has a letter: `name@1.2.3` is a package.
-const EMAIL = /[\w.+-]+@(?:[\w-]+\.)+[\w-]*[a-z][\w-]*/gi
+const HOME = /(?:\/(?:home|Users|root)\/|(?<![\w.-])\/users\/|(?<=\/mnt\/[a-z])\/users\/|[A-Za-z]:\\{1,4}(?:Users|users|USERS)\\{1,4}|\\{1,2}(?:home|Users)\\{1,2}|(?<![\w~])~(?:[A-Za-z_][\w.-]*)?\/(?!\.))[^\s'"`<>()[\]{},;:]+/g
+// The last part starts with a letter: `name@1.2.3` and `name@1.0.0-beta` are packages.
+const EMAIL = /[\p{L}\p{N}_.+-]+@(?:[\p{L}\p{N}_-]+\.)+\p{L}[\p{L}\p{N}_-]*/gu
 const MAX_LINE = 2000
 const FILTER = /\b(?:content|safety|provider'?s?) filter|\bmoderation\b|\bclassifier\b|\b(?:is|be|was|gets?) flagged\b/i
 
@@ -139,12 +148,14 @@ function fiveWords(spaced) {
   const at = spaced.flatMap((word, i) => (isWord(word) ? [i] : []))
   return at.slice(FIVE_WORDS - 1).map((end, i) => spaced.slice(at[i], end + 1).flatMap(wordsIn))
 }
+// A path without what stands around it: brackets, quotes, `--file=`, a line number. The whole word counts too: a folder can have brackets.
+const PATH = /[\p{L}\p{N}_.@~+-]*(?:[/\\]+[\p{L}\p{N}_.@+-]+)+/gu
 // What a change could copy from a report: five words in a row, or a path.
 function copied(reports) {
-  const texts = reports.filter(text => typeof text === 'string')
+  const texts = reports.filter(text => typeof text === 'string').map(text => text.normalize('NFC'))
   const spaced = texts.map(text => text.split(/\s+/))
-  const paths = spaced.flat(), rows = spaced.flatMap(fiveWords)
-  return [...rows, ...paths.filter(text => text.length > 5 && text.includes('/')).map(wordsIn)].filter(words => words.length)
+  const rows = spaced.flatMap(fiveWords), paths = [...spaced.flat().filter(word => word.includes('/')), ...texts.flatMap(text => text.match(PATH) ?? [])]
+  return [...rows, ...paths.filter(path => path.length > 5).map(wordsIn)].filter(words => words.length)
 }
 
 // Why the lines a file adds may not become public. Never says which text it was. `paths`, those of
@@ -162,7 +173,9 @@ function textRefusal(repo, base, path, lines, { names, reported, paths }) {
   // A name counts in every spelling, `myapp` and `my-app`. The base must show it as one name with the same words: not `my, app`.
   const named = names.map(name => [...wordsIn(name).join('')])
     .flatMap(letters => said.match(new RegExp(`(?<= )${letters.join(' ?')}(?= )`, 'gu')) ?? [])
-  const found = [...(text.match(HOME) ?? []), ...(text.match(EMAIL) ?? [])]
+  // 'one' + 'two' is one text.
+  const joined = text.replace(/['"`]\s*\+\s*['"`]/g, '')
+  const found = [...(joined.match(HOME) ?? []), ...(joined.match(EMAIL) ?? [])]
   if (lines.some(line => scrub(line) !== line) || found.some(one => !isPublic(one)) || named.some(name => !isPublicName(name.split(' ')))) return 'it adds private text'
   if (reported.some(words => isSaid(words) && !isPublicRow(words))) return 'it repeats the text of a report'
   return /\.md$/i.test(path) && FILTER.test(lines.join(' ')) ? 'it speaks of a provider\'s filter' : null
