@@ -103,7 +103,8 @@ repository on your machine that does not set it, `~/.config/pandastack/hunt.json
 
 - `"reproduce": "claude"` leaves the tests of the confirmed findings to Claude. The findings stay confirmed, and the
   same `/bughunt --fill` command writes their tests. An untested finding above LOW blocks; one at LOW does not, so
-  such a hunt can pass before the fill.
+  such a hunt can pass before the fill. A fill whose token budget is spent before a test is tried leaves that finding
+  untested, and only a new full hunt can test it at that commit.
 - The hunt prints which file made the choice. The lens stays "not covered", so the
   hunt cannot pass until you run the `/bughunt --fill` command it prints in Claude Code.
 - The repository's setting wins; `{}` there runs every lens on Codex.
