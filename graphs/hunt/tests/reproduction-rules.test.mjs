@@ -2,8 +2,8 @@
 import { test } from '../../../scripts/workflow-harness.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { repro, reproductionRules, runnerFor, sandboxEnv, verdictOf } from '../skills/bughunt/evidence.mjs'
 import { prepareHunt } from '../skills/bughunt/land.mjs'
@@ -169,7 +169,9 @@ import { homedir, tmpdir } from 'node:os'
 import { add } from '../index.mjs'
 writeFileSync('own', '')
 writeFileSync(tmpdir() + '/own', '')
-assert.throws(() => accessSync(homedir(), constants.W_OK))
+let home = 'read-only'
+try { accessSync(homedir(), constants.W_OK); writeFileSync(homedir() + '/of-the-run', ''); home = 'a copy' } catch {}
+console.log('home: ' + home)
 assert.equal(add('1', 1), '11', 'BUGHUNT-F1 add turns a string into a number')
 `
 await test('the rules say where a test can write', { skip: NO_ISOLATION }, within(async (dir, t) => {
@@ -179,7 +181,10 @@ await test('the rules say where a test can write', { skip: NO_ISOLATION }, withi
   if (result.runs[0].files !== 'export-only') return t?.skip?.(`this host cannot limit files: ${result.runs[0].files_problem}`)
   assert.equal(result.verdict, 'REPRODUCED', result.runs.map(run => run.tail).join('\n'))
   assert.match(reproductionRules(), /can write in its copy of the repository and in TMPDIR/)
-  assert.match(reproductionRules(), /everything else is read-only wherever this machine can make it so/)
+  const own = result.runs[0].files_root === 'own'
+  assert.match(result.runs[0].tail, own ? /home: a copy/ : /home: read-only/)
+  assert.equal(existsSync(join(homedir(), 'of-the-run')), false)
+  assert.match(reproductionRules(), /The home folder is a copy that ends with the\s+run, or read-only\. Everything else is read-only wherever this machine can make it so/)
 }))
 
 await test('the rules say when the merge-base is run: only after the test failed at the head with its marker', { skip: NO_ISOLATION }, within(async dir => {

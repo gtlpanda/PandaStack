@@ -4,12 +4,12 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
-import { NO_LIMIT, NO_OVERLAY } from './file-limit.mjs'
+import { NO_LIMIT, NO_OVERLAY, ROOTS } from './file-limit.mjs'
 
 
 // Runs `prepare` and then a limited run in a namespace of its own, where the home folder is /mnt/home. `script` runs in the
 // limit and prints JSON; `later` runs outside it, after the limit is tried. Returns that and what the home folder of the user holds afterwards.
-function run({ prepare = '', later = '', script, env = {}, noOverlay = false }) {
+function run({ prepare = '', later = '', script, env = {}, noOverlay = false, root = null }) {
   const inner = `import { limitFiles, wrapIsolation, sandboxEnv } from ${JSON.stringify(join(REPO, 'graphs/hunt/skills/bughunt/evidence.mjs'))}
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -23,7 +23,7 @@ if (${noOverlay}) {
   fs.writeFileSync('/mnt/bin/mount', "#!/bin/sh\\ncase \\"$*\\" in *overlay*) exit 32;; esac\\nPATH='" + path + "' exec mount \\"$@\\"\\n", { mode: 0o755 })
   process.env.PATH = '/mnt/bin:' + path
 }
-const { args, problem } = limitFiles([own], repo)
+const { args, problem } = limitFiles([own], repo, ${root ? JSON.stringify([root]) : 'undefined'})
 if (!args) throw Error(problem)
 ${later}
 const [program, ...rest] = wrapIsolation([process.execPath, '-e', ${JSON.stringify(`const fs = require('fs'), path = require('path'), { HOME, XDG_CONFIG_HOME: xdg, CHROME_CONFIG_HOME: chrome } = process.env
@@ -42,12 +42,13 @@ const settings = "fs.mkdirSync(home + '/.config/tool', { recursive: true }); fs.
 const writes = "console.log(JSON.stringify({ browser: make((chrome ?? settings) + '/a-browser/Crash Reports'), any: make(settings + '/a-tool'), rc: fs.existsSync(settings + '/tool/rc') ? fs.readFileSync(settings + '/tool/rc', 'utf8') : null }))"
 const untouched = ['.config', '.config/tool', '.config/tool/rc']
 
-await test('a run reads the settings of the user and can add its own, which end with it', { skip: NO_OVERLAY }, () => {
-  assert.deepEqual(run({ prepare: settings, script: writes }), { seen: { browser: 'yes', any: 'yes', rc: 'of the user' }, home: untouched })
+for (const [root, missing] of Object.entries(ROOTS)) await test(`a run reads the settings of the user and can add its own, which end with it (${root} root)`, { skip: missing || NO_OVERLAY }, () => {
+  assert.deepEqual(run({ prepare: settings, script: writes, root }), { seen: { browser: 'yes', any: 'yes', rc: 'of the user' }, home: untouched })
 })
 
-await test('Chromium gets a private folder where the home folder has no ~/.config, and nothing is made there', { skip: NO_LIMIT }, () => {
-  assert.deepEqual(run({ script: writes }), { seen: { browser: 'yes', any: 'no', rc: null }, home: [] })
+// With a view of the whole home folder, any program can make its ~/.config there.
+for (const [root, any] of [['own', 'yes'], ['machine', 'no']]) await test(`Chromium gets a private folder where the home folder has no ~/.config, and nothing is made there (${root} root)`, { skip: ROOTS[root] }, () => {
+  assert.deepEqual(run({ script: writes, root }), { seen: { browser: 'yes', any, rc: null }, home: [] })
 })
 
 await test('without an overlay the settings of the user stay readable, and Chromium still gets a folder', { skip: NO_LIMIT }, () => {
@@ -74,10 +75,10 @@ await test('a link in the repo at ~/.config does not choose what a run can write
   assert.deepEqual(run({ prepare, script: "console.log(JSON.stringify([make('/mnt/home/documents'), make((chrome ?? settings) + '/a-browser')]))" }), { seen: ['no', 'yes'], home: ['documents'] })
 })
 
-await test('a socket in ~/.config leads nowhere, also one that is made later', { skip: NO_OVERLAY }, () => {
+for (const [root, missing] of Object.entries(ROOTS)) await test(`a socket in ~/.config leads nowhere, also one that is made later (${root} root)`, { skip: missing || NO_OVERLAY }, () => {
   const listen = "await new Promise(done => net.createServer().listen(home + '/.config/tool/socket', done))"
   const script = "require('net').connect(HOME + '/.config/tool/socket').on('connect', () => { console.log('\"reached\"'); process.exit() }).on('error', error => console.log(JSON.stringify(error.code)))"
   for (const when of [{ prepare: settings + ';' + listen }, { prepare: settings, later: listen }]) {
-    assert.deepEqual(run({ ...when, script }), { seen: 'ECONNREFUSED', home: [...untouched, '.config/tool/socket'] })
+    assert.deepEqual(run({ ...when, script, root }), { seen: 'ECONNREFUSED', home: [...untouched, '.config/tool/socket'] })
   }
 })

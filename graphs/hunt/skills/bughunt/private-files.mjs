@@ -1,5 +1,5 @@
 // Limits what a sandboxed run can write: its own folders and a private temporary folder. Everything else is read-only to
-// it. Used by evidence.mjs, inside the private mount namespace that `unshare --mount-proc` makes, so nothing outside the
+// it, or a view: what the run writes there stays in memory. Used by evidence.mjs, inside the private mount namespace that `unshare --mount-proc` makes, so nothing outside the
 // run ever sees one of these mounts, and no root rights are needed.
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -16,6 +16,7 @@ const inHome = (...parts) => { try { return [join(homedir(), ...parts)] } catch 
 const TOOLCHAIN = ['NODE_PATH', 'GOPATH', 'GOROOT', 'GOMODCACHE', 'PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'CONDA_PREFIX', 'JAVA_HOME', 'CARGO_HOME', 'RUSTUP_HOME']
 
 const inside = (folder, path) => path.startsWith(folder === sep ? sep : folder + sep)
+const isThere = path => { try { return Boolean(lstatSync(path)) } catch { return false } }
 const isFolder = path => isAbsolute(path) && existsSync(path) && statSync(path).isDirectory()
 
 // Follows a path as the kernel does: { real, links }, where links are the [path, target] of every link on the way. Null
@@ -73,8 +74,10 @@ function caches(path) {
  * Every shared folder becomes an empty private one. What the user chose for the run is put back at the same path: the repo,
  * the home folder, this checkout and the tools. Nothing in the repo decides what is put back or whether this works. `env`:
  * the temporary folder of the run, for its environment.
+ * `ownRoot`: the run gets a "/" of its own, in which the whole home folder is a view and the first of its folders also lies
+ * at `root.run`. Throws when this user's home folder cannot be that view.
  */
-export function privateFilesArgs(writable, repo) {
+export function privateFilesArgs(writable, repo, ownRoot = false) {
   const realFolders = paths => [...new Set(paths.filter(isFolder).map(path => realpathSync(path)))]
   const inAny = (folders, path) => folders.some(folder => inside(folder, path))
   const own = realFolders(writable), untrusted = [...realFolders([repo]), ...own]
@@ -87,8 +90,11 @@ export function privateFilesArgs(writable, repo) {
   // A tool in <folder>/bin finds the rest of itself in <folder>.
   const tools = routes([...path, ...TOOLCHAIN.flatMap(name => (process.env[name] ?? '').split(delimiter)), dirname(process.execPath)]
     .flatMap(folder => basename(folder) === 'bin' ? [dirname(folder), folder] : [folder]))
+  const home = ownRoot ? homeToView(routes(inHome())[0]?.real, shared, untrusted) : null
   const quiet = folder => !inAny(shared, folder) || !holdsSocket(folder)
   const views = realFolders(routes(caches(path)).map(route => route.real)).filter(folder => !untrusted.some(other => other === folder || inside(other, folder)) && quiet(folder))
+    .filter(folder => !home || !shownBy(home, shared, folder))
+  if (home) views.push(home)
   // Only what lies in a private folder, or in a view, has to be put back.
   const needed = realFolders(chosen.map(route => route.real)).filter(folder => inAny([...shared, ...views], folder))
     .concat(realFolders(tools.map(route => route.real)).filter(folder => inAny(shared, folder) && quiet(folder)))
@@ -102,24 +108,73 @@ export function privateFilesArgs(writable, repo) {
   if (!stash) return null
   const links = new Map([...chosen, ...tools, ...(route ? [route] : [])].flatMap(route => route.links).filter(([link]) => inAny(shared, link)))
   const lists = [sorted.filter(([folder]) => folder !== stash).map(([folder, kind]) => [kind, folder]).flat(), [...links].flat()]
-  return { args: [stash, ...lists.flatMap(list => [String(list.length), ...list])], open: [...own, ...shared], views,
+  const root = home && { run: `${freeName()}/suite`, home }
+  // Of a home folder in a shared one, nothing above it needs a new owner: a shared folder is new already.
+  const rootArgs = root ? [root.run, own[0], rootEntries(inAny(shared, home) ? null : home, [...own, ...shared, '/proc'])] : ['', '', '']
+  return { args: [stash, ...rootArgs, ...lists.flatMap(list => [String(list.length), ...list])], open: [...own, ...shared, ...(root ? [root.run] : [])], views, root,
     env: { TMPDIR: temporary } }
+}
+
+// Whether the view of the home folder shows this folder. An empty shared folder in the home folder hides what lies in it.
+const shownBy = (home, shared, folder) => folder === home
+  || (inside(home, folder) && !shared.some(hidden => inside(home, hidden) && (hidden === folder || inside(hidden, folder))))
+
+// The home folder, when it can be a view as a whole.
+function homeToView(home, shared, untrusted) {
+  if (!home || home === sep) throw new Error('this user has no home folder that a run could get a view of')
+  if (shared.includes(home)) throw new Error('the home folder is a shared folder')
+  if (untrusted.some(folder => folder === home || inside(folder, home))) throw new Error('the home folder lies in the repo or in a folder of the run')
+  return home
+}
+// What private-files.sh puts in a new "/": everything in "/" and in the folders above `home`, which are new themselves. A
+// folder with one of `writable` in it stays as it is until the script has kept that one. So does /proc: below a read-only one
+// Linux makes no other, and a run could make no sandbox of its own.
+function rootEntries(home, writable) {
+  const above = path => path === sep ? [sep] : [...above(dirname(path)), path]
+  const way = home ? above(home) : [sep] // from "/" to the home folder
+  const kindOf = (entry, path) => {
+    if (entry.isSymbolicLink()) return 'link'
+    if (entry.isFile()) return 'file'
+    if (!entry.isDirectory()) return null
+    return writable.some(folder => folder === path || inside(path, folder)) ? 'rw' : 'ro'
+  }
+  const lines = home ? [`rw ${home}`] : []
+  for (const folder of way.filter(path => path !== home)) {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name), kind = kindOf(entry, path)
+      if (kind && !way.includes(path)) lines.push(`${kind} ${path}`)
+    }
+  }
+  const odd = lines.find(line => /\n|\s$/.test(line))
+  if (odd) throw new Error(`a name cannot go in a list: ${JSON.stringify(odd)}`)
+  return lines.join('\n')
+}
+// A folder in "/" that this machine does not have: a run can itself start one.
+function freeName() {
+  const free = ['/work', '/work-2', '/work-3'].find(path => !isThere(path))
+  if (!free) throw new Error('"/" has no free name for the folder of the run')
+  return free
 }
 
 // The shell text that makes the mounts. It takes the arguments of privateFilesArgs and leaves the ones after them.
 export const PRIVATE_FILES = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'private-files.sh'), 'utf8')
 
-// Run with node inside the limit, with { repo, open, views } as JSON: says what is wrong with it and exits 1, or prints the
-// views in which the run can write. It looks at every mount, so one that stayed writable is found whatever the reason. Of
+// Run with node inside the limit, with { repo, open, views, root, asked } as JSON: says what is wrong with it and exits 1, or
+// prints those of the `asked` paths in which the run can write. It looks at every mount, so one that stayed writable is found whatever the reason. Of
 // mounts at one path the last is the visible one.
 export const CHECK_FILES = String.raw`
-const fs = require('fs'), { repo, open, views } = JSON.parse(process.argv[1])
+const fs = require('fs'), { repo, open, views, root, asked } = JSON.parse(process.argv[1])
 const writable = path => { try { fs.accessSync(path, fs.constants.W_OK); return true } catch { return false } }
 const mounts = new Map(fs.readFileSync('/proc/self/mountinfo', 'utf8').trimEnd().split('\n').map(line => line.split(' '))
   .map(fields => [fields[4].replace(/\\([0-7]{3})/g, (_, code) => String.fromCharCode(parseInt(code, 8))), { options: fields[5].split(','), type: fields[fields.indexOf('-', 6) + 1] }]))
 // A view is an overlay: anything else that is writable there would be the user's own folder.
 const allowed = (path, type) => path === '/dev/pts' || path === '/proc' || path.startsWith('/proc/') || open.includes(path) || (views.includes(path) && type === 'overlay')
+const ownRoot = ({ run, home }) => [
+  !(mounts.get(home)?.type === 'overlay' && writable(home)) && 'the run got no view of ' + home,
+  fs.statSync('/').uid !== process.getuid() && 'the new root belongs to another user',
+  process.cwd() !== run && 'the run does not start in ' + run].filter(Boolean)
 const problem = [...mounts].filter(([path, { options, type }]) => options.includes('rw') && !allowed(path, type) && fs.existsSync(path)).map(([path]) => path + ' is still writable')
-  .concat(writable(repo) ? repo + ' is still writable' : [], [require('os').tmpdir(), ...open].filter(path => !writable(path)).map(path => path + ' is not writable'))[0]
+  .concat(writable(repo) ? repo + ' is still writable' : [], [require('os').tmpdir(), ...open].filter(path => !writable(path)).map(path => path + ' is not writable'))
+  .concat(root ? ownRoot(root) : [])[0]
 if (problem) { console.error(problem); process.exit(1) }
-console.log(JSON.stringify(views.filter(writable)))`
+console.log(JSON.stringify(asked.filter(writable)))`
