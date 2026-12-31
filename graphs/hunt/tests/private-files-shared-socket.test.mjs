@@ -8,12 +8,8 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { limitFiles, sandboxEnv, wrapIsolation } from '../skills/bughunt/evidence.mjs'
-import { NO_ISOLATION } from './isolation.mjs'
+import { NO_LIMIT } from './file-limit.mjs'
 
-// Whether this machine can make such mounts, asked without the code under test: a fault there must fail, not skip.
-const MOUNTS = `mount -n -t tmpfs tmpfs /tmp && grep ' / / ' /proc/self/mountinfo | { read -r _ _ _ _ _ options _; mount -n -o "remount,bind,ro\${options#rw}" /; }`
-const NO_LIMIT = NO_ISOLATION || (spawnSync('unshare', ['-cnpf', '--keep-caps', '--mount-proc', 'sh', '-c', MOUNTS]).status === 0
-  ? false : 'this machine cannot make mounts read-only without root')
 
 // Old kernels make no overlay in a user namespace. There such a folder comes back as it is.
 const NO_OVERLAY = NO_LIMIT || (spawnSync('unshare', ['-cnpf', '--keep-caps', '--mount-proc', 'sh', '-c',

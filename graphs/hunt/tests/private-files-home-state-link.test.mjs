@@ -2,18 +2,13 @@
 // choose which folder becomes an empty private one: an empty /usr breaks the limit, and the run would go on without it.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { limitFiles } from '../skills/bughunt/evidence.mjs'
 import { privateFilesArgs } from '../skills/bughunt/private-files.mjs'
-import { NO_ISOLATION } from './isolation.mjs'
+import { NO_LIMIT } from './file-limit.mjs'
 
-// Whether this machine can make such mounts, asked without the code under test: a fault there must fail, not skip.
-const MOUNTS = `mount -n -t tmpfs tmpfs /tmp && grep ' / / ' /proc/self/mountinfo | { read -r _ _ _ _ _ options _; mount -n -o "remount,bind,ro\${options#rw}" /; }`
-const NO_LIMIT = NO_ISOLATION || (spawnSync('unshare', ['-cnpf', '--keep-caps', '--mount-proc', 'sh', '-c', MOUNTS]).status === 0
-  ? false : 'this machine cannot make mounts read-only without root')
 
 for (const [name, folder] of [['the repo', '.'], ['a folder in the repo', 'home']]) await test(`a link that a commit holds at ~/.local/state does not lift the limit when the home folder is ${name}`, { skip: NO_LIMIT }, () => {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'private-files-home-'))), HOME = process.env.HOME

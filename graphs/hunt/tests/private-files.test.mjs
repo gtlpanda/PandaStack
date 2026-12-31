@@ -8,6 +8,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import { emptyLedger, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { isolation, limitFiles, sandboxEnv, wrapIsolation } from '../skills/bughunt/evidence.mjs'
+import { NO_LIMIT } from './file-limit.mjs'
 import { NO_ISOLATION } from './isolation.mjs'
 
 const skill = join(REPO, 'graphs/hunt/skills/bughunt')
@@ -28,10 +29,6 @@ const limited = (own, repo, script, args = [], cwd = own[0]) => {
   const [program, ...rest] = wrapIsolation([process.execPath, '-e', script, ...args], 20_000, files)
   return JSON.parse(command(program, rest, { cwd, env: sandboxEnv() }))
 }
-// Whether this machine can make such mounts, asked without the code under test: a fault there must fail, not skip.
-const MOUNTS = `mount -n -t tmpfs tmpfs /tmp && grep ' / / ' /proc/self/mountinfo | { read -r _ _ _ _ _ options _; mount -n -o "remount,bind,ro\${options#rw}" /; }`
-const NO_LIMIT = NO_ISOLATION || (spawnSync('unshare', ['-cnpf', '--keep-caps', '--mount-proc', 'sh', '-c', MOUNTS]).status === 0
-  ? false : 'this machine cannot make mounts read-only without root')
 
 const tryWrites = `const fs = require('fs'), path = require('path')
 const wrote = folder => { try { fs.writeFileSync(path.join(folder, 'private-files-probe'), 'x'); return 'yes' } catch (error) { return error.code } }
@@ -411,6 +408,11 @@ assert.equal(sum(2, 2), 4, 'BUGHUNT-F1 sum subtracts')
     assert.equal(fs.existsSync(join(store, 'v11/new')), false, 'what a run writes in the store stays in the run')
   }
 }))
+
+// A skipped test is not seen in a passing check, so the machines that check every change must be able to make the limit.
+await test("GitHub's Linux machines can limit a run, so no test of the limit is skipped there", {
+  skip: process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true' ? false : 'only for the checks on GitHub'
+}, () => assert.equal(NO_LIMIT, false))
 
 await test('no limit is claimed where the sandbox itself is missing', { skip: isolation().pidns && 'the sandbox works here' }, () => {
   assert.equal(limitFiles([tmpdir()], REPO).args, null)
