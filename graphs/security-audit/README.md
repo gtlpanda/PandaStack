@@ -193,7 +193,8 @@ Read these before trusting a report.
   be hunted; without a critic or a minter hunting stops and what was found is validated; without the grouping each candidate is
   validated as it stands. Two limits: a unit that a later audit cuts under another canonical ID counts as a new step, and a run
   from another computer, or moved, is not known unless named, nor a deleted one at all. An audit run by Claude records no declines.
-  A decline that becomes known late only holds back work that is not done; what the run already did stays.
+  A decline that becomes known late only holds back work that is not done; what the run already did stays. What the
+  budget would not have paid for ends for the budget and is no gap.
 - **Staleness is path-set granular.** A carried lead from an earlier run is kept when the files it cites are
   unchanged; a changed caller or configuration outside those paths is not seen. Carried leads are still
   re-verified.

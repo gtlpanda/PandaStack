@@ -567,7 +567,7 @@ export function mergeWave(runDir, results) {
         continue
       }
       if (heldBack && rulesOf(run.meta).hunterWaves === 1) {   // quick: no later wave would hunt it
-        const why = `its hunter was not sent: another of its units was ${declinedBy(runDir)}`
+        const why = `no result from its hunter, which also had a unit ${declinedBy(runDir)}`   // true also of one that was sent and failed
         patched.set(unit.coverage_id, deferUnit(unit, why))
         tally.deferred += 1
         notes.push(`${unit.coverage_id} (${agent}): ${why}; deferred`)

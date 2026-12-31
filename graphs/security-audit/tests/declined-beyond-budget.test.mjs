@@ -126,6 +126,6 @@ await test('quick has one wave: a hunter held back for one of its units leaves t
   advanceState(runDir, 'critic', { critic_kind: 'post-wave' })
   advanceState(runDir, 'mint')
   applyCritic(runDir, critic(), { units: [] })
-  assert.deepEqual(byName(readLedger(runDir)).b.unresolved, ['its hunter was not sent: another of its units was declined by codex'])
+  assert.deepEqual(byName(readLedger(runDir)).b.unresolved, ['no result from its hunter, which also had a unit declined by codex']   /* true of a hunter that was not sent and of one that failed */)
   assert.deepEqual([gapsOf(runDir), byName(readLedger(runDir)).b.status], [[STEPS.unit(a.coverage_id)], 'deferred'])
 })
