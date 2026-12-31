@@ -44,9 +44,11 @@ import { sessionSettings, sliceArgs, runClaude, runChild, sessionVerdict, probeU
 import { sliceChecks, devReport, outcomeOf, TEST_FILE } from './checks.mjs'
 import {
   INSTALL_ROOT, QA_LOOP_CLI, HUNT_CLI, codexRunConfig, slicePrompt, sliceRules, runSliceSession, runProbeSession, codexVerdict, tokenUsage,
-  controlDigest, controlChanges, hostCommit, restoreFrozenTests, writeQaArgs, qaLoopTimeoutMs, readQaReport, readQaError, huntArgs, huntStateDir, huntPrep,
+  controlDigest, controlChanges, hostCommit, commitIdentity, restoreFrozenTests, writeQaArgs, qaLoopTimeoutMs, readQaReport, readQaError, huntArgs, huntStateDir, huntPrep,
 } from './codex-session.mjs'
 import { readCodexResult } from '../../../../autobuild/tool/lib/codex.mjs'
+import { deliverSignals } from '../../../../autobuild/tool/lib/proc.mjs'
+import { cutOff } from '../../../../autobuild/tool/lib/stop.mjs'
 import { detectHostProvider } from '../../../../../core/skills/native-runtime/host-provider.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -189,9 +191,10 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     const r = run('bash', ['-c', `${cfg.notify} "$1"`, 'notify', `build-app ${app}: ${message}`], { timeoutMs: 60_000 })
     if (!r.ok) log(`notify failed (exit ${r.status}): ${r.out.trim().slice(0, 300)}`)
   }
+  let stopping = null // the signal that asked for a stop
   // Waits end early on a stop, so a stop during an hours-long limit wait is prompt.
   let wake = () => {}
-  const sleepMs = ms => new Promise(r => {
+  const sleepMs = ms => stopping ? Promise.resolve() : new Promise(r => {
     const t = setTimeout(r, Math.min(ms, cfg.maxSleepMs))
     wake = () => { clearTimeout(t); r() }
   })
@@ -209,16 +212,25 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
   // A Codex build's session is codex itself or one of the native CLIs it runs.
   if ([cfg.bin, ...(codex ? ['qa-loop.mjs', 'native-cli.mjs'] : [])].some(marker => isOurs(orphan, marker))) { log(`a session an earlier driver started (pid ${orphan}) is still running in ${repo}; stop it first`); return EXIT.locked }
   writeFileSync(files.pid, String(process.pid))
-  let stopping = false
-  const onSignal = () => {
-    if (stopping) return
-    stopping = true
+  const onSignal = (signal = 'SIGTERM') => {
+    // A Ctrl-C after another stop still reached the command that runs (see cutOff).
+    if (stopping) { if (signal === 'SIGINT') stopping = signal; return }
+    stopping = signal
     log('stop requested; ending the running session')
     wake()
     stopSessions().catch(() => {})
   }
   process.on('SIGINT', onSignal)
   process.on('SIGTERM', onSignal)
+  // Whether a stop was asked for, also while a verify or a Git command blocked this process.
+  const stopRequested = async () => {
+    await deliverSignals()
+    return stopping
+  }
+  // Every end that is no success. Ctrl-C reaches the commands the driver runs too (gh, the hunt's intake), and a person who
+  // stopped the build wants no other exit code. Never for changed Git control files: a later run would not notice them.
+  const failed = async (code, state_, message, extra) => await stopRequested()
+    ? end(EXIT.stopped, 'stopped', `stopped by request; ${message}`, extra) : end(code, state_, message, extra)
 
   // A fresh branch from integration for an attempt. One left by a driver that
   // died mid-attempt is kept first, never reset. Returns the attempt's time
@@ -255,7 +267,7 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
         log(`bug hunt: a finished hunt passed at ${head0.slice(0, 7)} after codex declined a step; not repeated`)
         return { line: `The bug hunt passed at ${head0.slice(0, 7)}, after codex declined a step there.` }
       }
-      if (refused) return { ended: end(EXIT.brake, 'braked', `the bug hunt was not started: ${refused} Every slice and the final QA stay landed`) }
+      if (refused) return { ended: await failed(EXIT.brake, 'braked', `the bug hunt was not started: ${refused} Every slice and the final QA stay landed`) }
     }
     if (codex) {
       // The native CLI prepares the hunt itself (intake and the fix worktree), runs it on Codex, and never lands.
@@ -273,19 +285,19 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
           log(`bug hunt skipped: ${skip[1].trim()}`)
           return { line: `The bug hunt did not run: ${skip[1].trim()}.` }
         }
-        return { ended: end(stopping ? EXIT.stopped : EXIT.brake, stopping ? 'stopped' : 'braked', `the native bug hunt did not start (exit ${code}: ${tail(huntErr || huntOut, 3).replace(/\n/g, ' | ')}); every slice and the final QA stay landed: run /build-app resume to retry it`) }
+        return { ended: await failed(EXIT.brake, 'braked', `the native bug hunt did not start (exit ${code}: ${tail(huntErr || huntOut, 3).replace(/\n/g, ' | ')}); every slice and the final QA stay landed: run /build-app resume to retry it`) }
       }
       prep = huntPrep(stateDir, head0)
-      if (!prep) return { ended: end(EXIT.brake, 'braked', `the native bug hunt wrote no readable intake.json in ${stateDir}`) }
+      if (!prep) return { ended: await failed(EXIT.brake, 'braked', `the native bug hunt wrote no readable intake.json in ${stateDir}`) }
     } else {
       prep = prepareHunt({ repo, target: integration, base, stamp, log })
       if (prep.skip) {
         log(`bug hunt skipped: ${prep.skip}`)
         return { line: `The bug hunt did not run: ${prep.skip}.` }
       }
-      if (prep.error === 'intake') return { ended: end(EXIT.brake, 'braked', `the bug hunt's intake failed (${prep.detail}); every slice and the final QA stay landed: run /build-app resume to retry it`) }
-      if (prep.error === 'intake-json') return { ended: end(EXIT.brake, 'braked', `the bug hunt's intake wrote no readable intake.json: ${prep.detail}`) }
-      if (prep.error === 'worktree') return { ended: end(EXIT.gitState, 'failed', `could not create the bug hunt's fix worktree on ${prep.branch}`) }
+      if (prep.error === 'intake') return { ended: await failed(EXIT.brake, 'braked', `the bug hunt's intake failed (${prep.detail}); every slice and the final QA stay landed: run /build-app resume to retry it`) }
+      if (prep.error === 'intake-json') return { ended: await failed(EXIT.brake, 'braked', `the bug hunt's intake wrote no readable intake.json: ${prep.detail}`) }
+      if (prep.error === 'worktree') return { ended: await failed(EXIT.gitState, 'failed', `could not create the bug hunt's fix worktree on ${prep.branch}`) }
       rmSync(files.stopFailure, { force: true })
       writeJson(files.guard, { repo, frozen: frozenFiles(ledger), writable: [], writableDirs: [prep.stateDir] })
       logFile = join(logs, `bughunt-${stamp}.jsonl`)
@@ -307,12 +319,12 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       // The native hunt exits with the driver's own codes for a usage limit (8), billing (9) and auth (10).
       const byKind = { billing: EXIT.billing, auth: EXIT.auth, usage_limit: EXIT.limitTooFar, transient: EXIT.apiDown }
       const exitCode = codex && [EXIT.limitTooFar, EXIT.billing, EXIT.auth].includes(code) ? code : byKind[verdict.kind] || EXIT.brake
-      return { ended: end(exitCode, exitCode === EXIT.brake ? 'braked' : 'paused', keep(`the bug hunt did not finish (exit ${code}, ${huntCost}${lastRun ? `; its last run: ${lastRun.status}${lastRun.reason ? `: ${lastRun.reason}` : ''}` : '; it saved no run'}${verdict.message ? `, ${verdict.message}` : ''}); every slice and the final QA stay landed: ${afterUnfinishedHunt(repo, head, codex ? 'codex' : 'claude', 'run /build-app resume to retry it')}`)) }
+      return { ended: await failed(exitCode, exitCode === EXIT.brake ? 'braked' : 'paused', keep(`the bug hunt did not finish (exit ${code}, ${huntCost}${lastRun ? `; its last run: ${lastRun.status}${lastRun.reason ? `: ${lastRun.reason}` : ''}` : '; it saved no run'}${verdict.message ? `, ${verdict.message}` : ''}); every slice and the final QA stay landed: ${afterUnfinishedHunt(repo, head, codex ? 'codex' : 'claude', 'run /build-app resume to retry it')}`)) }
     }
     const landed = await landHunt({ repo, integration, prep, frozen: frozenFiles(ledger), verifyCommand: cfg.verifyCommand, ledger: hl, stopped: () => stopping })
     if (landed.stopped) return { ended: end(EXIT.stopped, 'stopped', keep(`stopped by request during the bug hunt's checks (${huntCost}); every slice and the final QA stay landed`)) }
-    if (landed.problems) return { ended: end(EXIT.brake, 'braked', keep(`the bug hunt's fixes did not pass the driver's checks (${huntCost}): ${landed.problems.join('; ')}`)) }
-    if (landed.ffFailed) return { ended: end(EXIT.gitState, 'failed', keep(`the bug hunt's fixes could not be fast-forwarded onto ${integration}`)) }
+    if (landed.problems) return { ended: await failed(EXIT.brake, 'braked', keep(`the bug hunt's fixes did not pass the driver's checks (${huntCost}): ${landed.problems.join('; ')}`)) }
+    if (landed.ffFailed) return { ended: await failed(EXIT.gitState, 'failed', keep(`the bug hunt's fixes could not be fast-forwarded onto ${integration}`)) }
     const line = bughuntLine(hl, landed.commits > 0)
     writeJson(files.hunt, { head: git(repo, ['rev-parse', integration]).stdout.trim(), line })
     log(`bug hunt: ${landed.commits} verified fix(es) landed on ${integration} (${huntCost})`)
@@ -331,18 +343,19 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       if (noPr) return end(EXIT.done, 'ready_for_pr', `Every slice landed on ${integration}; --no-pr, so nothing was pushed. ${pending}`, { pendingChecks })
       let pr
       try {
-        pr = pushAndOpenPr({ repo, integration, base, gh: cfg.gh, draft: true,
+        pr = await pushAndOpenPr({ repo, integration, base, gh: cfg.gh, stopRequested, draft: true,
           title: `${app}: draft built from the backlog`,
           body: prBody(backlog, ledger, 'Pending: final QA and full regressions must run in the PR before merge.', 'Pending: bug hunt and review must complete before merge.', cfg.backend) })
       } catch (e) {
-        return end(EXIT.pr, 'failed', `Every slice landed, but draft PR delivery failed: ${e.message}. ${pending}`, { pendingChecks })
+        if (e.stopped) return end(EXIT.stopped, 'stopped', `stopped by request: every slice landed, but ${e.message}; run /build-app resume to go on. ${pending}`, { pendingChecks })
+        return await failed(EXIT.pr, 'failed', `Every slice landed, but draft PR delivery failed: ${e.message}. ${pending}`, { pendingChecks })
       }
       return end(EXIT.done, 'awaiting_review', `Draft PR is open: ${pr}. ${pending}`, { pr, draft: true, pendingChecks })
     }
     const branch = 'slice/final'
     log(`every slice landed on ${integration}; final QA over the whole branch against ${base}`)
     const stamp = freshBranch('final', branch)
-    if (!stamp) return end(EXIT.gitState, 'failed', `could not create ${branch} from ${integration}`)
+    if (!stamp) return await failed(EXIT.gitState, 'failed', `could not create ${branch} from ${integration}`)
     rmSync(files.finalQa, { force: true })
     rmSync(files.stopFailure, { force: true })
     // The one file in .git the QA session writes: its report.
@@ -390,64 +403,70 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     if (!report && codex) {
       setAside(repo, branch, integration, attempt, log)
       const why = readQaError(readText(`${logFile}.stderr`))
-      return end(EXIT.brake, 'braked', `the final QA (the native QA loop) did not complete (exit ${code}${why ? `, ${why}` : ''}); every slice stays landed and no other provider is tried: fix the cause, then run /build-app resume to retry it`)
+      return await failed(EXIT.brake, 'braked', `the final QA (the native QA loop) did not complete (exit ${code}${why ? `, ${why}` : ''}); every slice stays landed and no other provider is tried: fix the cause, then run /build-app resume to retry it`)
     }
     if (!report) {
       setAside(repo, branch, integration, attempt, log)
       const verdict = sessionVerdict(logFile, files.stopFailure)
       const byKind = { billing: EXIT.billing, auth: EXIT.auth, usage_limit: EXIT.limitTooFar, transient: EXIT.apiDown }
-      return end(byKind[verdict.kind] || EXIT.brake, verdict.kind === 'normal' ? 'braked' : 'paused', `the final QA session wrote no report (exit ${code}, ${qaCost}${verdict.message ? `, ${verdict.message}` : ''}); every slice stays landed: run /build-app resume to retry it`)
+      return await failed(byKind[verdict.kind] || EXIT.brake, verdict.kind === 'normal' ? 'braked' : 'paused', `the final QA session wrote no report (exit ${code}, ${qaCost}${verdict.message ? `, ${verdict.message}` : ''}); every slice stays landed: run /build-app resume to retry it`)
     }
     const checks = sliceChecks({ repo, integration, branch, sliceId: 'final', frozen: frozenFiles(ledger), verifyCommand: cfg.verifyCommand, allowEmpty: true })
+    if (checksCutOff(await stopRequested(), checks)) {
+      setAside(repo, branch, integration, attempt, log)
+      return end(EXIT.stopped, 'stopped', `stopped by request during the checks of the final QA (${qaCost}${foundBy(checks)}); every slice stays landed`)
+    }
     if (report.status !== 'done' || checks.problems.length) {
       setAside(repo, branch, integration, attempt, log)
-      return end(EXIT.brake, 'braked', `the final QA did not pass (${qaCost}; ${report.status}${report.reason ? `: ${report.reason}` : ''}${checks.problems.length ? `; the driver's checks: ${checks.problems.join('; ')}` : ''}); every slice stays landed`)
+      return await failed(EXIT.brake, 'braked', `the final QA did not pass (${qaCost}; ${report.status}${report.reason ? `: ${report.reason}` : ''}${foundBy(checks)}); every slice stays landed`)
     }
-    if (!(git(repo, ['checkout', '-q', integration]).ok && git(repo, ['merge', '-q', '--ff-only', branch]).ok)) return end(EXIT.gitState, 'failed', `the final QA fixes could not be fast-forwarded onto ${integration}`)
+    if (!(git(repo, ['checkout', '-q', integration]).ok && git(repo, ['merge', '-q', '--ff-only', branch]).ok)) return await failed(EXIT.gitState, 'failed', `the final QA fixes could not be fast-forwarded onto ${integration}`)
     git(repo, ['branch', '-q', '-D', branch])
     const fixes = git(repo, ['log', '--format=%s', `${base}..${integration}`]).stdout.split('\n').filter(s => s.startsWith('final: ')).length
     const qaLine = `The QA graph ran once over the whole branch against \`${base}\`: ${report.reason || 'done'}${fixes ? ` (${fixes} fix commit${fixes > 1 ? 's' : ''})` : ' (nothing to fix)'}.`
     log(`${qaLine} (${qaCost})`)
+    if (await stopRequested()) return end(EXIT.stopped, 'stopped', 'stopped by request after the final QA; nothing was pushed')
     let huntLine = null
     if (cfg.bughunt) {
       const hunt = await runHunt(base)
       if (hunt.ended) return hunt.ended
       huntLine = hunt.line
-      if (stopping) return end(EXIT.stopped, 'stopped', 'stopped by request after the bug hunt; nothing was pushed')
+      if (await stopRequested()) return end(EXIT.stopped, 'stopped', 'stopped by request after the bug hunt; nothing was pushed')
     }
     if (noPr) return end(EXIT.done, 'done', `every slice landed on ${integration}, the final QA passed${cfg.bughunt ? ', and the bug hunt ran' : ''}; --no-pr, so nothing was pushed`)
     let pr
     try {
-      pr = pushAndOpenPr({ repo, integration, base, gh: cfg.gh, title: `${app}: built from the backlog`, body: prBody(backlog, ledger, qaLine, huntLine, cfg.backend) })
+      pr = await pushAndOpenPr({ repo, integration, base, gh: cfg.gh, stopRequested, title: `${app}: built from the backlog`, body: prBody(backlog, ledger, qaLine, huntLine, cfg.backend) })
     } catch (e) {
-      return end(EXIT.pr, 'failed', `every slice landed and the final QA passed, but ${e.message}; push ${integration} and open the PR by hand, or run /build-app resume`)
+      if (e.stopped) return end(EXIT.stopped, 'stopped', `stopped by request: every slice landed and the final QA passed, but ${e.message}; run /build-app resume to go on`)
+      return await failed(EXIT.pr, 'failed', `every slice landed and the final QA passed, but ${e.message}; push ${integration} and open the PR by hand, or run /build-app resume`)
     }
     return end(EXIT.done, 'done', `every slice landed on ${integration}, the final QA passed, and the PR is open: ${pr}`, { pr })
   }
 
   try {
     // ----- preflight -----
-    if (!git(repo, ['rev-parse', '--verify', '-q', `refs/heads/${integration}`]).ok) return end(EXIT.preflight, 'failed', `preflight: no branch ${integration}; approve the backlog with /blueprint first`)
+    if (!git(repo, ['rev-parse', '--verify', '-q', `refs/heads/${integration}`]).ok) return await failed(EXIT.preflight, 'failed', `preflight: no branch ${integration}; approve the backlog with /blueprint first`)
     const read = readBacklogAt(repo, integration)
     backlog = read.backlog
     const { problems } = read
-    if (problems.length) return end(EXIT.preflight, 'failed', `preflight: the backlog on ${integration} does not pass its check: ${problems.join('; ')}`)
-    if (backlog.app !== app) return end(EXIT.preflight, 'failed', `preflight: the backlog on ${integration} is for ${JSON.stringify(backlog.app)}, not ${app}`)
-    if (git(repo, ['status', '--porcelain']).stdout.trim()) return end(EXIT.preflight, 'failed', 'preflight: the working tree has uncommitted changes; commit or stash them first')
+    if (problems.length) return await failed(EXIT.preflight, 'failed', `preflight: the backlog on ${integration} does not pass its check: ${problems.join('; ')}`)
+    if (backlog.app !== app) return await failed(EXIT.preflight, 'failed', `preflight: the backlog on ${integration} is for ${JSON.stringify(backlog.app)}, not ${app}`)
+    if (git(repo, ['status', '--porcelain']).stdout.trim()) return await failed(EXIT.preflight, 'failed', 'preflight: the working tree has uncommitted changes; commit or stash them first')
     const found = run('bash', ['-c', `command -v ${JSON.stringify(cfg.bin)}`])
-    if (!found.ok) return end(EXIT.preflight, 'failed', `preflight: ${cfg.bin} not found`)
+    if (!found.ok) return await failed(EXIT.preflight, 'failed', `preflight: ${cfg.bin} not found`)
     // The native QA loop and bug hunt take the provider binary as an absolute path, so a bare name found on
     // PATH (the default `codex`) is resolved once here and used everywhere after.
     const resolvedBin = found.stdout.trim().split('\n')[0]
-    if (!resolvedBin.startsWith('/')) return end(EXIT.preflight, 'failed', `preflight: ${cfg.bin} does not resolve to an executable file (command -v printed ${JSON.stringify(resolvedBin)})`)
+    if (!resolvedBin.startsWith('/')) return await failed(EXIT.preflight, 'failed', `preflight: ${cfg.bin} does not resolve to an executable file (command -v printed ${JSON.stringify(resolvedBin)})`)
     cfg.bin = resolvedBin
-    try { ledger = readLedger(files.ledger) } catch (e) { return end(EXIT.preflight, 'failed', `preflight: ${e.message}`) }
+    try { ledger = readLedger(files.ledger) } catch (e) { return await failed(EXIT.preflight, 'failed', `preflight: ${e.message}`) }
     const reconciled = reconcile(repo, integration, backlog, ledger, log)
     if (reconciled !== ledger) { ledger = reconciled; writeLedger(files.ledger, ledger) }
     // One provider from the first session to the PR: a bare `run` never resumes a build on the other one.
     let recorded = null
     try { recorded = JSON.parse(readFileSync(files.backend, 'utf8')).backend } catch { recorded = Object.keys(ledger.slices || {}).length ? 'claude' : null }
-    if (recorded && recorded !== cfg.backend) return end(EXIT.preflight, 'failed', `preflight: ${app} was started on ${recorded}; run it with --backend ${recorded}. The driver never switches providers or falls back to the other one mid-build`)
+    if (recorded && recorded !== cfg.backend) return await failed(EXIT.preflight, 'failed', `preflight: ${app} was started on ${recorded}; run it with --backend ${recorded}. The driver never switches providers or falls back to the other one mid-build`)
     const before = ledger
     if (codex) ledger = withOldRefusal(files.refusal, backlog, ledger, log)
     if (ledger !== before) writeLedger(files.ledger, ledger)
@@ -458,17 +477,18 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
     let transient = 0
     let limitWaitedMs = 0
     for (;;) {
-      if (stopping) return end(EXIT.stopped, 'stopped', 'stopped by request; finished slices stay landed')
+      if (await stopRequested()) return end(EXIT.stopped, 'stopped', 'stopped by request; finished slices stay landed')
       const why = brake(backlog, ledger)
-      if (why) return end(EXIT.brake, 'braked', `brake: ${why}`)
+      if (why) return await failed(EXIT.brake, 'braked', `brake: ${why}`)
       const slice = nextSlice(backlog, ledger)
-      if (!slice) return finishRun()
+      // Awaited here: the lock and the signal handlers go when this function ends.
+      if (!slice) return await finishRun()
 
       // A fresh branch from integration for every attempt. One left by a driver
       // that died mid-attempt is kept first, never reset.
       const branch = `slice/${slice.id}`
       const stamp = freshBranch(slice.id, branch)
-      if (!stamp) return end(EXIT.gitState, 'failed', `could not create ${branch} from ${integration}`)
+      if (!stamp) return await failed(EXIT.gitState, 'failed', `could not create ${branch} from ${integration}`)
       rmSync(files.devLedger, { force: true })
       rmSync(files.stopFailure, { force: true })
       writeJson(files.guard, { repo, frozen: frozenFiles(ledger) })
@@ -494,34 +514,36 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
         })
         cost = charge(logFile)
       }
+      const report = devReport(codex ? reportFile : files.devLedger)
+      const verdict = codex ? codexVerdict(logFile) : sessionVerdict(logFile, files.stopFailure)
+      // Recorded before anything that can end the run: a declined slice is never sent there again.
+      if (verdict.kind === 'provider_refusal') {
+        ledger = recordOutcome(ledger, slice.id, { kind: 'declined', provider: cfg.backend })
+        writeLedger(files.ledger, ledger)
+      }
       // Checked before anything else touches the repo: setAside commits and checks out, which a planted hook or
       // config would run. The work stays where it is, for a person.
       if (codex && controlChanges(codexCfg, controlBefore).length) {
         return end(EXIT.gitState, 'failed', `${slice.id}: the Codex session changed git control files (${controlChanges(codexCfg, controlBefore).map(f => f.replace(/^.*\/\.git\//, '.git/')).join(', ')}); nothing was committed or landed, its work is left on ${branch} as it is, and no other provider is tried: a person must look`)
       }
-      if (stopping) { setAside(repo, branch, integration, attempt, log); return end(EXIT.stopped, 'stopped', `stopped by request during ${slice.id} (${cost}); its work is kept on attempt/${attempt}`) }
-
-      const report = devReport(codex ? reportFile : files.devLedger)
-      const verdict = codex ? codexVerdict(logFile) : sessionVerdict(logFile, files.stopFailure)
       // A declined slice is never an escalated attempt: that path re-plans and sends it again. It stays open; the others go on.
       if (verdict.kind === 'provider_refusal') {
         setAside(repo, branch, integration, attempt, log)
-        ledger = recordOutcome(ledger, slice.id, { kind: 'declined', provider: cfg.backend })
-        writeLedger(files.ledger, ledger)
         log(`${slice.id}: ${cfg.backend} declined this slice (${cost}); it is not sent there again and stays open to another provider. It and its dependents wait, the rest keep building`)
         notify(`${slice.id} was declined by ${cfg.backend}; it stays open to another provider`)
         transient = 0
         limitWaitedMs = 0
         continue
       }
+      if (stopping) { setAside(repo, branch, integration, attempt, log); return end(EXIT.stopped, 'stopped', `stopped by request during ${slice.id} (${cost}); its work is kept on attempt/${attempt}`) }
       // A session that ended on the API, not on its own work, is not counted.
       if (!report && verdict.kind !== 'normal') {
         setAside(repo, branch, integration, attempt, log)
-        if (verdict.kind === 'billing') return end(EXIT.billing, 'failed', `spend or credit limit (${verdict.message}); the driver never spends past a limit`)
-        if (verdict.kind === 'auth') return end(EXIT.auth, 'failed', `authentication problem (${verdict.message}); log in again, then resume`)
+        if (verdict.kind === 'billing') return await failed(EXIT.billing, 'failed', `spend or credit limit (${verdict.message}); the driver never spends past a limit`)
+        if (verdict.kind === 'auth') return await failed(EXIT.auth, 'failed', `authentication problem (${verdict.message}); log in again, then resume`)
         if (verdict.kind === 'transient') {
           // An outage is never the slice's failure: past the retries, pause uncounted.
-          if (transient >= cfg.maxTransientRetries) return end(EXIT.apiDown, 'paused', `the API stayed overloaded after ${cfg.maxTransientRetries} retries (${verdict.message}); run /build-app resume later`)
+          if (transient >= cfg.maxTransientRetries) return await failed(EXIT.apiDown, 'paused', `the API stayed overloaded after ${cfg.maxTransientRetries} retries (${verdict.message}); run /build-app resume later`)
           transient += 1
           log(`${slice.id}: API overloaded or server error (${verdict.message}); waiting ${cfg.transientWaitMinutes} min, retry ${transient}/${cfg.maxTransientRetries}, not counted`)
           await sleepMs(cfg.transientWaitMinutes * 60_000)
@@ -531,7 +553,7 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
           const resetAt = parseResetTime(verdict.message)
           const plan = planLimitWait({ resetAt, maxWaitHours: cfg.maxLimitWaitHours - limitWaitedMs / 3_600_000, marginMinutes: cfg.marginMinutes, probeEveryMinutes: cfg.probeMinutes })
           log(`${slice.id}: usage limit (${verdict.message || 'no message'}); not counted`)
-          if (plan.action === 'give_up') return end(EXIT.limitTooFar, 'paused', `the usage limit resets around ${plan.resumeAt.toISOString()}, past the ${cfg.maxLimitWaitHours} h wait cap; run /build-app resume after it`)
+          if (plan.action === 'give_up') return await failed(EXIT.limitTooFar, 'paused', `the usage limit resets around ${plan.resumeAt.toISOString()}, past the ${cfg.maxLimitWaitHours} h wait cap; run /build-app resume after it`)
           status({ state: 'waiting', slice: slice.id, message: `usage limit; retrying ${slice.id}${plan.resumeAt ? ` after ${plan.resumeAt.toISOString()}` : ' when a probe succeeds'}` })
           if (plan.action === 'wait') {
             log(`waiting until ${plan.resumeAt.toISOString()}, then retrying ${slice.id}`)
@@ -545,9 +567,9 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
             limitWaitedMs += waited.ms
             if (waited.refused) {
               // Never probed again in this run. The slice itself was not declined, so it stays pending.
-              return end(EXIT.brake, 'braked', `${slice.id}: ${cfg.backend} declined the usage-limit probe, so the driver cannot tell when usage is back. The slice itself was not declined and stays pending; its work is kept on attempt/${attempt}`)
+              return await failed(EXIT.brake, 'braked', `${slice.id}: ${cfg.backend} declined the usage-limit probe, so the driver cannot tell when usage is back. The slice itself was not declined and stays pending; its work is kept on attempt/${attempt}`)
             }
-            if (!waited.ok && !stopping) return end(EXIT.limitTooFar, 'paused', `usage still unavailable after ${cfg.maxLimitWaitHours} h of probing; run /build-app resume later`)
+            if (!waited.ok && !stopping) return await failed(EXIT.limitTooFar, 'paused', `usage still unavailable after ${cfg.maxLimitWaitHours} h of probing; run /build-app resume later`)
           }
           continue
         }
@@ -563,19 +585,24 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
       }
       const checks = sliceChecks({ repo, integration, branch, sliceId: slice.id, frozen: frozenFiles(ledger), verifyCommand: cfg.verifyCommand })
       checks.problems.unshift(...hostProblems)
+      // Checks that the stop cut off neither land the slice nor count as a failed attempt.
+      if (report?.status === 'done' && checksCutOff(await stopRequested(), checks)) {
+        setAside(repo, branch, integration, attempt, log)
+        return end(EXIT.stopped, 'stopped', `stopped by request during the checks of ${slice.id} (${cost}${foundBy(checks)}); its work is kept on attempt/${attempt}`)
+      }
       const outcome = outcomeOf(report, checks, codex ? 'the Codex session' : '/dev')
       ledger = recordOutcome(ledger, slice.id, outcome)
       if (outcome.kind === 'landed') {
         const landed = git(repo, ['checkout', '-q', integration]).ok && git(repo, ['merge', '-q', '--ff-only', branch]).ok
-        if (!landed) return end(EXIT.gitState, 'failed', `${slice.id} passed its checks but could not be fast-forwarded onto ${integration}; nothing was recorded`)
+        if (!landed) return await failed(EXIT.gitState, 'failed', `${slice.id} passed its checks but could not be fast-forwarded onto ${integration}; nothing was recorded`)
         // A crash right here is repaired by reconcile() on the next run.
         writeLedger(files.ledger, ledger)
         git(repo, ['branch', '-q', '-D', branch])
         log(`${slice.id}: landed (exit ${code}, ${cost}); froze ${outcome.frozen.length} test file(s)`)
         notify(`${slice.id} landed`)
       } else {
-        setAside(repo, branch, integration, attempt, log)
         writeLedger(files.ledger, ledger)
+        setAside(repo, branch, integration, attempt, log)
         const s = sliceState(ledger, slice.id)
         if (outcome.kind === 'needs-human') {
           log(`${slice.id}: needs a human (${cost}; ${outcome.questions.join(' | ')}); it and its dependents wait, the rest keep building`)
@@ -586,6 +613,9 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
         }
       }
     }
+  } catch (e) {
+    if (!e.unsaved) throw e
+    return await failed(EXIT.gitState, 'failed', `the work of attempt ${e.unsaved.attempt} could not be saved (${e.message}); it is left on ${e.unsaved.branch} as it is: a person must look`)
   } finally {
     rmSync(files.pid, { force: true })
     process.off('SIGINT', onSignal)
@@ -606,17 +636,27 @@ function withOldRefusal(file, backlog, ledger, log) {
   return recordOutcome(ledger, old.slice, { kind: 'declined', provider: 'codex' })
 }
 
+// Whether the stop may have cut the driver's own verify off. What Git found before it, such as a changed frozen test, stays true.
+const checksCutOff = (requested, checks) => checks.verify !== null && cutOff(requested, [checks.verify])
+
+// What the driver's own checks found, for a message.
+const foundBy = checks => checks.problems.length ? `; the driver's checks: ${checks.problems.join('; ')}` : ''
+
 // Keeps a failed attempt for a human to read and leaves the tree on integration,
-// clean: uncommitted work is committed onto attempt/<id>, never discarded.
+// clean: uncommitted work is committed onto attempt/<id>, never discarded. Throws when Git cannot save it: then it stays
+// where it is.
 function setAside(repo, branch, integration, attempt, log) {
-  const dirty = git(repo, ['status', '--porcelain']).stdout.trim()
-  if (dirty) {
-    git(repo, ['add', '-A'])
-    git(repo, ['commit', '-q', '--no-verify', '-m', `build-app: uncommitted work of attempt ${attempt}`])
+  const save = (args, options = []) => {
+    const r = git(repo, [...options, ...args])
+    if (!r.ok) throw Object.assign(new Error(`git ${args[0]} failed: ${tail(r.out, 3) || r.error || `exit ${r.status}`}`), { unsaved: { attempt, branch } })
+    return r.stdout.trim()
   }
-  const ahead = git(repo, ['rev-list', '--count', `${integration}..HEAD`]).stdout.trim()
-  if (ahead !== '0') {
-    git(repo, ['branch', '-q', '-f', `attempt/${attempt}`, 'HEAD'])
+  if (save(['status', '--porcelain'])) {
+    save(['add', '-A'])
+    save(['commit', '-q', '--no-verify', '--allow-empty', '-m', `build-app: uncommitted work of attempt ${attempt}`], commitIdentity(repo))
+  }
+  if (save(['rev-list', '--count', `${integration}..HEAD`]) !== '0') {
+    save(['branch', '-q', '-f', `attempt/${attempt}`, 'HEAD'])
     log(`kept the attempt on attempt/${attempt}`)
   }
   git(repo, ['checkout', '-q', '-f', integration])

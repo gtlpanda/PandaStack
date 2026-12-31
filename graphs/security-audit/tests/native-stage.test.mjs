@@ -19,7 +19,8 @@ async function fixture(grant, work, existingRunDir) {
   const runDir = existingRunDir ?? newInit().runDir, journal = openAuditJournal({ runDir, invocationLimit: 8 }), calls = []
   journal.initControl({ initialGrant: grant })
   const registry = loadWorkflowRegistry({ installationRoot: REPO, workflowHashes: Object.fromEntries(ids.map((id, i) => [id, sha(readFileSync(join(REPO, 'graphs', dirs[i], 'workflows', id + '.js')))])) })
-  const options = { runDir, journal, registry, maxConcurrentSubagents: 1, deadlineMs: Date.now() + 30000,
+  // No test here is about the deadline. These runs write to disk hundreds of times, and 30 seconds were too few for a slow disk.
+  const options = { runDir, journal, registry, maxConcurrentSubagents: 1, deadlineMs: Date.now() + 5 * 60_000,
     resolveLeaf: () => ({ selection: { provider: 'codex', model: 'fixture', effort: 'high' }, profile: 'audit-source-only' }),
     provider: { async runLeaf(req) {
       calls.push(req.label)
