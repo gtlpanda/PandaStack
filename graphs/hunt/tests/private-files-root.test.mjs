@@ -183,3 +183,35 @@ process.env.HOME = '/tmp/inner/home'
 import(${JSON.stringify(EVIDENCE)}).then(({ limitFiles }) => { const { root, rootProblem, args } = limitFiles(['/tmp/inner/export'], '/tmp/inner/repo'); console.log(JSON.stringify([root, rootProblem ?? null, args[1]])) })`
   assert.deepEqual(inside(limit([own], repo, 'own'), script, [], own), ['own', null, '/work-2/suite'])
 }))
+
+await test('an entry of the machine that went away since the trial does not stop the run', { skip: NO_OWN_ROOT }, () => within(({ own, repo }) => {
+  const files = limit([own], repo, 'own')
+  assert.match(files.args[3], /^ro \/usr$/m, 'the entries of the new root')
+  files.args[3] += '\nro /gone-folder\nrw /gone-writable\nfile /gone-file\nlink /gone-link'
+  const seen = inside(files, `${WROTE}console.log(JSON.stringify([...['/gone-folder/x', '/gone-writable/x'].map(wrote), ...['/gone-file', '/gone-link'].map(path => fs.existsSync(path)), wrote('here')]))`, [], own)
+  assert.deepEqual(seen, ['EROFS', 'EROFS', false, false, 'yes'])
+}))
+
+for (const [root, missing] of Object.entries(ROOTS)) await test(`no process outlives its run, also one that left its session (${root} root)`, { skip: missing }, () => within(async ({ own, repo }) => {
+  const files = limit([own], repo, root), beats = join(own, 'beats')
+  const start = `setsid sh -c 'while :; do echo >> beats; sleep 0.05; done' >/dev/null 2>&1 & until [ -s beats ]; do sleep 0.05; done`
+  for (const [end, status] of [['exit 0', 0], ['sleep 30', 137]]) {
+    fs.rmSync(beats, { force: true })
+    const [program, ...args] = wrapIsolation(['sh', '-c', `${start}; ${end}`], 2000, files.args)
+    assert.equal(spawnSync(program, args, { cwd: own, env: { ...sandboxEnv(), ...files.env }, timeout: 20_000 }).status, status, end)
+    const size = fs.statSync(beats).size
+    await new Promise(done => setTimeout(done, 500))
+    assert.equal(fs.statSync(beats).size, size, `${end}: the process still writes`)
+  }
+}))
+
+await test('a home folder that is a link, or has odd characters in its name, is a view too', { skip: NO_OWN_ROOT }, () => within(({ root, home, own, repo }) => {
+  const odd = join(root, `-h o'm"e\\ $x*[a]:,=`), link = join(root, 'link')
+  fs.mkdirSync(odd)
+  fs.symlinkSync(home, link)
+  for (const [named, real] of [[odd, odd], [link, home]]) {
+    process.env.HOME = named
+    assert.deepEqual(inside(limit([own], repo, 'own'), `${WROTE}console.log(JSON.stringify([wrote(process.argv[1] + '/new'), wrote('here')]))`, [real], own), ['yes', 'yes'], named)
+    assert.deepEqual(fs.readdirSync(real), [], `${named}: nothing comes out`)
+  }
+}))

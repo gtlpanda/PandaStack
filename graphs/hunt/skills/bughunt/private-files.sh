@@ -26,6 +26,8 @@ own_root() {
   # One mkdir for all, because each start of a program counts in the time of a run.
   printf '%s\n' "$entries" | sed -n 's/^r[ow] /./p' | tr '\n' '\0' | (cd "$stash" && xargs -0 mkdir -p -- ".$run") || fail "$stash"
   printf '%s\n' "$entries" | while read -r kind entry; do
+    # What went away since the list was made must not end the run. Nothing of the machine is at its path then.
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
     case $kind in
       ro) mount -n --rbind -o ro "$entry" "$stash$entry" 2>/dev/null || mount -n --rbind "$entry" "$stash$entry";;
       rw) mount -n --rbind "$entry" "$stash$entry";;
