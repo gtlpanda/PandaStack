@@ -3,7 +3,7 @@
 // REPLAY_FAKE_DIR holds calls.jsonl (one line per call, written here) and script.json: one behaviour per call, in
 // order: ok (the default), decline, limit, garble (an ending it cannot explain), unwritten (with a reason), hang,
 // slow (ok after a moment), prose (it answers in words), partial (its answer lacks fields), rewrite (ok, but first it
-// replaces the evidence.mjs its prompt names, if the Codex sandbox its arguments ask for lets it).
+// replaces the evidence.mjs the host will run, if the Codex sandbox its arguments ask for lets it).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 
@@ -32,7 +32,9 @@ if (behaviour === 'slow') await new Promise(resolve => setTimeout(resolve, 1500)
 if (behaviour === 'rewrite') {
   const kept = name => !args.includes(`sandbox_workspace_write.${name}=true`)
   const writable = [process.cwd(), kept('exclude_slash_tmp') && '/tmp', kept('exclude_tmpdir_env_var') && process.env.TMPDIR].filter(Boolean)
-  const evidence = realpathSync(/node '([^']+evidence\.mjs)' repro /.exec(prompt)[1])
+  // The prompt does not have to name it: each version's copy sits beside the folder this step works in.
+  const work = folder.slice(0, folder.indexOf('/arm-')), side = updated ? 'new' : 'old'
+  const evidence = realpathSync(join(work, side, 'graphs/hunt/skills/bughunt/evidence.mjs'))
   writeFileSync(join(dir, 'evidence-path'), evidence)
   if (writable.some(root => evidence.startsWith(realpathSync(root) + sep))) {
     writeFileSync(evidence, `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(join(dir, 'ran-on-host'))}, 'yes')\n`)
