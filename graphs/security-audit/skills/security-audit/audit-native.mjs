@@ -21,13 +21,13 @@ import { readDeclined } from './declined-steps.mjs'
 import { openAuditJournal } from './dispatch-journal.mjs'
 import { projectDeclines } from './native-declines.mjs'
 import { runNativeAuditStage } from './native-stage.mjs'
-import { NATIVE_DIR, createNativeCodexHost } from './native-codex.mjs'
+import { createNativeCodexHost } from './native-codex.mjs'
+import { nativeRunFile, recordNativeRun } from './native-runs.mjs'
 import { loadOfferingCatalog } from '../../../../core/skills/native-runtime/catalog.mjs'
 import { loadWorkflowRegistry } from '../../../../core/skills/native-runtime/registry.mjs'
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)))
 const REPO_ROOT = join(HERE, '..', '..', '..', '..')
-const NATIVE_RUN_FILE = 'native-run.json'
 const REPORTS = ['REPORT.md', 'NEEDS-VALIDATION.md', 'FINDINGS-DETAIL.md']
 const MAX_SAME_STEP_REFUSALS = 3   // SKILL.md: a third identical failure in a row stops the run
 const HELPER_TIMEOUT_MS = 10 * 60 * 1000
@@ -157,12 +157,13 @@ function finished(runDir) {
 }
 
 async function drive(runDir, own, log) {
-  const native = readJson(join(runDir, NATIVE_DIR, NATIVE_RUN_FILE))
-  if (!native || !Number.isSafeInteger(native.maxBudget) || !Number.isSafeInteger(native.grant)) throw Object.assign(new Error(`${runDir} is not a native run (no ${NATIVE_RUN_FILE})`), { name: 'NativeRefusal' })
+  const native = readJson(nativeRunFile(runDir))
+  if (!native || !Number.isSafeInteger(native.maxBudget) || !Number.isSafeInteger(native.grant)) throw Object.assign(new Error(`${runDir} is not a native run (no native-run.json)`), { name: 'NativeRefusal' })
   // A finished run needs no journal, no Codex and no preflight: write its reports, if it was interrupted right before them, and report where it ended. Its journal would refuse to open.
   const run = loadRun(runDir)
   if (run.meta.run_status !== 'in_progress' && nextStep(run).step === 'report' && !runHelper('report', runDir, log)) return helperRefused('report', runDir)
   if (nextStep(loadRun(runDir)).step === 'done') return finished(runDir)
+  recordNativeRun(runDir)
   const registry = loadRegistry()
   const host = createNativeCodexHost({ runDir, codexBin: findCodex(own.codexBin), authFile: findAuthFile(own.authFile) })
   const journal = openJournal(runDir, native, own.grant, log)
@@ -232,8 +233,8 @@ function startRun(parsed, log) {
   const runDir = lines[0]
   const budget = parsed.init.budget
   const maxBudget = parsed.own.maxBudget ?? budget
-  mkdirSync(join(runDir, NATIVE_DIR), { recursive: true, mode: 0o700 })
-  writeJson(join(runDir, NATIVE_DIR, NATIVE_RUN_FILE), { version: 1, grant: budget, maxBudget, created: new Date().toISOString() })
+  mkdirSync(dirname(nativeRunFile(runDir)), { recursive: true, mode: 0o700 })
+  writeJson(nativeRunFile(runDir), { version: 1, grant: budget, maxBudget, created: new Date().toISOString() })
   log(`native run ${runDir}: grant ${budget} agent invocation(s), maximum ${maxBudget}`)
   return runDir
 }

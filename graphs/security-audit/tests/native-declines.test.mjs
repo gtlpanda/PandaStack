@@ -87,8 +87,8 @@ await test('another commit is another audit; an earlier journal that cannot be r
   const report = reportOf(blind.dir)
   assert.match(report, /### Other runs whose journal could not be read/)
   assert.ok(report.includes(changed.dir) && !report.includes(first.dir), 'only the one of this commit')
-  writeFileSync(join(first.dir, 'run-metadata.json'), '{}')   // no commit: it cannot be ruled out
-  const unsure = await f.run()
+  writeFileSync(join(first.dir, 'run-metadata.json'), '{}')   // no commit: named by the person, it cannot be ruled out
+  const unsure = await f.run(['--prior', first.dir])
   assert.ok(reportOf(unsure.dir).includes(first.dir))
   // A run directory that is gone holds nothing back and is no unreadable journal.
   for (const run of [first, changed, blind, unsure]) renameSync(run.dir, `${run.dir}-gone`)

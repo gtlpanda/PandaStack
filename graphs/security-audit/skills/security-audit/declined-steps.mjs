@@ -1,7 +1,7 @@
 // declined-steps.mjs - what a provider declined to do for this audit, and what the run went without because of it.
 //
 // A declined step is never sent again to the provider that declined it at the same commit: not in a retry, not on resume, not by a new audit. The record of a decline is the
-// dispatch journal of the run it happened in; native-declines.mjs copies what the journals say into declined.json, and the planners and appliers read only that file. A run
+// dispatch journal of the run it happened in; native-declines.mjs copies what the journals of the runs it trusts say into declined.json, and the planners and appliers read only that file. A run
 // without a journal (a Claude run) has no such file, so nothing another provider declined holds it back.
 //
 // declined.json: { version: 1, provider, known: [step], gaps: [step], unreadable: [{ run, why }] }. `known` is every step the provider declined at this commit; `gaps` are the ones

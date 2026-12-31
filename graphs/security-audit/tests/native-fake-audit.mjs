@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { meta, mkRepo, sandbox } from './audit-fixtures.mjs'
+import './native-state-home.mjs'
 import { TOY_FILES } from './toy-app.mjs'
 import { main } from '../skills/security-audit/audit-native.mjs'
 

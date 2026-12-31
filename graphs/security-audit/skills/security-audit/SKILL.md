@@ -51,8 +51,10 @@ Two limits, to say when they matter:
 
 - A step is known by its name: a coverage unit by its canonical ID, a candidate or record by its fingerprint. When a new audit's reconnaissance cuts the same
   code into a unit with another ID, that is a new step, and Codex is asked.
-- An audit, new or resumed, knows only the runs it finds: those in this repository's `security-audit/` directory and those named with `--prior`. A run kept elsewhere with
-  `--out` and not named, or a deleted run, is not known. A found run whose journal cannot be read is named in `REPORT.md`.
+- An audit, new or resumed, knows the runs this machine started at that commit, wherever they lie, and the runs named with `--prior`. The machine's record is in
+  `~/.local/state/pandastack/security-audit/` (or under `$XDG_STATE_HOME`). Not known unless named: a run from another computer or home directory, one from before this record
+  existed and not resumed since, and one that was moved. A deleted run is not known at all. A run that only lies in the target's `.git` is not believed about declines: the
+  target's author could have put it there. A known run whose journal cannot be read is named in `REPORT.md`.
 
 Only this Codex runner records declines; an audit run by Claude does not.
 

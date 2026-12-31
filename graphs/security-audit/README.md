@@ -185,11 +185,14 @@ Read these before trusting a report.
   it; the Markdown was read, not rendered; whether a resumed Workflow replays a pool's calls in a stable
   order is not verified.
 - **A step the provider declined is a gap.** The Codex runner reads what was declined from its own journal and from the journals of
-  other runs at the same commit, keeps the names in `declined.json`, and sends none of them to that provider again. The other
+  the other runs at the same commit that this machine started or that were named with `--prior`, keeps the names in `declined.json`,
+  and sends none of them to that provider again. The machine's record of its runs is outside every target, in
+  `~/.local/state/pandastack/security-audit/` (or under `$XDG_STATE_HOME`): a run that only lies in the target's `.git` could have
+  been put there by its author, so it holds nothing back. The other
   work goes on and the run ends `incomplete`, with the steps listed in the report. Without a synthesizer or any researcher nothing can
   be hunted; without a critic or a minter hunting stops and what was found is validated; without the grouping each candidate is
   validated as it stands. Two limits: a unit that a later audit cuts under another canonical ID counts as a new step, and a run
-  kept elsewhere with `--out` (unless named with `--prior`) or deleted is not known. An audit run by Claude records no declines.
+  from another computer, or moved, is not known unless named, nor a deleted one at all. An audit run by Claude records no declines.
 - **Staleness is path-set granular.** A carried lead from an earlier run is kept when the files it cites are
   unchanged; a changed caller or configuration outside those paths is not seen. Carried leads are still
   re-verified.

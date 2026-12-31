@@ -42,16 +42,16 @@ await test('the same for a run kept elsewhere with --out, which finds the later 
   endedDeclined(resumed, paused.dir, ['synthesis'])
 })
 
-await test('a declined step of a run kept elsewhere is known to a new audit that names the run with --prior, and to no other', linux, async () => {
+await test('a declined step of a run that was moved after it ended is known to a new audit that names the run with --prior, and to no other', linux, async () => {
   const f = fakeAudit('dr-prior', { decline: '^synth-recon$' })
-  const elsewhere = await f.run(['--out', join(f.work, 'elsewhere', 'run-1')])
-  assert.equal(count(elsewhere, 'synth-recon'), 1)
-  const named = await f.run(['--prior', elsewhere.dir])
+  const first = await f.run(['--out', join(f.work, 'elsewhere', 'run-1')]), moved = join(f.work, 'moved')
+  assert.equal(count(first, 'synth-recon'), 1)
+  renameSync(first.dir, moved)
+  const named = await f.run(['--prior', moved])
   assert.deepEqual(named.sent, [])
   endedDeclined(named, named.dir, ['synthesis'])
-  const g = fakeAudit('dr-prior-2', { decline: '^synth-recon$', repo: f.repo })
   renameSync(named.dir, `${named.dir}-gone`)
-  assert.equal(count(await g.run(), 'synth-recon'), 1, 'the limit SKILL.md states')
+  assert.equal(count(await f.run(), 'synth-recon'), 1, 'the limit SKILL.md states')
 })
 
 await test('a later audit that saw a hunter declined: the paused one leaves those units out when it plans its first wave', linux, async () => {

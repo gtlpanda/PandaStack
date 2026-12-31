@@ -40,7 +40,7 @@ The first version of this section specified a repository-wide receipt that stopp
 
 **Native hunt.** A declined step is a gap in that one hunt. It is saved in the hunt's ledger (`declined`) before anything else happens; when that ledger cannot take it, it goes into a `ledger-declined-*.json` beside it. After a declined hunter or reproducer the other steps go on. After any other declined step the hunt ends unfinished. Before its first step a hunt reads the saved ledgers and does not send a step they name as declined to that provider again at the same commit. Another provider or another commit is not affected, and no person has to release anything. A lens nobody covered is still not a pass.
 
-**Security-audit graph (`audit-native.mjs`).** It has the same rule. The journal saves a declined leaf before anything else happens, and the run keeps the step's name in `declined.json`. A step declined in this run, or in another run it finds at the same commit, is not sent to that provider again: not in a retry, not on `resume`, not by a new audit. The other work goes on, the report lists the step as declined, and a run with a declined step ends `incomplete` (exit 5), never `complete`:
+**Security-audit graph (`audit-native.mjs`).** It has the same rule. The journal saves a declined leaf before anything else happens, and the run keeps the step's name in `declined.json`. A step declined in this run, or in another run it knows at the same commit, is not sent to that provider again: not in a retry, not on `resume`, not by a new audit. The other work goes on, the report lists the step as declined, and a run with a declined step ends `incomplete` (exit 5), never `complete`:
 
 - One reconnaissance researcher: the others are used and its area is a gap. All of them, or the synthesizer: nothing can be hunted, and the run ends with its report.
 - Hunter: its units are `deferred` at once. Validator: its candidate stays unvalidated. Verifier: its record is removed.
@@ -48,7 +48,9 @@ The first version of this section specified a repository-wide receipt that stopp
 
 Steps that fail for another reason keep their own limits, also beside a declined one. When every verifier that was not declined fails in a round of first tries, no try is used and the round is planned again; after the third refusal in a row the command stops with exit 1 and no report, and the run stays open for `resume`. Otherwise a failed verifier uses up a try. After its second, the candidate stays unvalidated or the record is removed, and the run ends `incomplete`.
 
-A unit that a later audit cuts under another canonical ID counts as a new step. A run kept outside the repository's audit directory and not named with `--prior`, or deleted, is not known. Another run's journal that cannot be read is named in the report. A run by Claude keeps no such record and is not held back by one.
+A unit that a later audit cuts under another canonical ID counts as a new step.
+
+The runs an audit knows are those this machine started at the same commit, wherever they lie, and those the person named with `--prior`. The machine's record is one file per run in `~/.local/state/pandastack/security-audit/native-runs/<commit>/` (or under `$XDG_STATE_HOME`), outside every target, written before the run sends anything; a run that cannot be recorded does not start. What another run says was declined counts only for these: a target can be delivered with its `.git` directory, and a run in it that nobody here made must not be able to stop work. Not known, so its declined steps may be asked again: a run from another computer or home directory, one from before this record existed and not resumed since, and one that was moved, unless each is named; and a deleted run. A known run's journal that cannot be read is named in the report. An audit run by Claude records no declines and is not held back by one.
 
 ## 3. Honest saved status and partial report
 

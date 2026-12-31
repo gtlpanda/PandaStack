@@ -475,13 +475,14 @@ export function runDirsIn(parent) {
 }
 
 // run-<N> directories in each of `parents` ([dir, source] pairs, each numerically), then each --prior directory
-// not already among them. The claimed run itself is never its own prior.
+// not already among them. The claimed run itself is never its own prior. `named` says that the person named the run, wherever it lies.
 export function discoverPriors(parents, current, explicit, repo) {
   const found = new Map()
   for (const [parent, source] of parents) for (const path of runDirsIn(parent)) if (!found.has(path)) found.set(path, source)
-  for (const dir of explicit) if (!found.has(realpathSync(dir))) found.set(realpathSync(dir), '--prior')
+  const named = new Set(explicit.map(dir => realpathSync(dir)))
+  for (const path of named) if (!found.has(path)) found.set(path, '--prior')
   found.delete(realpathSync(current))
-  return [...found].map(([path, source]) => describePrior(path, source, repo))
+  return [...found].map(([path, source]) => ({ ...describePrior(path, source, repo), ...(named.has(path) && { named: true }) }))
 }
 
 // ---------- the next step ----------
