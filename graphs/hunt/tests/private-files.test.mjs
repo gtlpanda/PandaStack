@@ -266,7 +266,9 @@ for (const [program, ...args] of ${JSON.stringify([[process.execPath, '-e', open
   assert.deepEqual(['outside', 'inside'].map(name => fs.readFileSync(join(own, 'tty-' + name), 'utf8')), ['opened', 'ENXIO'])
 }))
 
-await test('one mount that stays writable means that the run is not limited', { skip: NO_LIMIT }, () => temporary(root => {
+// In the suite run of a hunt every mount is read-only already, so none can stay writable.
+const LIMITED = !NO_LIMIT && /^(\S+ ){4}\/dev ro[, ]/m.test(fs.readFileSync('/proc/self/mountinfo', 'utf8')) && 'this suite is itself limited: /dev is read-only'
+await test('one mount that stays writable means that the run is not limited', { skip: NO_LIMIT || LIMITED }, () => temporary(root => {
   const path = process.env.PATH, own = join(root, 'export'), repo = join(root, 'repo')
   for (const folder of [own, repo]) fs.mkdirSync(folder)
   assert.ok(limitFiles([own], repo).args)
