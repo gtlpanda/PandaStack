@@ -26,11 +26,11 @@ export async function test(name, optsOrFn, maybeFn) {
   catch (e) { console.log(`  FAIL ${name}\n       ${String(e.message).split('\n').join('\n       ')}`); fail += 1 }
 }
 
-// The run store, the decision queue and the audit journal work only on Linux (or WSL): they
-// traverse through /proc/self/fd anchors and refuse anywhere else (DECISIONS.md D22). Same
-// condition the stores check, so a test skips exactly where the store would refuse.
+// The decision queue and the security audit's journal and partial reports work only on Linux (or
+// WSL) and refuse anywhere else (DECISIONS.md D22). Same condition they check. Run records also work
+// on macOS: their tests in tests/ use NO_RUN_RECORDS (tests/run-store-test-support.mjs) instead.
 export const NO_LINUX_STORES = process.platform === 'linux' && typeof process.getuid === 'function'
-  ? false : 'the run store, decision queue and audit journal need Linux /proc (DECISIONS.md D22)'
+  ? false : 'the decision queue, audit journal and audit partial reports do not work on macOS yet; they need Linux or WSL (DECISIONS.md D22)'
 
 // ---------- loading ----------
 // The runtime rejects Date.now()/Math.random()/argless new Date() (they break
