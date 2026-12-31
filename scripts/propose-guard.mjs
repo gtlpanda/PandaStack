@@ -136,14 +136,18 @@ function fileRefusal(repo, base, commit, file, frozen) {
   return !PLAIN.test(path) ? 'not a plain path' : isFrozen(path.toLowerCase(), frozen) ? 'a frozen path' : null
 }
 
+// A part of a path that stands for another word: `<user>`, `{user}`, `[user]`, `${USER}` or `$(whoami)`.
+const PLACEHOLDER = /\$?(?:<[\w-]+>|\{[\w-]+\}|\[[\w-]+\]|\([\w-]+\))/
 // A path in a home folder. `~/.name` and `$HOME/.name` are where tools keep their settings, which our docs name.
-const HOME = /(?:\/(?:home|Users|root)\/|(?<![\w.-])\/users\/|(?<=\/mnt\/[a-z])\/users\/|[A-Za-z]:\\{1,4}(?:Users|users|USERS)\\{1,4}|\\{1,2}(?:home|Users)\\{1,2}|(?<![\w~])~[A-Za-z_][\w.-]*\/|(?:(?<![\w~])~|\$\{?HOME\}?)\/(?!\.))(?:\$\{\w+\}|[^\s'"`<>()[\]{},;:])+/g
-// `/home/\w+`, `/home/.*` and `/home/$USER` name nobody.
-const namesNobody = path => !/[\p{L}\p{N}]/u.test(path.replace(/\\[dswDSWbBp]|\$\{?[A-Z_]+\}?/g, '').replace(/(?:home|users|root)[/\\]+/gi, ''))
+const HOME_START = /(?:\/(?:home|Users|root)\/|(?<![\w.-])\/users\/|(?<=\/mnt\/[a-z])\/users\/|[A-Za-z]:\\{1,4}(?:Users|users|USERS)\\{1,4}|\\{1,2}(?:home|Users)\\{1,2}|(?<![\w~])~[A-Za-z_][\w.-]*\/|(?:(?<![\w~])~|\$\{?HOME\}?)\/(?!\.))/
+const HOME = new RegExp(`${HOME_START.source}(?:(?<=[/\\\\])${PLACEHOLDER.source}|[^\\s'"\`<>()[\\]{},;:])+`, 'g')
+// `/home/\w+`, `/home/.*`, `/home/$USER` and `/home/<user>` name nobody.
+const namesNobody = path => !/[\p{L}\p{N}]/u.test(path.replace(/\\[dswDSWbBp]|\$[A-Z_]+/g, '').replace(new RegExp(PLACEHOLDER, 'g'), '').replace(/(?:home|users|root)[/\\]+/gi, ''))
 // The last part starts with a letter: `name@1.2.3` and `name@1.0.0-beta` are packages.
 const EMAIL = /(?<![\p{L}\p{N}_.+-])[\p{L}\p{N}_.+-]+@(?:[\p{L}\p{N}_-]+\.)+\p{L}[\p{L}\p{N}_-]*/gu
 const MAX_LINE = 2000
-const FILTER = /\b(?:content|safety|provider'?s?) filter|\bmoderation\b|\bclassifier\b|\b(?:is|be|was|gets?) flagged\b/i
+// In the row of words, where "provider's" is two.
+const FILTER = / (?:content|safety|provider(?: ?s)?) filter| moderation | classifier | (?:is|be|was|gets?) flagged /
 
 const FIVE_WORDS = 5
 // A change that repeats more rows of five words is refused, public or not: each one is looked up in the whole base.
@@ -182,18 +186,19 @@ const newWords = (words, known) => words.filter(word => !known.has(word) && /^\p
 function textRefusal(path, lines, { names, reported, shown }) {
   if (lines.some(line => line.length > MAX_LINE)) return `a line is longer than ${MAX_LINE} characters`
   // What the base shows must be the whole of it: `/home/a-b` does not show `/home/a`, and `my.name@x.org` not `name@x.org`.
-  const isPublic = text => new RegExp(`(?<![\\p{L}\\p{N}_.+-])${text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}(?![.-]*[\\p{L}\\p{N}_])`, 'iu').test(shown.text)
+  // What starts with a sign, as `/home/a`, can stand there behind anything: `/mnt/home/a`.
+  const isPublic = text => new RegExp(`${/^[\p{L}\p{N}_.+-]/u.test(text) ? '(?<![\\p{L}\\p{N}_.+-])' : ''}${text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}(?![.-]*[\\p{L}\\p{N}_])`, 'iu').test(shown.text)
   const isPublicName = words => new RegExp(`(?<![\\p{L}\\p{N}_])${words.join('[ _-]?')}(?![\\p{L}\\p{N}_])`, 'iu').test(shown.text)
   const read = lines.map(line => line.normalize('NFC')), words = wordsIn(read.join('\n')), said = inRow(words)
   // A name counts in every spelling, `myapp` and `my-app`. The base must show it as one name with the same words: not `my, app`.
-  const named = names.map(name => new RegExp(`(?<= )${[...wordsIn(name).join('')].join(' ?')}(?= )`, 'gu')).flatMap(name => said.match(name) ?? [])
+  const named = names.filter(name => !isPublic(name)).map(name => new RegExp(`(?<= )${[...wordsIn(name).join('')].join(' ?')}(?= )`, 'gu')).flatMap(name => said.match(name) ?? [])
   const homes = read.flatMap(line => line.match(HOME) ?? []).filter(path => !namesNobody(path)).map(path => path.replace(/[/.]+$/, ''))
   const found = new Set([...homes, ...read.flatMap(line => line.match(EMAIL) ?? [])])
   if (newWords(words, shown.words).length || read.some(line => scrub(line) !== line) || [...found].some(one => !isPublic(one)) ||
     named.some(name => !isPublicName(name.split(' ')))) return 'it adds private text'
   const repeated = reported.filter(row => said.includes(row))
   if (repeated.length > MAX_REPEATED || repeated.some(row => !shown.row.includes(row))) return 'it repeats the text of a report'
-  return /\.md$/i.test(path) && FILTER.test(read.join(' ')) ? 'it speaks of a provider\'s filter' : null
+  return /\.md$/i.test(path) && FILTER.test(said) ? 'it speaks of a provider\'s filter' : null
 }
 
 // What this machine calls its user. An account that the system does not know has only a home folder.

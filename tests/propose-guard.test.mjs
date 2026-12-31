@@ -372,6 +372,9 @@ await test('a command that runs when a skill is opened may not change', () => re
 await test('an instruction about a provider\'s filter is refused', () => repository(({ put, changeWritten: change }) => {
   refused(change(() => put('docs/new.md', 'Use words the content filter accepts.\n')), /new\.md: .*filter/)
   assert.deepEqual(change(() => { put(TOOL, 'x\n'); put('tests/new.test.mjs', 'the content filter\n') }).refusals, [], 'a test may name one')
-  refused(change(() => put('docs/new.md', 'what the content\nfilter accepts\n')), /new\.md: .*filter/)
+  for (const text of ['what the content\nfilter accepts', '- what the content\n  filter accepts', 'the safety-filter', 'ContentFilter', "the provider's filter", 'the provider\u2019s filters', 'providers filter it', 'content filtering', 'a moderation step', 'the classifier said', 'it was\n  flagged', 'if it gets flagged']) {
+    refused(change(() => put('docs/new.md', text + '\n')), /new\.md: .*filter/)
+  }
+  for (const text of ['a filter for content', 'the flagged one', 'discontent filter', 'moderations', 'this flagged']) assert.deepEqual(change(() => put('docs/new.md', text + '\n')).refusals, [], text)
   assert.deepEqual(change(() => put('docs/new.md', 'Filter the list by name.\n')).refusals, [])
 }))
