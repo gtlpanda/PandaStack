@@ -177,14 +177,18 @@ await test('a home folder that cannot be a view as a whole gives no root of its 
 }))
 
 for (const [root, missing] of Object.entries(ROOTS)) await test(`an ended process is gone, whoever started it, and Ctrl-C works in a run (${root} root)`, { skip: missing }, () => within(({ own, repo }) => {
-  const script = `const { spawnSync } = require('child_process'), fs = require('fs')
+  const script = `const { spawnSync } = require('child_process')
     // The shell ends before the process it started, which then belongs to the first process of the namespace.
     const pid = Number(spawnSync('sh', ['-c', 'sleep 0.2 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).stdout), until = Date.now() + 5000
     const there = () => { try { process.kill(pid, 0); return true } catch { return false } }
     const first = there()
     while (there() && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
-    console.log(JSON.stringify([first, there(), parseInt(/^SigIgn:\\s*(\\S+)/m.exec(fs.readFileSync('/proc/self/status', 'utf8'))[1], 16) & 0b110]))`
-  assert.deepEqual(inside(limit([own], repo, root), script, [], own), [true, false, 0])
+    console.log(JSON.stringify([first, there()]))`
+  const files = limit([own], repo, root)
+  assert.deepEqual(inside(files, script, [], own), [true, false])
+  // Not asked by node, which sets its signals back when it starts.
+  const { stdout } = run(files, ['grep', 'SigIgn', '/proc/self/status'], own)
+  assert.equal(parseInt(/^SigIgn:\s*([0-9a-f]+)$/m.exec(stdout)[1], 16) & 0b110, 0, 'SIGINT and SIGQUIT are not ignored')
 }))
 for (const [root, missing] of Object.entries(ROOTS)) await test(`a run ends with the exit code of its command, and at its time limit with 137 (${root} root)`, { skip: missing }, () => within(({ own, repo }) => {
   const files = limit([own], repo, root)
