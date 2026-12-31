@@ -226,16 +226,3 @@ const selected = live === undefined ? construction : ['healthy', 'regression', '
   .map(name => ['fixture ' + name, t => liveCase(name, message => t.diagnostic(message), t.signal)])
 if (live === '1') assert.equal(selected.length, 4)
 await runCases(selected, undefined, { offline: live === undefined })
-
-// DIAGNOSTIC, taken out again
-if (process.env.SITE_QA_FIXTURE_LIVE && process.env.PLAYWRIGHT_BROWSERS_PATH?.includes('/site-qa.')) {
-  const { spawnSync } = await import('node:child_process')
-  const sh = (program, args, options) => { const r = spawnSync(program, args, { encoding: 'utf8', timeout: 240000, ...options }); return `${program} exit ${r.status} ${r.signal ?? ''} ${r.error ?? ''}\n${r.stdout}${r.stderr}` }
-  console.error('DIAG host\n' + sh('sh', ['-c', 'uname -a; id; unshare --version; mount --version; echo "HOME=$HOME TMPDIR=$TMPDIR"; echo "PATH=$PATH"; cat /proc/self/mountinfo; ls -ld / /tmp /home /home/runner /run/user/* ; sysctl kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns user.max_mnt_namespaces']))
-  const { limitFiles } = await import('../../hunt/skills/bughunt/evidence.mjs'), { mkdtempSync } = await import('node:fs')
-  const own = mkdtempSync('/tmp/diag-own-')
-  console.error('DIAG limit ' + JSON.stringify(limitFiles([own], process.cwd()), null, 1))
-  for (const file of ['private-files', 'private-files-tmpdir', 'private-files-home-state-link', 'private-files-shared-socket', 'private-node-modules', 'report-files-later-check', 'repro-cleanup-files-not-limited']) {
-    console.error(`DIAG ${file} ` + sh(process.execPath, [`graphs/hunt/tests/${file}.test.mjs`], { env: { ...process.env, SITE_QA_FIXTURE_LIVE: '' } }))
-  }
-}
