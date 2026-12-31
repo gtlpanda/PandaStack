@@ -193,6 +193,11 @@ export function createRunStore(directoryPath) {
   }
   function requireRun(id) { if (readRun(id) === null) throw error('NOT_FOUND') }
   return {
+    // Makes the store's own folder without a record, for a caller that must check the folder first.
+    createDirectory() {
+      if (remote) return invoke('createDirectory')
+      return guarded(() => withDirectory(root, true, () => null))
+    },
     putRun(input) {
       const run = snapshot(input, validateRun)
       if (remote) return invoke('putRun', run)

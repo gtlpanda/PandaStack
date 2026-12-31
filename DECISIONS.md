@@ -1379,3 +1379,8 @@ Final review found path trim changed meaningful bytes and broad not-a-repository
   relative to that directory. A mismatch ends in IO_ERROR with nothing written
   elsewhere. Linux and WSL keep the D22 anchors. The decision queue and the
   audit journal stay on Linux, because SQLite opens its files by path name.
+  Placement (see spec/contracts/phase1-store-location.md) also compares folders
+  by device and inode now, on every system: a path in another letter case led
+  into the project. This only adds refusals, except that another spelling of
+  the allowed pandastack-runs folder stays allowed. A missing store folder is
+  made, checked again, and only then gets a record.
