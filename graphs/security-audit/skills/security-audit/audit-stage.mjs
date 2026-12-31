@@ -32,7 +32,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { LEDGER_FAILED, REASONS, RUNNERS, Usage, advanceState, appendEvent, formatNext, loadRun, markIncomplete, nextStep, readJson, recordSpend, reconGate, refuse, waveAllowance, writeJson } from './audit-run.mjs'
-import { applyCriticProblems, criticTransitionContext, criticBudgetExhausted, criticResultProblems, deferHunting, seedProblems, stopHunting } from './audit-ledger.mjs'
+import { waveBeforeCritic, applyCriticProblems, criticTransitionContext, criticBudgetExhausted, criticResultProblems, deferHunting, seedProblems, stopHunting } from './audit-ledger.mjs'
 import { RECON_IDS, checkFacts } from './audit-facts.mjs'
 import { companions, ordinary, parts, resolve as resolveBlock } from './blocks.mjs'
 import { CLIP, architectureOf, baseInput, blockText, clipText, clipValue, profileName, profilePart } from './audit-inputs.mjs'
@@ -203,7 +203,7 @@ function compactUnit(u) {
 export function criticInput(runDir, run, next) {
   const pool = readJson(join(runDir, 'candidates.json')) ?? []
   return {
-    ...baseInput(runDir, run.meta, 'critic'), ...profileName(run.meta), kind: next.kind, wave: next.wave, hunted: next.hunted !== false, architecture_md: architectureOf(runDir), ledger: run.ledger.map(compactUnit),
+    ...baseInput(runDir, run.meta, 'critic'), ...profileName(run.meta), kind: next.kind, wave: next.wave, ...waveBeforeCritic(run, next.wave), architecture_md: architectureOf(runDir), ledger: run.ledger.map(compactUnit),
     candidates: (Array.isArray(pool) ? pool : []).map(c => ({ fingerprint: c.fingerprint, proposed_verdict: c.proposed_verdict, units: c.units, hunter_ids: c.hunter_ids })),
     transitionContext: criticTransitionContext(run.ledger.map(({ coverage_id, status }) => ({ coverage_id, status }))),
     prior: priorSummary(runDir), parts: { criticSection: blockText(CRITIC_SECTION), ...profilePart(run.meta) },
@@ -448,8 +448,6 @@ function planCriticPartitionStage(runDir, run, next) {
   const started = Date.now()
   stopOnDecline(runDir, run, STEPS.critic, 'the coverage critic')
   stopOnCriticBudget(runDir, run, 'critic', 'the critic')
-  // graphInput of critic-partitions.mjs says every partition critic follows a hunting wave; a critic of a ledger no wave hunted would be told something false.
-  if (next.hunted === false) refuse('the critic of a ledger no hunting wave ran cannot be partitioned: its partition prompt would claim a wave hunted it; nothing was changed')
   let manifest
   try { manifest = planCriticManifest(runDir, run, next, readFileSync(WORKFLOW_FILE, 'utf8')) } catch (e) {
     if (e?.code !== 'STAGE_INPUT_TOO_LARGE') throw e

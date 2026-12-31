@@ -393,6 +393,20 @@ export const exhaustCriticBudget = (runDir, run) => stopHunting(runDir, REASONS.
 
 export const hunterId = (wave, n) => `h${wave}-${String(n).padStart(2, '0')}`   // matches upstream's agent ID pattern; wave-unique, so fresh
 
+// A hunter ran, in any wave or in `wave`, when a unit holds its result (live) or its archived pass (a critic reopened the unit, and quick then deferred it), or when a hunt stage spent agents: a
+// hunter that returned nothing usable leaves no owner behind, but it ran. Only a hunter's ID, h<wave>-<NN>, counts in the ledger; the stage is named NN-hunt-w<wave> (a lost one adds
+// -lost-<hash>). A wave that was planned and sent no hunter, because the provider had declined them or the budget was gone, leaves neither.
+const HUNTER_ID = /^h(\d+)-\d+$/
+const HUNT_STAGE = /^\d+-hunt-w(\d+)(-lost-[0-9a-f]+)?$/
+export function hunterRan(meta, ledger, wave = null) {
+  const inWave = (pattern, name) => { const m = typeof name === 'string' ? pattern.exec(name) : null; return m !== null && (wave === null || Number(m[1]) === wave) }
+  if (isObj(meta.stage_spend) && Object.entries(meta.stage_spend).some(([stage, agents]) => inWave(HUNT_STAGE, stage) && agents > 0)) return true
+  const owners = u => [u.agent_id, ...(Array.isArray(u.attempts) ? u.attempts : []).map(a => (isObj(a) ? a.agent_id : null))]
+  return (Array.isArray(ledger) ? ledger : []).some(u => isObj(u) && owners(u).some(id => inWave(HUNTER_ID, id)))
+}
+// What the critic is told of the wave before it, for its input: `hunted`, and when no hunter ran in that wave, whether one was planned at all and whether another critic has looked before.
+export const waveBeforeCritic = ({ meta, state, ledger }, wave) => (hunterRan(meta, ledger, wave) ? { hunted: true } : { hunted: false, idle_wave: { planned: state.wave > 0, critic_before: state.critic_kind !== null } })
+
 // What a wave planned now would do with `ledger`: its hunter work in rank order, the hunters the budget allows, the groups of units it would make, and the groups
 // that get a hunter. planWave plans with this, and anything asking what a wave would fund asks it too, so the two cannot disagree.
 function wavePlan(meta, ledger) {
