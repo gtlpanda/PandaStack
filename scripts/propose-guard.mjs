@@ -3,7 +3,8 @@
 // What it promises about private text: an added line, or the name of an added file, is refused when it holds
 // - a word that the public base does not have, or such a number of six digits or more. Words are split at every sign, at
 //   capitals and at digits, so a private name in an unusual spelling is mostly an unknown word too;
-// - as it is written: a secret, a name or a text the caller gives, an email address or a path in a home folder, unless the base has it.
+// - as it is written: a secret, a name or a text the caller gives, an email address, or a path in a home folder (below
+//   /home, /Users, /root, C:\Users, ~/ or $HOME/), unless the base has it.
 // NOT promised: private text made only of words that the base has, in an unusual spelling, as `person@company\.test`. A person
 // reads the draft. The price: of the 183 commits of 12 days with at most 40 changed lines and 300 in tests, 63 % would pass.
 // 56 are refused only for new words, 29 of them for a single one.
@@ -169,12 +170,13 @@ function copied(reports) {
   return [...new Set([...spaced.flatMap(fiveWords), ...paths.map(wordsIn)].filter(row => row.length).map(inRow))]
 }
 
-// The public base as one text with the paths, and its words as a row and as a set.
+// The public base as one text with the paths, its words as one row for each line, and as a set.
 function publicBase(repo, base) {
-  const text = `${filesAt(repo, base).join('\n')}\n${gitText(repo, ['grep', '-hI', '-e', '', base])}`.normalize('NFC'), words = wordsIn(text)
-  return { text, row: inRow(words), words: new Set(words) }
+  const text = `${filesAt(repo, base).join('\n')}\n${gitText(repo, ['grep', '-hI', '-e', '', base])}`.normalize('NFC')
+  const lines = text.split('\n').map(wordsIn)
+  return { text, row: lines.map(inRow).join('\n'), words: new Set(lines.flat()) }
 }
-const newWords = (words, known) => words.filter(word => !known.has(word) && /^\p{L}|^\d{6,}$/u.test(word))
+const newWords = (words, known) => words.filter(word => !known.has(word) && /^\p{L}|^\p{N}{6,}$/u.test(word))
 
 // Why the lines a file adds may not become public, or null. Never says which text it was.
 function textRefusal(path, lines, { names, reported, shown }) {

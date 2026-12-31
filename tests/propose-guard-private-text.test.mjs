@@ -29,7 +29,7 @@ await test('a number is unknown from six digits on', () => repository(({ put, ma
   const start = made(() => put('docs/more.md', 'port 443221\n'))
   const line = text => guard(start, made(() => { put('docs/more.md', 'port 443221\n'); put('docs/new.md', text + '\n') })).refusals
   for (const text of ['12345', '2027', '1.2.3', '443221', '555 123 4567']) assert.deepEqual(line(text), [], text)
-  for (const text of ['123456', '5551234567', 'x123456', '1234567.89']) assert.deepEqual(line(text), PRIVATE, text)
+  for (const text of ['123456', '5551234567', 'x123456', '1234567.89', '\uff15\uff15\uff15\uff11\uff12\uff13', '\u096b\u096b\u096b\u0967\u0968\u0969']) assert.deepEqual(line(text), PRIVATE, text)
   assert.ok(base !== start)
 }))
 
@@ -105,6 +105,22 @@ await test('NOT promised: public words in an unusual spelling, as the header of 
   for (const text of ['/person@company\\.test/', '/\\/home\\/somebody\\/clients/', "'/home/' + 'somebody/clients'", "['person', 'company.test'].join('@')", 'person at company dot test', 'person%40company.test']) {
     assert.deepEqual(change(() => put('docs/new.md', text + '\n')).refusals, [], text)
   }
+}))
+
+await test('the text of a report is public only when it stands in one line of the base', () => repository(({ put, made, guard, change }) => {
+  // Two paths of the base in a row, and two lines of a text in a row.
+  assert.ok(change(() => put(TOOL, 'more shown.md/scripts/locked\n'), [], ['see shown.md/scripts/locked']).refusals.includes(`${TOOL}: it repeats the text of a report`))
+  const more = 'it reads two of our\nnew files here\nall of it: reads three of our new files\n', start = made(() => put('docs/more.md', more))
+  const line = text => guard(start, made(() => { put('docs/more.md', more); put('docs/new.md', text + '\n') }), { reports: [text] }).refusals
+  assert.deepEqual(line('two of our new files'), ['docs/new.md: it repeats the text of a report'])
+  assert.deepEqual(line('three of our new files'), [])
+}))
+
+await test('a short name says nothing, and the base must show the whole of a name', () => repository(({ put, made, guard }) => {
+  const more = 'b topsecret-app secret-applet\n', start = made(() => put('docs/more.md', more + 'secret\n0 app\n'))
+  const line = (text, name) => guard(start, made(() => { put('docs/more.md', more + 'secret\n0 app\n'); put('docs/new.md', text + '\n') }), { names: [name] }).refusals
+  assert.deepEqual(line('new a b', 'ab'), [])
+  assert.deepEqual(line('new secret-app here', 'secret-app'), PRIVATE)
 }))
 
 await test('a change may repeat two hundred public rows of a report, and no more', () => repository(({ put, made, guard }) => {

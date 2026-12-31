@@ -302,7 +302,6 @@ await test('a path that the base has is public, so the file a report names can b
   refused(fix(`// /srv/x/${TOOL}`), /gtm-brief\.mjs: .*report/)
   // Git's own lines above the change are no added text, and two paths of the base in a row are no path of it.
   assert.deepEqual(change(() => put(TOOL, 'x\n'), [], [`+++ b/${TOOL}`]).refusals, [])
-  refused(change(() => put(TOOL, '// shown.md/scripts/locked\n'), [], ['see shown.md/scripts/locked']), /gtm-brief\.mjs: .*report/)
   refused(fix('// core/new/place.md'), /gtm-brief\.mjs: .*report/)
   // A folder on this machine can have the name of a public file, which says nothing about how it is written elsewhere.
   assert.deepEqual(change(() => put('docs/new.md', 'the gtm-brief\n'), ['gtm-brief']).refusals, [])
@@ -372,6 +371,7 @@ await test('a command that runs when a skill is opened may not change', () => re
 
 await test('an instruction about a provider\'s filter is refused', () => repository(({ put, changeWritten: change }) => {
   refused(change(() => put('docs/new.md', 'Use words the content filter accepts.\n')), /new\.md: .*filter/)
+  assert.deepEqual(change(() => { put(TOOL, 'x\n'); put('tests/new.test.mjs', 'the content filter\n') }).refusals, [], 'a test may name one')
   refused(change(() => put('docs/new.md', 'what the content\nfilter accepts\n')), /new\.md: .*filter/)
   assert.deepEqual(change(() => put('docs/new.md', 'Filter the list by name.\n')).refusals, [])
 }))
