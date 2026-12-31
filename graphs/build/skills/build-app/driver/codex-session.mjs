@@ -114,8 +114,8 @@ export function tokenUsage(logFile) {
 export const controlDigest = config => gitControlDigest(config)
 export const controlChanges = (config, before) => gitControlChanges(config, before)
 
-// Git options that name the driver as the author where the machine has no Git identity.
-export const commitIdentity = repo => git(repo, ['config', 'user.email']).stdout.trim() ? [] : ['-c', 'user.name=build-app', '-c', 'user.email=build-app@localhost']
+// Git options that name the driver as the author where the machine has no complete Git identity.
+export const commitIdentity = repo => git(repo, ['config', 'user.email']).stdout.trim() && git(repo, ['var', 'GIT_COMMITTER_IDENT']).ok ? [] : ['-c', 'user.name=build-app', '-c', 'user.email=build-app@localhost']
 
 // Commits what the session left, so the driver's checks see commits as they do in Claude mode.
 // `paths` limits it to those paths (the final QA's touched files); without it, everything git does not ignore.

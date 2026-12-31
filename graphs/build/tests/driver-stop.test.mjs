@@ -191,8 +191,8 @@ await stopTest('work that Git cannot save stays where it is', async f => {
   assert.equal(existsSync(join(f.state, 'driver.pid')), false)
 })
 
-await stopTest('unfinished work is saved on a machine without a Git identity', async f => {
-  git(f.repo, 'config', '--unset', 'user.email')
+for (const missing of ['user.email', 'user.name']) await stopTest(`unfinished work is saved on a machine without ${missing}`, async f => {
+  git(f.repo, 'config', '--unset', missing)
   git(f.repo, 'config', 'user.useConfigOnly', 'true')
   f.assertStopped(await f.start([LEFT], undefined, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...f.gitThat('*" checkout -q -f "*', f.kill) }).ended)
   assert.equal(git(f.repo, 'show', `${f.kept('S1')}:README.md`), 'half done')
@@ -207,6 +207,13 @@ const declining = (f, stays) => {
 await stopTest('a slice that Codex declined is recorded as declined, also when its work cannot be saved', async f => {
   const { env, flags } = declining(f, false)
   assert.equal(await f.start([], undefined, { ...env, ...f.gitThat('*" add "*', 'exit 1') }, flags).ended, 12)
+  assert.deepEqual(f.ledger().S1.declinedBy, ['codex'])
+})
+await stopTest('a slice that Codex declined is recorded as declined, also when it changed a Git hook', async f => {
+  const { env, flags } = declining(f, false)
+  writeFileSync(env.HARNESS_BUILD_CODEX_BIN, readFileSync(env.HARNESS_BUILD_CODEX_BIN, 'utf8').replace("echo 'half done'", "mkdir -p .git/hooks; echo '#!/bin/sh' > .git/hooks/pre-commit; echo 'half done'"))
+  assert.equal(await f.start([], undefined, env, flags).ended, 12)
+  assert.match(f.status().message, /changed git control files/)
   assert.deepEqual(f.ledger().S1.declinedBy, ['codex'])
 })
 await stopTest('a slice that Codex declined is recorded as declined, also when a stop came', async f => {

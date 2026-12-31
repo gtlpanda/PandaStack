@@ -514,18 +514,20 @@ async function runDriverWork({ repo: given, app, noPr: noPrFlag = null }, cfg, c
         })
         cost = charge(logFile)
       }
+      const report = devReport(codex ? reportFile : files.devLedger)
+      const verdict = codex ? codexVerdict(logFile) : sessionVerdict(logFile, files.stopFailure)
+      // Recorded before anything that can end the run: a declined slice is never sent there again.
+      if (verdict.kind === 'provider_refusal') {
+        ledger = recordOutcome(ledger, slice.id, { kind: 'declined', provider: cfg.backend })
+        writeLedger(files.ledger, ledger)
+      }
       // Checked before anything else touches the repo: setAside commits and checks out, which a planted hook or
       // config would run. The work stays where it is, for a person.
       if (codex && controlChanges(codexCfg, controlBefore).length) {
         return end(EXIT.gitState, 'failed', `${slice.id}: the Codex session changed git control files (${controlChanges(codexCfg, controlBefore).map(f => f.replace(/^.*\/\.git\//, '.git/')).join(', ')}); nothing was committed or landed, its work is left on ${branch} as it is, and no other provider is tried: a person must look`)
       }
-      const report = devReport(codex ? reportFile : files.devLedger)
-      const verdict = codex ? codexVerdict(logFile) : sessionVerdict(logFile, files.stopFailure)
       // A declined slice is never an escalated attempt: that path re-plans and sends it again. It stays open; the others go on.
       if (verdict.kind === 'provider_refusal') {
-        // Recorded first, also after a stop and when the work cannot be saved: it is never sent there again.
-        ledger = recordOutcome(ledger, slice.id, { kind: 'declined', provider: cfg.backend })
-        writeLedger(files.ledger, ledger)
         setAside(repo, branch, integration, attempt, log)
         log(`${slice.id}: ${cfg.backend} declined this slice (${cost}); it is not sent there again and stays open to another provider. It and its dependents wait, the rest keep building`)
         notify(`${slice.id} was declined by ${cfg.backend}; it stays open to another provider`)
