@@ -136,8 +136,8 @@ Repairs happen only in `$D/fix`, a separate worktree at the head under review.
 ```bash
 HEAD_SHA="$(node -p 'require(process.argv[1]).target.head' "$D/intake.json")"
 KEY="$(node -p 'require(process.argv[1]).key' "$D/intake.json")"
-git -C "$REPO" worktree add -b "bughunt/$KEY" "$D/fix" "$HEAD_SHA"   # --fix
-git -C "$REPO" worktree add --detach "$D/fix" "$HEAD_SHA"            # --propose
+git -C "$REPO" worktree add -f -b "bughunt/$KEY" "$D/fix" "$HEAD_SHA"   # --fix; -f: one that someone deleted is still registered
+git -C "$REPO" worktree add -f --detach "$D/fix" "$HEAD_SHA"            # --propose
 ```
 
 - **When it already exists.** If `$D/fix` exists, or (for `--fix`) the
@@ -305,7 +305,8 @@ stays open: a new full hunt covers it, on any provider that has not declined the
 
 | Failure | Fix |
 |---|---|
-| `INTAKE: FAIL <reason>` | Report the reason and stop. Fix the target (PR number, branch, range or `--base` ref) before running intake again. |
+| `INTAKE: FAIL ... is being removed ...` | Nothing is wrong with the target: an earlier hunt of this branch is cleaning up. Run the same intake again in a moment. |
+| `INTAKE: FAIL <reason>`, any other | Report the reason and stop. Fix the target (PR number, branch, range or `--base` ref) before running intake again. |
 | `native-hunt.lock` in the git common dir, or `native.lock` in the target state | Another provider owns retained work there: stop before intake, and never remove an unknown lock. |
 | `intake.mjs graph-input` fails because the ledger is unsound | Report it and stop; never overwrite the ledger. |
 | `GRAPH INPUT: FAIL a fill run cannot start: <reason>` | The saved hunt does not admit this fill (another head or merge-base, lenses not all left to Claude, a fill already saved or started): stop; never edit a ledger to make it fit. |

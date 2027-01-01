@@ -23,6 +23,9 @@ async function fixture(work) {
     // A finished hunt of a new branch: the real intake, and its run saved as the skill does.
     const hunt = name => {
       git('switch', '-qc', name, 'main'); writeFileSync(join(repo, 'index.mjs'), `export const a = '${name}'\n`); git('commit', '-qam', name); git('switch', '-q', 'main')
+      return again(name)
+    }
+    const again = name => {
       const run = spawnSync(process.execPath, [INTAKE, repo, '--branch', name, '--base', 'main'], { encoding: 'utf8' }); assert.equal(run.status, 0, run.stdout + run.stderr)
       const state = dirname(run.stdout.split('\n')[0]), doc = JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8'))
       const file = join(state, 'ledger.json'), result = { status: 'done', findings: [], startedAt: doc.at }
@@ -34,7 +37,13 @@ async function fixture(work) {
       writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *"worktree remove -- ${own}") ;; *"worktree remove -- "*) kill -TERM $PPID ;; esac\nexec '${real}' "$@"\n`)
       chmodSync(join(bin, 'git'), 0o755); process.env.PATH = bin + delimiter + process.env.PATH
     }
-    return await work({ hunt, signalOnRemoval })
+    // From here on, git sends SIGTERM to the process that started it at its call number `n`, and lists all calls.
+    const signalOnCall = n => {
+      const calls = join(root, 'calls'); rmSync(calls, { force: true })
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$*" >> '${calls}'\n[ "$(wc -l < '${calls}')" -eq ${n} ] && kill -TERM $PPID\nexec '${real}' "$@"\n`)
+      chmodSync(join(bin, 'git'), 0o755); return () => readFileSync(calls, 'utf8').trim().split('\n')
+    }
+    return await work({ hunt, again, signalOnRemoval, signalOnCall, path: bin + delimiter + process.env.PATH })
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
@@ -62,5 +71,24 @@ await test('one that came just before the cleanup keeps the hunt\'s own checkout
     assert.deepEqual([requested, existsSync(own.tree), registered()], [true, true, 3])
     requested = false; f.signalOnRemoval(own.tree); await sweepHunts(dirname(own.state), null, { stopped: () => requested })
     assert.deepEqual([requested, registered()], [true, 2])
+  } finally { process.env.PATH = PATH; process.off('SIGTERM', onSignal) }
+}))
+await test('one that comes while the checkout is proved keeps it, whichever call of git it meets', () => fixture(async f => {
+  const { PATH } = process.env, sweep = { now: () => Date.now() + 2 * HOUR, random: () => 0 }; let requested = false, n = 0
+  const onSignal = () => { requested = true }, own = f.hunt('own'), other = f.hunt('other'), removal = call => / worktree remove -- /.test(call)
+  const ways = { own: [own, log => cleanAfterHunt(own.state, { log, stopped: () => requested })], other: [other, log => sweepHunts(dirname(other.state), 'own', { log, stopped: () => requested, ...sweep })] }
+  process.on('SIGTERM', onSignal)
+  try {
+    process.env.PATH = f.path
+    for (const [name, [h, clean]] of Object.entries(ways)) {
+      // Call 0 never comes: this one removes it and shows how many calls come before. The next intake makes it again.
+      const calls = f.signalOnCall(0); requested = false; await clean(() => {}); const before = calls().findIndex(removal); assert.ok(before > 5 && !existsSync(h.tree), `${name} ${before}`)
+      process.env.PATH = PATH; f.again(name); process.env.PATH = f.path
+      for (const at of [1, Math.floor(before / 2), before - 1, before]) {
+        const seen = f.signalOnCall(at), log = []; requested = false; await clean(line => log.push(line)); n++
+        assert.deepEqual([requested, existsSync(h.tree), seen().some(removal)], [true, true, false], `${name}: call ${at} of ${before}, ${seen()[at - 1]}\n${log.join('\n')}`)
+      }
+    }
+    assert.equal(n, 8)
   } finally { process.env.PATH = PATH; process.off('SIGTERM', onSignal) }
 }))

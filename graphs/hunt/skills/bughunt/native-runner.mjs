@@ -20,7 +20,7 @@ import { acceptEndpointTest, reproductionRules, sandboxEnv } from './evidence.mj
 import { toolkitVersion } from './toolkit-version.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { cleanAfterHunt } from './checkouts.mjs';
-import { closeHunt, openHunt, processGone, removalAtWork, waitForRemoval } from './open-hunts.mjs';
+import { beingRemoved, closeHunt, openHunt, processGone, removalAtWork } from './open-hunts.mjs';
 import { types } from 'node:util';
 import { DECLINED_NOTE, PROVIDERS, emptyLedger, readLedger, saveRun, writeLedger, missingEvidence, quoted, renderReport, readEvidence, filesNotLimited } from '../../../../core/skills/findings/findings.mjs';
 
@@ -238,21 +238,11 @@ export async function withNativeRepoLock(repo, fn, log = () => {}) {
   const lock = repoLockPath(repo);
   const locked = why => Object.assign(new Error(`Another native hunt owns this repository, or left an unresolved native-hunt.lock; ${why}`), { code: 'HUNT_LOCKED' });
   const take = () => { try { mkdirSync(lock); return true; } catch (e) { if (e.code !== 'EEXIST') throw e; return false; } };
-  const common = dirname(lock);
-  for (;;) {
-    if (!take()) {
-      const kept = clearOldDeclineLock(lock);
-      if (kept) throw locked(kept);
-      log('Cleared native-hunt.lock: an older version kept it after a declined step, and its process is gone.');
-      if (!take()) throw locked('another hunt took it over');
-    }
-    // A checkout that is being removed is waited for: this hunt may need the same one. Not with the lock, which a Ctrl-C would leave behind.
-    let removal = true;
-    try {
-      try { removal = removalAtWork(common); } finally { if (removal) rmSync(lock, { recursive: true }); }
-      if (!removal) break;
-      await waitForRemoval(common, log);
-    } catch (e) { throw Object.assign(new Error(e.message, { cause: e }), { code: 'HUNT_LOCKED' }); } // the cause tells gc that no hunt holds the lock
+  if (!take()) {
+    const kept = clearOldDeclineLock(lock);
+    if (kept) throw locked(kept);
+    log('Cleared native-hunt.lock: an older version kept it after a declined step, and its process is gone.');
+    if (!take()) throw locked('another hunt took it over');
   }
   const token = Object.freeze({});
   lockOwners.set(token, { lock }); heldLocks.add(lock);
@@ -369,7 +359,9 @@ async function runHuntSteps({ repo, tree, configDir, stateDir, mode = 'fix', fix
   const { intakeFile, intakeBefore, intake } = readIntake(stateDir);
   publication.startedAt = intake.at;
   openHunt(stateDir, intake.at); // again, when it is not the first run on this intake
-  const earlier = earlierDeclines(nativeCommonDirectory(repo), intake.target.head, 'codex', reproduceOn?.name);
+  const common = nativeCommonDirectory(repo);
+  if (removalAtWork(common, intake.key)) { log(beingRemoved(common)); return { code: 12, ledger: null }; }
+  const earlier = earlierDeclines(common, intake.target.head, 'codex', reproduceOn?.name);
   if (earlier.unreadable.length) log(`These hunt records cannot be read, so a step declined at this commit before may not be known: ${earlier.unreadable.join(', ')}`);
   const refusedStart = declinedStart(earlier, mode, intake.target.head, 'codex');
   if (refusedStart) { log(refusedStart); return { code: 12, ledger: null }; }

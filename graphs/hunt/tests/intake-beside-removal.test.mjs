@@ -12,10 +12,11 @@ import { fileURLToPath } from 'node:url'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import { readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { sweepHunts } from '../skills/bughunt/checkouts.mjs'
+import { analysisTree } from '../skills/bughunt/intake.mjs'
 import { beginRemoval, closeHunt, openHunts } from '../skills/bughunt/open-hunts.mjs'
 
 const SKILL = fileURLToPath(new URL('../skills/bughunt/', import.meta.url))
-const HOLD_MS = 10_000 // how long a removal stands still for one that waits for it; one that does not wait ends well before
+const HOLD_MS = 10_000 // how long a removal stands still at most; nothing waits for it, so the other one ends well before
 const executable = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text, { mode: 0o755 }) }
 
 // A git for PATH that holds `git worktree remove` in the middle of its work. Git looks up the admin folder of the checkout, runs
@@ -49,7 +50,7 @@ async function fixture(work) {
     writeFileSync(join(state, 'result.json'), JSON.stringify(result)); writeLedger(ledger, saveRun(readLedger(ledger, doc.key), doc, result, new Date().toISOString()))
     return state
   }
-  // Starts the removal of a hunt's checkout and returns once git stands still in the middle of it. goOn(of) lets it go on when `of` has ended, or evidently waits.
+  // Starts the removal of a hunt's checkout and returns once git stands still in the middle of it. goOn(of) lets it go on when `of` has ended.
   const held = async (state, begun) => {
     server.listen(0, '127.0.0.1'); await once(server, 'listening')
     const reached = once(server, 'connection'), run = remove(state, { PATH: heldGit(root, join(state, 'tree'), server.address().port, begun) + delimiter + process.env.PATH })
@@ -116,25 +117,37 @@ await test('the registration of a hunt\'s checkout that was deleted goes by its 
   // The next hunt of a branch replaces its own.
   assert.equal(f.headOf(join(f.stateOf(await f.intake('three').ended), 'tree')), f.git('rev-parse', 'three'))
 }))
-await test('after its fix worktree was deleted, the next hunt of the branch makes it with the command of the skill', () => fixture(async f => {
-  const fix = join(await f.hunt('one'), 'fix'), add = () => f.git('worktree', 'add', '-q', '--detach', fix, 'one')
-  add(); rmSync(fix, { recursive: true }); assert.throws(add, /already registered/)
-  const next = await f.intake('one').ended; assert.equal(next.status, 0, next.out); add(); assert.equal(f.headOf(fix), f.git('rev-parse', 'one'))
-  await f.intake('one').ended; assert.equal(f.headOf(fix), f.git('rev-parse', 'one'), 'one that is there is not touched, also when it holds no change')
+await test('the commands of the skill make a fix worktree that was deleted, and refuse one that is there', () => fixture(async f => {
+  const state = await f.hunt('one'), fix = join(state, 'fix'), head = f.git('rev-parse', 'one')
+  const commands = readFileSync(join(SKILL, 'SKILL.md'), 'utf8').split('\n').filter(line => /^git -C "\$REPO" worktree add /.test(line)); assert.equal(commands.length, 2, commands.join('\n'))
+  for (const command of commands) {
+    const make = () => spawnSync('bash', ['-c', command], { env: { ...process.env, REPO: f.repo, D: state, KEY: basename(state), HEAD_SHA: head }, encoding: 'utf8' })
+    const clear = () => { rmSync(fix, { recursive: true }); spawnSync('git', ['-C', f.repo, 'branch', '-D', `bughunt/${basename(state)}`]) }
+    f.git('worktree', 'add', '-f', '-q', '--detach', fix, 'one'); clear()
+    const made = make(); assert.deepEqual([made.status, f.headOf(fix)], [0, head], command + made.stderr); assert.notEqual(make().status, 0, command)
+    const again = await f.intake('one').ended; assert.deepEqual([again.status, f.headOf(fix)], [0, head], 'an intake does not touch it'); clear()
+  }
 }))
-await test('a damaged checkout that has to go waits for another removal of it, and is then made again', () => fixture(async f => {
+await test('an intake of the branch whose checkout is being removed is refused, also when its fix worktree is there', () => fixture(async f => {
+  const one = await f.hunt('one'); f.git('worktree', 'add', '-q', '-b', 'repair', join(one, 'fix'), 'one')
+  const removal = await f.held(one, false), again = f.intake('one'); await removal.goOn(again)
+  assert.equal(again.status, 1, again.out); assert.match(again.out, /^INTAKE: FAIL the checkout of an earlier hunt of this branch is being removed/m)
+  const next = await f.intake('one').ended; assert.equal(f.headOf(join(f.stateOf(next), 'tree')), f.git('rev-parse', 'one'), next.out)
+}))
+await test('a damaged checkout that has to go stays while another removal of it is at work, and is made again after it', () => fixture(async f => {
   const one = await f.hunt('one'), tree = join(one, 'tree'), head = f.git('rev-parse', 'one'), end = beginRemoval(join(f.repo, '.git'), basename(one))
   rmSync(join(tree, 'index.mjs')); writeFileSync(join(f.git('-C', tree, 'rev-parse', '--absolute-git-dir'), 'index.lock'), '')
-  const again = f.start(['--input-type=module', '-e', `import { analysisTree } from ${JSON.stringify(join(SKILL, 'intake.mjs'))}; analysisTree(...${JSON.stringify([f.repo, one, head])})`])
-  await Promise.race([again.ended, new Promise(resolve => setTimeout(resolve, 2000))]); assert.deepEqual([again.status, existsSync(tree)], [null, true], again.out)
-  end(); await again.ended; assert.deepEqual([again.status, f.headOf(tree), existsSync(join(tree, 'index.mjs'))], [0, head, true], again.out)
+  assert.throws(() => analysisTree(f.repo, one, head), /is being removed/); assert.ok(existsSync(tree)); end()
+  analysisTree(f.repo, one, head); assert.deepEqual([f.headOf(tree), existsSync(join(tree, 'index.mjs'))], [head, true])
 }))
-await test('landing waits for another removal of its checkouts, and then takes its fix worktree away', () => fixture(async f => {
-  const { prepareHunt } = await import('../skills/bughunt/land.mjs'), prep = prepareHunt({ repo: f.repo, target: 'one', base: 'main', stamp: 's' })
-  const end = beginRemoval(join(f.repo, '.git'), basename(prep.stateDir))
-  const landing = f.start(['--input-type=module', '-e', `import { landHunt } from ${JSON.stringify(join(SKILL, 'land.mjs'))}; console.log(JSON.stringify(await landHunt({ ...${JSON.stringify({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: 'true' })}, ledger: { findings: [] } })))`])
-  await Promise.race([landing.ended, new Promise(resolve => setTimeout(resolve, 2000))]); assert.deepEqual([landing.status, existsSync(prep.fixDir)], [null, true], landing.out)
-  end(); await landing.ended; assert.deepEqual([landing.status, existsSync(prep.fixDir)], [0, false], landing.out)
+await test('beside another removal a repair hunt does not start, and landing lands but leaves its fix worktree to the next one', () => fixture(async f => {
+  const { landHunt, prepareHunt } = await import('../skills/bughunt/land.mjs'), prepare = stamp => prepareHunt({ repo: f.repo, target: 'one', base: 'main', stamp }), prep = prepare('a')
+  writeFileSync(join(prep.fixDir, 'index.mjs'), 'export const a = 2\n'); f.git('-C', prep.fixDir, 'commit', '-qam', 'bughunt: fix F1'); const fixed = f.git('rev-parse', prep.branch)
+  const end = beginRemoval(join(f.repo, '.git'), basename(prep.stateDir)), refused = prepare('b'); assert.equal(refused.error, 'intake'); assert.match(refused.detail, /is being removed/)
+  const said = [], { log } = console; console.log = line => said.push(line); let landed
+  try { landed = await landHunt({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: "echo 'VERIFY: PASS'", ledger: { findings: [{ fix_status: 'verified', fix_artifact: { commit: fixed } }] } }) } finally { console.log = log }
+  assert.deepEqual([landed, f.git('rev-parse', 'one'), existsSync(prep.fixDir)], [{ commits: 1 }, fixed, true], said.join('\n')); assert.ok(said.some(line => line.startsWith(`note: kept the fix worktree ${prep.fixDir}: `)), said.join('\n'))
+  end(); const next = prepare('c'); assert.equal(f.headOf(next.fixDir), fixed, JSON.stringify(next))
 }))
 await test('a landing whose fix worktree was deleted, or emptied, starts over', () => fixture(async f => {
   const { prepareHunt } = await import('../skills/bughunt/land.mjs'), prepare = stamp => prepareHunt({ repo: f.repo, target: 'one', base: 'main', stamp })

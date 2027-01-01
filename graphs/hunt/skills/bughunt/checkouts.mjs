@@ -34,19 +34,19 @@ function stillNeeded(stateDir, intake, now) {
 }
 
 // 'removed', or the reason the checkout stays. null: there is none.
-async function clean(stateDir, quietMs, now) {
+async function clean(stateDir, quietMs, now, stopped) {
   const path = join(stateDir, 'tree')
   if (!existsSync(path)) return null
   const intake = JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8'))
-  // Asked before the proof, which takes about a second, and again after it: a new hunt may have begun by then.
-  const keep = () => stillNeeded(stateDir, JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8')), now())
+  // Asked before the proof, which takes about a second, and again after it: a new hunt may have begun by then, or a stop come.
+  const keep = () => stopped() ? 'stopped' : stillNeeded(stateDir, JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8')), now())
   const needed = keep()
   if (needed) return needed
   const { holdsNativeRepoLock } = await import('./native-runner.mjs')
   const { settle } = await import('../../../../scripts/gc.mjs')
   // Not the hunt lock itself: one that a kill leaves behind stops every later hunt.
   const lock = holdsNativeRepoLock(intake.repo) ? 'held' : 'free'
-  return settle({ path, key: basename(stateDir) }, new Set(), { recordedRoot: () => intake.repo, lock, quietMs, keep, now }, true)
+  return settle({ path, key: basename(stateDir) }, new Set(), { recordedRoot: () => intake.repo, lock, quietMs, keep, lastLook: async () => { await deliverSignals(); return keep() }, now }, true)
 }
 
 // A hunt's checkout that someone deleted, or whose removal was killed near its end, leaves its registration, which Git itself drops only
@@ -75,7 +75,7 @@ export async function sweepHunts(hunts, except, { log = () => {}, stopped = () =
       try {
         // The full proof takes about a second, so a hunt that changed lately is passed over before it.
         if (now() - lstatSync(join(hunts, key, 'intake.json')).ctimeMs < SWEEP_QUIET_MS) continue
-        if (await clean(join(hunts, key), SWEEP_QUIET_MS, now) === 'removed') removed++
+        if (await clean(join(hunts, key), SWEEP_QUIET_MS, now, stopped) === 'removed') removed++
       } catch { /* A hunt that cannot be read stays, and gc says why. */ }
     }
   } catch (error) { log(`note: the checkouts of earlier hunts were not looked at: ${error.message}`) }
@@ -103,7 +103,7 @@ export async function cleanAfterHunt(stateDir, { log = () => {}, startedAt, resu
     if (startedAt) closeHunt(stateDir, startedAt); else if (startedAt !== null) closeEnded(stateDir, resultIn)
     await deliverSignals()
     if (stopped()) return
-    const result = await clean(stateDir, 0, sweep.now ?? Date.now)
+    const result = await clean(stateDir, 0, sweep.now ?? Date.now, stopped)
     if (result === 'removed') log(`note: removed the hunt's checkout ${path}; its report and ledger stay`)
     else if (result) log(`note: kept the hunt's checkout ${path}: ${result}`)
   } catch (error) { log(`note: kept the hunt's checkout ${path}: ${error.message}`) }

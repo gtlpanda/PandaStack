@@ -1,5 +1,5 @@
 // checkout-users.test.mjs - two hunts can share one checkout, and a hunt can start while another one's checkout is being removed. Neither
-// loses it, and nothing that is killed in between stops a later hunt. A git that pauses in the middle of the removal stands in for a slow one.
+// loses it: the second is refused and can start again after it. Nothing that is killed in between stops a later hunt. A git that pauses in the middle of the removal stands in for a slow one.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs'
-import { runNativeHunt, withNativeRepoLock } from '../skills/bughunt/native-runner.mjs'
-import { beginRemoval } from '../skills/bughunt/open-hunts.mjs'
+import { runNativeHunt } from '../skills/bughunt/native-runner.mjs'
+import { beginRemoval, removalAtWork } from '../skills/bughunt/open-hunts.mjs'
 
 delete process.env.PANDASTACK_CLEAN_HUNT_TREE
 const SKILL = fileURLToPath(new URL('../skills/bughunt/', import.meta.url)), DAY = 24 * 60 * 60 * 1000
@@ -82,45 +82,64 @@ await test('a hunt that crashed keeps it from the others for a day', () => fixtu
 }))
 
 console.log('== a hunt that starts during the removal')
-await test('a new intake waits for it, and has its checkout whole', () => fixture(async f => {
+const REFUSED = /the checkout of an earlier hunt of this branch is being removed \(.*hunt-cleanup\); start again in a moment/
+// `removal` stands still: an intake of its branch is refused at once. After it, the next one has its checkout whole.
+async function refusedThenWhole(f, h, goOn) {
+  const marks = () => readdirSync(join(h.state, 'open-hunts')), before = marks()
+  const first = f.start('intake.mjs', f.intakeArgs('one')), ended = await Promise.race([first.end.then(() => true), sleep(10_000).then(() => false)])
+  assert.ok(ended, 'it does not wait'); assert.match(first.out, new RegExp(`^INTAKE: FAIL ${REFUSED.source}$`, 'm')); assert.deepEqual(marks(), before, 'the refused one leaves no mark')
+  await goOn(); assert.equal(readFileSync(join(f.intake('one').tree, 'index.mjs'), 'utf8'), `export const a = 'one'\n`)
+}
+await test('a new intake is refused at once, and the next one has its checkout whole', () => fixture(async f => {
   const h = f.intake('one'); f.save(h)
   const removal = f.start('checkouts.mjs', [h.state], f.slow); assert.ok(await f.paused())
-  const intake = f.start('intake.mjs', f.intakeArgs('one')); await Promise.race([intake.end, sleep(1500)])
-  f.go(); await Promise.all([removal.end, intake.end])
-  assert.match(intake.out, /^INTAKE: OK /m); assert.equal(readFileSync(join(h.tree, 'index.mjs'), 'utf8'), `export const a = 'one'\n`)
+  await refusedThenWhole(f, h, () => { f.go(); return removal.end })
 }))
-await test('a hunt that needs the repository waits for it and is not refused', () => fixture(async f => {
+await test('a hunt of another branch is not refused and does not wait', () => fixture(async f => {
   const h = f.intake('one'); f.save(h)
   const removal = f.start('checkouts.mjs', [h.state], f.slow); assert.ok(await f.paused())
-  const order = [], hunt = withNativeRepoLock(f.repo, async () => { order.push('hunt'); assert.equal(existsSync(h.tree), false) })
-  hunt.catch(() => {}); await sleep(300); order.push('go'); f.go(); await removal.end
-  await hunt; assert.deepEqual(order, ['go', 'hunt'])
+  const other = f.intake('two'), logs = [], order = [], hunt = runNativeHunt({ repo: f.repo, tree: other.tree, stateDir: other.state, config: config(f.repo), mode: 'discover', processRunner: failing(() => order.push('hunt')), log: line => logs.push(line), isolationProbe: () => ({ pidns: true }) })
+  await hunt; order.push('go'); f.go(); await removal.end; assert.deepEqual([order[0], order.at(-1)], ['hunt', 'go'], logs.join('\n'))
+}))
+await test('an intake leaves the fix worktree that a repair hunt of its branch makes at that moment', () => fixture(async f => {
+  // Its git stands still where it would remove one.
+  const h = f.intake('one'), fix = join(h.state, 'fix'), intake = f.start('intake.mjs', f.intakeArgs('one'), f.slow); await Promise.race([f.paused(), intake.end])
+  f.git('worktree', 'add', '-q', '--detach', fix, 'one'); f.go(); await intake.end
+  assert.match(intake.out, /^INTAKE: OK /m); assert.equal(readFileSync(join(fix, 'index.mjs'), 'utf8'), `export const a = 'one'\n`)
+}))
+await test('the command of a repair hunt says why it did not start', () => fixture(async f => {
+  const h = f.intake('one'); f.git('switch', '-q', 'one'); const end = beginRemoval(join(f.repo, '.git'), h.doc.key)
+  const { status, stderr } = spawnSync(process.execPath, [join(SKILL, 'native-cli.mjs'), '--repo', f.repo, '--base', 'main', '--mode', 'propose', '--codex-bin', '/nowhere/codex'], { encoding: 'utf8' }); end()
+  assert.match(stderr, REFUSED); assert.equal(status, 12)
+}))
+await test('a Codex hunt looks again when it starts: refused before any step, and the next run makes its checkout', () => fixture(async f => {
+  const h = f.intake('one'), logs = []; let steps = 0
+  const run = () => runNativeHunt({ repo: f.repo, tree: h.tree, stateDir: h.state, config: config(f.repo), mode: 'discover', processRunner: failing(() => { steps++ }), log: line => logs.push(line), isolationProbe: () => ({ pidns: true }) })
+  const end = beginRemoval(join(f.repo, '.git'), h.doc.key), refused = await run()
+  assert.deepEqual([refused, steps, readdirSync(join(h.state, 'open-hunts')), existsSync(join(h.state, 'native.lock')), existsSync(join(f.repo, '.git/native-hunt.lock'))], [{ code: 12, ledger: null }, 0, [], false, false], logs.join('\n')); assert.match(logs.join('\n'), REFUSED)
+  f.git('worktree', 'remove', '--', h.tree); end(); await run(); assert.ok(steps > 0, logs.join('\n'))
 }))
 await test('killed in the middle, it stops no later hunt and no later removal', () => fixture(async f => {
   for (const signal of ['SIGTERM', 'SIGKILL']) {
     const h = f.intake('one'); f.save(h)
     const removal = f.start('checkouts.mjs', [h.state], f.slow); assert.ok(await f.paused(), signal); process.kill(-removal.pid, signal); await removal.end; f.again()
-    assert.equal(await withNativeRepoLock(f.repo, async () => 'taken'), 'taken', signal)
-    assert.equal(f.clean(h), REMOVED, signal)
+    const next = f.intake('one'); assert.equal(readFileSync(join(next.tree, 'index.mjs'), 'utf8'), `export const a = 'one'\n`, signal)
+    f.save(next); assert.equal(f.clean(next), REMOVED, signal)
   }
 }))
 
 // The kill of a tool's time limit can reach the command and miss the git it started.
-await test('a git that outlives its killed removal is waited for too', () => fixture(async f => {
+await test('a git that outlives its killed removal counts until it ends', () => fixture(async f => {
   const h = f.intake('one'); f.save(h)
   const removal = f.start('checkouts.mjs', [h.state], f.slow); assert.ok(await f.paused()); removal.kill('SIGKILL'); await removal.end
-  const intake = f.start('intake.mjs', f.intakeArgs('one')); await Promise.race([intake.end, sleep(1500)])
-  f.go(); await intake.end; await sleep(500)
-  assert.match(intake.out, /^INTAKE: OK /m); assert.equal(readFileSync(join(h.tree, 'index.mjs'), 'utf8'), `export const a = 'one'\n`)
+  await refusedThenWhole(f, h, async () => { f.go(); assert.ok(await until(() => !removalAtWork(join(f.repo, '.git'), h.doc.key)), 'that git ends') })
 }))
-await test('a removal by gc is waited for as well', () => fixture(async f => {
+await test('a removal by gc counts as well', () => fixture(async f => {
   const h = f.intake('one'), script = join(dirname(f.repo), 'gc-one.mjs'); f.save(h)
   writeFileSync(script, `import { settle } from ${JSON.stringify(new URL('../../../scripts/gc.mjs', import.meta.url).href)}
 console.log(await settle(${JSON.stringify({ path: h.tree, key: h.doc.key })}, new Set(), { recordedRoot: () => ${JSON.stringify(f.repo)}, quietMs: 0 }, true))\n`)
   const removal = f.start(script, [], f.slow); assert.ok(await f.paused(), removal.out)
-  const intake = f.start('intake.mjs', f.intakeArgs('one')); await Promise.race([intake.end, sleep(1500)])
-  f.go(); await removal.end; await intake.end; assert.equal(removal.out, 'removed\n'); assert.match(intake.out, /^INTAKE: OK /m)
-  assert.equal(readFileSync(join(h.tree, 'index.mjs'), 'utf8'), `export const a = 'one'\n`)
+  await refusedThenWhole(f, h, () => { f.go(); return removal.end }); assert.equal(removal.out, 'removed\n')
 }))
 await test('an intake does not wait for the checkout of another branch', () => fixture(async f => {
   const h = f.intake('one'); f.save(h)
@@ -128,23 +147,10 @@ await test('an intake does not wait for the checkout of another branch', () => f
   const other = f.start('intake.mjs', f.intakeArgs('two')), first = await Promise.race([other.end.then(() => 'done'), sleep(10_000).then(() => 'waits')])
   f.go(); await removal.end; await other.end; assert.equal(first, 'done'); assert.match(other.out, /^INTAKE: OK /m)
 }))
-await test('a hunt that waits says so, and a Ctrl-C then leaves no lock', () => fixture(async f => {
-  const h = f.intake('one'); f.save(h); f.git('switch', '-q', 'two')
-  f.start('checkouts.mjs', [h.state], f.slow); assert.ok(await f.paused())
-  const hunt = f.start('native-cli.mjs', ['--repo', f.repo, '--base', 'main', '--codex-bin', '/nowhere/codex'])
-  const said = await until(() => hunt.out.includes('is being removed'), 5000); process.kill(-hunt.pid, 'SIGINT'); await hunt.end
-  assert.deepEqual([said, existsSync(join(f.repo, '.git/native-hunt.lock'))], [true, false], hunt.out)
-}))
-await test('a removal that begins while a hunt takes the lock is waited for too', () => fixture(async f => {
-  // The lock of an older version is cleared between the two looks, and the hunt says so: that is the moment.
-  const common = join(f.repo, '.git'), lock = join(common, 'native-hunt.lock'), order = []
-  mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid })); writeFileSync(join(lock, 'refusal-persistence-uncertain'), '')
-  const begin = line => {
-    // A Ctrl-C would leave a lock that is held while it waits.
-    if (!line.startsWith('Cleared ')) { order.push(existsSync(lock) ? 'locked' : 'free'); return }
-    const end = beginRemoval(common, 'one'); setTimeout(() => { order.push('removed'); end() }, 400)
-  }
-  await withNativeRepoLock(f.repo, async () => { order.push('hunt') }, begin); assert.deepEqual(order, ['free', 'removed', 'hunt'])
+await test('the command of a Codex hunt says so, and leaves no lock', () => fixture(async f => {
+  const h = f.intake('one'); f.save(h); f.git('switch', '-q', 'one'); const end = beginRemoval(join(f.repo, '.git'), h.doc.key)
+  const { status, stdout, stderr } = spawnSync(process.execPath, [join(SKILL, 'native-cli.mjs'), '--repo', f.repo, '--base', 'main', '--codex-bin', '/nowhere/codex'], { encoding: 'utf8' }); end()
+  assert.match(stdout + stderr, REFUSED); assert.deepEqual([status, existsSync(join(f.repo, '.git/native-hunt.lock'))], [12, false], stdout + stderr)
 }))
 await test('an intake that fails leaves no mark', () => fixture(async f => {
   const h = f.intake('one'); f.save(h); assert.equal(f.clean(h), REMOVED)

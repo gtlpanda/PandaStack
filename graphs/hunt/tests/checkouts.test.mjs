@@ -1,7 +1,7 @@
 // checkouts.test.mjs - a finished hunt takes the checkout it read away, on every path, and keeps it whenever something could be lost.
 // Throwaway repositories, the real intake, and a scripted provider: no model is called.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,7 +11,7 @@ import { test } from '../../../scripts/workflow-harness.mjs'
 import { emptyLedger, readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs'
 import { cleanAfterHunt, sweepHunts } from '../skills/bughunt/checkouts.mjs'
-import { beginRemoval, closeHunt } from '../skills/bughunt/open-hunts.mjs'
+import { closeHunt } from '../skills/bughunt/open-hunts.mjs'
 import { landHunt, prepareHunt } from '../skills/bughunt/land.mjs'
 import { fillLedgerPath } from '../skills/bughunt/lens-providers.mjs'
 import { holdsNativeRepoLock, runNativeHunt, withNativeRepoLock } from '../skills/bughunt/native-runner.mjs'
@@ -235,23 +235,14 @@ await test('a stop that comes while the fixes land removes nothing more', () => 
   try { await landHunt({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: 'true', ledger: readLedger(join(prep.stateDir, 'ledger.json'), prep.key), stopped: () => !existsSync(prep.fixDir) && ++asked > 0 }) } finally { console.log = log }
   assert.deepEqual([asked > 0, existsSync(prep.fixDir), existsSync(tree)], [true, false, true])
 }))
-await test('a stop ends the wait for another removal, and leaves the fix worktree and the checkout', () => fixture(async f => {
-  const prep = prepareHunt({ repo: f.repo, target: 'one', base: 'main', stamp: 's' }), started = Date.now(), log = console.log; let stop = false
-  f.save({ state: prep.stateDir, doc: JSON.parse(readFileSync(join(prep.stateDir, 'intake.json'), 'utf8')) })
-  const end = beginRemoval(join(f.repo, '.git'), prep.key), onSignal = () => { stop = true }; process.on('SIGTERM', onSignal)
-  const sender = spawn('sh', ['-c', `sleep 2; kill -TERM ${process.pid}`]); console.log = () => {}
-  try { assert.deepEqual(await landHunt({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: 'true', ledger: readLedger(join(prep.stateDir, 'ledger.json'), prep.key), stopped: () => stop }), { commits: 0 }) }
-  finally { console.log = log; process.off('SIGTERM', onSignal); sender.kill(); end() }
-  assert.deepEqual([stop, Date.now() - started < 30_000, existsSync(prep.fixDir), existsSync(join(prep.stateDir, 'tree'))], [true, true, true, true])
-}))
-await test('a stop that comes while Git lands the fixes lands them, and removes nothing after that', () => fixture(async f => {
+await test('a stop that comes while Git lands the fixes lands them, and the cleanup after that does not start', () => fixture(async f => {
   const prep = prepareHunt({ repo: f.repo, target: 'one', base: 'main', stamp: 's' }), bin = join(f.root, 'bin'), { PATH } = process.env, log = console.log, onSignal = () => { stop = true }; let stop = false
   writeFileSync(join(prep.fixDir, 'index.mjs'), 'export const a = 2\n'); f.git('-C', prep.fixDir, 'commit', '-qam', 'bughunt: fix F1'); const fix = f.git('rev-parse', prep.branch)
   mkdirSync(bin); writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" merge -q --ff-only "*) kill -TERM $PPID ;; esac\nexec '${execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()}' "$@"\n`, { mode: 0o755 })
   const ledger = { findings: [{ fix_status: 'verified', fix_artifact: { commit: fix } }] }; process.on('SIGTERM', onSignal); console.log = () => {}
   try { process.env.PATH = `${bin}:${PATH}`; assert.deepEqual(await landHunt({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: "echo 'VERIFY: PASS'", ledger, stopped: () => stop }), { commits: 1 }) }
   finally { process.env.PATH = PATH; console.log = log; process.off('SIGTERM', onSignal) }
-  assert.deepEqual([stop, f.git('rev-parse', 'one'), existsSync(prep.fixDir), existsSync(join(prep.stateDir, 'tree'))], [true, fix, true, true])
+  assert.deepEqual([stop, f.git('rev-parse', 'one'), existsSync(prep.fixDir), existsSync(join(prep.stateDir, 'tree'))], [true, fix, false, true])
 }))
 await test('landing closes the hunt it prepared, or none when it does not know it, and never one beside it that saved after it', () => fixture(async f => {
   f.git('switch', '-q', 'one')

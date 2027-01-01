@@ -22,7 +22,7 @@ import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evide
 import { REPRODUCE, readLedger } from '../../../../core/skills/findings/findings.mjs'
 import { fillableProblem, fillLedgerPath, openFindings, readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
 import { isolation } from './evidence.mjs'
-import { closeHunt, openHunt, waitForRemovalSync, whileRemoving } from './open-hunts.mjs'
+import { beingRemoved, closeHunt, openHunt, removalAtWork, removeAlone } from './open-hunts.mjs'
 import { setAsideEndpointTests } from './endpoint-tests.mjs'
 
 // The host supplies this separately from the persisted intake. The graph
@@ -320,7 +320,7 @@ export function analysisTree(repo, stateDir, head) {
   const tree = join(stateDir, 'tree')
   if (existsSync(tree) && git(tree, ['checkout', '--quiet', '--detach', '--force', head]).ok && git(tree, ['clean', '-fdq']).ok) return tree
   if (existsSync(tree)) {
-    whileRemoving(dirname(dirname(stateDir)), basename(stateDir), () => git(repo, ['worktree', 'remove', '--force', '--', tree]))
+    removeAlone(dirname(dirname(stateDir)), basename(stateDir), () => git(repo, ['worktree', 'remove', '--force', '--', tree]))
     rmSync(tree, { recursive: true, force: true })
   }
   // -f replaces the registration of a tree that is gone. Git must never prune them all: a checkout of another hunt that it is removing just
@@ -349,10 +349,7 @@ function prepareIntake(opts, at, open) {
   const checkedOut = git(repo, ['rev-parse', 'HEAD']).stdout.trim()
   const dirty = checkedOut === head && git(repo, ['status', '--porcelain', '--untracked-files=no']).stdout.trim() !== ''
   open(stateDir) // from here on no other hunt's end takes the checkout
-  waitForRemovalSync(common, t.key)
-  // A fix worktree that someone deleted is still registered, and the hunt could not make it again.
-  const fix = join(stateDir, 'fix')
-  if (!existsSync(fix)) whileRemoving(common, t.key, () => git(repo, ['worktree', 'remove', '--', fix]))
+  if (removalAtWork(common, t.key)) throw new Error(beingRemoved(common))
   const tree = analysisTree(repo, stateDir, head)
   // The full list stays in its own file; the target carries counts, which the
   // ledger and the report keep. The hunted head is still the real head.

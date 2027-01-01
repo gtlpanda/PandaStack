@@ -8,11 +8,10 @@
 // while its git is at work, or for 15 minutes where ps cannot tell, so a removal that was killed stops no later hunt for good.
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
 
-const DAY_MS = 24 * 60 * 60 * 1000, REMOVAL_LIMIT_MS = 15 * 60 * 1000, WAIT_MS = 60 * 1000, ATTEMPT = 'attempt'
+const DAY_MS = 24 * 60 * 60 * 1000, REMOVAL_LIMIT_MS = 15 * 60 * 1000, ATTEMPT = 'attempt'
 const hunts = stateDir => join(stateDir, 'open-hunts'), removals = common => join(common, 'hunt-cleanup')
 function names(dir) {
   try { return readdirSync(dir) } catch (e) { if (e.code === 'ENOENT') return []; throw e }
@@ -21,11 +20,13 @@ export function processGone(pid) {
   try { process.kill(pid, 0); return false } catch (e) { return e.code === 'ESRCH' }
 }
 
+// By its own time alone: what another hunt writes meanwhile is not judged by an earlier look.
+const lapsed = (at, now = Date.now()) => !(now - Date.parse(at) < DAY_MS)
+
 export function openHunt(stateDir, at) {
-  const open = openHunts(stateDir)
-  for (const name of names(hunts(stateDir))) if (!open.includes(name)) closeHunt(stateDir, name)
+  for (const name of names(hunts(stateDir))) if (lapsed(name)) closeHunt(stateDir, name)
   mkdirSync(hunts(stateDir), { recursive: true })
-  if (!existsSync(join(hunts(stateDir), at))) writeFileSync(join(hunts(stateDir), at), '')
+  writeFileSync(join(hunts(stateDir), at), '', { flag: 'a' }) // one that is there keeps what it says
 }
 // The hunt that began at `at` is a repair hunt. Ones before it are over, however they ended: it takes their fix worktree.
 export function openAttempt(stateDir, at) {
@@ -38,7 +39,7 @@ export function closeHunt(stateDir, at) {
   if (names(hunts(stateDir)).includes(at)) rmSync(join(hunts(stateDir), at), { force: true })
 }
 // The intake times of the hunts that began in the last day and did not end.
-export const openHunts = (stateDir, now = Date.now()) => names(hunts(stateDir)).filter(at => now - Date.parse(at) < DAY_MS)
+export const openHunts = (stateDir, now = Date.now()) => names(hunts(stateDir)).filter(at => !lapsed(at, now))
 
 // Says that this process removes the checkout of `key`, until the function it returns is called. Null when another removal of it is at work:
 // Git deletes the registration last, by the id it read at its start, so the slower of two would delete one that a new checkout got meanwhile.
@@ -71,39 +72,11 @@ export function removalAtWork(common, only, except) {
     return false
   })
 }
-// Waits until no checkout is being removed, or not the one of `key`: a few seconds, and a minute at most.
-const waiting = (common, key) => {
-  const end = Date.now() + WAIT_MS
-  return () => {
-    if (!removalAtWork(common, key)) return false
-    if (Date.now() >= end) throw new Error(`the checkout of an earlier hunt is still being removed (${removals(common)}); try again in a moment`)
-    return true
-  }
-}
-export async function waitForRemoval(common, log = () => {}) {
-  const busy = waiting(common)
-  if (!busy()) return
-  log('note: the checkout of an earlier hunt is being removed; this hunt starts when that is done')
-  while (busy()) await sleep(50)
-}
-const nap = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
-export function waitForRemovalSync(common, key) {
-  for (const busy = waiting(common, key); busy();) nap()
-}
-// Runs `work`, a removal that cannot be left for later, as the only one for `key`. It waits as the two above do.
-export function whileRemoving(common, key, work) {
-  for (const busy = waiting(common, key); ;) {
-    const end = beginRemoval(common, key)
-    if (end) try { return work() } finally { end() }
-    if (busy()) nap()
-  }
-}
-// The same for a process with signal handlers: a stop ends the wait, and then `work` does not run.
-export async function whileRemovingUnlessStopped(common, key, work, stopped) {
-  for (const busy = waiting(common, key); ; busy()) {
-    await sleep(50) // also lets in a stop that came while Git blocked this process
-    if (stopped()) return
-    const end = beginRemoval(common, key)
-    if (end) try { return work() } finally { end() }
-  }
+// Nobody waits for a removal: it takes about a second, and a wait would have to answer a stop. Who needs that checkout is refused.
+export const beingRemoved = common => `the checkout of an earlier hunt of this branch is being removed (${removals(common)}); start again in a moment`
+// Runs `work`, a removal, as the only one for `key`.
+export function removeAlone(common, key, work) {
+  const end = beginRemoval(common, key)
+  if (!end) throw new Error(beingRemoved(common))
+  try { return work() } finally { end() }
 }
