@@ -156,6 +156,12 @@ await test('a fill nobody takes, or a declined step that ended the hunt, keeps i
 }))
 
 console.log('== what a crash left')
+await test('a declined step is open again when a hunt after the finished one is declined too', () => fixture(async f => {
+  const declined = { status: 'escalate', reason: 'declined', declined: ['impact map'] }
+  await kept(f, f.hunt('one', declined), 'declined-step-open'); await gone(f, f.hunt('one'))
+  await kept(f, f.hunt('one', declined), 'declined-step-open')
+  await kept(f, f.hunt('one', { status: 'escalate', reason: 'no answer' }), 'declined-step-open') // nobody took the step yet
+}))
 await test('the next intake takes the finished hunts of other branches, once they are an hour old', () => fixture(f => {
   const old = f.hunt('one'), open = f.intake('two')
   assert.doesNotMatch(f.intake('three').out, /note: removed/); assert.ok(existsSync(old.tree))
@@ -217,6 +223,13 @@ await test('landing the fixes does it for a Claude hunt, with the lock held as i
     const landed = await landHunt({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: 'true', ledger: readLedger(join(prep.stateDir, 'ledger.json'), prep.key) })
     assert.deepEqual([landed, existsSync(h.tree), existsSync(prep.fixDir)], [{ commits: 0 }, false, false])
   })
+}))
+await test('a stop that comes while the fixes land removes nothing more', () => fixture(async f => {
+  const prep = prepareHunt({ repo: f.repo, target: 'one', base: 'main', stamp: 's' }), tree = join(prep.stateDir, 'tree'), log = console.log
+  f.save({ state: prep.stateDir, doc: JSON.parse(readFileSync(join(prep.stateDir, 'intake.json'), 'utf8')) })
+  let asked = 0; console.log = () => {} // the last question of the landing itself is answered with no
+  try { await landHunt({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: 'true', ledger: readLedger(join(prep.stateDir, 'ledger.json'), prep.key), stopped: () => !existsSync(prep.fixDir) && ++asked > 0 }) } finally { console.log = log }
+  assert.deepEqual([asked > 0, existsSync(prep.fixDir), existsSync(tree)], [true, false, true])
 }))
 await test('landing closes the hunt it prepared, or none when it does not know it, and never one beside it that saved after it', () => fixture(async f => {
   f.git('switch', '-q', 'one')

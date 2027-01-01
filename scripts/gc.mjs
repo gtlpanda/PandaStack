@@ -346,7 +346,7 @@ async function removeCheckout(repo, { path, adminDir }, key, recheck, lock) {
     return removal.status === 0 && !marker(path) && !marker(adminDir) ? 'removed' : 'removal-failed';
   };
   // Hunts and intakes that start from here on wait for the end.
-  const remove = () => { const end = beginRemoval(common, key); try { return prove(); } finally { end(); } };
+  const remove = () => { const end = beginRemoval(common, key); if (!end) return 'being-removed'; try { return prove(); } finally { end(); } };
   try { return lock ? remove() : await withNativeRepoLock(repo, remove); }
   catch (error) { return removing ? 'removal-failed' : (error.cause ? null : lockReasons[error.code]) ?? 'lock-unavailable'; }
 }

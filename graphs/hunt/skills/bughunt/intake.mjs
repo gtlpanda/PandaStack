@@ -22,7 +22,7 @@ import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evide
 import { REPRODUCE, readLedger } from '../../../../core/skills/findings/findings.mjs'
 import { fillableProblem, fillLedgerPath, openFindings, readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
 import { isolation } from './evidence.mjs'
-import { closeHunt, openHunt, waitForRemovalSync } from './open-hunts.mjs'
+import { closeHunt, openHunt, waitForRemovalSync, whileRemoving } from './open-hunts.mjs'
 import { setAsideEndpointTests } from './endpoint-tests.mjs'
 
 // The host supplies this separately from the persisted intake. The graph
@@ -320,11 +320,12 @@ export function analysisTree(repo, stateDir, head) {
   const tree = join(stateDir, 'tree')
   if (existsSync(tree) && git(tree, ['checkout', '--quiet', '--detach', '--force', head]).ok && git(tree, ['clean', '-fdq']).ok) return tree
   if (existsSync(tree)) {
-    git(repo, ['worktree', 'remove', '--force', tree])
+    whileRemoving(dirname(dirname(stateDir)), basename(stateDir), () => git(repo, ['worktree', 'remove', '--force', tree]))
     rmSync(tree, { recursive: true, force: true })
   }
-  git(repo, ['worktree', 'prune'])
-  must(git(repo, ['worktree', 'add', '--quiet', '--detach', tree, head]), 'creating the analysis worktree')
+  // -f replaces the registration of a tree that is gone. Git must never prune them all: a checkout of another hunt that it is removing just
+  // now counts as gone too, and the one made here would get its registration, which that removal then deletes.
+  must(git(repo, ['worktree', 'add', '-f', '--quiet', '--detach', tree, head]), 'creating the analysis worktree')
   return tree
 }
 
@@ -349,6 +350,9 @@ function prepareIntake(opts, at, open) {
   const dirty = checkedOut === head && git(repo, ['status', '--porcelain', '--untracked-files=no']).stdout.trim() !== ''
   open(stateDir) // from here on no other hunt's end takes the checkout
   waitForRemovalSync(common, t.key)
+  // A fix worktree that someone deleted is still registered, and the hunt could not make it again.
+  const fix = join(stateDir, 'fix')
+  if (!existsSync(fix)) whileRemoving(common, t.key, () => git(repo, ['worktree', 'remove', '--', fix]))
   const tree = analysisTree(repo, stateDir, head)
   // The full list stays in its own file; the target carries counts, which the
   // ledger and the report keep. The hunted head is still the real head.

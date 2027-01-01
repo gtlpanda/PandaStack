@@ -43,6 +43,12 @@ await test('a removal is waited for until it ends, by both kinds of waiting, and
   waitForRemovalSync(root, 'pr-7') // it is not this one's
   other(); await waiting; waitForRemovalSync(root); assert.deepEqual(readdirSync(join(root, 'hunt-cleanup')), [])
 }))
+await test('one checkout has one removal at a time, and the one that is refused leaves nothing', () => inFolder(root => {
+  const end = beginRemoval(root, 'pr-7'), marks = () => readdirSync(join(root, 'hunt-cleanup')).length
+  assert.equal(beginRemoval(root, 'pr-7'), null); assert.equal(marks(), 1)
+  const other = beginRemoval(root, 'pr-8'); assert.equal(marks(), 2); other(); end()
+  const next = beginRemoval(root, 'pr-7'); assert.equal(typeof next, 'function'); next(); assert.equal(marks(), 0)
+}))
 await test('one that never ends stops the waiting after a minute, and a hunt is refused as for any lock', () => inFolder(async root => {
   execFileSync('git', ['init', '-q', root]); const common = join(root, '.git'); beginRemoval(common, 'pr-7')
   fast(10_000); assert.throws(() => waitForRemovalSync(common, 'pr-7'), /still being removed .*hunt-cleanup/)

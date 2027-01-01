@@ -40,12 +40,15 @@ export function closeHunt(stateDir, at) {
 // The intake times of the hunts that began in the last day and did not end.
 export const openHunts = (stateDir, now = Date.now()) => names(hunts(stateDir)).filter(at => now - Date.parse(at) < DAY_MS)
 
-// Says that this process removes the checkout of `key`, until the function it returns is called.
+// Says that this process removes the checkout of `key`, until the function it returns is called. Null when another removal of it is at work:
+// Git deletes the registration last, by the id it read at its start, so the slower of two would delete one that a new checkout got meanwhile.
 export function beginRemoval(common, key) {
-  const file = join(removals(common), `${process.pid}-${key}-${randomUUID()}`)
+  const name = `${process.pid}-${key}-${randomUUID()}`, file = join(removals(common), name), end = () => rmSync(file, { force: true })
   mkdirSync(removals(common), { recursive: true })
   writeFileSync(file, '')
-  return () => rmSync(file, { force: true })
+  if (!removalAtWork(common, key, name)) return end
+  end()
+  return null
 }
 // Whether a removal that was killed left its git at work, or null where ps cannot tell. ps can print any letter outside ASCII in another
 // way, so only the plain parts of the path are compared.
@@ -55,8 +58,8 @@ function gitStillRemoves(common, key) {
   return status !== 0 ? null : new RegExp(` worktree remove -- ${path}`).test(stdout)
 }
 // Git may take ten minutes for one removal. An older file is a leftover, unless its git is seen at work.
-export function removalAtWork(common, only) {
-  return names(removals(common)).some(name => {
+export function removalAtWork(common, only, except) {
+  return names(removals(common)).filter(name => name !== except).some(name => {
     const file = join(removals(common), name), [, pid, key] = /^(\d+)-(.+)-[0-9a-f-]{36}$/.exec(name) ?? []
     if (only !== undefined && key !== only) return false
     const recent = () => Date.now() - statSync(file).mtimeMs < REMOVAL_LIMIT_MS
@@ -85,4 +88,12 @@ export async function waitForRemoval(common, log = () => {}) {
 }
 export function waitForRemovalSync(common, key) {
   for (const busy = waiting(common, key), cell = new Int32Array(new SharedArrayBuffer(4)); busy();) Atomics.wait(cell, 0, 0, 50)
+}
+// Runs `work`, a removal that cannot be left for later, as the only one for `key`.
+export function whileRemoving(common, key, work) {
+  for (;;) {
+    waitForRemovalSync(common, key)
+    const end = beginRemoval(common, key)
+    if (end) try { return work() } finally { end() }
+  }
 }
