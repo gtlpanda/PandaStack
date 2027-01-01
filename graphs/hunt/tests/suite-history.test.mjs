@@ -64,11 +64,12 @@ await test('the suite reads an older commit of its repo, and its own history is 
   assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
 })
 
-await test('what Git says about other things does not take the older commits away', { skip: NO_ISOLATION }, () => {
+await test('what Git says about other things, or a branch without commits, does not take the older commits away', { skip: NO_ISOLATION }, () => {
   const out = checked(first => `${HEADER}test('history', () => assert.equal(git('cat-file', '-e', '${first}')[0], 0))\n`, 'repo', (repo, root) => {
     // What a fetch leaves behind, and a setting that this Git warns of.
     put(join(repo, '.git/objects/pack/tmp_pack_Ab12Cd'), 'half a pack')
     put(join(root, 'home/.gitconfig'), '[core]\n\tfsyncObjectFiles = true\n')
+    git(repo, 'checkout', '-q', '--orphan', 'pages')
     return { HOME: join(root, 'home') }
   })
   assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
