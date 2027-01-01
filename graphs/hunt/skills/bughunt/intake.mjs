@@ -22,7 +22,7 @@ import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evide
 import { REPRODUCE, readLedger } from '../../../../core/skills/findings/findings.mjs'
 import { fillableProblem, fillLedgerPath, openFindings, readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
 import { isolation } from './evidence.mjs'
-import { openHunt, waitForRemovalSync } from './open-hunts.mjs'
+import { closeHunt, openHunt, waitForRemovalSync } from './open-hunts.mjs'
 
 // The host supplies this separately from the persisted intake. The graph
 // never uses an intake field or workflow argument to disable reproduction.
@@ -328,6 +328,11 @@ export function analysisTree(repo, stateDir, head) {
 }
 
 export function intake(opts, at) {
+  let opened = null
+  try { return prepareIntake(opts, at, stateDir => { openHunt(stateDir, at); opened = stateDir }) }
+  catch (e) { if (opened) closeHunt(opened, at); throw e }
+}
+function prepareIntake(opts, at, open) {
   const repo = must(git(opts.repo, ['rev-parse', '--show-toplevel']), `${opts.repo} is not a git repository:`)
   const t = resolveTarget(repo, opts)
   const head = commitOf(repo, t.head)
@@ -341,8 +346,8 @@ export function intake(opts, at) {
   mkdirSync(stateDir, { recursive: true })
   const checkedOut = git(repo, ['rev-parse', 'HEAD']).stdout.trim()
   const dirty = checkedOut === head && git(repo, ['status', '--porcelain', '--untracked-files=no']).stdout.trim() !== ''
-  openHunt(stateDir, at) // from here on no other hunt's end takes the checkout
-  waitForRemovalSync(common)
+  open(stateDir) // from here on no other hunt's end takes the checkout
+  waitForRemovalSync(common, t.key)
   const tree = analysisTree(repo, stateDir, head)
   // The full list stays in its own file; the target carries counts, which the
   // ledger and the report keep. The hunted head is still the real head.

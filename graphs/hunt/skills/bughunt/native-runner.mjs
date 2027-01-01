@@ -19,7 +19,7 @@ import { reproductionRules } from './evidence.mjs';
 import { toolkitVersion } from './toolkit-version.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { cleanAfterHunt } from './checkouts.mjs';
-import { processGone, waitForRemoval } from './open-hunts.mjs';
+import { closeHunt, openHunt, processGone, removalAtWork, waitForRemoval } from './open-hunts.mjs';
 import { types } from 'node:util';
 import { DECLINED_NOTE, PROVIDERS, emptyLedger, readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence, filesNotLimited } from '../../../../core/skills/findings/findings.mjs';
 
@@ -188,11 +188,19 @@ export async function withNativeRepoLock(repo, fn, log = () => {}) {
   const lock = repoLockPath(repo);
   const locked = why => Object.assign(new Error(`Another native hunt owns this repository, or left an unresolved native-hunt.lock; ${why}`), { code: 'HUNT_LOCKED' });
   const take = () => { try { mkdirSync(lock); return true; } catch (e) { if (e.code !== 'EEXIST') throw e; return false; } };
-  if (!take()) {
-    const kept = clearOldDeclineLock(lock);
-    if (kept) throw locked(kept);
-    log('Cleared native-hunt.lock: an older version kept it after a declined step, and its process is gone.');
-    if (!take()) throw locked('another hunt took it over');
+  const common = dirname(lock);
+  for (;;) {
+    if (!take()) {
+      const kept = clearOldDeclineLock(lock);
+      if (kept) throw locked(kept);
+      log('Cleared native-hunt.lock: an older version kept it after a declined step, and its process is gone.');
+      if (!take()) throw locked('another hunt took it over');
+    }
+    // A checkout that is being removed is waited for: this hunt may need the same one. Not with the lock, which a Ctrl-C would leave behind.
+    let removal = true;
+    try { removal = removalAtWork(common); } finally { if (removal) rmSync(lock, { recursive: true }); }
+    if (!removal) break;
+    await waitForRemoval(common, log).catch(e => { throw Object.assign(e, { code: 'HUNT_LOCKED' }); });
   }
   const token = Object.freeze({});
   lockOwners.set(token, { lock }); heldLocks.add(lock);
@@ -210,8 +218,6 @@ export async function withNativeRepoLock(repo, fn, log = () => {}) {
       const error = new Error(`Existing hunt lock ${legacy} (${owner}); inspect retained work and ownership`);
       error.code = 'HUNT_LOCKED'; throw error;
     }
-    // A checkout that is being removed is waited for: this hunt may need the same one.
-    try { await waitForRemoval(dirname(lock)); } catch (e) { throw Object.assign(e, { code: 'HUNT_LOCKED' }); }
     return await fn(token);
   } finally { lockOwners.delete(token); heldLocks.delete(lock); rmSync(lock, { recursive: true }); }
 }
@@ -261,6 +267,7 @@ export async function runNativeHunt(options) {
     // A hunt that ended early published no report; the proof of cleanAfterHunt is enough for it. A run with no ledger is not touched.
     const over = result.ledger?.status === 'escalate' || considerNativeHuntCleanup(options, owner, result, publication.report);
     if (over) await cleanAfterHunt(options.stateDir, { log: options.log, startedAt: publication.startedAt, stopped: options.stopped });
+    else if (publication.startedAt) closeHunt(options.stateDir, publication.startedAt);
     return result;
   } finally { rmSync(lock, { recursive: true }); }
 }
@@ -299,6 +306,7 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, isolationProbe }, publication) {
   const { intakeFile, intakeBefore, intake } = readIntake(stateDir);
   publication.startedAt = intake.at;
+  openHunt(stateDir, intake.at); // again, when it is not the first run on this intake
   const earlier = earlierDeclines(nativeCommonDirectory(repo), intake.target.head, 'codex');
   if (earlier.unreadable.length) log(`These hunt records cannot be read, so a step declined at this commit before may not be known: ${earlier.unreadable.join(', ')}`);
   const refusedStart = declinedStart(earlier, mode, intake.target.head, 'codex');

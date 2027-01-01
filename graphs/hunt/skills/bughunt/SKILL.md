@@ -288,7 +288,7 @@ keeps the hunt's finding ids, and a finding is settled only by section 4's reche
    `FILL STATE:` line prints.
 3. Run sections 2 (the run-script command only), 3 and 4 with `"mode": "discover"`
    and `$F` in place of `$D`, except every `$D/tree` (the graph's `tree`, `save --repo`)
-   and section 4's last command, which takes `$D`.
+   and section 4's last command, which takes `"$D" "$F"`.
 4. The fill's own disposition covers only its lenses: report the hunt's result from
    `node "$CONFIG/skills/bughunt/review-status.mjs" status --repo <repo> --head <head> --base <merge-base>`.
 

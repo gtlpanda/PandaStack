@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url'
 import { deliverSignals } from '../../../autobuild/tool/lib/proc.mjs'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
-import { cleanAfterHunt } from './checkouts.mjs'
+import { cleanAfterHunt, closeEnded } from './checkouts.mjs'
+import { closeHunt } from './open-hunts.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -39,8 +40,9 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
   if (/nothing to review/.test(last)) return { skip: last.replace(/^INTAKE: FAIL /, '') }
   if (!last.startsWith('INTAKE: OK')) return { error: 'intake', detail: last }
   const stateDir = dirname(intake.stdout.split('\n')[0].trim())
-  let key
-  try { key = JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8')).key } catch (e) { return { error: 'intake-json', detail: e.message } }
+  let key, at
+  try { ({ key, at } = JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8'))) } catch (e) { return { error: 'intake-json', detail: e.message } }
+  closeEnded(stateDir) // an earlier attempt that ended and did not land; its ledger goes to the archive below
   const branch = `bughunt/${key}`
   const fixDir = join(stateDir, 'fix')
   const head = git(repo, ['rev-parse', target]).stdout.trim()
@@ -58,7 +60,7 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
     git(repo, ['branch', '-q', '-D', branch])
   }
   if (existsSync(join(stateDir, 'ledger.json'))) renameSync(join(stateDir, 'ledger.json'), archivePath(stateDir, stamp))
-  if (!git(repo, [...SAFE, 'worktree', 'add', '-q', '-b', branch, fixDir, head]).ok) return { error: 'worktree', branch }
+  if (!git(repo, [...SAFE, 'worktree', 'add', '-q', '-b', branch, fixDir, head]).ok) { closeHunt(stateDir, at); return { error: 'worktree', branch } }
   return { stateDir, key, branch, fixDir, head }
 }
 

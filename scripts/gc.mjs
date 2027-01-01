@@ -329,10 +329,14 @@ async function recordedRoot(item, roots) {
 const lockReasons = { HUNT_LOCKED: 'hunt-lock' };
 // Removes one proven checkout under the repository's hunt lock. Git refuses changed and untracked files, but deletes
 // ignored ones, so the last step before it lists all three. A warning on stderr is not a failure for either command.
-async function removeCheckout(repo, { path, adminDir }, recheck, held) {
+async function removeCheckout(repo, { path, adminDir }, key, recheck, lock) {
   const { withNativeRepoLock } = await import('../graphs/hunt/skills/bughunt/native-runner.mjs');
+  const { beginRemoval } = await import('../graphs/hunt/skills/bughunt/open-hunts.mjs');
+  const { huntLocks } = await import('../graphs/hunt/skills/bughunt/activity.mjs');
+  const common = dirname(dirname(dirname(path)));
   let removing = false;
-  const remove = () => {
+  const prove = () => {
+    if (lock === 'free' && huntLocks(common).length) return 'hunt-lock';
     const kept = recheck(); if (kept) return kept;
     const listing = runGit(path, ['status', '--porcelain', '--ignored', '--untracked-files=all'], 60 * 1000);
     if (listing.status !== 0 || listing.stdout.length) return 'checkout-changed';
@@ -341,12 +345,14 @@ async function removeCheckout(repo, { path, adminDir }, recheck, held) {
     // The admin folder is Git's registration of the checkout.
     return removal.status === 0 && !marker(path) && !marker(adminDir) ? 'removed' : 'removal-failed';
   };
-  try { return held ? remove() : await withNativeRepoLock(repo, remove); }
+  // Hunts and intakes that start from here on wait for the end.
+  const remove = () => { const end = beginRemoval(common, key); try { return prove(); } finally { end(); } };
+  try { return lock ? remove() : await withNativeRepoLock(repo, remove); }
   catch (error) { return removing ? 'removal-failed' : lockReasons[error.code] ?? 'lock-unavailable'; }
 }
-// The reason to keep a hunt's checkout, or 'verified-idle'. With apply, 'removed' or 'removal-failed'. options.held: the caller
-// itself keeps hunts away meanwhile. options.quietMs: how long the hunt must be unchanged, a day when left out. options.keep:
-// one more reason to keep it, asked again right before the removal.
+// The reason to keep a hunt's checkout, or 'verified-idle'. With apply, 'removed' or 'removal-failed'. options.lock: 'held', the caller
+// holds the repository's hunt lock, or 'free', it is only looked at. Left out, the removal takes it. options.quietMs: how long the hunt
+// must be unchanged, a day when left out. options.keep: one more reason to keep it, asked again right before the removal.
 export async function settle(item, roots, options, apply) {
   let unavailable = 'tree-proof-unavailable';
   try {
@@ -372,8 +378,8 @@ export async function settle(item, roots, options, apply) {
     unavailable = 'tree-proof-unavailable';
     const stale = apply ? null : changed(); if (stale) return stale;
     unavailable = 'activity-unavailable';
-    if (!options.held && activity.huntLocks(dirname(dirname(dirname(item.path)))).length) return 'hunt-lock';
-    return apply ? await removeCheckout(repo, candidate, () => changed() ?? inUse(), options.held) : 'verified-idle';
+    if (!options.lock && activity.huntLocks(dirname(dirname(dirname(item.path)))).length) return 'hunt-lock';
+    return apply ? await removeCheckout(repo, candidate, item.key, () => changed() ?? inUse(), options.lock) : 'verified-idle';
   } catch { return unavailable; }
 }
 export async function gcMain(args, options = {}) {

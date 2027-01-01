@@ -1,9 +1,10 @@
 // open-hunts.mjs - who still needs a hunt's checkout, and whether one is being removed right now.
 // <state dir>/open-hunts/<time of its intake>: a hunt that began. Two hunts of one branch read the same checkout, so the first to end must
 // not take it. The hunt's own end closes it; one that crashed lapses after a day.
-// <git common dir>/hunt-cleanup/<pid>-<id>: a removal at work. A hunt writes its mark or takes its lock first and then looks here, and a
+// <git common dir>/hunt-cleanup/<pid>-<key>-<id>: a removal at work. A hunt writes its mark or takes its lock first and then looks here, and a
 // removal writes its file first and then looks for those, so one of the two always sees the other. One whose process is gone counts for
 // nothing, so a removal that was killed stops no later hunt.
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -31,34 +32,45 @@ export function closeHunt(stateDir, at) {
 // The intake times of the hunts that began in the last day and did not end.
 export const openHunts = (stateDir, now = Date.now()) => names(hunts(stateDir)).filter(at => now - Date.parse(at) < DAY_MS)
 
-// Says that this process removes a checkout, until the function it returns is called.
-export function beginRemoval(common) {
-  const file = join(removals(common), `${process.pid}-${randomUUID()}`)
+// Says that this process removes the checkout of `key`, until the function it returns is called.
+export function beginRemoval(common, key) {
+  const file = join(removals(common), `${process.pid}-${key}-${randomUUID()}`)
   mkdirSync(removals(common), { recursive: true })
   writeFileSync(file, '')
   return () => rmSync(file, { force: true })
 }
-// Git may take ten minutes for one removal. An older file is a leftover whose pid another process has by now.
-function removalAtWork(common) {
+// Whether a removal that was killed left its git at work, or null where ps cannot tell. ps can change letters of a path, so only its end
+// is compared, which a key keeps plain: at worst a hunt waits for a removal in another repository.
+function gitStillRemoves(key) {
+  const { status, stdout } = spawnSync('ps', ['-A', '-ww', '-o', 'args='], { encoding: 'utf8', maxBuffer: 64 << 20 })
+  return status !== 0 ? null : stdout.split('\n').some(line => line.includes(' worktree remove -- ') && line.trimEnd().endsWith(`/bughunt/${key}/tree`))
+}
+// Git may take ten minutes for one removal. An older file is a leftover, unless its git is seen at work.
+export function removalAtWork(common, only) {
   return names(removals(common)).some(name => {
-    const file = join(removals(common), name)
-    try { if (!processGone(Number.parseInt(name, 10)) && Date.now() - statSync(file).mtimeMs < REMOVAL_LIMIT_MS) return true } catch (e) { if (e.code !== 'ENOENT') throw e }
+    const file = join(removals(common), name), [, pid, key] = /^(\d+)-(.+)-[0-9a-f-]{36}$/.exec(name) ?? []
+    if (only !== undefined && key !== only) return false
+    const recent = () => Date.now() - statSync(file).mtimeMs < REMOVAL_LIMIT_MS
+    try { if (pid && (processGone(Number(pid)) ? gitStillRemoves(key) ?? recent() : recent())) return true } catch (e) { if (e.code !== 'ENOENT') throw e }
     rmSync(file, { force: true })
     return false
   })
 }
-// Waits until no checkout is being removed: a few seconds, and never much over a minute.
-const waiting = common => {
+// Waits until no checkout is being removed, or not the one of `key`: a few seconds, and never much over a minute.
+const waiting = (common, key) => {
   const end = Date.now() + WAIT_MS
   return () => {
-    if (!removalAtWork(common)) return false
-    if (Date.now() >= end) throw new Error(`the checkout of another hunt is still being removed (${removals(common)}); try again in a moment`)
+    if (!removalAtWork(common, key)) return false
+    if (Date.now() >= end) throw new Error(`the checkout of an earlier hunt is still being removed (${removals(common)}); try again in a moment`)
     return true
   }
 }
-export async function waitForRemoval(common) {
-  for (const busy = waiting(common); busy();) await sleep(50)
+export async function waitForRemoval(common, log = () => {}) {
+  const busy = waiting(common)
+  if (!busy()) return
+  log('note: the checkout of an earlier hunt is being removed; this hunt starts when that is done')
+  while (busy()) await sleep(50)
 }
-export function waitForRemovalSync(common) {
-  for (const busy = waiting(common), cell = new Int32Array(new SharedArrayBuffer(4)); busy();) Atomics.wait(cell, 0, 0, 50)
+export function waitForRemovalSync(common, key) {
+  for (const busy = waiting(common, key), cell = new Int32Array(new SharedArrayBuffer(4)); busy();) Atomics.wait(cell, 0, 0, 50)
 }

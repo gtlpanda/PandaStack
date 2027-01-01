@@ -192,7 +192,8 @@ await test('apply removes finished checkouts with plain git and keeps every reco
     assert.deepEqual(calls.map(call => [call[0], ...call.slice(-4)]), [one, two].map(h => ['git', 'worktree', 'remove', '--', h.tree]));
     assert.ok(calls.every(call => !call.includes('--force') && !call.includes('-f')));
   });
-  assert.deepEqual(snapshot(f.root), outside);
+  // The folder where a removal is announced stays, and is empty.
+  assert.deepEqual(snapshot(f.root).filter(([name]) => name !== 'repo/.git/hunt-cleanup'), outside);
   assert.deepEqual(await f.gc({}, '--apply'), { status: 0, rows: {}, err: '' });
   f.git('worktree', 'add', '-q', '--detach', one.tree, f.head); assert.equal((await f.gc()).rows.one, ready);
 }));
