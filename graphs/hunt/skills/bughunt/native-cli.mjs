@@ -9,17 +9,32 @@ import { runNativeHunt, withNativeRepoLock } from './native-runner.mjs';
 import { prepareHunt } from './land.mjs';
 import { refusedStart } from './earlier-declines.mjs';
 import { chooseAssignments, awaitingFill, readFillAttempts } from './lens-providers.mjs';
-import { safeGit } from './git-env.mjs';
+import { gitEnv, safeGit } from './git-env.mjs';
+import { git } from '../../../build/skills/build-app/driver/proc.mjs';
 import { loadConfig, codexProjectlessConfig } from '../../../autobuild/tool/lib/config.mjs';
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs';
 import { resolveRunEndpoint } from '../../../autobuild/tool/lib/codex.mjs';
 import { REPRODUCE, disposition } from '../../../../core/skills/findings/findings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// The git remotes whose address holds a login, in the repository's settings or through an insteadOf of the user's own. Codex can send
+// its provider the remotes of the folder it runs in, and the model can read them itself. The user name of an SSH address is no secret.
+export function remotesWithLogin(repo) {
+  const { GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM, ...env } = gitEnv(); // gitEnv leaves the user's own settings out; here they count
+  for (const name of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM']) if (process.env[name] !== undefined) env[name] = process.env[name];
+  const listed = git(repo, ['config', '--null', '--get-regexp', '^(remote\\..*\\.(url|pushurl)|url\\..*\\.(insteadof|pushinsteadof))$'], { env });
+  if (!listed.ok && listed.status !== 1) throw new Error(`the git remotes cannot be read (${listed.error ?? `git exited ${listed.status}`})`); // 1: there are none
+  const holds = text => [...text.matchAll(/([a-z][a-z0-9+.-]*):\/\/([^/\s?#]*)@/gi)].some(([, scheme, login]) => !/ssh$/i.test(scheme) || login.includes(':'));
+  return [...new Set(listed.stdout.split('\0').filter(holds).map(entry => /^remote\.(.*)\.(?:push)?url\n/s.exec(entry)?.[1] ?? 'a url.<address>.insteadOf setting'))];
+}
 // The endpoint --reproduce-on names (agent-config.json codex.endpoints), or null without one. It throws before the hunt prepares anything.
-function testEndpoint(name, elsewhere) {
+function testEndpoint(name, elsewhere, repo) {
   if (elsewhere[REPRODUCE] && name !== undefined) throw new Error(`--reproduce-on ${name}: "${REPRODUCE}" already leaves the tests to ${elsewhere[REPRODUCE]}; use one of the two`);
-  try { return resolveRunEndpoint(name); } catch (e) { throw new Error(`--reproduce-on ${name}: ${e.message}`); }
+  try {
+    const endpoint = resolveRunEndpoint(name), logins = endpoint ? remotesWithLogin(repo) : [];
+    if (logins.length) throw new Error(`the endpoint could read a login: the address of ${logins.join(', ')} in the git settings holds one. Take it out (a credential helper can keep it), then start again`);
+    return endpoint;
+  } catch (e) { throw new Error(`--reproduce-on ${name}: ${e.message}`); }
 }
 export async function main(argv) {
   const opts = {};
@@ -41,7 +56,7 @@ export async function main(argv) {
   // Checked before intake, so a malformed assignment stops the hunt before any work.
   const { elsewhere, note } = chooseAssignments(config.bughuntLensProviders, { env: process.env, provider: 'codex', mode });
   if (note) console.log(`note: ${note}`);
-  const reproduceOn = testEndpoint(opts['reproduce-on'], elsewhere);
+  const reproduceOn = testEndpoint(opts['reproduce-on'], elsewhere, repo);
   const refused = refusedStart(repo, safeGit(repo, ['rev-parse', 'HEAD']).stdout.trim(), 'codex', mode);
   if (refused) { console.log(refused); return 12; }
   let stateDir, fixBranch;

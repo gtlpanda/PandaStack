@@ -131,7 +131,14 @@ name it is given against the config it reads.
 finding, to the endpoint. Every other step stays on the account's own provider.
 - **Chosen per hunt.** The flag is the only way: no setting names an endpoint. The name is resolved with
   `resolveRunEndpoint` before the hunt prepares anything; a hunt has no later step, so there is no record.
-- **What is sent** is printed before the hunt's first step, with the endpoint's address.
+- **What is sent** is printed before the hunt's first step, with the endpoint's address. The step runs in the hunt's state
+  directory, which belongs to no checkout. Started there, Codex 0.177.4 sent an installation id and no git remote or commit; started in
+  the repository's root it sent both. The id is new for each hunt, because its `CODEX_HOME` is.
+- **A login in the address of a git remote** refuses the endpoint before anything is prepared, and names the remote, never the
+  address. The user's own git settings count too (`url.<address>.insteadOf`). The user name of an SSH address is no login.
+- **Its answer is data.** The name of its test is the one in `repro.json` that `evidence.mjs` accepts, which holds no control
+  character and no backtick; the name in the answer is not used. The reasons of `evidence.mjs` quote it. Its other words are kept only as one quoted line of at most 200
+  characters, for the log and the report. The repairer and the fix verifier get the test's names in a fenced block.
 - **The argv** is `codexExecArgs` with the endpoint and its `reproducer` role, and with `--ignore-user-config`, unlike the
   hunt's other steps. Without it Codex 0.177.4 sent the endpoint an Authorization header that the user's own settings
   defined for that provider id. The step has a sandbox and no network, so it needs no review gate hook.
@@ -139,7 +146,9 @@ finding, to the endpoint. Every other step stays on the account's own provider.
   login, plus an empty `CODEX_HOME`. With the user's own environment and home, Codex 0.177.4 gave the model's shell every
   variable and sent the user's global `AGENTS.md`. The sandbox still lets that shell read any file the user can read.
 - **Its tests stay its own.** `endpoint-tests/` in the hunt's state directory lists the findings whose test an endpoint
-  wrote. The next hunt, on either provider, first moves those tests there, except one that proves a bug at the same head.
+  wrote. The next hunt, on either provider, first moves those tests and their evidence records there, except one that proves a
+  bug at the same head. After the hunt, and before a recheck or the next hunt, a test comes back when the ledger still names it for its finding:
+  `reproduction_artifact.test_sha256` is the hash of its content, so a test of the same name never takes its place.
 - **The verdict** is `evidence.mjs`'s. Only `REPRODUCED` changes the finding; with any other verdict it stays
   confirmed. The finding's `reproduction_artifact.endpoint` names the endpoint, and the recheck applies the same rule.
 - **Declines hold both ways at one commit.** What Codex declined is not sent to an endpoint, and what an endpoint
@@ -149,14 +158,15 @@ finding, to the endpoint. Every other step stays on the account's own provider.
   the hunt's saved run lists, in `unproven`, every finding whose test the endpoint was asked for and that did not end
   `REPRODUCED`, for whatever reason. A later hunt at that commit does not send those to the same endpoint; Codex or another
   endpoint may take them. When a stopped hunt no longer says which finding it was, or a later
-  commit's hunt moved it, none is sent there. A step that is given up and brought nothing back from the endpoint is not
-  listed. A hunt that is killed outright saves no list.
+  commit's hunt moved it, none is sent there. Whatever ended the step, a finding is listed only when something came back from
+  the endpoint: an event about its work, or the end of its turn. A turn that failed with "error sending request", Codex 0.177.4's words for
+  a connection that closed before any response, is no answer; an HTTP error is one. A hunt that is killed outright saves no list.
 - **A failure** leaves the finding confirmed, with the reason, and the hunt goes on. Nothing is sent to Codex instead.
   Codex 0.177.4 tries an address where nothing listens again without end, so a step that has
   reported nothing but `error` events for five minutes, or for a quarter of its time if that is less, is stopped when
   the next one arrives. Codex reports nothing when it has connected again, so silence is not taken for a failure. An endpoint that accepts and says
   nothing is stopped by the time limits: one session's, and half of the hunt's remaining time for all such steps.
-- **Tests:** `graphs/hunt/tests/reproduction-endpoint.test.mjs`.
+- **Tests:** `graphs/hunt/tests/reproduction-endpoint.test.mjs` and `graphs/hunt/tests/endpoint-*.test.mjs`.
 
 ## Selection and binding
 

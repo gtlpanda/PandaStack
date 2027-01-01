@@ -22,7 +22,8 @@ function ledgerFiles(common, skipped) {
     .flatMap(dir => [...ledgersIn(dir), ...list(join(common, dir, 'fills')).flatMap(fill => ledgersIn(`${dir}/fills/${fill}`))])
 }
 
-// {lenses, reproductions, unproven, stops, repairs, unreadable}. reproductions is the declined findings, or 'all' when a run ended
+// {lenses, reproductions, unproven, stops, repairs, unreadable}. reproductions is the declined findings, each with the endpoint
+// that declined it in declinedOn (undefined for the provider itself), or 'all' when a run ended
 // before it saved the finding it was declined on, or a later commit's hunt moved that finding; endpoint then names the one that
 // declined them, when it was one endpoint for all. stops are steps a hunt cannot go on without; repairs are steps of a repair
 // hunt only. unproven is the findings, or 'all' as above, that `endpoint` was asked to test there and did not prove: a refusal in
@@ -40,7 +41,9 @@ export function earlierDeclines(common, head, provider, endpoint = null) {
     if (lens) return lenses.add(lens)
     if (id) {
       const found = findingAt(id, run, ledger)
-      return found ? findings.push(found) : (askedOn.add(run.endpoint), unknownFinding = true)
+      askedOn.add(run.endpoint)
+      // Its artifact may be a later hunt's, so who declined it comes from the run that recorded it.
+      return found ? findings.push(run.endpoint ? { ...found, declinedOn: run.endpoint } : found) : (unknownFinding = true)
     }
     if (/^(impact map$|skeptic: |referee: )/.test(text)) return stops.add(text)
     if (/^(repair|verify fix): /.test(text)) return repairs.add(text)
@@ -64,7 +67,7 @@ export function earlierDeclines(common, head, provider, endpoint = null) {
     }
   }
   return { lenses: [...lenses], reproductions: unknownFinding ? 'all' : findings, unproven: unknownUnproven ? 'all' : unproven,
-    endpoint: !findings.length && askedOn.size === 1 ? [...askedOn][0] : undefined, stops: [...stops], repairs: [...repairs], unreadable: [...unreadable] }
+    endpoint: unknownFinding && askedOn.size === 1 ? [...askedOn][0] : undefined, stops: [...stops], repairs: [...repairs], unreadable: [...unreadable] }
 }
 
 // Why a hunt is not started on `provider` at this commit, and who may take it; null when it may start. A declined lens or

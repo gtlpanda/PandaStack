@@ -45,8 +45,9 @@ import { invocation, reference, verifyManifest, noSymlinks, STEP_LIMIT } from '.
 import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
 import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
-import { addFilesNotLimited, readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
+import { addFilesNotLimited, readLedger, readRegularFile, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
 import { CHECK_FILES, PRIVATE_FILES, pnpmStore, privateFilesArgs, temporaryFolder } from './private-files.mjs'
+import { quoted, restoreEndpointTests } from './endpoint-tests.mjs'
 import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
 export const VERDICTS = ['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'ERROR']
@@ -166,10 +167,24 @@ export const markerFor = id => `BUGHUNT-${id}`
 export function testFileProblems(testFile) {
   if (typeof testFile !== 'string' || !testFile.trim()) return ['repro.json has no test_file']
   const p = []
-  if (testFile.startsWith('/') || testFile.includes('\\') || testFile.includes('\0') || normalize(testFile) !== testFile || testFile.split('/').includes('..')) p.push(`test_file must be a plain repo-relative path, got ${JSON.stringify(testFile)}`)
-  if (testFile.split('/').some(part => part.startsWith('-'))) p.push(`no part of test_file may start with "-", got ${JSON.stringify(testFile)}`)
-  if (!TEST_FILE.test(testFile)) p.push(`test_file must be a test file by this repo's naming (tests/, __tests__/, *.test.*, *_test.go, test_*.py), got ${JSON.stringify(testFile)}`)
+  if (testFile.startsWith('/') || testFile.includes('\\') || testFile.includes('\0') || normalize(testFile) !== testFile || testFile.split('/').includes('..')) p.push(`test_file must be a plain repo-relative path, got ${quoted(testFile)}`)
+  if (testFile.split('/').some(part => part.startsWith('-'))) p.push(`no part of test_file may start with "-", got ${quoted(testFile)}`)
+  // The name goes into reports and into other agents' prompts, so it is one plain line there.
+  if (/[\p{C}\p{Zl}\p{Zp}`]/u.test(testFile)) p.push(`test_file may hold no control character and no backtick, got ${quoted(testFile)}`)
+  if (!TEST_FILE.test(testFile)) p.push(`test_file must be a test file by this repo's naming (tests/, __tests__/, *.test.*, *_test.go, test_*.py), got ${quoted(testFile)}`)
   return p
+}
+
+// A path in a reason or a commit message: as it is when it is plain, else quoted.
+const named = path => /^[\w./-]+$/.test(path) ? path : quoted(path)
+
+// The test that repro.json in a finding's folder names: {testFile}, or {problem} when no check would run it. The step that wrote it
+// may have left a pipe there, which a plain read would wait for.
+export function declaredTest(dir) {
+  let spec
+  try { spec = JSON.parse(readRegularFile(join(dir, 'repro.json'))) } catch (e) { return { problem: `no readable repro.json: ${quoted(e.message)}` } }
+  const testFile = spec && spec.test_file, problems = testFileProblems(testFile)
+  return problems.length ? { problem: problems.join('; ') } : { testFile }
 }
 
 // Whether a tool is installed, asked where no code under review can answer: from
@@ -702,17 +717,14 @@ export function repro(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     return { id, verdict, reason, runs: stored, lines }
   }
   const dir = join(stateDir, 'repro', id)
-  let spec
-  try { spec = JSON.parse(readFileSync(join(dir, 'repro.json'), 'utf8')) } catch (e) { return done('ERROR', `no readable repro.json in ${dir}: ${e.message}`) }
-  const testFile = spec && spec.test_file
-  const problems = testFileProblems(testFile)
-  if (problems.length) return done('ERROR', problems.join('; '))
+  const { testFile, problem } = declaredTest(dir)
+  if (problem) return done('ERROR', problem)
   const source = join(dir, 'files', testFile)
   let st
-  try { st = lstatSync(source) } catch { return done('ERROR', `the test is missing at ${source}`) }
-  if (!st.isFile()) return done('ERROR', `the test at ${source} must be a regular file, not a link or directory`)
-  if (st.size > MAX_TEST_BYTES) return done('ERROR', `the test is ${st.size} bytes; the limit is ${MAX_TEST_BYTES}`)
-  if (git(intake.repo, ['cat-file', '-e', `${intake.target.head}:${testFile}`]).ok) return done('ERROR', `${testFile} already exists at the head: a reproduction is a new file`)
+  try { st = lstatSync(source) } catch { return done('ERROR', `the test is missing: ${quoted(testFile)}`, { test_file: testFile }) }
+  if (!st.isFile()) return done('ERROR', `the test ${quoted(testFile)} must be a regular file, not a link or directory`, { test_file: testFile })
+  if (st.size > MAX_TEST_BYTES) return done('ERROR', `the test is ${st.size} bytes; the limit is ${MAX_TEST_BYTES}`, { test_file: testFile })
+  if (git(intake.repo, ['cat-file', '-e', `${intake.target.head}:${testFile}`]).ok) return done('ERROR', `${quoted(testFile)} already exists at the head: a reproduction is a new file`, { test_file: testFile })
   // The reproducer may write only its own directory; a changed analysis tree
   // means it wrote where the code under review lives.
   if (intake.tree && existsSync(intake.tree)) {
@@ -750,6 +762,7 @@ export function recheck(stateDir, opts = {}) {
   const intake = readIntake(stateDir)
   const ledgerFile = join(stateDir, 'ledger.json')
   let ledger = readLedger(ledgerFile, intake.key)
+  restoreEndpointTests(stateDir, ledger.findings)
   const lines = []
   const corrected = []
   let checked = 0
@@ -979,11 +992,11 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
   // exists, which is how a counterfeit fix makes a suite pass.
   for (const c of changes) {
     if (repro && c.path === repro.testFile) {
-      if (!existsSync(join(wt.dir, c.path)) || !readFileSync(join(wt.dir, c.path)).equals(repro.text)) return out('FAIL', `the repair changed the reproduction test ${c.path}; it must stay as written`)
+      if (!existsSync(join(wt.dir, c.path)) || !readFileSync(join(wt.dir, c.path)).equals(repro.text)) return out('FAIL', `the repair changed the reproduction test ${named(c.path)}; it must stay as written`)
       continue
     }
     const existed = wgit(wt.dir, ['cat-file', '-e', `HEAD:${c.path}`]).ok
-    if (existed && TEST_FILE.test(c.path)) return out('FAIL', `the repair changed an existing test, ${c.path}; a fix may add tests, never edit or delete one`)
+    if (existed && TEST_FILE.test(c.path)) return out('FAIL', `the repair changed an existing test, ${named(c.path)}; a fix may add tests, never edit or delete one`)
     if (existed && SUITE_FILE.test(c.path)) return out('FAIL', `the repair changed ${c.path}, which defines what the suite runs; a fix never edits it`)
   }
   const source = changes.filter(c => !TEST_FILE.test(c.path))
@@ -991,7 +1004,7 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
   // The reproduction joins the change as its regression test, at a path no
   // earlier fix already took.
   if (repro) {
-    if (wgit(wt.dir, ['cat-file', '-e', `HEAD:${repro.testFile}`]).ok) return out('BLOCKED', `${repro.testFile} already exists in the fix worktree (an earlier fix committed a test there); this reproduction needs its own path`)
+    if (wgit(wt.dir, ['cat-file', '-e', `HEAD:${repro.testFile}`]).ok) return out('BLOCKED', `${quoted(repro.testFile)} already exists in the fix worktree (an earlier fix committed a test there); this reproduction needs its own path`)
     const unsafe = unsafeTestPath(wt.dir, repro.testFile)
     if (unsafe) return out('FAIL', unsafe)
     mkdirSync(dirname(join(wt.dir, repro.testFile)), { recursive: true })
@@ -1095,7 +1108,8 @@ export function commit(stateDir, id) {
   try {
     if (stagedTree(wt.dir, work) !== checked.tree) return out('FAIL', 'the worktree changed after the fix check')
     const proof = reproFor(stateDir, id)
-    const msg = `bughunt: fix ${id}\n\n${proof.repro ? `Regression test: ${proof.repro.testFile} (fails without this change, passes with it).\n` : ''}Checked by evidence.mjs fix; see the bughunt ledger for the finding.`
+    const name = proof.repro?.testFile
+    const msg = `bughunt: fix ${id}\n\n${name ? `Regression test: ${named(name)} (fails without this change, passes with it).\n` : ''}Checked by evidence.mjs fix; see the bughunt ledger for the finding.`
     const who = wgit(wt.dir, ['config', 'user.email']).stdout.trim() ? {} : { GIT_AUTHOR_NAME: 'bughunt', GIT_AUTHOR_EMAIL: 'bughunt@localhost', GIT_COMMITTER_NAME: 'bughunt', GIT_COMMITTER_EMAIL: 'bughunt@localhost' }
     const made = wgit(wt.dir, ['commit-tree', checked.tree, '-p', wt.head, '-m', msg], who)
     if (!made.ok) return out('FAIL', `git commit-tree failed: ${made.out.trim()}`)

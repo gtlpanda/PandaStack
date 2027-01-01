@@ -22,6 +22,7 @@ import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evide
 import { REPRODUCE, readLedger } from '../../../../core/skills/findings/findings.mjs'
 import { fillableProblem, fillLedgerPath, openFindings, readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
 import { isolation } from './evidence.mjs'
+import { setAsideEndpointTests } from './endpoint-tests.mjs'
 
 // The host supplies this separately from the persisted intake. The graph
 // never uses an intake field or workflow argument to disable reproduction.
@@ -62,20 +63,6 @@ export const SIGNALS = {
     removed: true,
     path: /(\.proto$|schema|openapi|swagger|\.d\.ts$|(^|\/)api\/|(^|\/)routes?\/|(^|\/)migrations?\/|\.graphql$)/i,
   },
-}
-
-// The folder that says which findings' tests a named endpoint wrote (native-runner.mjs), one file each.
-export const ENDPOINT_TESTS = 'endpoint-tests'
-// Moves those tests there before a new hunt, so that no reproducer finds one in its folder and hands it in as its own. The one
-// that proves a bug at this head stays: the recheck runs it, and the bug is not tested again there.
-export function setAsideEndpointTests(stateDir, findings, head) {
-  const dir = join(stateDir, ENDPOINT_TESTS)
-  for (const id of existsSync(dir) ? readdirSync(dir).filter(name => /^F[1-9][0-9]*$/.test(name)) : []) {
-    const finding = findings.find(f => f.finding_id === id), test = join(stateDir, 'repro', id)
-    if (finding?.verification_status === 'reproduced' && typeof head === 'string' && finding.head === head) continue
-    if (existsSync(test)) renameSync(test, join(dir, `${id}-${Date.now()}`))
-    rmSync(join(dir, id))
-  }
 }
 
 // The readable part of a key: lowercase, safe in a path, starting with a

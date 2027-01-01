@@ -233,8 +233,10 @@ function inspectNative(common, { path: directory, status: snapshot, data: runRes
     return { id, index, row, output: readJson(common, directory + '/' + index + '.result.json') }
   })
   const assignments = nativeAssignments(graph, observed)
+  // A hunt that still runs, or was killed, has saved only the name of its endpoint.
+  const started = readJson(common, directory + '/endpoint.json', undefined, { absent: true })
   for (const leaf of observed) {
-    leaf.step = onEndpoint(graph ?? run, leafStep(leaf.id, leaf.row?.label, assignments[hunterSlot(leaf.id)]))
+    leaf.step = onEndpoint([graph, run, started].find(source => source?.endpoint), leafStep(leaf.id, leaf.row?.label, assignments[hunterSlot(leaf.id)]))
     leaf.logfile = directory + '/' + leaf.id + '.jsonl'
     try { leaf.protocol = readStepProtocol(common, leaf.logfile, observer, issue, state !== 'ended') }
     catch { // It stays unknown.

@@ -71,7 +71,10 @@ has been tried yet.
   - endpoints that need an API key (G5.3);
   - a run with a real model behind an endpoint (G5.4).
 - **What an endpoint receives:** Codex sends every endpoint a metadata header with
-  the repository's local path, its git remotes and its latest commit.
+  the repository's local path, its git remotes and its latest commit. A hunt's
+  `--reproduce-on` step runs in a folder outside the checkout: there Codex 0.177.4 sent
+  that folder's path and an installation id, and no remote or commit. The hunt's prompt
+  names the commits itself.
 
 The contract is `spec/contracts/g5-codex-endpoints.md`.
 

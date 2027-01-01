@@ -83,14 +83,21 @@ tests of the confirmed findings: `--reproduce-on <endpoint>`, a name under
 - An endpoint that fails costs only the test. A step that reports nothing but errors is
   given up after five minutes, or a quarter of its time if that is less. All steps there
   together get at most half of the hunt's remaining time.
-- The endpoint receives the code the step reads, and Codex tells it the local path of the
-  step's folder. Its model can also ask for any other file your user can read. The hunt
+- The endpoint receives each confirmed finding with how it was confirmed, the code the step
+  reads, and the commits and title under review. Codex adds the local path of the step's
+  folder and an installation id, a new one for each hunt. Its model can also ask for any
+  other file your user can read, so also for the addresses of the git remotes. The hunt
   prints this first.
+- A git remote whose address holds a login stops such a hunt before it starts, also when the
+  login comes from an `insteadOf` in your own git settings.
+- What the endpoint writes is data. Other agents get the name of its test only as
+  `evidence.mjs` accepted it, in a marked block, and its own words appear only as one short
+  quoted line in the log and the report.
 - The step gets no login or key from your environment, and none of your Codex settings or
   instructions. A proxy whose address holds a login is left out too.
-- The next hunt moves the endpoint's tests to `endpoint-tests/` beside the ledger, so
-  another model cannot hand one in as its own. A test that proves a bug at the same
-  commit stays.
+- The next hunt moves the endpoint's tests and their evidence to `endpoint-tests/` beside the
+  ledger, so another model cannot hand one in as its own. A test that proves a bug at the same
+  commit stays, and one that the ledger still names after that hunt comes back.
 
 **Leaving a lens to the other provider.** By default a Codex hunt runs every
 lens itself. To leave a lens to Claude before any hunt starts,
