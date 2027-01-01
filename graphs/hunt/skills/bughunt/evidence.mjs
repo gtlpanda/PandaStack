@@ -128,8 +128,7 @@ export function isolation() {
 // The mounts that let a run write only in its `own` folders and a private temporary folder: { args }, or { problem } when
 // this machine cannot make them. They are tried once with a program that looks at the result, so a run is never thought
 // to be limited when it is not. `repo` is what the run reads its packages from. With `args` come `store`, pnpm's store or
-// null, `storeView`: whether the run can write in its view of it, `env`, for the environment of the run, `hidden`: the shared
-// folders, of which a run sees only what was put back, and `root`:
+// null, `storeView`: whether the run can write in its view of it, `env`, for the environment of the run, and `root`:
 // 'own' when the run gets a "/" of its own, else 'machine' and in `rootProblem` why not. `roots`: what to try, in order.
 export function limitFiles(own, repo, roots = ['own', 'machine']) {
   if (!isolation().pidns) return { args: null, problem: 'this machine has no user namespaces' }
@@ -151,7 +150,7 @@ function tryFiles(own, repo, ownRoot) {
   const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: { ...sandboxEnv(), ...files.env } })
   let writable = null
   try { writable = tried.status === 0 ? JSON.parse(tried.stdout) : null } catch { /* a trial without an answer shows nothing */ }
-  if (Array.isArray(writable)) return { args: files.args, env: files.env, hidden: files.shared, store, storeView: store !== null && writable.includes(asked[0]) }
+  if (Array.isArray(writable)) return { args: files.args, env: files.env, store, storeView: store !== null && writable.includes(asked[0]) }
   const said = String(tried.stderr || '').trim().split('\n'), problem = said.pop()
   // With 125 a step of private-files.sh failed, and before its own line is what the system said about it: mount uses up to two.
   const system = tried.status === 125 && said.length ? `: ${said.slice(-2).map(line => line.trim()).join(' ')}` : ''
@@ -920,51 +919,23 @@ function runSuite(repo, sha, arm, workDir, name, timeLeft, runs) {
     return runSuiteIn(exported.directory,repo,workDir,name,timeLeft(),runs,{arm,sha})
   }finally{exported.cleanup()}
 }
-// The links that a path goes through, and last where it leads to. A path that leads nowhere throws.
-function wayTo(path) {
-  const way = []
-  let at = '/', rest = resolve(path).split('/').filter(Boolean)
-  while (rest.length) {
-    const [name, ...after] = rest, next = join(at, name)
-    if (!lstatSync(next).isSymbolicLink()) { at = next; rest = after; continue }
-    if (way.push(next) > 40) throw new Error(`too many links: ${path}`)
-    at = '/'
-    rest = [...resolve(dirname(next), readlinkSync(next)).split('/').filter(Boolean), ...after]
-  }
-  return [...way, at]
-}
-// The folder with the objects of a repo, the ones it borrows from, and every link on the way that Git takes to them: it
-// follows each line as it is written. Null when that cannot be told for sure.
-function objectStores(objects, stores = new Set()) {
-  if (stores.has(objects)) return stores
-  stores.add(objects)
-  const list = join(objects, 'info', 'alternates')
-  if (!existsSync(list)) return stores
-  for (const line of readFileSync(list, 'utf8').split('\n').filter(line => line && !line.startsWith('#'))) {
-    const next = resolve(objects, line)
-    if (line.startsWith('"') || !existsSync(next)) return null
-    const way = wayTo(next), store = way.pop()
-    for (const link of way) stores.add(link)
-    if (!objectStores(store, stores)) return null
-  }
-  return stores
-}
 // A suite can test with older commits of its repo. The export has one commit; with this it can also read what the repo
 // holds, by name. Its own history stays that one commit. Not where the run does not see all of it, such as for a worktree of
-// a repo in a shared folder: Git would then complain at each command. The path is not quoted, because `git clone` copies
-// this line and takes a quoted path for a relative one.
-function linkHistory(repo, dir, hidden) {
-  const objects = realpathSync(objectDirectory(repo, sandboxEnv())), root = realpathSync(repo), within = (folder, path) => path.startsWith(folder + '/')
-  const seen = path => within(root, path) || !hidden.some(folder => within(folder, path))
-  const stores = objectStores(objects)
-  if (objects.includes('\n') || !stores || ![...stores].every(seen)) return
-  writeFileSync(join(dir, '.git', 'objects', 'info', 'alternates'), objects + '\n', { flag: 'wx' })
+// a repo in a shared folder: Git would then complain at each command. So Git tries it in the same sandbox first. The path is
+// not quoted, because `git clone` copies this line and takes a quoted path for a relative one.
+function linkHistory(repo, dir, files) {
+  const objects = realpathSync(objectDirectory(repo, sandboxEnv())), link = join(dir, '.git', 'objects', 'info', 'alternates')
+  if (objects.includes('\n')) return
+  writeFileSync(link, objects + '\n', { flag: 'wx' })
+  const argv = wrap(['git', 'count-objects', '-v'], 10, files.args)
+  const tried = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: suiteEnv(files), encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' })
+  if (tried.status !== 0 || tried.stderr !== '') rmSync(link)
 }
 function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
   const capture=armCapture(workDir,name),outFile=capture.path,verifyRoot=join(capture.dir,'verify')
   const files=limitFiles([dir,capture.dir],repo)
-  linkHistory(repo,dir,files.hidden??[])
+  linkHistory(repo,dir,files)
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds,files.args)
   mkdirSync(verifyRoot,{mode:0o700})
   const noteFiles=fileNote(capture.stateDir,files)
@@ -991,20 +962,22 @@ function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
 function redTestsOf(stateDir, run) {
   if (!run.verification) return []
   const manifest = join(stateDir, run.verification.path), { children = [] } = JSON.parse(readFileSync(manifest, 'utf8'))
-  return [...new Set(redTestsIn(manifest, children.map(child => join(dirname(manifest), child.path))))]
+  // The check of a subproject prints only the end of each log, and then where the whole ones are.
+  const wholeLogs = log => {
+    const named = log.trimEnd().endsWith('\nVERIFY: FAIL') ? afterLast(log, EVIDENCE).split('\n', 1)[0] : ''
+    const child = children.find(({ path }) => basename(dirname(path)) === basename(dirname(named)))
+    return child ? redLogs(join(dirname(manifest), child.path)) : [log]
+  }
+  const logs = redLogs(manifest), subprojects = bySubproject(readFileSync(join(stateDir, run.log.path), 'utf8'))
+  return [...new Set((subprojects ? logs.flatMap(wholeLogs) : logs).flatMap(redTests))]
 }
-const TEST_STEP = /^(?:repo:.+|.+:(?:test|pytest))$/
-function redTestsIn(manifest, children) {
-  const red = JSON.parse(readFileSync(manifest, 'utf8')).steps.filter(step => step.exitCode !== 0 && TEST_STEP.test(step.label))
-  return red.flatMap(step => {
-    const output = readFileSync(join(dirname(manifest), step.log.path), 'utf8')
-    // The check of a subproject prints only the end of each log, and then where the whole ones are. Other runs that the
-    // capture holds are not meant: a test can start such a check too.
-    const nested = /\nVERIFY_EVIDENCE: (.+)\n(?:\n|  .*\n)*VERIFY: FAIL\n*$/.exec(output)?.[1]
-    const child = nested && children.find(path => basename(dirname(path)) === basename(dirname(nested)))
-    return child ? redTestsIn(child, children.filter(path => path !== child)) : redTests(output)
-  })
-}
+const TEST_STEP = /^(?:repo:.+|.+:(?:test|pytest))$/, EVIDENCE = '\nVERIFY_EVIDENCE: '
+const redLogs = manifest => JSON.parse(readFileSync(manifest, 'utf8')).steps.filter(step => step.exitCode !== 0 && TEST_STEP.test(step.label))
+  .map(step => readFileSync(join(dirname(manifest), step.log.path), 'utf8'))
+const afterLast = (text, mark) => text.includes(mark) ? text.slice(text.lastIndexOf(mark) + mark.length) : ''
+// Whether the test steps of this check were checks of subprojects: they all are, or none is. Only its own list at the end
+// says that. A suite can print such a list too, and scripts/test.sh can start such checks.
+const bySubproject = transcript => /^  \[\d+\] verify subproject /m.test(afterLast(transcript, EVIDENCE))
 
 // Prints `<KIND> F<n>: <reason>` then `<KIND>: <verdict> F<n>[ <extra>]`.
 function report(kind, id, verdict, reason, extra = '') {

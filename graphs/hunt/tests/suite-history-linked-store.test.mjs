@@ -43,7 +43,9 @@ test('Git has nothing to complain about', () => {
 
 // Repairs nothing real in a repo that borrows the objects of <STORE>/main, and returns what the check says. `by`: whether the
 // repo names that store by its own 'path', through a 'link' in the temporary folder, through an 'inner' link in the repo, or
-// through a 'chain' of the two. The older commit must be readable where the run sees the whole way.
+// through a 'chain' of the two. Or by a link that a run gets back, because a 'tool' on PATH lies behind it; or by an inner link
+// with '..' in its text, after another link ('dots'). The older commit must be readable where the run sees the whole way.
+const READABLE = ['path', 'inner', 'tool', 'dots']
 function checked(by) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'suite-linked-store-'))), main = join(STORE, 'main'), repo = join(root, 'other')
   try {
@@ -55,12 +57,14 @@ function checked(by) {
     const first = git(main, 'rev-parse', 'HEAD')
     git(root, 'clone', '-q', '--shared', main, repo)
     symlinkSync(STORE, join(root, 'code'))
-    const named = { path: main, link: join(root, 'code/main'), inner: join(repo, '.git/store'), chain: join(repo, '.git/store') }[by]
-    if (named.startsWith(repo)) symlinkSync(by === 'inner' ? main : join(root, 'code/main'), named)
+    const named = { path: main, link: join(root, 'code/main'), tool: join(root, 'code/main') }[by] ?? join(repo, '.git/store')
+    if (by === 'inner' || by === 'chain') symlinkSync(by === 'inner' ? main : join(root, 'code/main'), named)
+    if (by === 'dots') { mkdirSync(join(STORE, 'deep')); symlinkSync(join(STORE, 'deep'), join(repo, '.git/m')); symlinkSync('m/../main', named) }
+    if (by === 'tool') { mkdirSync(join(STORE, 'tools')); env.PATH = `${join(root, 'code/tools')}:${env.PATH}` }
     writeFileSync(join(repo, '.git/objects/info/alternates'), join(named, '.git/objects') + '\n')
     git(repo, 'checkout', '-q', '-b', 'feature')
     put(join(repo, 'value.mjs'), 'export const value = "of the feature"\n')
-    put(join(repo, 'tests/suite.test.mjs'), SUITE(first, by === 'path' || by === 'inner'))
+    put(join(repo, 'tests/suite.test.mjs'), SUITE(first, READABLE.includes(by)))
     git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'feature')
     const intake = spawnSync(process.execPath, [join(BUGHUNT, 'intake.mjs'), repo], { encoding: 'utf8', env })
     assert.equal(intake.status, 0, intake.stderr + intake.stdout)
@@ -86,5 +90,5 @@ else await test('Git in the suite does not complain about a borrowed store that 
   assert.match(direct, PASS, `the suite must pass where the repo names the store by its own path:\n${direct}`)
   const linked = checkedInStore('link')
   assert.match(linked, PASS, `BUGHUNT-F3 Git in the suite is led to a store by a link that the run does not have:\n${linked}`)
-  for (const by of ['inner', 'chain']) { const out = checkedInStore(by); assert.match(out, PASS, `${by}:\n${out}`) }
+  for (const by of ['inner', 'chain', 'tool', 'dots']) { const out = checkedInStore(by); assert.match(out, PASS, `${by}:\n${out}`) }
 })

@@ -2,7 +2,7 @@
 // subproject. Not a linter's, and not those of another check that a test started and whose output it did not show.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
@@ -25,6 +25,7 @@ function named(files) {
     mkdirSync(repo)
     git(repo, 'init', '-q', '-b', 'main')
     for (const [name, text] of Object.entries({ 'value.txt': 'one', ...files })) put(join(repo, name), text)
+    if (files['scripts/test.sh']) chmodSync(join(repo, 'scripts/test.sh'), 0o755)
     git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'first')
     git(repo, 'checkout', '-q', '-b', 'feature')
     put(join(repo, 'value.txt'), 'two')
@@ -57,4 +58,14 @@ ${red('its own')}`
   const within = folder => Object.fromEntries(Object.entries(fixture).map(([name, text]) => [`${folder}fixture/${name}`, text]))
   assert.equal(named({ 'package.json': scripts('test'), 'test.mjs': starts, ...within('') }), '"its own"', 'in the root')
   assert.equal(named({ 'package.json': '{"type":"module"}', 'client/package.json': scripts('test'), 'client/test.mjs': starts, ...within('client/') }), '"its own"', 'in a subproject')
+})
+
+await test('a suite that starts checks itself and shows them keeps the names of all it shows', { skip: NO_ISOLATION }, () => {
+  const packages = Object.fromEntries(['one', 'two'].flatMap(name => [[`pk/${name}/package.json`, scripts('test')], [`pk/${name}/test.mjs`, red(`of ${name}`)]]))
+  assert.equal(named({ ...packages, 'scripts/test.sh': `#!/bin/bash\nfor p in one two; do bash '${VERIFY}' pk/$p || rc=1; done; exit $rc\n` }), '"of one", "of two"')
+  // The same, with a list of subprojects in what it shows.
+  const shows = `import { spawnSync } from 'node:child_process'
+${red('its own')}
+process.stdout.write(spawnSync('bash', [${JSON.stringify(VERIFY)}, 'fixture'], { encoding: 'utf8' }).stdout)\n`
+  assert.match(named({ 'package.json': scripts('test'), 'test.mjs': shows, 'fixture/package.json': '{"type":"module"}', 'fixture/app/package.json': scripts('test'), 'fixture/app/test.mjs': red('of a fixture') }), /^"its own"/)
 })

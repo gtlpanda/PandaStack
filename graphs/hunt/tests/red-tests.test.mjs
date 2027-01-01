@@ -9,12 +9,14 @@ await test('each kind of output gives the names of its red tests, once', () => {
     'node with colors': ['\x1b[31m✖ in red \x1b[90m(3.41ms)\x1b[39m\x1b[39m', ['in red']],
     'node, a file that does not load': ['✖ tests/broken.test.mjs (45.1ms)', ['tests/broken.test.mjs']],
     TAP: ['ok 1 - good\nnot ok 2 - bad\n    not ok 3 - deeper\nnot ok 4 - later # TODO not yet\nnot ok 5 - other # skip no go', ['bad', 'deeper']],
+    'TAP, odd names': ['not ok 1 - handles \\# TODO comments\nnot ok 2 should be equal', ['handles \\# TODO comments', 'should be equal']],
     jest: ['PASS src/a.test.js\nFAIL src/b.test.js (5.2 s)', ['src/b.test.js']],
     vitest: [' FAIL  src/c.test.ts > sums > adds (twice)', ['src/c.test.ts > sums > adds (twice)']],
     pytest: ['FAILED tests/test_x.py::test_adds[a b] - AssertionError: 1 != 2\nFAILED tests/test_y.py::test_z', ['tests/test_x.py::test_adds[a b]', 'tests/test_y.py::test_z']],
     'pytest, errors': ['ERROR tests/test_db.py::test_reads[a b] - ConnectionError: refused\nERROR tests/test_bad.py - ModuleNotFoundError: x\nERROR tests/test_worse.py', ['tests/test_db.py::test_reads[a b]', 'tests/test_bad.py', 'tests/test_worse.py']],
+    'pytest, a dash in the parameters': ['FAILED t.py::test_x[a - b] - assert 1\nFAILED t.py::test_x[a - c]\nERROR t.py::test_x[a - d] - assert [1]\nFAILED t.py::test_y - assert [1] == [2]', ['t.py::test_x[a - b]', 't.py::test_x[a - c]', 't.py::test_x[a - d]', 't.py::test_y']],
     unittest: ['FAIL: test_a (mod.Case)\nERROR: test_b (mod.Case.test_b)\nFAIL: test_c (mod.Case.test_c) (i=1)', ['test_a (mod.Case)', 'test_b (mod.Case.test_b)', 'test_c (mod.Case.test_c) (i=1)']],
-    'unittest, errors': ['ERROR: setUpClass (mod.Case)\nERROR: pkg.test_d (unittest.loader._FailedTest.pkg.test_d)', ['setUpClass (mod.Case)', 'pkg.test_d (unittest.loader._FailedTest.pkg.test_d)']],
+    'unittest, errors': ['ERROR: setUpClass (mod.Case)\nERROR: setUpModule (test_mod)\nERROR: pkg.test_d (unittest.loader._FailedTest.pkg.test_d)', ['setUpClass (mod.Case)', 'setUpModule (test_mod)', 'pkg.test_d (unittest.loader._FailedTest.pkg.test_d)']],
     'vitest, a file that does not load': [' FAIL  src/d.test.ts [ src/d.test.ts ]', ['src/d.test.ts [ src/d.test.ts ]']],
     'Go, a package that does not build': ['FAIL\texample.com/sum [build failed]', ['example.com/sum [build failed]']],
     Go: ['=== RUN   TestSum\n    --- FAIL: TestSum/zero (0.00s)\n--- FAIL: TestSum (0.01s)\nFAIL\nFAIL\texample.com/sum\t0.004s', ['TestSum/zero', 'TestSum', 'example.com/sum\t0.004s'.replace(/\t/g, ' ')]],
@@ -27,7 +29,7 @@ await test('a line that only looks like a failure gives no name', () => {
   for (const line of ['', 'FAIL', '  FAIL  ', 'FAILURE in x', 'FAILED', 'FAILED (failures=1)', 'FAILED: 3 tests', 'VERIFY: FAIL', 'TEST: FAIL', 'it will FAIL later', 'FAILOVER done', 'ERROR: connect refused',
     'ERROR: x', 'not ok', 'not ok 3', 'nothing is not ok 3 - here', '✖', '✖ failing tests:', '-- FAIL: TestX', 'ok 1 - a FAIL b', '0 failed',
     // One or more for each kind of line, from linters, loggers and the same runners.
-    '✖ 3 problems (2 errors, 1 warning)', '✖ 1 problem (1 error, 0 warnings)', '✖ not done (3ms) # TODO later', 'not ok 4 - later # SKIP no service', '--- FAIL:', 'FAILED tests/test_x.py', 'FAILED to open it',
+    '✖ 3 problems (2 errors, 1 warning)', '✖ 1 problem (1 error, 0 warnings)', '✖ not done (3ms) # TODO later', 'not ok 4 - later # SKIP no service', 'not ok 5 later # TODO', 'not ok 6 -', '--- FAIL:', 'FAILED tests/test_x.py', 'FAILED to open it',
     'ERROR    root:test_x.py:5 boom', 'ERROR app.py: no such key', 'ERROR std::bad_alloc thrown', 'ERROR collecting tests/test_x.py', 'ERROR: file or directory not found: test_x.py', 'ERROR tests/test_x.pyc',
     'ERROR: connect (refused)', 'ERROR: request (10.0 s) failed', 'FAIL: nothing (to see)', 'FAIL: 3', 'FAIL:\tx']) assert.deepEqual(redTests(line), [], JSON.stringify(line))
   for (const other of [undefined, null, 0, 12, {}, [], Buffer.from('  FAIL x')]) assert.deepEqual(redTests(other), [], String(other))
