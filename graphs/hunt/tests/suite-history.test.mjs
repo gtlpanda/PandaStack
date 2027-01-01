@@ -103,7 +103,9 @@ await test('a git that is a script of such a shell does not take the older commi
 
 for (const [what, line, reason] of [
   ['ends with an error and says nothing', 'exit 7', `Git did not end well (7): ${LOCALE}`],
-  ['says more than a line', `printf 'error: %0400d\\nmore' 1; exit 7`, `error: ${'0'.repeat(293)}`],
+  ['warns before the error', `printf 'warning: harmless\\nfatal: the cause\\nmore\\n'; exit 7`, 'fatal: the cause'],
+  ['gives no error, only words', `printf 'the words\\nmore\\n'; exit 7`, 'the words'],
+  ['says more than the record takes', `printf 'error: %0400d\\nmore' 1; exit 7`, `error: ${'0'.repeat(293)}`],
 ]) await test(`the record says why the suite has no older commits when Git ${what}`, { skip: NO_ISOLATION }, () => {
   const { runs } = checked(() => `${HEADER}test('works', () => {})\n`, 'repo', withPrograms({ sh: WARNS, git: `case "$*" in "cat-file -e HEAD") ${line};; esac` }))
   assert.deepEqual([runs[0].exit, runs[0].history_problem], [0, reason], runs[0].tail)

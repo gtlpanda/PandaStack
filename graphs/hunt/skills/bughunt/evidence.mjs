@@ -950,13 +950,13 @@ function linkHistory(repo, dir, files) {
   const objects = realpathSync(objectDirectory(repo, sandboxEnv())), link = join(dir, '.git', 'objects', 'info', 'alternates')
   if (objects.includes('\n')) return 'the path of its objects has a line break'
   writeFileSync(link, objects + '\n', { flag: 'wx' })
-  const firstOf = text => text?.trim().split('\n', 1)[0], lastOf = text => text?.trim().split('\n').at(-1)
+  const reasonOf = text => text?.match(/^(?:fatal|error): .*/m)?.[0] ?? text?.trim().split('\n', 1)[0], lastOf = text => text?.trim().split('\n').at(-1)
   const argv = wrap(['sh', '-c', 'exec git cat-file -e HEAD 2>&1'], 10, files.args)
   const tried = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { ...suiteEnv(files), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' }, encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' })
   if (tried.status === 0 && tried.stdout === '') return null
   rmSync(link)
   const silent = [`Git did not end well (${tried.error?.code ?? tried.signal ?? tried.status})`, lastOf(tried.stderr)].filter(Boolean).join(': ')
-  return (firstOf(tried.stdout) || silent).slice(0, 300)
+  return (reasonOf(tried.stdout) || silent).slice(0, 300)
 }
 function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
