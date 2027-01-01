@@ -2,7 +2,8 @@
 // Throwaway repositories, the real intake, and a scripted provider: no model is called.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -214,18 +215,50 @@ await test('landing the fixes does it for a Claude hunt, with the lock held as i
     assert.deepEqual([landed, existsSync(h.tree), existsSync(prep.fixDir)], [{ commits: 0 }, false, false])
   })
 }))
-await test('landing a Codex hunt closes that hunt, not the Claude hunt beside it whose result is there already', () => fixture(async f => {
-  f.git('switch', '-q', 'one'); const claude = f.intake('one'); await new Promise(next => setTimeout(next, 5))
-  const { prep, h } = prepared(f); f.save(h, { startedAt: h.doc.at }); closeHunt(h.state, h.doc.at) // as the Codex hunt does at its end
-  writeFileSync(join(h.state, 'result.json'), JSON.stringify({ status: 'done', startedAt: claude.doc.at }))
-  await landHunt({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: 'true', ledger: readLedger(join(h.state, 'ledger.json'), prep.key) })
-  assert.deepEqual([readdirSync(join(h.state, 'open-hunts')), existsSync(h.tree)], [[claude.doc.at], true])
+await test('landing closes the hunt it prepared, or none when it does not know it, and never one beside it that saved after it', () => fixture(async f => {
+  f.git('switch', '-q', 'one')
+  for (const known of [true, false]) {
+    const claude = f.intake('one'); await new Promise(next => setTimeout(next, 5))
+    const { prep, h } = prepared(f); f.save(h); closeHunt(h.state, h.doc.at) // as the Codex hunt does at its end
+    f.save(claude) // it checks its tests again now; the result file and the last run of the ledger are its own
+    if (!known) { delete prep.at; writeFileSync(join(h.state, 'intake.json'), JSON.stringify(claude.doc)) } // build-app reads the intake after a Codex hunt, and it can be another's by then
+    await landHunt({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: 'true', ledger: readLedger(join(h.state, 'ledger.json'), prep.key) })
+    assert.deepEqual([readdirSync(join(h.state, 'open-hunts')), existsSync(h.tree)], [[claude.doc.at], true], `known: ${known}`)
+    closeHunt(h.state, claude.doc.at)
+  }
+}))
+await test('a new attempt closes the earlier attempts, saved or not, and no hunt beside them, whose result may be there already', () => fixture(async f => {
+  f.git('switch', '-q', 'one'); const open = h => readdirSync(join(h.state, 'open-hunts')).sort(), pause = () => new Promise(next => setTimeout(next, 5))
+  const claude = f.hunt('one'); await pause(); const first = prepared(f).h // claude checks its tests again; the session of the first attempt ends with nothing saved
+  assert.deepEqual(open(claude), [claude.doc.at, first.doc.at]); await pause()
+  const second = prepared(f).h; f.save(claude); assert.deepEqual(open(claude), [claude.doc.at, second.doc.at]); await pause()
+  const third = prepared(f).h; assert.deepEqual(open(claude), [claude.doc.at, third.doc.at])
 }))
 await test('an attempt that gets no fix worktree is over at once', () => fixture(async f => {
   const { prep, h } = prepared(f); f.save(h); f.git('worktree', 'remove', '--force', prep.fixDir); writeFileSync(prep.fixDir, 'in the way')
   assert.equal(prepareHunt({ repo: f.repo, target: 'one', base: 'main', stamp: 'again' }).error, 'worktree'); assert.deepEqual(readdirSync(join(h.state, 'open-hunts')), [])
 }))
+await test('folders that a step locked, and a killed hunt left, stop neither the cleanup, nor the sweep, nor the next hunt', () => fixture(async f => {
+  const lock = (h, modes = [0o000, 0o444]) => {
+    const dirs = ['repro/F1', 'native/run/endpoint/F1/work'].map(name => join(h.state, name)); mkdirSync(join(h.state, 'endpoint-tests'), { recursive: true }); writeFileSync(join(h.state, 'endpoint-tests/F1'), randomUUID())
+    for (const [n, dir] of dirs.entries()) { mkdirSync(join(dir, 'files'), { recursive: true }); writeFileSync(join(dir, 'repro.json'), '{}'); chmodSync(dir, modes[n]) }
+    return dirs
+  }
+  const unlock = dirs => { for (const dir of dirs) if (existsSync(dir)) chmodSync(dir, 0o700) } // for the end of this test
+  const one = f.hunt('one'), two = f.hunt('two'), locked = [...lock(one), ...lock(two)], before = Date.now()
+  try {
+    await gone(f, one)
+    const log = [], sweep = time => sweepHunts(dirname(two.state), 'none', { log: line => log.push(line), now: () => time })
+    await new Promise(next => setTimeout(next, 200)); chmodSync(locked[3], 0o000) // the last change of this hunt, and the only one the next line can see
+    await sweep(before + HOUR + 100); assert.ok(existsSync(two.tree), 'locked less than an hour ago: it may be in use')
+    const mode = statSync(locked[3]).mode & 0o777; chmodSync(locked[3], 0o311); await sweep(before + 2 * HOUR); assert.ok(existsSync(two.tree), 'a folder nobody can list but anyone can write in hides its changes')
+    chmodSync(locked[3], mode); await sweep(Date.now() + 2 * HOUR)
+    assert.equal(existsSync(two.tree), false, `swept: ${JSON.stringify(log)}`)
+    const next = f.intake('one'); assert.ok(existsSync(next.tree))
+    const input = f.command('intake.mjs', ['graph-input', next.state]); assert.equal(input.status, 0, input.stdout + input.stderr)
+  } finally { unlock(locked) }
+}))
 await test('a result file that is cut off stops no later hunt', () => fixture(async f => {
   const { h } = prepared(f); f.save(h); writeFileSync(join(h.state, 'result.json'), '{"startedAt": "20')
-  const next = prepared(f).h; f.save(next); await kept(f, next, 'another-hunt-open')
+  const next = prepared(f).h; f.save(next); await gone(f, next)
 }))

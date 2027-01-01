@@ -281,6 +281,10 @@ await test('the review status of a hunted commit is the same once its checkout i
   assert.equal((await f.gc({}, '--apply')).rows.topic, removed); assert.ok(!fs.existsSync(h.tree));
   assert.deepEqual(status(), before);
 }));
+await test('apply names no lock when it is the list of removals that cannot be read', () => fixture(async f => {
+  const h = f.hunt('one'); fs.writeFileSync(join(f.common, 'hunt-cleanup'), 'not a folder');
+  assert.equal((await f.gc({}, '--apply')).rows.one, 'KEEP lock-unavailable'); assert.ok(fs.existsSync(h.tree)); assert.ok(!fs.existsSync(join(f.common, 'native-hunt.lock')));
+}));
 await test('apply names the lock when one appears just before it takes its own', () => fixture(async f => {
   const h = f.hunt('one'), { mkdirSync } = fs;
   fs.mkdirSync = (path, ...rest) => { if (String(path).endsWith('native-hunt.lock')) mkdirSync(path); return mkdirSync(path, ...rest); };

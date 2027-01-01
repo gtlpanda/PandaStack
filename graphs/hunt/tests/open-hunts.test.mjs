@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { beginRemoval, closeHunt, openHunt, openHunts, removalAtWork, waitForRemoval, waitForRemovalSync } from '../skills/bughunt/open-hunts.mjs'
+import { beginRemoval, closeHunt, openAttempt, openHunt, openHunts, removalAtWork, waitForRemoval, waitForRemovalSync } from '../skills/bughunt/open-hunts.mjs'
 import { withNativeRepoLock } from '../skills/bughunt/native-runner.mjs'
 
 const MINUTE = 60 * 1000, HOUR = 60 * MINUTE
@@ -18,6 +18,11 @@ const ago = ms => new Date(Date.now() - ms).toISOString()
 // A clock that jumps ahead by `ms` at each look, so that no test waits a minute.
 const fast = ms => { const real = Date.now; let n = 0; Date.now = () => real() + n++ * ms }
 
+await test('a repair hunt that begins again is still one, so the next attempt closes it', () => {
+  const state = mkdtempSync(join(tmpdir(), 'attempts-')), [by, first, next] = [3, 2, 1].map(n => new Date(Date.now() - n * 1000).toISOString())
+  try { openHunt(state, by); openAttempt(state, first); openHunt(state, first); openAttempt(state, next); assert.deepEqual(openHunts(state), [by, next]) }
+  finally { rmSync(state, { recursive: true }) }
+})
 await test('a hunt is open until it closes or a day has passed, and the next one clears the lapsed', () => inFolder(root => {
   assert.deepEqual(openHunts(root), [], 'nothing was written yet')
   const [lapsed, one, two] = [ago(25 * HOUR), ago(23 * HOUR), ago(0)]

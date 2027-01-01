@@ -348,7 +348,7 @@ async function removeCheckout(repo, { path, adminDir }, key, recheck, lock) {
   // Hunts and intakes that start from here on wait for the end.
   const remove = () => { const end = beginRemoval(common, key); try { return prove(); } finally { end(); } };
   try { return lock ? remove() : await withNativeRepoLock(repo, remove); }
-  catch (error) { return removing ? 'removal-failed' : lockReasons[error.code] ?? 'lock-unavailable'; }
+  catch (error) { return removing ? 'removal-failed' : (error.cause ? null : lockReasons[error.code]) ?? 'lock-unavailable'; }
 }
 // The reason to keep a hunt's checkout, or 'verified-idle'. With apply, 'removed' or 'removal-failed'. options.lock: 'held', the caller
 // holds the repository's hunt lock, or 'free', it is only looked at. Left out, the removal takes it. options.quietMs: how long the hunt

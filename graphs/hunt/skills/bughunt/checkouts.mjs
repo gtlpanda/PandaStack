@@ -66,7 +66,7 @@ export async function sweepHunts(hunts, except, { log = () => {}, stopped = () =
 }
 
 // Closes the hunt whose result is in `resultIn`: the state dir, or the folder of a fill. Another one may still run.
-export function closeEnded(stateDir, resultIn = stateDir) {
+function closeEnded(stateDir, resultIn = stateDir) {
   const file = join(resultIn, 'result.json')
   if (!existsSync(file)) return
   let result = null
@@ -75,12 +75,13 @@ export function closeEnded(stateDir, resultIn = stateDir) {
 }
 
 // After a hunt: its own checkout, then the ones earlier hunts left. It never fails the hunt. Who stops a hunt does not wait for
-// this: a later hunt does it. startedAt: the hunt that ends, from one that knows it; else its result says it (resultIn, see closeEnded).
+// this: a later hunt does it. startedAt: the hunt that ends, from one that knows it, or null when
+// it has closed itself; else its result says it (resultIn, see closeEnded).
 export async function cleanAfterHunt(stateDir, { log = () => {}, startedAt, resultIn, stopped = () => false, ...sweep } = {}) {
   if (off()) return
   const path = join(stateDir, 'tree')
   try {
-    if (startedAt) closeHunt(stateDir, startedAt); else closeEnded(stateDir, resultIn)
+    if (startedAt) closeHunt(stateDir, startedAt); else if (startedAt !== null) closeEnded(stateDir, resultIn)
     if (stopped()) return
     const result = await clean(stateDir, 0, sweep.now ?? Date.now)
     if (result === 'removed') log(`note: removed the hunt's checkout ${path}; its report and ledger stay`)

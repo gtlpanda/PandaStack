@@ -16,8 +16,8 @@ import { fileURLToPath } from 'node:url'
 import { deliverSignals } from '../../../autobuild/tool/lib/proc.mjs'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
-import { cleanAfterHunt, closeEnded } from './checkouts.mjs'
-import { closeHunt } from './open-hunts.mjs'
+import { cleanAfterHunt } from './checkouts.mjs'
+import { closeHunt, openAttempt } from './open-hunts.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -33,7 +33,7 @@ const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 //   {error: 'intake', detail}               intake failed (its last line)
 //   {error: 'intake-json', detail}          intake wrote no readable intake.json
 //   {error: 'worktree', branch}             git refused the fix worktree
-//   {stateDir, key, branch, fixDir, head}   ready for the session
+//   {stateDir, key, branch, fixDir, head, at}   ready for the session; at: the hunt's start, as in its intake
 export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
   const intake = run(process.execPath, [INTAKE, repo, '--branch', target, '--base', base], { cwd: repo })
   const last = intake.out.trim().split('\n').pop() || ''
@@ -42,7 +42,7 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
   const stateDir = dirname(intake.stdout.split('\n')[0].trim())
   let key, at
   try { ({ key, at } = JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8'))) } catch (e) { return { error: 'intake-json', detail: e.message } }
-  closeEnded(stateDir) // an earlier attempt that ended and did not land; its ledger goes to the archive below
+  openAttempt(stateDir, at)
   const branch = `bughunt/${key}`
   const fixDir = join(stateDir, 'fix')
   const head = git(repo, ['rev-parse', target]).stdout.trim()
@@ -61,7 +61,7 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
   }
   if (existsSync(join(stateDir, 'ledger.json'))) renameSync(join(stateDir, 'ledger.json'), archivePath(stateDir, stamp))
   if (!git(repo, [...SAFE, 'worktree', 'add', '-q', '-b', branch, fixDir, head]).ok) { closeHunt(stateDir, at); return { error: 'worktree', branch } }
-  return { stateDir, key, branch, fixDir, head }
+  return { stateDir, key, branch, fixDir, head, at }
 }
 
 // A free name for a ledger kept beside the live one: two hunts can share a stamp, and an earlier ledger may record a decline.
@@ -192,9 +192,9 @@ export async function landHunt({ repo, integration, prep, frozen, verifyCommand,
   if (checks.commits && !(git(repo, ['checkout', '-q', integration]).ok && git(repo, [...SAFE, 'merge', '-q', '--ff-only', prep.branch]).ok)) return { ffFailed: true }
   git(repo, ['worktree', 'remove', '--force', prep.fixDir])
   git(repo, ['branch', '-q', '-D', prep.branch])
-  // The hunt that landed, from its own ledger: the result file beside it can be that of another hunt, which still runs.
-  const startedAt = ledger?.runs?.findLast(run => run.status === 'done')?.startedAt
-  await cleanAfterHunt(prep.stateDir, { log: console.log, startedAt })
+  // Only prepareHunt knows which hunt this is: the result, the ledger and the intake here can be those of another hunt by now, which still
+  // runs. Build-app does not have it for a Codex hunt, which closed itself at its end.
+  await cleanAfterHunt(prep.stateDir, { log: console.log, startedAt: prep.at ?? null })
   return { commits: checks.commits }
 }
 

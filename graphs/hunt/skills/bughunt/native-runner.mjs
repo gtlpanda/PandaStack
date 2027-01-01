@@ -202,7 +202,7 @@ export async function withNativeRepoLock(repo, fn, log = () => {}) {
       try { removal = removalAtWork(common); } finally { if (removal) rmSync(lock, { recursive: true }); }
       if (!removal) break;
       await waitForRemoval(common, log);
-    } catch (e) { throw Object.assign(e, { code: 'HUNT_LOCKED' }); }
+    } catch (e) { throw Object.assign(new Error(e.message, { cause: e }), { code: 'HUNT_LOCKED' }); } // the cause tells gc that no hunt holds the lock
   }
   const token = Object.freeze({});
   lockOwners.set(token, { lock }); heldLocks.add(lock);

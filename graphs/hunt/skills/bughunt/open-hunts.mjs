@@ -1,16 +1,17 @@
 // open-hunts.mjs - who still needs a hunt's checkout, and whether one is being removed right now.
 // <state dir>/open-hunts/<time of its intake>: a hunt that began. Two hunts of one branch read the same checkout, so the first to end must
-// not take it. The hunt's own end closes it; one that crashed lapses after a day.
+// not take it. Only the hunt's own end closes it, because all else in the state dir can be another hunt's by then; one that crashed lapses
+// after a day. The mark of a repair hunt says `attempt`: a branch has one at a time, so the next one closes it.
 // <git common dir>/hunt-cleanup/<pid>-<key>-<id>: a removal at work. A hunt writes its mark or takes its lock first and then looks here, and a
-// removal writes its file first and then looks for those, so one of the two always sees the other. One whose process is gone counts for
-// nothing, so a removal that was killed stops no later hunt.
+// removal writes its file first and then looks for those, so one of the two always sees the other. One whose process is gone counts only
+// while its git is at work, or for 15 minutes where ps cannot tell, so a removal that was killed stops no later hunt for good.
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-const DAY_MS = 24 * 60 * 60 * 1000, REMOVAL_LIMIT_MS = 15 * 60 * 1000, WAIT_MS = 60 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000, REMOVAL_LIMIT_MS = 15 * 60 * 1000, WAIT_MS = 60 * 1000, ATTEMPT = 'attempt'
 const hunts = stateDir => join(stateDir, 'open-hunts'), removals = common => join(common, 'hunt-cleanup')
 function names(dir) {
   try { return readdirSync(dir) } catch (e) { if (e.code === 'ENOENT') return []; throw e }
@@ -23,7 +24,13 @@ export function openHunt(stateDir, at) {
   const open = openHunts(stateDir)
   for (const name of names(hunts(stateDir))) if (!open.includes(name)) closeHunt(stateDir, name)
   mkdirSync(hunts(stateDir), { recursive: true })
-  writeFileSync(join(hunts(stateDir), at), '')
+  if (!existsSync(join(hunts(stateDir), at))) writeFileSync(join(hunts(stateDir), at), '')
+}
+// The hunt that began at `at` is a repair hunt. Ones before it are over, however they ended: it takes their fix worktree.
+export function openAttempt(stateDir, at) {
+  const isAttempt = name => { try { return readFileSync(join(hunts(stateDir), name), 'utf8') === ATTEMPT } catch (e) { if (e.code === 'ENOENT') return false; throw e } }
+  for (const name of names(hunts(stateDir))) if (isAttempt(name)) closeHunt(stateDir, name)
+  writeFileSync(join(hunts(stateDir), at), ATTEMPT)
 }
 // `at` can come from a result file, so only a name that is there is removed.
 export function closeHunt(stateDir, at) {
