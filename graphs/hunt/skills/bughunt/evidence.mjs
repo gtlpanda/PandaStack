@@ -36,7 +36,7 @@
 // committed. Every git call in the fix worktree runs without hooks or
 // fsmonitor, in the sandbox environment.
 // Exit 0 when it ran, 1 on an error it could not run past, 2 on usage.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync, copyFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync, copyFileSync, readSync, writeSync } from 'node:fs'
 import { join, dirname, extname, normalize, relative, basename, resolve, isAbsolute, delimiter, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -347,6 +347,27 @@ function armCapture(workDir,name){
   const {stateDir,root}=prepareCaptureDirectories(dirname(dirname(workDir)))
   const dir=invocation(root),path=join(dir,name+'.out');return {stateDir,dir,path}
 }
+// Runs a command of the sandbox whose relay writes the output of the run. What the sandbox itself says goes to a file of its
+// own: a shell in it can warn at each start, and the receipt counts only what the relay wrote. Without a receipt the run did
+// not start or was cut, and the sandbox can say why.
+function spawnCaptured(capture, argv, options) {
+  const out = openSync(capture.path, 'wx', 0o600)
+  try {
+    const err = openSync(join(capture.dir, 'sandbox.err'), 'wx+', 0o600)
+    try {
+      const result = spawnSync(argv[0], argv.slice(1), { ...options, stdio: ['ignore', out, err], killSignal: 'SIGKILL' })
+      if (!existsSync(join(capture.dir, 'capture.json'))) writeSync(out, endOf(err))
+      return result
+    } finally { closeSync(err) }
+  } finally { closeSync(out) }
+}
+// The last 64 KB of an open file. The run can write in the folder of these files, so the name can lead to any file of the user
+// by now: only what was opened before the run is read.
+function endOf(fd) {
+  const { size } = fstatSync(fd), text = Buffer.alloc(Math.min(size, 65536))
+  return text.subarray(0, readSync(fd, text, 0, text.length, size - text.length))
+}
+
 function captureResult(capture,result){
   const path=join(capture.dir,'capture.json');if(!existsSync(path))return {complete:false,error:result.status===124||result.status===137||result.signal==='SIGKILL'||result.error?.code==='ETIMEDOUT'?null:'Evidence capture receipt is unavailable'}
   try{noSymlinks(path);if(lstatSync(path).size>1024)throw new Error('Capture receipt too large');const receipt=JSON.parse(readFileSync(path,'utf8'));if(receipt.schemaVersion!==1||typeof receipt.complete!=='boolean'||!Number.isInteger(receipt.exitCode)||receipt.exitCode!==result.status||receipt.bytes!==lstatSync(capture.path).size)throw new Error('Invalid capture receipt');return {complete:receipt.complete,error:receipt.complete?null:'Evidence capture did not complete'};}catch{return {complete:false,error:'Evidence capture receipt is invalid'}}
@@ -529,14 +550,12 @@ function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker, runs, f
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--',...runner.argv],seconds,files.args)
   const noteFiles = fileNote(capture.stateDir, files)
   noteFiles()
-  const fd = openSync(outFile, 'wx',0o600)
   const run = startRecord(runs, { ...fields, ...filesFields(files) })
   const started = Date.now()
   let r
   try {
-    r = spawnSync(argv[0], argv.slice(1), { cwd: runner.cwd, env: packagesEnv(files), stdio: ['ignore', fd, fd], timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs, killSignal: 'SIGKILL' })
+    r = spawnCaptured(capture, argv, { cwd: runner.cwd, env: packagesEnv(files), timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs })
   } finally {
-    closeSync(fd)
     noteFiles()
   }
   const captured=captureResult(capture,r)
@@ -922,28 +941,34 @@ function runSuite(repo, sha, arm, workDir, name, timeLeft, runs) {
 // A suite can test with older commits of its repo. The export has one commit; with this it can also read what the repo
 // holds, by name. Its own history stays that one commit. Not where the run does not see all of it, such as for a worktree of
 // a repo in a shared folder: Git would then complain at each command. So Git first looks for one commit in the same sandbox,
-// without the user's settings, which can give warnings of their own. It cannot notice a borrowed store that the run sees as
+// without the user's settings, which can give warnings of their own. Only what Git itself says counts, which comes on stdout:
+// on stderr a shell of the sandbox can warn too, for example of a locale that is not installed. It cannot notice a borrowed store that the run sees as
 // an empty folder, which takes a repo that lies inside that store. The path is not quoted, because `git clone` copies this
 // line and takes a quoted path for a relative one.
+// Returns null, or why the suite cannot read the older commits.
 function linkHistory(repo, dir, files) {
   const objects = realpathSync(objectDirectory(repo, sandboxEnv())), link = join(dir, '.git', 'objects', 'info', 'alternates')
-  if (objects.includes('\n')) return
+  if (objects.includes('\n')) return 'the path of its objects has a line break'
   writeFileSync(link, objects + '\n', { flag: 'wx' })
-  const argv = wrap(['git', 'cat-file', '-e', 'HEAD'], 10, files.args)
-  const tried = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { ...suiteEnv(files), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' })
-  if (tried.status !== 0 || tried.stderr !== '') rmSync(link)
+  const reasonOf = text => text?.match(/^(?:fatal|error): .*/m)?.[0] ?? text?.trim().split('\n', 1)[0], lastOf = text => text?.trim().split('\n').at(-1)
+  const argv = wrap(['sh', '-c', 'exec git cat-file -e HEAD 2>&1'], 10, files.args)
+  const tried = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { ...suiteEnv(files), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' }, encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' })
+  if (tried.status === 0 && tried.stdout === '') return null
+  rmSync(link)
+  const silent = [`Git did not end well (${tried.error?.code ?? tried.signal ?? tried.status})`, lastOf(tried.stderr)].filter(Boolean).join(': ')
+  return (reasonOf(tried.stdout) || silent).slice(0, 300)
 }
 function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
   const capture=armCapture(workDir,name),outFile=capture.path,verifyRoot=join(capture.dir,'verify')
   const files=limitFiles([dir,capture.dir],repo)
-  linkHistory(repo,dir,files)
+  const historyProblem=linkHistory(repo,dir,files)
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds,files.args)
   mkdirSync(verifyRoot,{mode:0o700})
   const noteFiles=fileNote(capture.stateDir,files)
   noteFiles()
-  const fd=openSync(outFile,'wx',0o600),run=startRecord(runs,{...fields,...filesFields(files)}),started=Date.now();let r
-  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd);noteFiles()}
+  const run=startRecord(runs,{...fields,...filesFields(files),...(historyProblem?{history_problem:historyProblem}:{})}),started=Date.now();let r
+  try{r=spawnCaptured(capture,argv,{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},timeout:(seconds+15)*1000})}finally{noteFiles()}
   const lines=readFileSync(outFile,'utf8').trimEnd().split('\n'),last=lines.at(-1)||''
   const failing=lines.map(l=>l.match(/^  \[(\d+)\] (.+)$/)).filter(m=>m&&m[1]!=='0').map(m=>m[2])
   const timedOut=Boolean(r.error?.code==='ETIMEDOUT'||((r.signal==='SIGKILL'||r.status===137||r.status===124)&&Date.now()-started>=seconds*1000-100))
