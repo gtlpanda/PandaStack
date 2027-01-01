@@ -320,7 +320,7 @@ export function analysisTree(repo, stateDir, head) {
   const tree = join(stateDir, 'tree')
   if (existsSync(tree) && git(tree, ['checkout', '--quiet', '--detach', '--force', head]).ok && git(tree, ['clean', '-fdq']).ok) return tree
   if (existsSync(tree)) {
-    whileRemoving(dirname(dirname(stateDir)), basename(stateDir), () => git(repo, ['worktree', 'remove', '--force', tree]))
+    whileRemoving(dirname(dirname(stateDir)), basename(stateDir), () => git(repo, ['worktree', 'remove', '--force', '--', tree]))
     rmSync(tree, { recursive: true, force: true })
   }
   // -f replaces the registration of a tree that is gone. Git must never prune them all: a checkout of another hunt that it is removing just

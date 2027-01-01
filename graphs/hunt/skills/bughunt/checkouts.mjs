@@ -64,10 +64,11 @@ const registered = common => git(common, ['worktree', 'list', '--porcelain']).st
 // do not take the whole time of every sweep.
 export async function sweepHunts(hunts, except, { log = () => {}, stopped = () => false, now = Date.now, random = Math.random } = {}) {
   if (off()) return
+  const end = now() + SWEEP_LIMIT_MS
   let removed = 0
   try {
     const keys = readdirSync(hunts).filter(key => key !== except && existsSync(join(hunts, key, 'tree')))
-    const first = Math.floor(random() * keys.length), end = now() + SWEEP_LIMIT_MS
+    const first = Math.floor(random() * keys.length)
     for (const key of [...keys.slice(first), ...keys.slice(0, first)]) {
       await deliverSignals() // a stop that came while Git blocked this process
       if (now() >= end || stopped()) break
@@ -78,7 +79,7 @@ export async function sweepHunts(hunts, except, { log = () => {}, stopped = () =
       } catch { /* A hunt that cannot be read stays, and gc says why. */ }
     }
   } catch (error) { log(`note: the checkouts of earlier hunts were not looked at: ${error.message}`) }
-  try { for (const path of registered(dirname(hunts))) { await deliverSignals(); if (stopped()) break; dropRegistration(dirname(hunts), path) } }
+  try { for (const path of registered(dirname(hunts))) { await deliverSignals(); if (now() >= end || stopped()) break; dropRegistration(dirname(hunts), path) } }
   catch (error) { log(`note: the registrations of deleted checkouts were not looked at: ${error.message}`) }
   if (removed) log(`note: removed the checkout of ${removed} earlier finished hunt(s); their reports stay`)
 }

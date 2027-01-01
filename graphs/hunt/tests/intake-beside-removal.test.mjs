@@ -108,6 +108,7 @@ await test('the registration of a hunt\'s checkout that was deleted goes by its 
   const paths = () => f.git('worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).map(line => line.slice(9))
   const sweep = async options => { const log = []; await sweepHunts(dirname(one), null, { log: line => log.push(line), ...options }); return log }
   const before = paths(); await sweep({ stopped: () => true }); assert.deepEqual(paths(), before, 'a stop')
+  let time = Date.now(); await sweep({ now: () => (time += 21_000) }); assert.deepEqual(paths(), before, 'no time is left')
   const ends = [one, two].map(state => beginRemoval(join(f.repo, '.git'), basename(state))); await sweep(); assert.deepEqual(paths(), before, 'a removal at work'); for (const end of ends) end()
   assert.deepEqual(await sweep(), [])
   assert.deepEqual(paths(), before.filter(path => ![join(one, 'tree'), join(two, 'fix')].includes(path)))

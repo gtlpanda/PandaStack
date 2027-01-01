@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { beginRemoval, closeHunt, openAttempt, openHunt, openHunts, removalAtWork, waitForRemoval, waitForRemovalSync } from '../skills/bughunt/open-hunts.mjs'
+import { beginRemoval, closeHunt, openAttempt, openHunt, openHunts, removalAtWork, waitForRemoval, waitForRemovalSync, whileRemoving, whileRemovingUnlessStopped } from '../skills/bughunt/open-hunts.mjs'
 import { withNativeRepoLock } from '../skills/bughunt/native-runner.mjs'
 
 const MINUTE = 60 * 1000, HOUR = 60 * MINUTE
@@ -52,6 +52,8 @@ await test('one checkout has one removal at a time, and the one that is refused 
 await test('one that never ends stops the waiting after a minute, and a hunt is refused as for any lock', () => inFolder(async root => {
   execFileSync('git', ['init', '-q', root]); const common = join(root, '.git'); beginRemoval(common, 'pr-7')
   fast(10_000); assert.throws(() => waitForRemovalSync(common, 'pr-7'), /still being removed .*hunt-cleanup/)
+  fast(10_000); assert.throws(() => whileRemoving(common, 'pr-7', () => assert.fail('it ran')), /still being removed/)
+  fast(10_000); await assert.rejects(whileRemovingUnlessStopped(common, 'pr-7', () => assert.fail('it ran'), () => false), /still being removed/)
   await assert.rejects(withNativeRepoLock(root, () => assert.fail('must not run')), { code: 'HUNT_LOCKED' }); assert.equal(existsSync(join(common, 'native-hunt.lock')), false)
 }))
 await test('a list of removals that cannot be read stops the hunt and leaves no lock', () => inFolder(async root => {
@@ -76,6 +78,10 @@ await test('a git at work is found in a folder with any name, and only the one o
       process.env.LC_ALL = locale; mark(common, 'pr-7'); assert.equal(removalAtWork(common, 'pr-7'), true, locale)
       mark(common, '7'); assert.equal(removalAtWork(common, '7'), false, 'the end of its key is not its key')
       for (const other of [join(root, 'other'), join(root, 'caf'), root]) { mark(other, 'pr-7'); assert.equal(removalAtWork(other, 'pr-7'), false, 'another repository') }
+    }
+    for (const [found, ...rest] of [[true, '--force', '--', 'fix'], [true, '--', 'fix'], [false, '--', 'work'], [false, '--force', 'fix']]) {
+      const at = join(common, 'bughunt/pr-9', rest.pop()), other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)', '--', 'worktree', 'remove', ...rest, at], { stdio: 'ignore' })
+      try { mark(common, 'pr-9'); assert.equal(removalAtWork(common, 'pr-9'), found, `${rest} ${at}`) } finally { other.kill('SIGKILL') }
     }
     // Its process lives, but the machine slept: the mark is old, and the git goes on.
     const old = join(common, 'hunt-cleanup', `${process.pid}-pr-7-${randomUUID()}`), then = (Date.now() - 16 * MINUTE) / 1000; writeFileSync(old, ''); utimesSync(old, then, then)

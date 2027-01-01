@@ -17,7 +17,7 @@ import { deliverSignals } from '../../../autobuild/tool/lib/proc.mjs'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
 import { readLedger, disposition, told } from '../../../../core/skills/findings/findings.mjs'
 import { cleanAfterHunt } from './checkouts.mjs'
-import { closeHunt, openAttempt, whileRemoving } from './open-hunts.mjs'
+import { closeHunt, openAttempt, whileRemovingUnlessStopped } from './open-hunts.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -52,7 +52,7 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
   }
   // Also when the folder is gone: its registration would keep the branch. Only this one, see analysisTree in intake.mjs.
   try { rmdirSync(fixDir) } catch { /* Git removes one that holds something, and not one that is empty. */ }
-  git(repo, ['worktree', 'remove', '--force', fixDir])
+  git(repo, ['worktree', 'remove', '--force', '--', fixDir])
   if (git(repo, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).ok) {
     if (git(repo, ['rev-list', '--count', `${target}..${branch}`]).stdout.trim() !== '0') {
       git(repo, ['branch', '-q', '-f', `attempt/bughunt-${stamp}`, branch])
@@ -191,7 +191,7 @@ export async function landHunt({ repo, integration, prep, frozen, verifyCommand,
   if (stopped()) return { stopped: true }
   if (checks.problems.length) return { problems: checks.problems }
   if (checks.commits && !(git(repo, ['checkout', '-q', integration]).ok && git(repo, [...SAFE, 'merge', '-q', '--ff-only', prep.branch]).ok)) return { ffFailed: true }
-  try { whileRemoving(dirname(dirname(prep.stateDir)), basename(prep.stateDir), () => git(repo, ['worktree', 'remove', '--force', prep.fixDir])) }
+  try { await whileRemovingUnlessStopped(dirname(dirname(prep.stateDir)), basename(prep.stateDir), () => git(repo, ['worktree', 'remove', '--force', '--', prep.fixDir]), stopped) }
   catch (e) { console.log(`note: kept the fix worktree ${prep.fixDir}: ${e.message}`) }
   git(repo, ['branch', '-q', '-D', prep.branch])
   // Only prepareHunt knows which hunt this is: the result, the ledger and the intake here can be those of another hunt by now, which still

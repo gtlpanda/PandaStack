@@ -53,9 +53,9 @@ export function beginRemoval(common, key) {
 // Whether a removal that was killed left its git at work, or null where ps cannot tell. ps can print any letter outside ASCII in another
 // way, so only the plain parts of the path are compared.
 function gitStillRemoves(common, key) {
-  const path = join(common, 'bughunt', key, 'tree').split(/[^ -~]+/).map(part => part.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('.+')
+  const path = join(common, 'bughunt', key).split(/[^ -~]+/).map(part => part.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('.+')
   const { status, stdout } = spawnSync('ps', ['-A', '-ww', '-o', 'args='], { encoding: 'utf8', maxBuffer: 64 << 20 })
-  return status !== 0 ? null : new RegExp(` worktree remove -- ${path}`).test(stdout)
+  return status !== 0 ? null : new RegExp(` worktree remove (--force )?-- ${path}/(tree|fix)`).test(stdout)
 }
 // Git may take ten minutes for one removal. An older file is a leftover, unless its git is seen at work.
 export function removalAtWork(common, only, except) {
@@ -86,13 +86,23 @@ export async function waitForRemoval(common, log = () => {}) {
   log('note: the checkout of an earlier hunt is being removed; this hunt starts when that is done')
   while (busy()) await sleep(50)
 }
+const nap = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
 export function waitForRemovalSync(common, key) {
-  for (const busy = waiting(common, key), cell = new Int32Array(new SharedArrayBuffer(4)); busy();) Atomics.wait(cell, 0, 0, 50)
+  for (const busy = waiting(common, key); busy();) nap()
 }
-// Runs `work`, a removal that cannot be left for later, as the only one for `key`.
+// Runs `work`, a removal that cannot be left for later, as the only one for `key`. It waits as the two above do.
 export function whileRemoving(common, key, work) {
-  for (;;) {
-    waitForRemovalSync(common, key)
+  for (const busy = waiting(common, key); ;) {
+    const end = beginRemoval(common, key)
+    if (end) try { return work() } finally { end() }
+    if (busy()) nap()
+  }
+}
+// The same for a process with signal handlers: a stop ends the wait, and then `work` does not run.
+export async function whileRemovingUnlessStopped(common, key, work, stopped) {
+  for (const busy = waiting(common, key); ; busy()) {
+    await sleep(50) // also lets in a stop that came while Git blocked this process
+    if (stopped()) return
     const end = beginRemoval(common, key)
     if (end) try { return work() } finally { end() }
   }
