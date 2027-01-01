@@ -9,6 +9,7 @@ import { test } from '../../../scripts/workflow-harness.mjs'
 import { emptyLedger, readLedger, reconcile, renderReport, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { acceptEndpointTest, recheck, reproductionRules, repro, verdictOf } from '../skills/bughunt/evidence.mjs'
 import { bughuntLine } from '../skills/bughunt/land.mjs'
+import { listed, redTests } from '../skills/bughunt/red-tests.mjs'
 
 const WORK = realpathSync(mkdtempSync(join(tmpdir(), 'ew-')))
 process.on('exit', () => rmSync(WORK, { recursive: true, force: true }))
@@ -111,6 +112,10 @@ await test('a hunt without a verdict, a step that wrote no test, and a repair th
   // The repair read the endpoint's test, and another model's test has taken its place since.
   const later = finding({ endpoint_test: true, fix_status: 'rejected', root_cause: `as ${WORDS} shows`, fix_artifact: { last_feedback: WORDS }, reproduction_artifact: { written: true, test_file: 'tests/a.test.mjs', verdict: 'REPRODUCED', reason: 'r' } })
   onlyQuoted(ledgerOf(later), 'what the repair said'); onlyQuoted(ledgerOf(finding({ root_cause: WORDS })), 'root cause')
+  // A suite holds the tests of earlier repairs, and a repair's feedback names its red ones: under another finding, whose test Codex wrote.
+  const other = finding({ finding_id: 'F2', fix_status: 'unresolved', fix_artifact: { attempts: 1, last_feedback: `blocked: the suite already fails (red without the repair: ${listed(redTests(`✖ ${WORDS} (1.5ms)`))})` },
+    reproduction_artifact: { written: true, test_file: 'tests/b.test.mjs', verdict: 'REPRODUCED', reason: 'r' } })
+  const both = { ...ledgerOf(finding()), findings: [finding(), other] }; onlyQuoted(both, 'a red test of an earlier repair'); assert.match(renderReport(both), /`blocked: [^`\n]*octocat/)
   const long = finding({ fix_status: 'unresolved', fix_artifact: { attempts: 1, last_feedback: 'x'.repeat(900) + ' end' } }); assert.match(renderReport(ledgerOf(long)), /x end`/)
 })
 

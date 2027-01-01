@@ -94,7 +94,7 @@ tests of the confirmed findings: `--reproduce-on <endpoint>`, a name under
   name adds to the folders of the repository may hold only letters, digits, `_`, `.` and `-`.
   Other agents get that name only as `evidence.mjs` accepted it, in a marked block. Its own
   words appear only as one short quoted line in the log and the report, and so does all that
-  the report says about such a test and its repair.
+  the report says about the tests and repairs of such a hunt.
 - The step gets no login or key from your environment, and none of your Codex settings or
   instructions. A proxy whose address holds a login is left out too.
 - The next hunt moves the endpoint's tests and their evidence to `endpoint-tests/` beside the
