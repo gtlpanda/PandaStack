@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { markEndpointTest, quoted, restoreEndpointTests, setAsideEndpointTests } from '../skills/bughunt/endpoint-tests.mjs'
+import { markEndpointTest, restoreEndpointTests, setAsideEndpointTests } from '../skills/bughunt/endpoint-tests.mjs'
+import { quoted } from '../../../core/skills/findings/findings.mjs'
 import { commit, declaredTest, fix, repro, testFileProblems } from '../skills/bughunt/evidence.mjs'
 
 const WORK = mkdtempSync(join(tmpdir(), 'endpoint-tests-'))
@@ -216,7 +217,7 @@ await test('a repro.json that is no file is refused, not waited for', () => {
 })
 
 await test('the commit of a repair names its test, quoted when the name is more than a plain path', () => {
-  for (const [name, shown] of [['tests/a_b-c.test.mjs', 'tests/a_b-c.test.mjs'], ['tests/Ask @someone [x](www.example.com).test.mjs', '`tests/Ask @someone [x](www.example.com).test.mjs`']]) {
+  for (const [name, shown] of [['tests/a_b-c.test.mjs', 'tests/a_b-c.test.mjs'], ['www.example.com/a.test.mjs', '`www.example.com/a.test.mjs`'], ['tests/Ask @someone [x](www.example.com).test.mjs', '`tests/Ask @someone [x](www.example.com).test.mjs`']]) {
     const repo = mkdtempSync(join(WORK, 'r-')), dir = join(repo, '.git/bughunt/one')
     const git = (...argv) => { const r = spawnSync('git', ['-C', repo, '-c', 'core.hooksPath=/dev/null', ...argv], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim() }
     git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost'); git('commit', '-q', '--allow-empty', '-m', 'base')
@@ -228,7 +229,7 @@ await test('the commit of a repair names its test, quoted when the name is more 
     git('worktree', 'add', '-q', '--detach', join(dir, 'fix'), head)
     if (shown.startsWith('`')) {
       put(join(dir, 'fix', name), 'changed')
-      assert.match(fix(dir, 'F1').reason, /^the repair changed the reproduction test `[^`]*@someone[^`]*`; it must stay as written$/)
+      assert.match(fix(dir, 'F1').reason, /^the repair changed the reproduction test `[^`]*example\.com[^`]*`; it must stay as written$/)
       rmSync(join(dir, 'fix', name))
       put(join(dir, 'evidence/F1.json'), JSON.stringify({ ...record, fix: { verdict: 'PASS', tree: git('rev-parse', 'HEAD^{tree}') } }))
     }

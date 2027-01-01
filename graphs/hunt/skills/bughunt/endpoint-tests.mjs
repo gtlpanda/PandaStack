@@ -89,7 +89,3 @@ export function restoreEndpointTests(stateDir, findings) {
     if (existsSync(`${kept}.json`)) renameSync(`${kept}.json`, record)
   }
 }
-
-// An endpoint's words as one short line of quoted text: no mention, link or heading for a page that shows the report, no control
-// character for a terminal.
-export const quoted = words => `\`${String(words ?? '').replace(/[\p{C}\p{Z}\s`]+/gu, ' ').trim().slice(0, 200)}\``

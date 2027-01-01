@@ -516,7 +516,7 @@ const openTo = row => row?.assignedTo ? ` (assigned to ${row.assignedTo})` : dec
 // one above LOW was found but never checked, a HIGH or CRITICAL one could not be reproduced, a lens was not fully
 // covered (declined or not), or acceptance has not passed; pass otherwise.
 export function disposition(ledger) {
-  if (ledger.status && ledger.status !== 'done') return { disposition: 'manual_review', because: [`the last run stopped: ${ledger.reason || ledger.status}`] }
+  if (ledger.status && ledger.status !== 'done') return { disposition: 'manual_review', because: [`the last run stopped: ${stopReason(ledger)}`] }
   const open = (ledger.findings || []).filter(OPEN)
   const actionable = open.filter(f => ['confirmed', 'reproduced'].includes(f.verification_status) && f.severity !== 'LOW')
   const acceptance = ledger.acceptance || []
@@ -574,6 +574,16 @@ export function metrics(ledger, truth) {
 
 // ---------- the report ----------
 
+// Words of a model nothing has checked, as one line of quoted text: no mention, link or heading for a page that shows them, no
+// control character for a terminal.
+export const quoted = (words, limit = 200) => `\`${String(words ?? '').replace(/[\p{C}\p{Z}\s`]+/gu, ' ').trim().slice(0, limit)}\``
+// What is said about a finding whose test a named endpoint writes: it can repeat the name that endpoint chose for the file. `endpoint_test`:
+// a repair read such a test, so what the repair said stays quoted when another test takes its place.
+const fromEndpoint = f => Boolean(f?.reproduction_artifact?.endpoint || f?.endpoint_test)
+export const told = (f, words) => fromEndpoint(f) ? quoted(words, Infinity) : words
+// The same for why a run stopped, which can be about any of its findings.
+const stopReason = ledger => told((ledger.findings || []).find(fromEndpoint), ledger.reason || ledger.status)
+
 // Markdown for a human. Confirmed bugs, unverified findings, pre-existing ones,
 // refuted ones, and coverage each get their own section, so nothing unverified
 // reads as confirmed. Test results come only from the evidence files that
@@ -595,7 +605,7 @@ export function renderReport(ledger, evidence = {}, filesProblem = null) {
   L.push(`Disposition: **${d.disposition.replace('_', ' ')}**${d.because.length ? ` (${d.because.join(', ')})` : ''}.`)
   if (ledger.reproductionSkipReason) L.push(`Reproductions were skipped on this host. ${ledger.reproductionSkipReason}. Run the hunt on Linux with working isolation to reproduce findings.`)
   if (filesProblem) L.push(`Files were not limited: the code of the hunt's tests could write wherever your user can (${filesProblem}).`)
-  if (ledger.status && ledger.status !== 'done') L.push(`The last run stopped early: ${ledger.reason || ledger.status}.`)
+  if (ledger.status && ledger.status !== 'done') L.push(`The last run stopped early: ${stopReason(ledger)}.`)
   const declined = declinedSteps(ledger)
   if (declined.length) L.push(`Declined by the provider: ${declined.join(', ')}.`)
   if (ledger.routing) {
@@ -619,10 +629,10 @@ export function renderReport(ledger, evidence = {}, filesProblem = null) {
     L.push(`- **Status:** ${f.verification_status}; fix ${f.fix_status}`)
     const staticOnly = ['confirmed', 'contested', 'candidate'].includes(f.verification_status) ? ' Static evidence only.' : ''
     if (ra?.written === false && ra.skipped === true) L.push(`- **Reproduction:** skipped: ${ra.reason}.${staticOnly}`)
-    else if (ra && ra.verdict) L.push(`- **Reproduction:** ${ra.verdict}${ra.endpoint ? ` (test by the endpoint ${ra.endpoint})` : ''}: ${ra.reason}${ra.test_file ? ` (\`${ra.test_file}\`)` : ''}.${staticOnly}`)
+    else if (ra && ra.verdict) L.push(`- **Reproduction:** ${ra.verdict}${ra.endpoint ? ` (test by the endpoint ${ra.endpoint})` : ''}: ${told(f, ra.reason)}${ra.test_file ? ` (\`${ra.test_file}\`)` : ''}.${staticOnly}`)
     else if (ra?.written === false && (ra.declinedBy || ra.reason === DECLINED_NOTE)) L.push(`- **Reproduction:** confirmed, no reproduction: ${ra.endpoint ? `the endpoint ${ra.endpoint}` : 'provider'} declined. Static evidence only.`)
-    else if (ra && ra.written === false) L.push(`- **Reproduction:** no test written: ${ra.reason}.${staticOnly}`)
-    else if (ra && ra.written === true) L.push(`- **Reproduction:** attempted (\`${ra.test_file}\`), no verdict: ${ra.reason || 'unknown'}.${staticOnly}`)
+    else if (ra && ra.written === false) L.push(`- **Reproduction:** no test written: ${told(f, ra.reason)}.${staticOnly}`)
+    else if (ra && ra.written === true) L.push(`- **Reproduction:** attempted (\`${ra.test_file}\`), no verdict: ${told(f, ra.reason || 'unknown')}.${staticOnly}`)
     else if (staticOnly) L.push(`- **Reproduction:** not attempted.${staticOnly}`)
     L.push(`- **Trigger:** ${f.failure_scenario.trigger}`)
     L.push(`- **Path:** ${f.failure_scenario.path}`)
@@ -631,12 +641,12 @@ export function renderReport(ledger, evidence = {}, filesProblem = null) {
     for (const e of f.evidence) L.push(`- **Evidence:** \`${e.file}:${e.line}\` \`${String(e.quote).replace(/`/g, "'").slice(0, 160)}\``)
     if (f.also_reported_as && f.also_reported_as.length) L.push(`- **Also reported as:** ${f.also_reported_as.join('; ')}`)
     if (f.evidence_missing && f.evidence_missing.length) L.push(`- **Warning:** quoted evidence not found at ${f.evidence_missing.join(', ')}`)
-    if (f.root_cause) L.push(`- **Root cause:** ${f.root_cause}`)
+    if (f.root_cause) L.push(`- **Root cause:** ${told(f, f.root_cause)}`)
     const fa = f.fix_artifact
     if (f.fix_status === 'verified') L.push(`- **Fix:** verified and committed${fa && fa.commit ? ` in \`${fa.commit.slice(0, 12)}\`` : ''} on ${fa && fa.branch ? `\`${fa.branch}\`` : 'the fix worktree'}${fa && fa.attempts ? ` (attempt ${fa.attempts})` : ''}: the reproduction passes with it and fails without it, the suite passes, and an independent verifier accepted it. It is not in the PR until someone merges it there.`)
     else if (f.fix_status === 'proposed') L.push(`- **Fix:** proposed${fa && fa.commit ? ` in \`${fa.commit.slice(0, 12)}\`` : ''}: it passed the fix check, but no independent verifier has reviewed it.`)
-    else if (f.fix_status === 'unresolved') L.push(`- **Fix:** unresolved after ${fa && fa.attempts ? fa.attempts : 'every'} attempt(s)${fa && fa.last_feedback ? `: ${fa.last_feedback}` : ''}.`)
-    else if (f.fix_status === 'rejected') L.push(`- **Fix:** rejected${fa && fa.last_feedback ? `: ${fa.last_feedback}` : ''}.`)
+    else if (f.fix_status === 'unresolved') L.push(`- **Fix:** unresolved after ${fa && fa.attempts ? fa.attempts : 'every'} attempt(s)${fa && fa.last_feedback ? `: ${told(f, fa.last_feedback)}` : ''}.`)
+    else if (f.fix_status === 'rejected') L.push(`- **Fix:** rejected${fa && fa.last_feedback ? `: ${told(f, fa.last_feedback)}` : ''}.`)
     if (tests.length) for (const r of tests) L.push(`- **Test run:** ${r.arm || r.kind || 'run'}: exit ${r.exit}${r.verdict ? `, ${r.verdict}` : ''}`)
     else L.push('- **Test runs:** none recorded')
   }

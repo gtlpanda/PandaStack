@@ -90,9 +90,11 @@ tests of the confirmed findings: `--reproduce-on <endpoint>`, a name under
   prints this first.
 - A git remote whose address holds a login stops such a hunt before it starts, also when the
   login comes from an `insteadOf` in your own git settings.
-- What the endpoint writes is data. Other agents get the name of its test only as
-  `evidence.mjs` accepted it, in a marked block, and its own words appear only as one short
-  quoted line in the log and the report.
+- What the endpoint writes is data. Its test must be of a kind some runner knows, and what its
+  name adds to the folders of the repository may hold only letters, digits, `_`, `.` and `-`.
+  Other agents get that name only as `evidence.mjs` accepted it, in a marked block. Its own
+  words appear only as one short quoted line in the log and the report, and so does all that
+  the report says about such a test and its repair.
 - The step gets no login or key from your environment, and none of your Codex settings or
   instructions. A proxy whose address holds a login is left out too.
 - The next hunt moves the endpoint's tests and their evidence to `endpoint-tests/` beside the

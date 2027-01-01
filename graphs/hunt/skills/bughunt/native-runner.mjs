@@ -15,12 +15,12 @@ import { nativeCommonDirectory } from './native-status.mjs';
 import { declinedStart, earlierDeclines } from './earlier-declines.mjs';
 import { archivePath, readHunt } from './land.mjs';
 import { huntGraphInput } from './intake.mjs';
-import { markEndpointTest, quoted, restoreEndpointTests, setAsideEndpointTests } from './endpoint-tests.mjs';
-import { declaredTest, reproductionRules, sandboxEnv } from './evidence.mjs';
+import { markEndpointTest, restoreEndpointTests, setAsideEndpointTests } from './endpoint-tests.mjs';
+import { acceptEndpointTest, reproductionRules, sandboxEnv } from './evidence.mjs';
 import { toolkitVersion } from './toolkit-version.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { types } from 'node:util';
-import { DECLINED_NOTE, PROVIDERS, emptyLedger, readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence, filesNotLimited } from '../../../../core/skills/findings/findings.mjs';
+import { DECLINED_NOTE, PROVIDERS, emptyLedger, readLedger, saveRun, writeLedger, missingEvidence, quoted, renderReport, readEvidence, filesNotLimited } from '../../../../core/skills/findings/findings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../../../..');
@@ -428,7 +428,7 @@ async function runHuntSteps({ repo, tree, configDir, stateDir, mode = 'fix', fix
     // Nothing of its answer goes on as it was written: the name of its test is the one evidence.mjs accepts, and its reason is quoted.
     const fromEndpoint = (value, dir, testId) => {
       if (!value.written) return { written: false, test_file: '', how_it_fails: '', reason: `the endpoint ${endpoint.name} wrote none: ${quoted(value.reason || 'no reason given')}` };
-      const { testFile, problem } = declaredTest(dir);
+      const { testFile, problem } = acceptEndpointTest(dir, repo, intake.target.head);
       return problem ? noTest(`its test cannot be used: ${quoted(problem)}`) : { written: true, test_file: testFile, test_id: testId, how_it_fails: '', reason: '' };
     };
     const end = followUp ? followUpsEnd : endpoint ? endpointEnd : deadline;
@@ -518,7 +518,7 @@ async function runHuntSteps({ repo, tree, configDir, stateDir, mode = 'fix', fix
   // Codex declined at this commit before: neither is hunted here. recordDeclined names the second kind for what they are.
   const gaps = earlier.lenses.filter(lens => !elsewhere[lens]);
   const left = { ...Object.fromEntries(gaps.map(lens => [lens, PROVIDERS.find(name => name !== 'codex')])), ...elsewhere };
-  const args = { repo, tree, configDir, stateDir, mode, fixBranch, leadAlone: true, provider: 'codex', declined, reproductionRules: reproductionRules(),
+  const args = { repo, tree, configDir, stateDir, mode, fixBranch, leadAlone: true, provider: 'codex', declined, reproductionRules: reproductionRules({ endpoint: Boolean(reproduceOn) }),
     ...(reproduceOn ? { reproducerEndpoint: reproduceOn.name } : {}),
     ...(Object.keys(left).length ? { elsewhere: left } : {}), ...(earlier.reproductions.length ? { declinedReproductions: earlier.reproductions, declinedOn: earlier.endpoint } : {}),
     ...(earlier.unproven.length ? { unprovenReproductions: earlier.unproven } : {}) };

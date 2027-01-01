@@ -1134,6 +1134,7 @@ if (MODE !== 'discover') {
 // fix worktree is unusable), or null.
 async function repairOne(f) {
   const id = f.finding_id
+  if (f.reproduction_artifact?.endpoint) f.endpoint_test = true
   let feedback = null
   for (let attempt = 1; attempt <= MAX_REPAIR_ATTEMPTS; attempt += 1) {
     if (f.fix_status !== 'proposed') transition(f, 'fix_status', 'proposed', `repair attempt ${attempt}`)

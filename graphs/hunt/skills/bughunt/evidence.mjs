@@ -45,9 +45,9 @@ import { invocation, reference, verifyManifest, noSymlinks, STEP_LIMIT } from '.
 import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
 import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
-import { addFilesNotLimited, readLedger, readRegularFile, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
+import { addFilesNotLimited, quoted, readLedger, readRegularFile, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
 import { CHECK_FILES, PRIVATE_FILES, pnpmStore, privateFilesArgs, temporaryFolder } from './private-files.mjs'
-import { quoted, restoreEndpointTests } from './endpoint-tests.mjs'
+import { restoreEndpointTests } from './endpoint-tests.mjs'
 import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
 export const VERDICTS = ['REPRODUCED', 'PREEXISTING', 'NOT_REPRODUCED', 'ERROR']
@@ -178,8 +178,8 @@ export function testFileProblems(testFile) {
   return p
 }
 
-// A path in a reason or a commit message: as it is when it is plain, else quoted.
-const named = path => /^[\w./-]+$/.test(path) ? path : quoted(path)
+// A path in a reason or a commit message: as it is when it is plain, else quoted. A page can make a link of one that starts with www.
+const named = path => /^(?!www\.)[\w./-]+$/i.test(path) ? path : quoted(path)
 
 // The test that repro.json in a finding's folder names: {testFile}, or {problem} when no check would run it. The step that wrote it
 // may have left a pipe there, which a plain read would wait for.
@@ -188,6 +188,25 @@ export function declaredTest(dir) {
   try { spec = JSON.parse(readRegularFile(join(dir, 'repro.json'))) } catch (e) { return { problem: `no readable repro.json: ${quoted(e.message)}` } }
   const testFile = spec && spec.test_file, problems = testFileProblems(testFile)
   return problems.length ? { problem: problems.join('; ') } : { testFile }
+}
+
+// The same for a test that a named endpoint wrote. Nothing vouches for the name it chose, so a runner must know the kind of file, and
+// what the name adds to the folders the commit has must be plain. A folder that is there keeps its name, such as packages/@scope.
+// The name is then written down by the host: the endpoint's repro.json can be a link to a file that changes later.
+export function acceptEndpointTest(dir, repo, head) {
+  const { testFile, problem } = declaredTest(dir)
+  if (problem) return { problem }
+  if (!hasRunner(testFile)) return { problem: `no runner knows the kind of file ${quoted(testFile)}` }
+  const parts = testFile.split('/')
+  // With the slash at the end only a folder is there. Without it Git can read the last part as the id of another object (x-g<id>).
+  const isFolder = count => git(repo, ['cat-file', '-e', `${head}:${parts.slice(0, count).join('/')}/`]).ok
+  let there = 0
+  while (there < parts.length && isFolder(there + 1)) there += 1
+  if (!parts.slice(there).every(part => /^[\w.-]+$/.test(part))) return { problem: `${ADDED_NAME} may be in what test_file adds to the repository, got ${quoted(testFile)}` }
+  const spec = join(dir, 'repro.json')
+  rmSync(spec)
+  writeFileSync(spec, JSON.stringify({ test_file: testFile }), { flag: 'wx' })
+  return { testFile }
 }
 
 // Whether a tool is installed, asked where no code under review can answer: from
@@ -207,11 +226,15 @@ export function packageDirOf(testFile, dir) {
   return d
 }
 
+const ADDED_NAME = 'only letters, digits, "_", "." and "-"'
+const JS_FILE = /^\.(m|c)?(j|t)s$/
+const hasRunner = testFile => JS_FILE.test(extname(testFile)) || extname(testFile) === '.py' || testFile.endsWith('_test.go')
+
 // The command for one test file, chosen from its language and the exported
 // tree's own setup. Returns {argv, cwd} or {error}.
 export function runnerFor(testFile, dir) {
   const ext = extname(testFile)
-  if (/^\.(m|c)?(j|t)s$/.test(ext)) {
+  if (JS_FILE.test(ext)) {
     const pkgDir = packageDirOf(testFile, dir)
     const root = pkgDir === '.' ? dir : join(dir, pkgDir)
     const rel = pkgDir === '.' ? testFile : testFile.slice(pkgDir.length + 1)
@@ -231,7 +254,7 @@ export function runnerFor(testFile, dir) {
     if (!toolInstalled('go', ['version'])) return { error: 'go is not installed' }
     return { argv: ['go', 'test', `./${dirname(testFile)}`], cwd: dir }
   }
-  return { error: `no runner for ${ext || 'files without an extension'}` }
+  return { error: `no runner for ${ext ? named(ext) : 'files without an extension'}` }
 }
 
 // A fresh copy of the commit or tree `sha` in `dir`, every file exactly as git
@@ -475,8 +498,8 @@ function unsafeTestPath(dir, testFile) {
     cur = join(cur, part)
     let st
     try { st = lstatSync(cur) } catch { return null }
-    if (st.isSymbolicLink()) return `${relative(dir, cur)} is a symlink in this commit`
-    if (cur !== join(dir, testFile) && !st.isDirectory()) return `${relative(dir, cur)} is a file in this commit, not a directory`
+    if (st.isSymbolicLink()) return `${named(relative(dir, cur))} is a symlink in this commit`
+    if (cur !== join(dir, testFile) && !st.isDirectory()) return `${named(relative(dir, cur))} is a file in this commit, not a directory`
   }
   return null
 }
@@ -588,8 +611,8 @@ export function verdictOf(head, base) {
 
 // How a reproduction is run and judged, in words, for a reproducer that cannot run it: in a native hunt the host does.
 // It sits beside linkDeps, runnerFor, captureRun and verdictOf because it describes them; tests/reproduction-rules.test.mjs
-// checks it against them.
-export function reproductionRules({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+// checks it against them. endpoint: a named endpoint writes the test.
+export function reproductionRules({ timeoutMs = DEFAULT_TIMEOUT_MS, endpoint = false } = {}) {
   return `The host runs your test after you finish, so you have no check command. How it runs:
   - Where: a fresh copy of the repository at the head with your test file added, then, if the test fails there with your
     marker, one at the merge-base.
@@ -598,7 +621,8 @@ export function reproductionRules({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   - Command, chosen from the test file's extension. .js, .mjs, .cjs, .ts, .mts and .cts run from the nearest folder with a
     package.json: vitest if that package.json lists it, else jest if it lists it, else \`node --test <file>\`. .py runs
     \`python3 -m pytest <file>\` and _test.go runs \`go test\` on the test's folder, both from the repository root.
-    Nothing else runs: a .tsx or .jsx test is an ERROR, so write a component's test without JSX, in a .ts or .js file.
+    Nothing else runs: a .tsx or .jsx test is an ERROR, so write a component's test without JSX, in a .ts or .js file.${endpoint ? `
+  - Name: the file, and any folder you add, may hold ${ADDED_NAME}. Folders that exist keep their names.` : ''}
   - Files: your test can write in its copy of the repository and in TMPDIR. The home folder is a copy that ends with the
     run, or read-only. Everything else is read-only wherever this machine can make it so. Shared folders such as /tmp
     start empty. The copy of the repository can lie at /work/suite: use relative paths.

@@ -137,7 +137,9 @@ finding, to the endpoint. Every other step stays on the account's own provider.
 - **A login in the address of a git remote** refuses the endpoint before anything is prepared, and names the remote, never the
   address. The user's own git settings count too (`url.<address>.insteadOf`). The user name of an SSH address is no login.
 - **Its answer is data.** The name of its test is the one in `repro.json` that `evidence.mjs` accepts, which holds no control
-  character and no backtick; the name in the answer is not used. The reasons of `evidence.mjs` quote it. Its other words are kept only as one quoted line of at most 200
+  character and no backtick; the name in the answer is not used. A runner must know the kind of file, and what the name adds to the
+  folders of the commit holds only letters, digits, `_`, `.` and `-`. The reasons of `evidence.mjs` quote it unless it is plain. The
+  report quotes every sentence about such a test and its repair, whoever built it. The host then writes `repro.json` again itself. Its other words are kept only as one quoted line of at most 200
   characters, for the log and the report. The repairer and the fix verifier get the test's names in a fenced block.
 - **The argv** is `codexExecArgs` with the endpoint and its `reproducer` role, and with `--ignore-user-config`, unlike the
   hunt's other steps. Without it Codex 0.177.4 sent the endpoint an Authorization header that the user's own settings

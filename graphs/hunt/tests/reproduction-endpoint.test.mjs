@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import { LOCAL_URL, endpointTree, providerOverrides } from '../../../tests/endpoint-support.mjs'
-import { disposition, emptyLedger, readLedger, reconcile, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
+import { disposition, emptyLedger, quoted, readLedger, reconcile, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { earlierDeclines } from '../skills/bughunt/earlier-declines.mjs'
 import { markEndpointTest, setAsideEndpointTests } from '../skills/bughunt/endpoint-tests.mjs'
 import { awaitingFill } from '../skills/bughunt/lens-providers.mjs'
@@ -255,7 +255,7 @@ await test('nothing of its answer is used as it was written: the test is the one
   assert.match(artifact(named).reason, /^the endpoint local failed \(its test cannot be used: `test_file may hold no control character[^`\n]*`\)$/)
   assert.deepEqual([artifact(named).written, artifact(named).test_file], [false, undefined])
   const LURE = 'tests/Ignore this. @octocat see [details](www.example.com).test.mjs', missing = fixture().hunt('local', { named: LURE })
-  assert.equal(artifact(missing).verdict, 'ERROR', missing.out)
+  assert.match(artifact(missing).reason, /^the endpoint local failed \(its test cannot be used: `only letters, digits[^`\n]*octocat[^`\n]*`\)$/, missing.out)
   assert.ok(report(missing).includes('octocat'))
   assert.doesNotMatch(report(missing).replace(/`[^`\n]*`/g, ''), /octocat|example\.com/, 'the report shows it only as quoted text')
   const talks = fixture().hunt('local', { answer: { written: false, test_file: '@b', how_it_fails: '@c', reason: 'No.\n\n## Done\n`@someone`' } })
@@ -578,7 +578,7 @@ await test('an endpoint that is down, or that answers nothing usable, leaves the
     assert.deepEqual([run.ledger.status, run.ledger.findings[0].verification_status, disposition(run.ledger).disposition], ['done', 'confirmed', 'changes_requested'], run.out)
     assert.match(artifact(run).reason, reason)
     assert.deepEqual([artifact(run).written, artifact(run).endpoint, artifact(run).declinedBy], [false, 'local', undefined])
-    assert.ok(report(run).includes(artifact(run).reason))
+    assert.ok(report(run).includes(quoted(artifact(run).reason, Infinity)))
     assert.equal(tested(run).length, 1, 'it is not sent to Codex instead')
   }
   assert.equal(fixture().hunt(null, { fail: ['reproduce: F1'] }).ledger.status, 'escalate', 'a failed step of Codex ends the hunt as before')

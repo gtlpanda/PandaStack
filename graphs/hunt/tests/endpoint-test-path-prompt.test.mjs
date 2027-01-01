@@ -91,11 +91,13 @@ await test('it is no part of the instructions of the repairer or the fix verifie
     writeFileSync(at('--output-last-message'), JSON.stringify(answer(role, opts.env.PANDASTACK_HUNT_LABEL, JSON.parse(readFileSync(at('--output-schema'), 'utf8')), opts.cwd)))
     return 0
   }
-  await runNativeHunt({ repo: f.repo, tree: join(f.prep.stateDir, 'tree'), stateDir: f.prep.stateDir, config: f.config, mode: 'fix', fixBranch: f.prep.branch,
+  const { ledger } = await runNativeHunt({ repo: f.repo, tree: join(f.prep.stateDir, 'tree'), stateDir: f.prep.stateDir, config: f.config, mode: 'fix', fixBranch: f.prep.branch,
     reproduceOn: { name: 'local', baseUrl: LOCAL_URL }, processRunner, log: line => logs.push(line), isolationProbe: () => ({ pidns: true }) })
 
   // The text is an endpoint's only if the reproducer, and no other step, ran there.
   assert.deepEqual(sent.filter(call => providerOverrides(call.argv).length).map(call => call.role), ['reproducer'], `the endpoint writes the test\n${logs.join('\n')}`)
+  assert.equal(ledger.findings[0].endpoint_test, true, 'the ledger keeps that a repair read the test of an endpoint')
+  assert.match(sent.find(call => call.role === 'reproducer').prompt, /may hold only letters, digits/)
   const told = sent.filter(call => call.role !== 'reproducer' && instructions(call.prompt).includes(PLANTED)).map(call => call.role)
   assert.deepEqual(told, [], `BUGHUNT-F3 the endpoint's test_file text is in the instructions of: ${told.join(', ')}`)
 })
