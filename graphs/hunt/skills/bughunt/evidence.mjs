@@ -36,7 +36,7 @@
 // committed. Every git call in the fix worktree runs without hooks or
 // fsmonitor, in the sandbox environment.
 // Exit 0 when it ran, 1 on an error it could not run past, 2 on usage.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync, copyFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync, copyFileSync, readSync, writeSync } from 'node:fs'
 import { join, dirname, extname, normalize, relative, basename, resolve, isAbsolute, delimiter, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -45,8 +45,9 @@ import { invocation, reference, verifyManifest, noSymlinks, STEP_LIMIT } from '.
 import { git as rawGit } from '../../../build/skills/build-app/driver/proc.mjs'
 import { packageDirs } from '../../../../core/skills/verify/packages.mjs'
 import { TEST_FILE } from '../../../build/skills/build-app/driver/checks.mjs'
-import { addFilesNotLimited, readLedger, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
+import { addFilesNotLimited, quoted, readLedger, readRegularFile, writeLedger, reconcile, reconcileFix } from '../../../../core/skills/findings/findings.mjs'
 import { CHECK_FILES, PRIVATE_FILES, pnpmStore, privateFilesArgs, temporaryFolder } from './private-files.mjs'
+import { restoreEndpointTests } from './endpoint-tests.mjs'
 import { listed, redTests } from './red-tests.mjs'
 import { shellWords } from '../../../autobuild/tool/lib/shell-words.mjs'
 
@@ -170,10 +171,46 @@ export const markerFor = id => `BUGHUNT-${id}`
 export function testFileProblems(testFile) {
   if (typeof testFile !== 'string' || !testFile.trim()) return ['repro.json has no test_file']
   const p = []
-  if (testFile.startsWith('/') || testFile.includes('\\') || testFile.includes('\0') || normalize(testFile) !== testFile || testFile.split('/').includes('..')) p.push(`test_file must be a plain repo-relative path, got ${JSON.stringify(testFile)}`)
-  if (testFile.split('/').some(part => part.startsWith('-'))) p.push(`no part of test_file may start with "-", got ${JSON.stringify(testFile)}`)
-  if (!TEST_FILE.test(testFile)) p.push(`test_file must be a test file by this repo's naming (tests/, __tests__/, *.test.*, *_test.go, test_*.py), got ${JSON.stringify(testFile)}`)
+  if (testFile.startsWith('/') || testFile.includes('\\') || testFile.includes('\0') || normalize(testFile) !== testFile || testFile.split('/').includes('..')) p.push(`test_file must be a plain repo-relative path, got ${quoted(testFile)}`)
+  if (testFile.split('/').some(part => part.startsWith('-'))) p.push(`no part of test_file may start with "-", got ${quoted(testFile)}`)
+  // The name goes into reports and into other agents' prompts, so it is one plain line there.
+  if (/[\p{C}\p{Zl}\p{Zp}`]/u.test(testFile)) p.push(`test_file may hold no control character and no backtick, got ${quoted(testFile)}`)
+  if (!TEST_FILE.test(testFile)) p.push(`test_file must be a test file by this repo's naming (tests/, __tests__/, *.test.*, *_test.go, test_*.py), got ${quoted(testFile)}`)
   return p
+}
+
+// A path in a reason or a commit message: as it is when it is plain, else quoted. A page can make a link of one that starts with www.
+const named = path => /^(?!www\.)[\w./-]+$/i.test(path) ? path : quoted(path)
+
+// The test that repro.json in a finding's folder names: {testFile}, or {problem} when no check would run it. The step that wrote it
+// may have left a pipe there, which a plain read would wait for.
+export function declaredTest(dir, read = name => readRegularFile(join(dir, name))) {
+  let spec
+  try { spec = JSON.parse(read('repro.json')) } catch (e) { return { problem: `no readable repro.json: ${quoted(e.message)}` } }
+  const testFile = spec && spec.test_file, problems = testFileProblems(testFile)
+  return problems.length ? { problem: problems.join('; ') } : { testFile }
+}
+
+// A file in the folder a named endpoint worked in, which can hold anything: a link to a file of the user, a pipe, a file without end.
+function readInside(dir, name, mostBytes) {
+  if (realpathSync(join(dir, name)) !== join(realpathSync(dir), name)) throw new Error('there is a link on the way to it')
+  return readRegularFile(join(dir, name), mostBytes)
+}
+
+// The same for a test that a named endpoint wrote: {testFile, text}, or {problem}. Nothing vouches for the name it chose, so a runner must
+// know the kind of file, and what the name adds to the folders the commit has must be plain. A folder that is there keeps its name, such as
+// packages/@scope. The host writes down what this returns (keepEndpointTest), and nothing else from that folder is used.
+export function acceptEndpointTest(dir, repo, head) {
+  const { testFile, problem } = declaredTest(dir, name => readInside(dir, name, MAX_TEST_BYTES))
+  if (problem) return { problem }
+  if (!hasRunner(testFile)) return { problem: `no runner knows the kind of file ${quoted(testFile)}` }
+  const parts = testFile.split('/')
+  // With the slash at the end only a folder is there. Without it Git can read the last part as the id of another object (x-g<id>).
+  const isFolder = count => git(repo, ['cat-file', '-e', `${head}:${parts.slice(0, count).join('/')}/`]).ok
+  let there = 0
+  while (there < parts.length && isFolder(there + 1)) there += 1
+  if (!parts.slice(there).every(part => /^[\w.-]+$/.test(part))) return { problem: `${ADDED_NAME} may be in what test_file adds to the repository, got ${quoted(testFile)}` }
+  try { return { testFile, text: readInside(dir, join('files', testFile), MAX_TEST_BYTES) } } catch (e) { return { problem: `the test ${quoted(testFile)} cannot be read: ${quoted(e.message)}` } }
 }
 
 // Whether a tool is installed, asked where no code under review can answer: from
@@ -193,11 +230,15 @@ export function packageDirOf(testFile, dir) {
   return d
 }
 
+const ADDED_NAME = 'only letters, digits, "_", "." and "-"'
+const JS_FILE = /^\.(m|c)?(j|t)s$/
+const hasRunner = testFile => JS_FILE.test(extname(testFile)) || extname(testFile) === '.py' || testFile.endsWith('_test.go')
+
 // The command for one test file, chosen from its language and the exported
 // tree's own setup. Returns {argv, cwd} or {error}.
 export function runnerFor(testFile, dir) {
   const ext = extname(testFile)
-  if (/^\.(m|c)?(j|t)s$/.test(ext)) {
+  if (JS_FILE.test(ext)) {
     const pkgDir = packageDirOf(testFile, dir)
     const root = pkgDir === '.' ? dir : join(dir, pkgDir)
     const rel = pkgDir === '.' ? testFile : testFile.slice(pkgDir.length + 1)
@@ -217,7 +258,7 @@ export function runnerFor(testFile, dir) {
     if (!toolInstalled('go', ['version'])) return { error: 'go is not installed' }
     return { argv: ['go', 'test', `./${dirname(testFile)}`], cwd: dir }
   }
-  return { error: `no runner for ${ext || 'files without an extension'}` }
+  return { error: `no runner for ${ext ? named(ext) : 'files without an extension'}` }
 }
 
 // A fresh copy of the commit or tree `sha` in `dir`, every file exactly as git
@@ -347,6 +388,27 @@ function armCapture(workDir,name){
   const {stateDir,root}=prepareCaptureDirectories(dirname(dirname(workDir)))
   const dir=invocation(root),path=join(dir,name+'.out');return {stateDir,dir,path}
 }
+// Runs a command of the sandbox whose relay writes the output of the run. What the sandbox itself says goes to a file of its
+// own: a shell in it can warn at each start, and the receipt counts only what the relay wrote. Without a receipt the run did
+// not start or was cut, and the sandbox can say why.
+function spawnCaptured(capture, argv, options) {
+  const out = openSync(capture.path, 'wx', 0o600)
+  try {
+    const err = openSync(join(capture.dir, 'sandbox.err'), 'wx+', 0o600)
+    try {
+      const result = spawnSync(argv[0], argv.slice(1), { ...options, stdio: ['ignore', out, err], killSignal: 'SIGKILL' })
+      if (!existsSync(join(capture.dir, 'capture.json'))) writeSync(out, endOf(err))
+      return result
+    } finally { closeSync(err) }
+  } finally { closeSync(out) }
+}
+// The last 64 KB of an open file. The run can write in the folder of these files, so the name can lead to any file of the user
+// by now: only what was opened before the run is read.
+function endOf(fd) {
+  const { size } = fstatSync(fd), text = Buffer.alloc(Math.min(size, 65536))
+  return text.subarray(0, readSync(fd, text, 0, text.length, size - text.length))
+}
+
 function captureResult(capture,result){
   const path=join(capture.dir,'capture.json');if(!existsSync(path))return {complete:false,error:result.status===124||result.status===137||result.signal==='SIGKILL'||result.error?.code==='ETIMEDOUT'?null:'Evidence capture receipt is unavailable'}
   try{noSymlinks(path);if(lstatSync(path).size>1024)throw new Error('Capture receipt too large');const receipt=JSON.parse(readFileSync(path,'utf8'));if(receipt.schemaVersion!==1||typeof receipt.complete!=='boolean'||!Number.isInteger(receipt.exitCode)||receipt.exitCode!==result.status||receipt.bytes!==lstatSync(capture.path).size)throw new Error('Invalid capture receipt');return {complete:receipt.complete,error:receipt.complete?null:'Evidence capture did not complete'};}catch{return {complete:false,error:'Evidence capture receipt is invalid'}}
@@ -464,8 +526,8 @@ function unsafeTestPath(dir, testFile) {
     cur = join(cur, part)
     let st
     try { st = lstatSync(cur) } catch { return null }
-    if (st.isSymbolicLink()) return `${relative(dir, cur)} is a symlink in this commit`
-    if (cur !== join(dir, testFile) && !st.isDirectory()) return `${relative(dir, cur)} is a file in this commit, not a directory`
+    if (st.isSymbolicLink()) return `${named(relative(dir, cur))} is a symlink in this commit`
+    if (cur !== join(dir, testFile) && !st.isDirectory()) return `${named(relative(dir, cur))} is a file in this commit, not a directory`
   }
   return null
 }
@@ -529,14 +591,12 @@ function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker, runs, f
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--',...runner.argv],seconds,files.args)
   const noteFiles = fileNote(capture.stateDir, files)
   noteFiles()
-  const fd = openSync(outFile, 'wx',0o600)
   const run = startRecord(runs, { ...fields, ...filesFields(files) })
   const started = Date.now()
   let r
   try {
-    r = spawnSync(argv[0], argv.slice(1), { cwd: runner.cwd, env: packagesEnv(files), stdio: ['ignore', fd, fd], timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs, killSignal: 'SIGKILL' })
+    r = spawnCaptured(capture, argv, { cwd: runner.cwd, env: packagesEnv(files), timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs })
   } finally {
-    closeSync(fd)
     noteFiles()
   }
   const captured=captureResult(capture,r)
@@ -577,8 +637,8 @@ export function verdictOf(head, base) {
 
 // How a reproduction is run and judged, in words, for a reproducer that cannot run it: in a native hunt the host does.
 // It sits beside linkDeps, runnerFor, captureRun and verdictOf because it describes them; tests/reproduction-rules.test.mjs
-// checks it against them.
-export function reproductionRules({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+// checks it against them. endpoint: a named endpoint writes the test.
+export function reproductionRules({ timeoutMs = DEFAULT_TIMEOUT_MS, endpoint = false } = {}) {
   return `The host runs your test after you finish, so you have no check command. How it runs:
   - Where: a fresh copy of the repository at the head with your test file added, then, if the test fails there with your
     marker, one at the merge-base.
@@ -587,7 +647,8 @@ export function reproductionRules({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   - Command, chosen from the test file's extension. .js, .mjs, .cjs, .ts, .mts and .cts run from the nearest folder with a
     package.json: vitest if that package.json lists it, else jest if it lists it, else \`node --test <file>\`. .py runs
     \`python3 -m pytest <file>\` and _test.go runs \`go test\` on the test's folder, both from the repository root.
-    Nothing else runs: a .tsx or .jsx test is an ERROR, so write a component's test without JSX, in a .ts or .js file.
+    Nothing else runs: a .tsx or .jsx test is an ERROR, so write a component's test without JSX, in a .ts or .js file.${endpoint ? `
+  - Name: the file, and any folder you add, may hold ${ADDED_NAME}. Folders that exist keep their names.` : ''}
   - Files: your test can write in its copy of the repository and in TMPDIR. The home folder is a copy that ends with the
     run, or read-only. Everything else is read-only wherever this machine can make it so. Shared folders such as /tmp
     start empty. The copy of the repository can lie at /work/suite: use relative paths.
@@ -709,17 +770,14 @@ export function repro(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     return { id, verdict, reason, runs: stored, lines }
   }
   const dir = join(stateDir, 'repro', id)
-  let spec
-  try { spec = JSON.parse(readFileSync(join(dir, 'repro.json'), 'utf8')) } catch (e) { return done('ERROR', `no readable repro.json in ${dir}: ${e.message}`) }
-  const testFile = spec && spec.test_file
-  const problems = testFileProblems(testFile)
-  if (problems.length) return done('ERROR', problems.join('; '))
+  const { testFile, problem } = declaredTest(dir)
+  if (problem) return done('ERROR', problem)
   const source = join(dir, 'files', testFile)
   let st
-  try { st = lstatSync(source) } catch { return done('ERROR', `the test is missing at ${source}`) }
-  if (!st.isFile()) return done('ERROR', `the test at ${source} must be a regular file, not a link or directory`)
-  if (st.size > MAX_TEST_BYTES) return done('ERROR', `the test is ${st.size} bytes; the limit is ${MAX_TEST_BYTES}`)
-  if (git(intake.repo, ['cat-file', '-e', `${intake.target.head}:${testFile}`]).ok) return done('ERROR', `${testFile} already exists at the head: a reproduction is a new file`)
+  try { st = lstatSync(source) } catch { return done('ERROR', `the test is missing: ${quoted(testFile)}`, { test_file: testFile }) }
+  if (!st.isFile()) return done('ERROR', `the test ${quoted(testFile)} must be a regular file, not a link or directory`, { test_file: testFile })
+  if (st.size > MAX_TEST_BYTES) return done('ERROR', `the test is ${st.size} bytes; the limit is ${MAX_TEST_BYTES}`, { test_file: testFile })
+  if (git(intake.repo, ['cat-file', '-e', `${intake.target.head}:${testFile}`]).ok) return done('ERROR', `${quoted(testFile)} already exists at the head: a reproduction is a new file`, { test_file: testFile })
   // The reproducer may write only its own directory; a changed analysis tree
   // means it wrote where the code under review lives.
   if (intake.tree && existsSync(intake.tree)) {
@@ -757,6 +815,7 @@ export function recheck(stateDir, opts = {}) {
   const intake = readIntake(stateDir)
   const ledgerFile = join(stateDir, 'ledger.json')
   let ledger = readLedger(ledgerFile, intake.key)
+  restoreEndpointTests(stateDir, ledger.findings)
   const lines = []
   const corrected = []
   let checked = 0
@@ -922,28 +981,34 @@ function runSuite(repo, sha, arm, workDir, name, timeLeft, runs) {
 // A suite can test with older commits of its repo. The export has one commit; with this it can also read what the repo
 // holds, by name. Its own history stays that one commit. Not where the run does not see all of it, such as for a worktree of
 // a repo in a shared folder: Git would then complain at each command. So Git first looks for one commit in the same sandbox,
-// without the user's settings, which can give warnings of their own. It cannot notice a borrowed store that the run sees as
+// without the user's settings, which can give warnings of their own. Only what Git itself says counts, which comes on stdout:
+// on stderr a shell of the sandbox can warn too, for example of a locale that is not installed. It cannot notice a borrowed store that the run sees as
 // an empty folder, which takes a repo that lies inside that store. The path is not quoted, because `git clone` copies this
 // line and takes a quoted path for a relative one.
+// Returns null, or why the suite cannot read the older commits.
 function linkHistory(repo, dir, files) {
   const objects = realpathSync(objectDirectory(repo, sandboxEnv())), link = join(dir, '.git', 'objects', 'info', 'alternates')
-  if (objects.includes('\n')) return
+  if (objects.includes('\n')) return 'the path of its objects has a line break'
   writeFileSync(link, objects + '\n', { flag: 'wx' })
-  const argv = wrap(['git', 'cat-file', '-e', 'HEAD'], 10, files.args)
-  const tried = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { ...suiteEnv(files), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' })
-  if (tried.status !== 0 || tried.stderr !== '') rmSync(link)
+  const reasonOf = text => text?.match(/^(?:fatal|error): .*/m)?.[0] ?? text?.trim().split('\n', 1)[0], lastOf = text => text?.trim().split('\n').at(-1)
+  const argv = wrap(['sh', '-c', 'exec git cat-file -e HEAD 2>&1'], 10, files.args)
+  const tried = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { ...suiteEnv(files), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' }, encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' })
+  if (tried.status === 0 && tried.stdout === '') return null
+  rmSync(link)
+  const silent = [`Git did not end well (${tried.error?.code ?? tried.signal ?? tried.status})`, lastOf(tried.stderr)].filter(Boolean).join(': ')
+  return (reasonOf(tried.stdout) || silent).slice(0, 300)
 }
 function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
   const capture=armCapture(workDir,name),outFile=capture.path,verifyRoot=join(capture.dir,'verify')
   const files=limitFiles([dir,capture.dir],repo)
-  linkHistory(repo,dir,files)
+  const historyProblem=linkHistory(repo,dir,files)
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds,files.args)
   mkdirSync(verifyRoot,{mode:0o700})
   const noteFiles=fileNote(capture.stateDir,files)
   noteFiles()
-  const fd=openSync(outFile,'wx',0o600),run=startRecord(runs,{...fields,...filesFields(files)}),started=Date.now();let r
-  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd);noteFiles()}
+  const run=startRecord(runs,{...fields,...filesFields(files),...(historyProblem?{history_problem:historyProblem}:{})}),started=Date.now();let r
+  try{r=spawnCaptured(capture,argv,{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},timeout:(seconds+15)*1000})}finally{noteFiles()}
   const lines=readFileSync(outFile,'utf8').trimEnd().split('\n'),last=lines.at(-1)||''
   const failing=lines.map(l=>l.match(/^  \[(\d+)\] (.+)$/)).filter(m=>m&&m[1]!=='0').map(m=>m[2])
   const timedOut=Boolean(r.error?.code==='ETIMEDOUT'||((r.signal==='SIGKILL'||r.status===137||r.status===124)&&Date.now()-started>=seconds*1000-100))
@@ -1022,11 +1087,11 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
   // exists, which is how a counterfeit fix makes a suite pass.
   for (const c of changes) {
     if (repro && c.path === repro.testFile) {
-      if (!existsSync(join(wt.dir, c.path)) || !readFileSync(join(wt.dir, c.path)).equals(repro.text)) return out('FAIL', `the repair changed the reproduction test ${c.path}; it must stay as written`)
+      if (!existsSync(join(wt.dir, c.path)) || !readFileSync(join(wt.dir, c.path)).equals(repro.text)) return out('FAIL', `the repair changed the reproduction test ${named(c.path)}; it must stay as written`)
       continue
     }
     const existed = wgit(wt.dir, ['cat-file', '-e', `HEAD:${c.path}`]).ok
-    if (existed && TEST_FILE.test(c.path)) return out('FAIL', `the repair changed an existing test, ${c.path}; a fix may add tests, never edit or delete one`)
+    if (existed && TEST_FILE.test(c.path)) return out('FAIL', `the repair changed an existing test, ${named(c.path)}; a fix may add tests, never edit or delete one`)
     if (existed && SUITE_FILE.test(c.path)) return out('FAIL', `the repair changed ${c.path}, which defines what the suite runs; a fix never edits it`)
   }
   const source = changes.filter(c => !TEST_FILE.test(c.path))
@@ -1034,7 +1099,7 @@ export function fix(stateDir, id, { timeoutMs = DEFAULT_TIMEOUT_MS, suiteTimeout
   // The reproduction joins the change as its regression test, at a path no
   // earlier fix already took.
   if (repro) {
-    if (wgit(wt.dir, ['cat-file', '-e', `HEAD:${repro.testFile}`]).ok) return out('BLOCKED', `${repro.testFile} already exists in the fix worktree (an earlier fix committed a test there); this reproduction needs its own path`)
+    if (wgit(wt.dir, ['cat-file', '-e', `HEAD:${repro.testFile}`]).ok) return out('BLOCKED', `${quoted(repro.testFile)} already exists in the fix worktree (an earlier fix committed a test there); this reproduction needs its own path`)
     const unsafe = unsafeTestPath(wt.dir, repro.testFile)
     if (unsafe) return out('FAIL', unsafe)
     mkdirSync(dirname(join(wt.dir, repro.testFile)), { recursive: true })
@@ -1139,7 +1204,8 @@ export function commit(stateDir, id) {
   try {
     if (stagedTree(wt.dir, work) !== checked.tree) return out('FAIL', 'the worktree changed after the fix check')
     const proof = reproFor(stateDir, id)
-    const msg = `bughunt: fix ${id}\n\n${proof.repro ? `Regression test: ${proof.repro.testFile} (fails without this change, passes with it).\n` : ''}Checked by evidence.mjs fix; see the bughunt ledger for the finding.`
+    const name = proof.repro?.testFile
+    const msg = `bughunt: fix ${id}\n\n${name ? `Regression test: ${named(name)} (fails without this change, passes with it).\n` : ''}Checked by evidence.mjs fix; see the bughunt ledger for the finding.`
     const who = wgit(wt.dir, ['config', 'user.email']).stdout.trim() ? {} : { GIT_AUTHOR_NAME: 'bughunt', GIT_AUTHOR_EMAIL: 'bughunt@localhost', GIT_COMMITTER_NAME: 'bughunt', GIT_COMMITTER_EMAIL: 'bughunt@localhost' }
     const made = wgit(wt.dir, ['commit-tree', checked.tree, '-p', wt.head, '-m', msg], who)
     if (!made.ok) return out('FAIL', `git commit-tree failed: ${made.out.trim()}`)

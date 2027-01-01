@@ -68,6 +68,45 @@ Codex uses saved CLI login and Astra/Sol model roles, with host execution replac
 the runner-model leaf. Its timeout and token accounting differ from Claude's
 USD/turn caps. See the [autobuild reference](../autobuild/tool/README.md).
 
+**A named endpoint for the tests.** Without Claude, another model can still write the
+tests of the confirmed findings: `--reproduce-on <endpoint>`, a name under
+`codex.endpoints` in `agent-config.json`. It is chosen for one hunt, before it starts.
+- Codex does every other step, in all three modes. autobuild and `/build-app` hunts have no such option yet.
+- `evidence.mjs` judges the test as always, but only `REPRODUCED` counts. With any other
+  verdict the finding stays confirmed, so an unproven model cannot clear a bug.
+- What Codex declined at a commit is never sent to an endpoint there, and what an
+  endpoint declined is never sent to it or to Codex again there: PandaStack cannot tell
+  who is behind an address. Claude may still take it with the fill.
+- A model may also refuse in plain words, which nothing marks as a decline. So a finding the
+  endpoint was asked about and did not prove is not sent to that endpoint again at that
+  commit. Codex or another endpoint may test it in the next hunt.
+- An endpoint that fails costs only the test. A step that reports nothing but errors is
+  given up after five minutes, or a quarter of its time if that is less. All steps there
+  together get at most half of the hunt's remaining time.
+- The endpoint receives each confirmed finding with how it was confirmed, the code the step
+  reads, and the commits and title under review. Codex adds the local path of the step's
+  folder, your system with its version and processor type, your shell, the date, your time
+  zone and an installation id, a new one for each step. Its model can also ask for any
+  other file your user can read, so also for the addresses of the git remotes. The hunt
+  prints this first.
+- A git remote whose address holds a login stops such a hunt before it starts, also when the
+  login comes from an `insteadOf` in your own git settings.
+- What the endpoint writes is data. Its test must be of a kind some runner knows, and what its
+  name adds to the folders of the repository may hold only letters, digits, `_`, `.` and `-`.
+  Other agents get that name only as `evidence.mjs` accepted it, in a marked block. Its own
+  words appear only as one short quoted line in the log and the report, and so does all that
+  the report says about the tests and repairs of such a hunt.
+- The step gets no login or key from your environment, and none of your Codex settings,
+  skills or instructions, also not those in your checkout. A proxy whose address holds a
+  login is left out too.
+- The step works in a folder of its own, the only place where it can write. The hunt takes
+  the one test from there and removes the folder, whatever else is in it.
+- The next hunt moves the endpoint's tests and their evidence to `endpoint-tests/` beside the
+  ledger, so another model cannot hand one in as its own. A test that proves a bug at the same
+  commit stays, and one that the ledger still names after that hunt comes back. A test Codex or
+  Claude wrote is kept there too while an endpoint writes its own for the same bug, and comes
+  back unless that hunt finishes with the endpoint's.
+
 **Leaving a lens to the other provider.** By default a Codex hunt runs every
 lens itself. To leave a lens to Claude before any hunt starts,
 set `bughuntLensProviders` in a repository's `autobuild.json`, or, for every
@@ -79,7 +118,8 @@ repository on your machine that does not set it, `~/.config/pandastack/hunt.json
 
 - `"reproduce": "claude"` leaves the tests of the confirmed findings to Claude. The findings stay confirmed, and the
   same `/bughunt --fill` command writes their tests. An untested finding above LOW blocks; one at LOW does not, so
-  such a hunt can pass before the fill.
+  such a hunt can pass before the fill. A fill whose token budget is spent before a test is tried leaves that finding
+  untested, and only a new full hunt can test it at that commit.
 - The hunt prints which file made the choice. The lens stays "not covered", so the
   hunt cannot pass until you run the `/bughunt --fill` command it prints in Claude Code.
 - The repository's setting wins; `{}` there runs every lens on Codex.
@@ -402,7 +442,8 @@ a hunter returns nothing → its lens is not_covered, and the disposition become
   - **What the suite sees of Git:** its export is a repo with one commit. It can
     also read the older commits of your repo by their id. Not when some of them
     lie outside your repo in a shared folder, such as the temporary one: that
-    can be so for a worktree or a clone made with `--shared`.
+    can be so for a worktree or a clone made with `--shared`. The record of the
+    run then has the reason in `history_problem`.
   - **A 9-minute budget.** One `fix` call has 9 minutes of wall clock in all,
     because the runner agent's Bash call allows 10. A repo whose suite takes
     longer than about 4 minutes cannot be repaired by `/bughunt`; the finding is

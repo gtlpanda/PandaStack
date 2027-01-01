@@ -52,6 +52,11 @@ printed ledger/report and `review-status.mjs` before publication. Saved Codex CL
 login is used; no Claude dependency or fallback. Model roles come from the
 project's autobuild config when present, otherwise Astra/Sol/Luna defaults.
 Codex supports time bounds and token telemetry rather than Claude USD budgets.
+`--reproduce-on <endpoint>` lets an endpoint from `agent-config.json`
+(`codex.endpoints`) write the tests of the confirmed findings; Codex does every other
+step. Pass it only when the user names the endpoint: it receives code, and the hunt
+prints what else. Only a test that proves the bug counts. With any other result the
+finding stays confirmed, as it does when the endpoint declines or fails.
 The Workflow-tool steps below apply only to Claude; all evidence, review and
 publication requirements still apply to both backends.
 

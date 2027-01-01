@@ -56,5 +56,6 @@ async function runCodexWork(config, options, track) {
 // The hunt's native runner builds its argv with core's codexExecArgs through this path (CP-09f): an import
 // under core/skills/ from bughunt would be a declared install dependency, and bughunt declares none.
 export { codexExecArgs };
+export { resolveRunEndpoint } from '../../../../core/skills/native-runtime/run-endpoint.mjs';
 // The reader lives in core; this path is kept so existing imports resolve.
 export { readCodexResult } from '../../../../core/skills/native-runtime/codex-result.mjs';

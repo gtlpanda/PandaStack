@@ -9,16 +9,37 @@ import { runNativeHunt, withNativeRepoLock } from './native-runner.mjs';
 import { prepareHunt } from './land.mjs';
 import { refusedStart } from './earlier-declines.mjs';
 import { chooseAssignments, awaitingFill, readFillAttempts } from './lens-providers.mjs';
-import { safeGit } from './git-env.mjs';
+import { gitEnv, safeGit } from './git-env.mjs';
+import { git } from '../../../build/skills/build-app/driver/proc.mjs';
 import { loadConfig, codexProjectlessConfig } from '../../../autobuild/tool/lib/config.mjs';
 import { defaultBase } from '../../../build/skills/build-app/driver/finish.mjs';
-import { disposition } from '../../../../core/skills/findings/findings.mjs';
+import { resolveRunEndpoint } from '../../../autobuild/tool/lib/codex.mjs';
+import { REPRODUCE, disposition } from '../../../../core/skills/findings/findings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// The git remotes whose address holds a login, in the repository's settings or through an insteadOf of the user's own. Codex can send
+// its provider the remotes of the folder it runs in, and the model can read them itself. The user name of an SSH address is no secret.
+export function remotesWithLogin(repo) {
+  const { GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM, ...env } = gitEnv(); // gitEnv leaves the user's own settings out; here they count
+  for (const name of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM']) if (process.env[name] !== undefined) env[name] = process.env[name];
+  const listed = git(repo, ['config', '--null', '--get-regexp', '^(remote\\..*\\.(url|pushurl)|url\\..*\\.(insteadof|pushinsteadof))$'], { env });
+  if (!listed.ok && listed.status !== 1) throw new Error(`the git remotes cannot be read (${listed.error ?? `git exited ${listed.status}`})`); // 1: there are none
+  const holds = text => [...text.matchAll(/([a-z][a-z0-9+.-]*):\/\/([^/\s?#]*)@/gi)].some(([, scheme, login]) => !/ssh$/i.test(scheme) || login.includes(':'));
+  return [...new Set(listed.stdout.split('\0').filter(holds).map(entry => /^remote\.(.*)\.(?:push)?url\n/s.exec(entry)?.[1] ?? 'a url.<address>.insteadOf setting'))];
+}
+// The endpoint --reproduce-on names (agent-config.json codex.endpoints), or null without one. It throws before the hunt prepares anything.
+function testEndpoint(name, elsewhere, repo) {
+  if (elsewhere[REPRODUCE] && name !== undefined) throw new Error(`--reproduce-on ${name}: "${REPRODUCE}" already leaves the tests to ${elsewhere[REPRODUCE]}; use one of the two`);
+  try {
+    const endpoint = resolveRunEndpoint(name), logins = endpoint ? remotesWithLogin(repo) : [];
+    if (logins.length) throw new Error(`the endpoint could read a login: the address of ${logins.join(', ')} in the git settings holds one. Take it out (a credential helper can keep it), then start again`);
+    return endpoint;
+  } catch (e) { throw new Error(`--reproduce-on ${name}: ${e.message}`); }
+}
 export async function main(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i += 2) {
-    if (!['--repo', '--base', '--backend', '--mode', '--codex-bin'].includes(argv[i]) || !argv[i + 1] || argv[i + 1].startsWith('--')) throw new Error('usage: native-cli.mjs --repo <repo> [--base <ref>] [--backend codex] [--mode discover|propose|fix] [--codex-bin <path>]');
+    if (!['--repo', '--base', '--backend', '--mode', '--codex-bin', '--reproduce-on'].includes(argv[i]) || !argv[i + 1] || argv[i + 1].startsWith('--')) throw new Error('usage: native-cli.mjs --repo <repo> [--base <ref>] [--backend codex] [--mode discover|propose|fix] [--codex-bin <path>] [--reproduce-on <endpoint>]');
     opts[argv[i].slice(2)] = argv[i + 1];
   }
   if (opts.backend && opts.backend !== 'codex') throw new Error('Native CLI currently accepts --backend codex; Claude uses the same graph through Workflow');
@@ -35,6 +56,7 @@ export async function main(argv) {
   // Checked before intake, so a malformed assignment stops the hunt before any work.
   const { elsewhere, note } = chooseAssignments(config.bughuntLensProviders, { env: process.env, provider: 'codex', mode });
   if (note) console.log(`note: ${note}`);
+  const reproduceOn = testEndpoint(opts['reproduce-on'], elsewhere, repo);
   const refused = refusedStart(repo, safeGit(repo, ['rev-parse', 'HEAD']).stdout.trim(), 'codex', mode);
   if (refused) { console.log(refused); return 12; }
   let stateDir, fixBranch;
@@ -58,7 +80,7 @@ export async function main(argv) {
   const stop = () => { stopping = true; };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
   try {
-    const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, elsewhere, lockToken, log: console.log, stopped: () => stopping });
+    const result = await runNativeHunt({ repo, tree: join(stateDir, 'tree'), stateDir, mode, fixBranch, config, elsewhere, reproduceOn, lockToken, log: console.log, stopped: () => stopping });
     if (result.ledger) console.log(`HUNT: ${result.ledger.status === 'done' && result.code === 0 ? disposition(result.ledger).disposition : 'incomplete'}; ledger=${join(stateDir, 'ledger.json')}`);
     if (result.code === 0) for (const line of awaitingFill(result.ledger, stateDir, readFillAttempts(stateDir))) console.log(line);
     return result.code || (disposition(result.ledger).disposition === 'pass' ? 0 : 12);
