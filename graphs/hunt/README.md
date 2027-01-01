@@ -476,6 +476,9 @@ ledger.
 | `fix/` | the fix worktree (propose, fix): detached in propose mode, branch `bughunt/<key>` in fix mode. Made by `/bughunt`, never removed by it |
 | `repro/F<n>/adversarial/` | the fix verifier's adversarial tests: `adversarial.json` and `files/` |
 
+When a hunt is over it removes `tree`, if nothing in it could be lost ([what a hunt cleans up itself](../../docs/self-clean.md#what-a-hunt-cleans-up-itself)).
+`PANDASTACK_CLEAN_HUNT_TREE=0` turns that off.
+
 ## Permissions and trust
 
 - **Read-only by instruction.** The impact mapper, hunters, and skeptic are

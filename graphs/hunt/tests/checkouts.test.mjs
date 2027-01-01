@@ -1,0 +1,192 @@
+// checkouts.test.mjs - a finished hunt takes the checkout it read away, on every path, and keeps it whenever something could be lost.
+// Throwaway repositories, the real intake, and a scripted provider: no model is called.
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { test } from '../../../scripts/workflow-harness.mjs'
+import { emptyLedger, readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
+import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs'
+import { cleanAfterHunt, sweepHunts } from '../skills/bughunt/checkouts.mjs'
+import { landHunt, prepareHunt } from '../skills/bughunt/land.mjs'
+import { fillLedgerPath } from '../skills/bughunt/lens-providers.mjs'
+import { holdsNativeRepoLock, runNativeHunt, withNativeRepoLock } from '../skills/bughunt/native-runner.mjs'
+
+delete process.env.PANDASTACK_CLEAN_HUNT_TREE
+const SKILL = fileURLToPath(new URL('../skills/bughunt/', import.meta.url))
+const HOUR = 60 * 60 * 1000, later = ms => () => Date.now() + ms
+const TOKENS = { logic: 'logic-q4m7', contract: 'contract-r8v2', concurrency: 'concurrency-t3x9', security: 'security-w6h1', errors: 'errors-b5n4', regression: 'regression-k2c8' }
+
+async function fixture(work) {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'checkouts-')), repo = join(root, 'repo')
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim()
+  try {
+    mkdirSync(repo); git('init', '-qb', 'main'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'f@example.invalid')
+    writeFileSync(join(repo, '.gitignore'), 'ignored\n'); writeFileSync(join(repo, 'index.mjs'), 'export const a = 1\n'); git('add', '.'); git('commit', '-qm', 'base')
+    const branch = name => { git('switch', '-qc', name, 'main'); writeFileSync(join(repo, 'index.mjs'), `export const a = '${name}'\n`); git('commit', '-qam', name); git('switch', '-q', 'main') }
+    for (const name of ['one', 'two', 'three']) branch(name)
+    const command = (script, args, env = {}) => spawnSync(process.execPath, [join(SKILL, script), ...args], { encoding: 'utf8', env: { ...process.env, ...env } })
+    const intake = (name, env, ...args) => {
+      const run = command('intake.mjs', [repo, '--branch', name, '--base', 'main', ...args], env)
+      assert.equal(run.status, 0, run.stdout + run.stderr)
+      const state = dirname(run.stdout.split('\n')[0])
+      return { state, out: run.stdout, tree: join(state, 'tree'), doc: JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')) }
+    }
+    const save = (h, result = {}) => {
+      const file = join(h.state, 'ledger.json')
+      writeLedger(file, saveRun(readLedger(file, h.doc.key), h.doc, { status: 'done', findings: [], ...result }, new Date().toISOString()))
+    }
+    const hunt = (name, result) => { const h = intake(name); save(h, result); return h }
+    const clean = async (h, options = {}) => { const log = []; await cleanAfterHunt(h.state, { log: line => log.push(line), ...options }); return log }
+    return await work({ root, repo, git, intake, save, hunt, clean, command })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+const kept = async (f, h, reason, options) => {
+  const log = await f.clean(h, options)
+  assert.deepEqual(log, [`note: kept the hunt's checkout ${h.tree}: ${reason}`]); assert.ok(existsSync(h.tree), reason)
+}
+const gone = async (f, h, options) => {
+  const log = await f.clean(h, options)
+  assert.deepEqual(log, [`note: removed the hunt's checkout ${h.tree}; its report and ledger stay`]); assert.equal(existsSync(h.tree), false)
+}
+
+console.log('== a hunt run by hand')
+await test('the last command takes the checkout away, keeps every record, and a new hunt makes it again', () => fixture(async f => {
+  const h = f.hunt('one'); writeFileSync(join(h.state, 'report.md'), 'report')
+  const records = () => readdirSync(h.state).filter(name => name !== 'tree').map(name => [name, readFileSync(join(h.state, name), 'utf8')]), before = records()
+  const run = f.command('checkouts.mjs', [h.state])
+  assert.deepEqual([run.status, run.stdout, run.stderr], [0, `note: removed the hunt's checkout ${h.tree}; its report and ledger stay\n`, ''])
+  assert.equal(existsSync(h.tree), false); assert.deepEqual(records(), before); assert.doesNotMatch(f.git('worktree', 'list'), /bughunt/)
+  assert.deepEqual(await f.clean(h), [], 'a second time there is nothing to say')
+  assert.equal(readFileSync(join(f.intake('one').tree, 'index.mjs'), 'utf8'), `export const a = 'one'\n`)
+  assert.equal(f.command('checkouts.mjs', []).status, 2)
+}))
+await test('PANDASTACK_CLEAN_HUNT_TREE=0 turns it off, here and for earlier hunts', () => fixture(async f => {
+  const h = f.hunt('one'), env = { PANDASTACK_CLEAN_HUNT_TREE: '0' }
+  const run = f.command('checkouts.mjs', [h.state], env)
+  assert.deepEqual([run.status, run.stdout, existsSync(h.tree)], [0, '', true])
+}))
+await test('a hunt that stopped is over too, also after a finished one at an earlier commit', () => fixture(async f => {
+  // A clock a little behind the file times, as two readings of it can be, makes no difference to the hunt that just ended.
+  await gone(f, f.hunt('one', { status: 'escalate', reason: 'no answer' }), { now: later(-5000) })
+  f.hunt('two'); f.hunt('two', { status: 'escalate', reason: 'declined', declined: ['impact map'] }); // a decline at the commit before this one
+  f.git('switch', '-q', 'two'); writeFileSync(join(f.repo, 'index.mjs'), 'export const a = 3\n'); f.git('commit', '-qam', 'more'); f.git('switch', '-q', 'main')
+  await gone(f, f.hunt('two', { status: 'escalate', reason: 'no answer' }))
+}))
+
+console.log('== kept')
+await test('anything in the checkout that is not the commit keeps it', () => fixture(async f => {
+  const h = f.hunt('one')
+  for (const [name, reason] of [['index.mjs', 'checkout-contents-differ-from-head'], ['extra', 'checkout-contents-differ-from-head'], ['ignored', 'checkout-contents-differ-from-head']]) {
+    const file = join(h.tree, name), before = existsSync(file) ? readFileSync(file) : null
+    writeFileSync(file, 'mine'); await kept(f, h, reason)
+    assert.equal(readFileSync(file, 'utf8'), 'mine')
+    if (before) writeFileSync(file, before); else rmSync(file)
+  }
+  await gone(f, h)
+}))
+await test('a hunt that is not over keeps it: nothing saved, or a newer intake than the last save', () => fixture(async f => {
+  await kept(f, f.intake('one'), 'hunt-not-over')
+  f.hunt('two'); await kept(f, f.intake('two'), 'hunt-not-over')
+}))
+await test('a hunt that begins during the proof keeps it', () => fixture(async f => {
+  const h = f.hunt('one'), at = new Date(Date.now() + HOUR).toISOString()
+  // It asks for the hour before the proof, after it, and once more right before the removal.
+  let asked = 0
+  const now = () => { if (++asked === 3) writeFileSync(join(h.state, 'intake.json'), JSON.stringify({ ...h.doc, at })); return Date.now() }
+  await kept(f, h, 'hunt-not-over', { now }); assert.equal(asked >= 3, true)
+}))
+await test('a commit that only the branch of its own fixes holds keeps it', () => fixture(async f => {
+  const h = f.hunt('one'); f.git('branch', `bughunt/${h.doc.key}`, 'one'); f.git('branch', '-D', 'one')
+  await kept(f, h, 'unverified-local-history')
+  f.git('tag', 'held', h.doc.target.head); await gone(f, h)
+}))
+await test('a lock another process holds keeps it; the lock this process holds does not', () => fixture(async f => {
+  const h = f.hunt('one'), lock = join(f.repo, '.git/native-hunt.lock')
+  mkdirSync(lock); await kept(f, h, 'hunt-lock'); rmSync(lock, { recursive: true })
+  await withNativeRepoLock(f.repo, async () => { assert.equal(holdsNativeRepoLock(f.repo), true); await gone(f, h) })
+  assert.equal(holdsNativeRepoLock(f.repo), false)
+}))
+
+console.log('== steps left to another provider')
+const OPEN = { coverage: [{ lens: 'logic', status: 'covered', areas: 1, note: '' }, { lens: 'security', status: 'not_covered', areas: 0, note: '', declinedBy: 'codex' }],
+  routing: { lenses: ['logic', 'security'], reasons: {} }, declined: ['hunt: security'] }
+await test('an open fill keeps it for a day, and the saved fill lets it go', () => fixture(async f => {
+  const h = f.hunt('one', OPEN)
+  await kept(f, h, 'fill-open'); await kept(f, h, 'fill-open', { now: later(23 * HOUR) })
+  const again = f.intake('one', {}, '--base', h.doc.target.mergeBase)
+  await kept(f, again, 'hunt-not-over')
+  const file = fillLedgerPath(h.state, h.doc.target.head, 'claude'); mkdirSync(dirname(file), { recursive: true })
+  writeLedger(file, saveRun(emptyLedger(h.doc.key), again.doc, { status: 'done', findings: [], coverage: [{ lens: 'security', status: 'covered', provider: 'claude', areas: 1, note: '' }],
+    fill: { lenses: ['security'], provider: 'claude' } }, new Date().toISOString()))
+  await gone(f, again)
+}))
+await test('a fill nobody takes, or a declined step that ended the hunt, keeps it for a day only', () => fixture(async f => {
+  const open = f.hunt('one', OPEN), ended = f.hunt('two', { status: 'escalate', reason: 'declined', declined: ['impact map'] })
+  await kept(f, ended, 'declined-step-open')
+  const log = await f.clean(open, { now: later(25 * HOUR) })
+  assert.deepEqual(log, [`note: removed the hunt's checkout ${open.tree}; its report and ledger stay`, 'note: removed the checkout of 1 earlier finished hunt(s); their reports stay'])
+  assert.deepEqual([existsSync(open.tree), existsSync(ended.tree)], [false, false])
+}))
+
+console.log('== what a crash left')
+await test('the next intake takes the finished hunts of other branches, once they are an hour old', () => fixture(f => {
+  const old = f.hunt('one'), open = f.intake('two')
+  assert.doesNotMatch(f.intake('three').out, /note: removed/); assert.ok(existsSync(old.tree))
+  const clock = join(f.root, 'clock.mjs'); writeFileSync(clock, `const now = Date.now; Date.now = () => now() + ${2 * HOUR}\n`)
+  const ahead = { NODE_OPTIONS: `--import=${pathToFileURL(clock)}` }
+  mkdirSync(join(f.repo, '.git/native-hunt.lock')); assert.doesNotMatch(f.intake('three', ahead).out, /note:/); rmSync(join(f.repo, '.git/native-hunt.lock'), { recursive: true })
+  assert.doesNotMatch(f.intake('three', { ...ahead, PANDASTACK_CLEAN_HUNT_TREE: '0' }).out, /note:/)
+  const { out, tree } = f.intake('three', ahead), lines = out.trimEnd().split('\n')
+  assert.ok(lines.includes('note: removed the checkout of 1 earlier finished hunt(s); their reports stay'), out)
+  assert.match(lines[0], /intake\.json$/); assert.match(lines.at(-1), /^INTAKE: OK /)
+  assert.deepEqual([old.tree, open.tree, tree].map(path => existsSync(path)), [false, true, true])
+}))
+await test('a sweep stops after 20 seconds, starts anywhere, and a hunt it cannot read stops nothing', () => fixture(async f => {
+  const hunts = ['one', 'two', 'three'].map(name => f.hunt(name)).sort((a, b) => a.state < b.state ? -1 : 1), all = dirname(hunts[0].state)
+  const there = () => hunts.map(h => existsSync(h.tree)), log = [], options = { log: line => log.push(line) }
+  const one = 'note: removed the checkout of 1 earlier finished hunt(s); their reports stay'
+  const slow = () => Date.now() + 2 * HOUR + (there().includes(false) ? 21_000 : 0) // the first removal takes all the time there is
+  await sweepHunts(all, null, { ...options, now: slow, random: () => 0.99 }); assert.deepEqual([there(), log], [[true, true, false], [one]])
+  writeFileSync(join(hunts[0].state, 'intake.json'), '{')
+  await sweepHunts(all, hunts[1].doc.key, { ...options, now: later(2 * HOUR), random: () => 0 }); assert.deepEqual([there(), log], [[true, true, false], [one]])
+  await sweepHunts(all, null, { ...options, now: later(2 * HOUR), random: () => 0 }); assert.deepEqual([there(), log], [[true, false, false], [one, one]])
+  await sweepHunts(join(f.root, 'nowhere'), null, options); assert.match(log.at(-1), /^note: the checkouts of earlier hunts were not looked at: ENOENT/)
+}))
+
+console.log('== the tools that run a hunt')
+const sample = s => s.type === 'object' ? Object.fromEntries(Object.entries(s.properties).map(([k, v]) => [k, sample(v)]))
+  : s.type === 'array' ? [] : s.enum ? s.enum[0] : s.type === 'string' ? '' : s.type === 'boolean' ? false : 0
+const provider = (fail = '') => async (bin, argv, opts) => {
+  const label = opts.env.PANDASTACK_HUNT_LABEL
+  writeFileSync(`${opts.logFile}.stderr`, '')
+  if (bin !== 'scripted-codex') { writeFileSync(opts.logFile, 'RECHECK: PASS\n'); return 0 }
+  if (label === fail) { writeFileSync(opts.logFile, JSON.stringify({ type: 'turn.failed', error: { message: 'usage limit reached' } }) + '\n'); return 1 }
+  writeFileSync(opts.logFile, JSON.stringify({ type: 'turn.completed', usage: {} }) + '\n')
+  const lens = label.replace('hunt: ', ''), result = sample(JSON.parse(readFileSync(argv[argv.indexOf('--output-schema') + 1], 'utf8')))
+  if (lens !== label) Object.assign(result, { lens_token: TOKENS[lens], coverage: [{ area: 'a', status: 'clean', note: '' }], findings: [] })
+  writeFileSync(argv[argv.indexOf('--output-last-message') + 1], JSON.stringify(result))
+  return 0
+}
+await test('a Codex hunt does it itself, finished or stopped, and a second one on the same intake still runs', () => fixture(async f => {
+  const config = { ...structuredClone(DEFAULTS), root: f.repo, codexBin: 'scripted-codex', backend: 'codex', model: codexModel(DEFAULTS.model), subagentModel: codexModel(DEFAULTS.subagentModel), probeModel: codexModel(DEFAULTS.probeModel) }
+  const h = f.intake('one')
+  for (const [fail, status, code] of [['', 'done', 0], ['impact map', 'escalate', 8], ['', 'done', 0]]) {
+    const logs = [], run = await runNativeHunt({ repo: f.repo, tree: h.tree, stateDir: h.state, config, mode: 'discover', processRunner: provider(fail), log: line => logs.push(line), isolationProbe: () => ({ pidns: true }) })
+    assert.deepEqual([run.code, run.ledger?.status], [code, status], logs.join('\n'))
+    assert.ok(logs.includes(`note: removed the hunt's checkout ${h.tree}; its report and ledger stay`), logs.join('\n')); assert.equal(existsSync(h.tree), false)
+    assert.equal(existsSync(join(f.repo, '.git/native-hunt.lock')), false)
+  }
+}))
+await test('landing the fixes does it for a Claude hunt, with the lock held as in autobuild or free as in build-app', () => fixture(async f => {
+  for (const hold of [work => withNativeRepoLock(f.repo, work), work => work()]) await hold(async () => {
+    f.git('switch', '-q', 'one'); const prep = prepareHunt({ repo: f.repo, target: 'one', base: 'main', stamp: String(Math.random()).slice(2) })
+    assert.ok(prep.stateDir, JSON.stringify(prep))
+    const doc = JSON.parse(readFileSync(join(prep.stateDir, 'intake.json'), 'utf8')), tree = join(prep.stateDir, 'tree')
+    f.save({ state: prep.stateDir, doc }); assert.ok(existsSync(tree))
+    const landed = await landHunt({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: 'true', ledger: readLedger(join(prep.stateDir, 'ledger.json'), prep.key) })
+    assert.deepEqual([landed, existsSync(tree), existsSync(prep.fixDir)], [{ commits: 0 }, false, false])
+  })
+}))

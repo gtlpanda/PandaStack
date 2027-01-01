@@ -81,9 +81,9 @@ function replaceWithLink(path) {
   fs.symlinkSync(`${path}.saved`, path);
 }
 
-await test('cleanup checks exact opt-in and binds eligibility to both completed publications', () => {
-  check('complete fixture with exact opt-in', { expected: true });
-  for (const value of [null, '', '0', 'true', '1 ']) check(`disabled ${JSON.stringify(value)}`, { value, disabled: true });
+await test('cleanup checks the exact off switch and binds eligibility to both completed publications', () => {
+  for (const value of [null, '', '1', 'false', '0 ']) check(`on with ${JSON.stringify(value)}`, { value, expected: true });
+  check('off', { value: '0', disabled: true });
   for (const [name, prepare] of [
     ['nonzero code', f => { f.result.code = 12; }], ['missing code', f => { delete f.result.code; }],
     ['absent ledger', f => { delete f.result.ledger; }], ['non-done result', f => { f.result.ledger.status = 'escalate'; f.write(); }],
@@ -125,6 +125,6 @@ await test('native runner checks regular ledger and calls cleanup inside the sta
     'regular ledger check precedes readHunt at the returned key and head');
   assert.match(source, /const published = readHunt\([^\n]+\);[^}]*return isCleanupPublication\(\{ \.\.\.published, returnedLedger, reportMatches \}\);/,
     'runner forwards the shared completion decision without overriding it');
-  assert.ok(/try \{\s+writeFileSync\(join\(lock, 'owner\.json'\)[^\n]*\n\s+const publication = \{\};\s+const result = await runPreparedHunt\(options, publication\);\s+considerNativeHuntCleanup\(options, owner, result, publication\.report\);\s+return result;\s+\} finally \{ rmSync\(lock, /.test(source),
-    'synchronous cleanup check follows the prepared run and precedes the original return inside the state lock');
+  assert.ok(/try \{\s+writeFileSync\(join\(lock, 'owner\.json'\)[^\n]*\n\s+const publication = \{\};\s+const result = await runPreparedHunt\(options, publication\);\s+\/\/[^\n]*\n\s+if \(result\.ledger\?\.status === 'escalate' \|\| considerNativeHuntCleanup\(options, owner, result, publication\.report\)\) await cleanAfterHunt\(options\.stateDir, \{ log: options\.log \}\);\s+return result;\s+\} finally \{ rmSync\(lock, /.test(source),
+    'the cleanup follows the prepared run and precedes the original return inside the state lock');
 });

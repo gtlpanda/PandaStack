@@ -381,7 +381,7 @@ function fillFlags(rest) {
   return '--fill' in flags ? { lenses: flags['--fill'].split(','), provider: flags['--provider'] } : null
 }
 
-function main(argv) {
+async function main(argv) {
   if (argv[0] === 'graph-input' && argv.length >= 2) {
     const fill = fillFlags(argv.slice(2))
     if (fill === undefined) { console.error(USAGE); return 2 }
@@ -426,6 +426,9 @@ function main(argv) {
     const s = doc.target.skipped
     if (s.count) console.log(`skipped ${s.count} non-code file(s) declared not worth hunting (${Object.entries(s.reasons).sort().map(([k, n]) => `${k} ${n}`).join(', ')}); every path is listed in ${s.list}`)
     if (s.attributes === 'unavailable') console.log('note: this git cannot read .gitattributes at the merge-base (needs 2.40+); no attribute-declared files were skipped')
+    // A hunt that holds the lock looks at earlier hunts itself when it ends (checkouts.mjs).
+    const hunts = dirname(doc.stateDir)
+    if (!existsSync(join(dirname(hunts), 'native-hunt.lock'))) await (await import('./checkouts.mjs')).sweepHunts(hunts, doc.key, { log: console.log })
     console.log(`INTAKE: OK key=${doc.key} files=${doc.stats.files} skipped=${s.count} lenses=${doc.lenses.routed.join(',') || 'none'}`)
     return 0
   } catch (e) {
@@ -436,5 +439,6 @@ function main(argv) {
 
 // Run as a command, also through the ~/.claude/skills symlink install.sh makes.
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  process.exitCode = main(process.argv.slice(2))
+  // Not awaited here: what main imports later imports this module, which must have finished by then.
+  main(process.argv.slice(2)).then(code => { process.exitCode = code })
 }

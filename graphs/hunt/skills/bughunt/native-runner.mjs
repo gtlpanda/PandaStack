@@ -14,10 +14,11 @@ import { classifyOutcome } from '../../../autobuild/tool/lib/limits.mjs';
 import { nativeCommonDirectory } from './native-status.mjs';
 import { declinedStart, earlierDeclines } from './earlier-declines.mjs';
 import { archivePath, readHunt } from './land.mjs';
-import { huntGraphInput } from './intake.mjs';
+import { analysisTree, huntGraphInput } from './intake.mjs';
 import { reproductionRules } from './evidence.mjs';
 import { toolkitVersion } from './toolkit-version.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
+import { cleanAfterHunt } from './checkouts.mjs';
 import { types } from 'node:util';
 import { DECLINED_NOTE, PROVIDERS, emptyLedger, readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence, filesNotLimited } from '../../../../core/skills/findings/findings.mjs';
 
@@ -146,7 +147,7 @@ function leafCwd(opts, tree, stateDir) {
   return tree;
 }
 
-const lockOwners = new WeakMap();
+const lockOwners = new WeakMap(), heldLocks = new Set();
 function repoLockPath(repo) { return join(nativeCommonDirectory(repo), 'native-hunt.lock'); }
 function ownerFor(repo, token) {
   if (!token || typeof token !== 'object' || types.isProxy(token)) return null;
@@ -196,7 +197,7 @@ export async function withNativeRepoLock(repo, fn, log = () => {}) {
     if (!take()) throw locked('another hunt took it over');
   }
   const token = Object.freeze({});
-  lockOwners.set(token, { lock });
+  lockOwners.set(token, { lock }); heldLocks.add(lock);
   try {
     writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
     // Older entrypoints held only per-target locks. Refuse before intake can
@@ -212,12 +213,14 @@ export async function withNativeRepoLock(repo, fn, log = () => {}) {
       error.code = 'HUNT_LOCKED'; throw error;
     }
     return await fn(token);
-  } finally { lockOwners.delete(token); rmSync(lock, { recursive: true }); }
+  } finally { lockOwners.delete(token); heldLocks.delete(lock); rmSync(lock, { recursive: true }); }
 }
+// Whether this process holds the repository's hunt lock, so that it cannot take it again.
+export const holdsNativeRepoLock = repo => heldLocks.has(repoLockPath(repo));
 
 export function considerNativeHuntCleanup(options, owner, result, expectedReport) {
   try {
-    if (process.env.PANDASTACK_CLEAN_HUNT_TREE !== '1') return false;
+    if (process.env.PANDASTACK_CLEAN_HUNT_TREE === '0') return false;
     const returnedLedger = result?.ledger;
     if (result?.code !== 0 || returnedLedger?.status !== 'done'
       || !owner || typeof expectedReport !== 'string' || !expectedReport) return false;
@@ -255,7 +258,8 @@ export async function runNativeHunt(options) {
     writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
     const publication = {};
     const result = await runPreparedHunt(options, publication);
-    considerNativeHuntCleanup(options, owner, result, publication.report);
+    // A hunt that stopped published no report; the proof of cleanAfterHunt is enough for it. A run with no ledger is not touched.
+    if (result.ledger?.status === 'escalate' || considerNativeHuntCleanup(options, owner, result, publication.report)) await cleanAfterHunt(options.stateDir, { log: options.log });
     return result;
   } finally { rmSync(lock, { recursive: true }); }
 }
@@ -316,6 +320,8 @@ async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', 
   // otherwise (autobuild's codex.mjs does the same for builder sessions).
   const env = buildEnv(cfg, { AUTOBUILD_BACKEND: 'codex', PANDASTACK_PROVIDER: 'codex', AUTOBUILD_ACTIVE: '1', AUTOBUILD_ROLE: 'hunt' });
   delete env.CODEX_THREAD_ID;
+  // Intake makes it, and a hunt that ended since may have taken it away (checkouts.mjs).
+  if (!existsSync(tree)) analysisTree(repo, stateDir, intake.target.head);
   const before = protectedState({ config: cfg, tree });
   if (before.files.trim()) throw new Error('Native hunt analysis tree must be clean');
   if (before.treeHead.trim() !== intake.target.head) throw new Error('Native hunt tree does not match intake');

@@ -1,5 +1,18 @@
 # Inspect PandaStack disk usage
 
+## What a hunt cleans up itself
+
+Every hunt reads the code in its own checkout, `<git folder>/bughunt/<key>/tree`. When the hunt is over, finished or stopped, it removes that checkout with the same proof and the same plain `git worktree remove` as `gc --apply` below. The ledger, report, evidence, reproductions and fixes stay, and the next hunt makes the checkout again.
+
+- **Kept, with one `note:` line that says why:** anything changed, untracked or ignored in it, a commit that only the hunt's own `bughunt/<key>` branch holds, a process working inside, a hunt lock, a hunt that has not saved its result, and uncommitted work in your own checkout when the hunt began. Steps left to another provider keep it for a day.
+- **After a crash:** the next intake looks at the finished hunts of other branches that were unchanged for an hour, for at most about 20 seconds. Where a hunt already holds the lock, it does this at its own end.
+- **macOS:** it works the same way, with `lsof` and `mount` in place of `/proc`. Where `lsof` gives no listing that can be trusted, or the path holds a backslash or a character outside plain ASCII, the checkout stays.
+- **Off:** set `PANDASTACK_CLEAN_HUNT_TREE=0`. Then only `gc --apply` removes checkouts.
+
+Fix checkouts (`fix`) and logs are not removed.
+
+## See what is left
+
 Run the report from your PandaStack checkout. Give it the absolute root of the project you want to inspect.
 
 ```sh
@@ -21,9 +34,9 @@ KEEP hunt bytes=unknown "/project/.git/bughunt/topic/tree" uncertain registratio
 
 - `KEEP` covers active work, unknown state and items outside the preview scope. Kits, native runs, linked worktrees and clones always stay. Look for `locked`, `prunable`, `size-missing` or `missing` for a vanished checkout, and `registration-missing` for an unregistered hunt. An incomplete listing can produce `registration-unknown`, `lock-unknown` and `prune-unknown`.
 - `WOULD_REMOVE` is a preview for a finished hunt's checkout on Linux or macOS. No files are removed. All of these must hold, and the checkout is proven twice:
-  - The saved hunt is done at this commit. A hunt run from Claude Code may have no `report.md`.
+  - The saved hunt finished or stopped at this commit. A hunt run from Claude Code may have no `report.md`.
   - The checkout is registered, detached and unlocked, and its contents equal the commit exactly, with no ignored or untracked files.
-  - A local branch or remote-tracking ref still holds the commit, so the checkout can be made again. The commit need not be merged.
+  - A local branch, a tag or a remote-tracking ref still holds the commit, not counting the hunt's own `bughunt/<key>` branch, so the checkout can be made again. The commit need not be merged.
   - The repository has no hunt lock.
   - No commit was made inside the checkout.
   - The hunt's records and the checkout's Git metadata have not changed for 24 hours (`recent-hunt`), and no visible process is working inside the checkout (`process-active`).
@@ -44,7 +57,7 @@ Allocated bytes count each inode once within an item, including the link itself 
 
 `--apply` removes the hunt checkouts a preview would offer, and nothing else. For each one it takes the repository's hunt lock. While holding it, it repeats the checkout, 24-hour and working-process checks and lists the checkout once more. Then it runs plain `git worktree remove`, never `--force`. It prints `REMOVED` only after the folder and its registration are gone.
 
-The ledger, report, evidence, reproductions, fixes and the hunted commit stay. A later hunt makes the checkout again. There is no automatic clean-up: run it when you want the space.
+The ledger, report, evidence, reproductions, fixes and the hunted commit stay. A later hunt makes the checkout again. Run it for the checkouts that hunts kept or left before they cleaned up themselves.
 
 It stops at the first failure: that hunt shows `removal-failed`, later ones `stopped-after-failure`, and the exit code is 2. Look at the named checkout before running it again, because it can be partly removed. If the command is killed, `native-hunt.lock` can stay in the Git folder and block hunts. Check that no hunt is running before you remove it.
 

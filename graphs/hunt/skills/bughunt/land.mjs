@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { deliverSignals } from '../../../autobuild/tool/lib/proc.mjs'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
 import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
+import { cleanAfterHunt } from './checkouts.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -189,6 +190,7 @@ export async function landHunt({ repo, integration, prep, frozen, verifyCommand,
   if (checks.commits && !(git(repo, ['checkout', '-q', integration]).ok && git(repo, [...SAFE, 'merge', '-q', '--ff-only', prep.branch]).ok)) return { ffFailed: true }
   git(repo, ['worktree', 'remove', '--force', prep.fixDir])
   git(repo, ['branch', '-q', '-D', prep.branch])
+  await cleanAfterHunt(prep.stateDir, { log: console.log })
   return { commits: checks.commits }
 }
 

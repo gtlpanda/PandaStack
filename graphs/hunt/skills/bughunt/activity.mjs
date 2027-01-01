@@ -284,14 +284,15 @@ function workingInside(root, platform) {
   const rows = folderReaders[platform](); check(rows.some(([pid]) => Number(pid) === process.pid));
   return rows.some(([, path]) => contains(comparable(root), comparable(path)));
 }
-// Whether a proven hunt checkout is out of use. The caller checks or holds the hunt lock.
-export function inspectHuntQuiet(candidate, now = Date.now(), platform = process.platform) {
+// Whether a proven hunt checkout is out of use. The caller checks or holds the hunt lock. quietMs is how long its records must be
+// unchanged; 0 is for the caller whose own hunt just ended.
+export function inspectHuntQuiet(candidate, now = Date.now(), platform = process.platform, quietMs = QUIET_MS) {
   let reason = 'state-unavailable';
   try {
     const state = dirname(candidate.path), common = dirname(dirname(state));
     reason = 'state-unavailable';
     const watched = [candidate.adminDir, ...names(state).filter(name => name !== 'tree').map(name => join(state, name))];
-    if (!(now - Math.max(lstatSync(state).ctimeMs, ...watched.map(newestChange)) >= QUIET_MS)) return { status: 'KEEP', reason: 'recent-hunt' };
+    if (quietMs !== 0 && !(now - Math.max(lstatSync(state).ctimeMs, ...watched.map(newestChange)) >= quietMs)) return { status: 'KEEP', reason: 'recent-hunt' };
     reason = 'process-visibility';
     if (workingInside(candidate.path, platform)) return { status: 'KEEP', reason: 'process-active' };
     return { status: 'IDLE' };

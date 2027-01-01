@@ -129,7 +129,8 @@ await test('inspection binds clean detached Git metadata and local history witho
     }],
     ['sparse', f => f.git('config', 'core.sparseCheckout', 'true')],
     ['two default names', f => f.git('branch', 'master'), true], ['other branch name', f => f.git('branch', '-m', 'topic'), true],
-    ['head held by a tag only', f => { f.git('tag', 'held'); f.git('update-ref', 'refs/heads/main', f.other); }],
+    ['head held by a tag only', f => { f.git('tag', 'held'); f.git('update-ref', 'refs/heads/main', f.other); }, true],
+    ['head held by the branch of another hunt', f => { f.git('update-ref', 'refs/heads/bughunt/other', f.head); f.git('update-ref', 'refs/heads/main', f.other); }, true],
     ['target base name', f => { f.intake.target = { ...f.intake.target, base: 'a'.repeat(40) }; put(f.proof('intake.json'), JSON.stringify(f.intake)); }, true],
     ['target merge base', f => { f.intake.target = { ...f.intake.target, mergeBase: f.other }; put(f.proof('intake.json'), JSON.stringify(f.intake)); }],
     ...[false, true].map(tracking => [`unreachable tracking=${tracking}`, f => {

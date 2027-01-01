@@ -329,23 +329,25 @@ async function recordedRoot(item, roots) {
 const lockReasons = { HUNT_LOCKED: 'hunt-lock' };
 // Removes one proven checkout under the repository's hunt lock. Git refuses changed and untracked files, but deletes
 // ignored ones, so the last step before it lists all three. A warning on stderr is not a failure for either command.
-async function removeCheckout(repo, { path, adminDir }, recheck) {
+async function removeCheckout(repo, { path, adminDir }, recheck, held) {
   const { withNativeRepoLock } = await import('../graphs/hunt/skills/bughunt/native-runner.mjs');
   let removing = false;
-  try {
-    return await withNativeRepoLock(repo, () => {
-      const kept = recheck(); if (kept) return kept;
-      const listing = runGit(path, ['status', '--porcelain', '--ignored', '--untracked-files=all'], 60 * 1000);
-      if (listing.status !== 0 || listing.stdout.length) return 'checkout-changed';
-      removing = true;
-      const removal = runGit(repo, ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', path], 10 * 60 * 1000);
-      // The admin folder is Git's registration of the checkout.
-      return removal.status === 0 && !marker(path) && !marker(adminDir) ? 'removed' : 'removal-failed';
-    });
-  } catch (error) { return removing ? 'removal-failed' : lockReasons[error.code] ?? 'lock-unavailable'; }
+  const remove = () => {
+    const kept = recheck(); if (kept) return kept;
+    const listing = runGit(path, ['status', '--porcelain', '--ignored', '--untracked-files=all'], 60 * 1000);
+    if (listing.status !== 0 || listing.stdout.length) return 'checkout-changed';
+    removing = true;
+    const removal = runGit(repo, ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', path], 10 * 60 * 1000);
+    // The admin folder is Git's registration of the checkout.
+    return removal.status === 0 && !marker(path) && !marker(adminDir) ? 'removed' : 'removal-failed';
+  };
+  try { return held ? remove() : await withNativeRepoLock(repo, remove); }
+  catch (error) { return removing ? 'removal-failed' : lockReasons[error.code] ?? 'lock-unavailable'; }
 }
-// The reason to keep a hunt's checkout, or 'verified-idle'. With apply, 'removed' or 'removal-failed'.
-async function settle(item, roots, options, apply) {
+// The reason to keep a hunt's checkout, or 'verified-idle'. With apply, 'removed' or 'removal-failed'. options.held: the caller holds
+// the repository's hunt lock. options.quietMs: how long the hunt must be unchanged, a day when left out. options.keep:
+// one more reason to keep it, asked again right before the removal.
+export async function settle(item, roots, options, apply) {
   let unavailable = 'tree-proof-unavailable';
   try {
     const repo = await (options.recordedRoot ?? recordedRoot)(item, roots);
@@ -357,7 +359,8 @@ async function settle(item, roots, options, apply) {
     unavailable = 'activity-unavailable';
     const activity = await import('../graphs/hunt/skills/bughunt/activity.mjs');
     const inUse = () => {
-      const result = (options.inspectHuntQuiet ?? activity.inspectHuntQuiet)(candidate, options.now?.(), options.platform);
+      const wanted = options.keep?.(); if (wanted) return wanted;
+      const result = (options.inspectHuntQuiet ?? activity.inspectHuntQuiet)(candidate, options.now?.(), options.platform, options.quietMs);
       return result.status === 'IDLE' ? null : activityReasons.has(result.reason) ? result.reason : 'activity-unavailable';
     };
     const changed = () => {
@@ -369,8 +372,8 @@ async function settle(item, roots, options, apply) {
     unavailable = 'tree-proof-unavailable';
     const stale = apply ? null : changed(); if (stale) return stale;
     unavailable = 'activity-unavailable';
-    if (activity.huntLocks(dirname(dirname(dirname(item.path)))).length) return 'hunt-lock';
-    return apply ? await removeCheckout(repo, candidate, () => changed() ?? inUse()) : 'verified-idle';
+    if (!options.held && activity.huntLocks(dirname(dirname(dirname(item.path)))).length) return 'hunt-lock';
+    return apply ? await removeCheckout(repo, candidate, () => changed() ?? inUse(), options.held) : 'verified-idle';
   } catch { return unavailable; }
 }
 export async function gcMain(args, options = {}) {

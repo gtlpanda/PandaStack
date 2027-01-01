@@ -121,7 +121,8 @@ node "$CONFIG/skills/bughunt/intake.mjs" "$REPO" <one of: --pr <n> | --branch <n
   count and the rules. The hunted head is still the PR's real head.
 - **Notes.** Relay every `note:` line it printed:
   - uncommitted changes, which are not reviewed;
-  - a base it could not refresh from origin, which may be behind.
+  - a base it could not refresh from origin, which may be behind;
+  - checkouts of earlier finished hunts that it removed.
 
 ## 1b. The fix worktree (`--propose`, `--fix` only)
 
@@ -257,6 +258,9 @@ PandaStack checkout and restart Claude Code, then stop.
    `gh pr create --draft --base <reviewed branch> --head bughunt/<KEY> --title "bughunt: fixes for <label>" --body-file <state dir>/report.md`
    (write the report there first). Give the human the URL. Never merge it, and
    never push anything else. On anything but a yes, push nothing and say so.
+9. **Last, after every hunt:** `node "$CONFIG/skills/bughunt/checkouts.mjs" "$D"`.
+   It removes `$D/tree` when nothing in it could be lost; every record stays.
+   Relay its `note:` line. Never remove the checkout another way.
 
 Never edit the branch under review, merge, or post a comment, and never push,
 except the one `--draft-pr` push the human approves in step 8. The only commits
@@ -283,7 +287,8 @@ keeps the hunt's finding ids, and a finding is settled only by section 4's reche
    On `GRAPH INPUT: FAIL`, report it and stop. Otherwise set `F` to the path its
    `FILL STATE:` line prints.
 3. Run sections 2 (the run-script command only), 3 and 4 with `"mode": "discover"`
-   and `$F` in place of `$D`, except every `$D/tree` (the graph's `tree`, `save --repo`).
+   and `$F` in place of `$D`, except every `$D/tree` (the graph's `tree`, `save --repo`)
+   and section 4's last command, which takes `$D`.
 4. The fill's own disposition covers only its lenses: report the hunt's result from
    `node "$CONFIG/skills/bughunt/review-status.mjs" status --repo <repo> --head <head> --base <merge-base>`.
 
