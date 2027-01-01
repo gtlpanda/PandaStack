@@ -36,7 +36,7 @@
 // committed. Every git call in the fix worktree runs without hooks or
 // fsmonitor, in the sandbox environment.
 // Exit 0 when it ran, 1 on an error it could not run past, 2 on usage.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync, copyFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync, copyFileSync, writeSync } from 'node:fs'
 import { join, dirname, extname, normalize, relative, basename, resolve, isAbsolute, delimiter, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -347,6 +347,21 @@ function armCapture(workDir,name){
   const {stateDir,root}=prepareCaptureDirectories(dirname(dirname(workDir)))
   const dir=invocation(root),path=join(dir,name+'.out');return {stateDir,dir,path}
 }
+// Runs a command of the sandbox whose relay writes the output of the run. What the sandbox itself says goes to a file of its
+// own: a shell in it can warn at each start, and the receipt counts only what the relay wrote. Without a receipt the run did
+// not start or was cut, and the sandbox can say why.
+function spawnCaptured(capture, argv, options) {
+  const sandboxFile = join(capture.dir, 'sandbox.err'), out = openSync(capture.path, 'wx', 0o600)
+  let result
+  try {
+    const err = openSync(sandboxFile, 'wx', 0o600)
+    try { result = spawnSync(argv[0], argv.slice(1), { ...options, stdio: ['ignore', out, err], killSignal: 'SIGKILL' }) }
+    finally { closeSync(err) }
+    if (!existsSync(join(capture.dir, 'capture.json'))) writeSync(out, readFileSync(sandboxFile))
+  } finally { closeSync(out) }
+  return result
+}
+
 function captureResult(capture,result){
   const path=join(capture.dir,'capture.json');if(!existsSync(path))return {complete:false,error:result.status===124||result.status===137||result.signal==='SIGKILL'||result.error?.code==='ETIMEDOUT'?null:'Evidence capture receipt is unavailable'}
   try{noSymlinks(path);if(lstatSync(path).size>1024)throw new Error('Capture receipt too large');const receipt=JSON.parse(readFileSync(path,'utf8'));if(receipt.schemaVersion!==1||typeof receipt.complete!=='boolean'||!Number.isInteger(receipt.exitCode)||receipt.exitCode!==result.status||receipt.bytes!==lstatSync(capture.path).size)throw new Error('Invalid capture receipt');return {complete:receipt.complete,error:receipt.complete?null:'Evidence capture did not complete'};}catch{return {complete:false,error:'Evidence capture receipt is invalid'}}
@@ -529,14 +544,12 @@ function captureRun(repo, dir, runner, workDir, name, timeoutMs, marker, runs, f
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--',...runner.argv],seconds,files.args)
   const noteFiles = fileNote(capture.stateDir, files)
   noteFiles()
-  const fd = openSync(outFile, 'wx',0o600)
   const run = startRecord(runs, { ...fields, ...filesFields(files) })
   const started = Date.now()
   let r
   try {
-    r = spawnSync(argv[0], argv.slice(1), { cwd: runner.cwd, env: packagesEnv(files), stdio: ['ignore', fd, fd], timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs, killSignal: 'SIGKILL' })
+    r = spawnCaptured(capture, argv, { cwd: runner.cwd, env: packagesEnv(files), timeout: isolation().timeout ? (seconds + 15) * 1000 : timeoutMs })
   } finally {
-    closeSync(fd)
     noteFiles()
   }
   const captured=captureResult(capture,r)
@@ -946,8 +959,8 @@ function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   mkdirSync(verifyRoot,{mode:0o700})
   const noteFiles=fileNote(capture.stateDir,files)
   noteFiles()
-  const fd=openSync(outFile,'wx',0o600),run=startRecord(runs,{...fields,...filesFields(files),...(historyProblem?{history_problem:historyProblem}:{})}),started=Date.now();let r
-  try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd);noteFiles()}
+  const run=startRecord(runs,{...fields,...filesFields(files),...(historyProblem?{history_problem:historyProblem}:{})}),started=Date.now();let r
+  try{r=spawnCaptured(capture,argv,{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},timeout:(seconds+15)*1000})}finally{noteFiles()}
   const lines=readFileSync(outFile,'utf8').trimEnd().split('\n'),last=lines.at(-1)||''
   const failing=lines.map(l=>l.match(/^  \[(\d+)\] (.+)$/)).filter(m=>m&&m[1]!=='0').map(m=>m[2])
   const timedOut=Boolean(r.error?.code==='ETIMEDOUT'||((r.signal==='SIGKILL'||r.status===137||r.status===124)&&Date.now()-started>=seconds*1000-100))

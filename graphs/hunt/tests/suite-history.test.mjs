@@ -77,13 +77,25 @@ await test('what Git says about other things, or a branch without commits, does 
   assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
 })
 
-await test('a shell that warns at each start does not take the older commits away', { skip: NO_ISOLATION }, () => {
-  const { runs } = checked(first => `${HEADER}test('history', () => assert.equal(git('cat-file', '-e', '${first}')[0], 0))\n`, 'repo', (repo, root) => {
-    put(join(root, 'shell/sh'), '#!/bin/sh\necho "sh: warning: setlocale: cannot change locale" >&2\nexec /bin/sh "$@"\n')
-    chmodSync(join(root, 'shell/sh'), 0o755)
-    return { PATH: `${join(root, 'shell')}:${env.PATH}` }
-  })
+// Puts a `sh` of its own first in the PATH of a check. `line` comes before the real one starts.
+const withShell = line => (repo, root) => {
+  put(join(root, 'shell/sh'), `#!/bin/sh\n${line}\nexec /bin/sh "$@"\n`)
+  chmodSync(join(root, 'shell/sh'), 0o755)
+  return { PATH: `${join(root, 'shell')}:${env.PATH}` }
+}
+const LOCALE = 'sh: warning: setlocale: cannot change locale'
+
+await test('a shell that warns at each start takes neither the older commits nor the proof away', { skip: NO_ISOLATION }, () => {
+  const { out, runs } = checked(first => `${HEADER}test('history', () => assert.equal(git('cat-file', '-e', '${first}')[0], 0))\n`, 'repo', withShell(`echo "${LOCALE}" >&2`))
+  assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
   assert.deepEqual([runs[0].exit, runs[0].failing, runs[0].history_problem], [0, [], undefined], runs[0].tail)
+  assert.ok(!runs[0].tail.includes(LOCALE), runs[0].tail)
+})
+
+await test('a run that the sandbox could not start keeps what the sandbox said', { skip: NO_ISOLATION }, () => {
+  const { out, runs } = checked(() => `${HEADER}test('works', () => {})\n`, 'repo', withShell('case "$*" in *" relay "*) echo "sh: cannot fork" >&2; exit 1;; esac'))
+  assert.match(out, /FIX: ERROR F1\n$/, out)
+  assert.equal(runs[0].tail, 'sh: cannot fork')
 })
 
 for (const from of ['worktree', 'shared']) await test(`where the run does not see all objects of the repo, Git works as before and says nothing (${from})`, { skip: NO_LIMIT }, () => {
