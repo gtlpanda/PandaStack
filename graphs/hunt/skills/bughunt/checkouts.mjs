@@ -26,7 +26,8 @@ function stillNeeded(stateDir, intake, now) {
   if (openHunts(stateDir, now).some(at => !runs.some(run => run.startedAt === at && now - Date.parse(run.at) >= SWEEP_QUIET_MS))) return 'another-hunt-open'
   if (now - last >= DECLINE_MS) return null
   if (saved.some(run => run.status !== 'done' && run.declined)) return 'declined-step-open'
-  return awaitingFill(ledger, stateDir, readFillAttempts(stateDir)).some(line => line.startsWith('HUNT: awaiting ')) ? 'fill-open' : null
+  // Whether another provider is installed here does not matter: the step may be taken from a session with another home.
+  return awaitingFill(ledger, stateDir, readFillAttempts(stateDir), () => true).some(line => line.startsWith('HUNT: awaiting ')) ? 'fill-open' : null
 }
 
 // 'removed', or the reason the checkout stays. null: there is none.

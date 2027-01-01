@@ -123,7 +123,10 @@ console.log('== steps left to another provider')
 const OPEN = { coverage: [{ lens: 'logic', status: 'covered', areas: 1, note: '' }, { lens: 'security', status: 'not_covered', areas: 0, note: '', declinedBy: 'codex' }],
   routing: { lenses: ['logic', 'security'], reasons: {} }, declined: ['hunt: security'] }
 await test('an open fill keeps it for a day, and the saved fill lets it go', () => fixture(async f => {
-  const h = f.hunt('one', OPEN)
+  const h = f.hunt('one', OPEN), { HOME, CLAUDE_CONFIG_DIR } = process.env
+  // Also where /bughunt is not installed for the other provider, as on a new machine: who takes the step may have it somewhere else.
+  try { process.env.HOME = f.root; delete process.env.CLAUDE_CONFIG_DIR; await kept(f, h, 'fill-open') }
+  finally { process.env.HOME = HOME; if (CLAUDE_CONFIG_DIR !== undefined) process.env.CLAUDE_CONFIG_DIR = CLAUDE_CONFIG_DIR }
   await kept(f, h, 'fill-open'); await kept(f, h, 'fill-open', { now: later(23 * HOUR) })
   const again = f.intake('one', {}, '--base', h.doc.target.mergeBase)
   await kept(f, again, 'hunt-not-over')
