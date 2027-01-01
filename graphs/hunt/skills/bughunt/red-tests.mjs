@@ -4,9 +4,10 @@ const RED_LINES = [
   /^\s*✖ (.+) \([\d.]+ms\)$/, // node, which always gives the time: "✖ 3 problems" is from a linter
   /^\s*not ok \d+(?: -)? (?!-$|.*(?<!\\)# (?:TODO|SKIP)\b)(.+)$/i, // TAP, where the dash can be missing and a \# is part of the name
   /^\s*--- FAIL: (\S+)/, // Go, one test
-  /^FAILED (\S+::[^[]+?(?:\[.*?\])?)(?: - .*)?$/, // pytest
-  /^ERROR (\S+\.py(?:::[^[]+?(?:\[.*?\])?)?)(?: - .*)?$/, // pytest: a test whose fixture failed, or a file it could not collect
+  /^FAILED (\S+::[^[]+?(?:\[.*?(?:\]\S*|$))?)(?: - .*)?$/, // pytest
+  /^ERROR (\S+\.py(?:::[^[]+?(?:\[.*?(?:\]\S*|$))?)?)(?: - .*)?$/, // pytest: a test whose fixture failed, or a file it could not collect
   /^(?:FAIL|ERROR): ([\w.]+ \(\w+(?:\.[\w<>]+)+\)(?: [[(].*)?|(?:setUp|tearDown)Module \([\w.]+\))$/, // unittest, also a class or file that could not be set up
+  /^Doctest: (\S+)$/, // unittest, the line below the name of a doctest
   /^\s*FAIL\s+(\S.*?)(?: \([\d.]+ m?s\))?$/, // jest, vitest, a Go package, this repo
 ]
 const NAME_LENGTH = 120, LINE_LENGTH = 1000

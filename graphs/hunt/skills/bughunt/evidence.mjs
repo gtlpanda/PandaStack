@@ -921,14 +921,16 @@ function runSuite(repo, sha, arm, workDir, name, timeLeft, runs) {
 }
 // A suite can test with older commits of its repo. The export has one commit; with this it can also read what the repo
 // holds, by name. Its own history stays that one commit. Not where the run does not see all of it, such as for a worktree of
-// a repo in a shared folder: Git would then complain at each command. So Git tries it in the same sandbox first. The path is
-// not quoted, because `git clone` copies this line and takes a quoted path for a relative one.
+// a repo in a shared folder: Git would then complain at each command. So Git first looks for the repo's own commit in the same
+// sandbox, without the user's settings, which can give warnings of their own. The path is not quoted, because `git clone`
+// copies this line and takes a quoted path for a relative one.
 function linkHistory(repo, dir, files) {
   const objects = realpathSync(objectDirectory(repo, sandboxEnv())), link = join(dir, '.git', 'objects', 'info', 'alternates')
-  if (objects.includes('\n')) return
+  const head = git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { env: sandboxEnv(), timeoutMs: 30_000 })
+  if (objects.includes('\n') || !head.ok) return
   writeFileSync(link, objects + '\n', { flag: 'wx' })
-  const argv = wrap(['git', 'count-objects', '-v'], 10, files.args)
-  const tried = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: suiteEnv(files), encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' })
+  const argv = wrap(['git', 'cat-file', '-e', head.stdout.trim()], 10, files.args)
+  const tried = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { ...suiteEnv(files), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' })
   if (tried.status !== 0 || tried.stderr !== '') rmSync(link)
 }
 function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {

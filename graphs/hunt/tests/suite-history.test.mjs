@@ -20,8 +20,8 @@ const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); wri
 
 // Repairs nothing real: changes one file in the fix worktree of a hunt and returns what the check says. `suite` makes the
 // repo's test from the id of its first commit. `from`: the hunt runs in the repo itself, in a linked 'worktree' of it, or in a
-// 'shared' clone, which borrows the objects of the repo.
-function checked(suite, from = 'repo') {
+// 'shared' clone, which borrows the objects of the repo. `before`: what happens to the repo before the check.
+function checked(suite, from = 'repo', before = () => ({})) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), `suite "history" \\ é-`))), main = join(root, 'main'), repo = from === 'repo' ? main : join(root, 'other')
   try {
     mkdirSync(main)
@@ -43,7 +43,7 @@ function checked(suite, from = 'repo') {
     const state = dirname(intake.stdout.split('\n')[0])
     git(repo, 'worktree', 'add', '-q', '-b', 'bughunt/' + JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')).key, join(state, 'fix'), 'feature')
     put(join(state, 'fix/value.mjs'), 'export const value = "of the repair"\n')
-    return spawnSync(process.execPath, [join(BUGHUNT, 'evidence.mjs'), 'fix', state, 'F1'], { encoding: 'utf8', env }).stdout
+    return spawnSync(process.execPath, [join(BUGHUNT, 'evidence.mjs'), 'fix', state, 'F1'], { encoding: 'utf8', env: { ...env, ...before(repo, root) } }).stdout
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 const HEADER = `import { test } from 'node:test'
@@ -61,6 +61,16 @@ await test('the suite reads an older commit of its repo, and its own history is 
   assert.deepEqual(git('clone', '-q', '.', process.env.TMPDIR + '/clone'), [0, ''])
   assert.deepEqual(git('-C', process.env.TMPDIR + '/clone', 'show', '${first}:value.mjs'), [0, 'export const value = "of the first commit"\\n'])
 })\n`)
+  assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
+})
+
+await test('what Git says about other things does not take the older commits away', { skip: NO_ISOLATION }, () => {
+  const out = checked(first => `${HEADER}test('history', () => assert.equal(git('cat-file', '-e', '${first}')[0], 0))\n`, 'repo', (repo, root) => {
+    // What a fetch leaves behind, and a setting that this Git warns of.
+    put(join(repo, '.git/objects/pack/tmp_pack_Ab12Cd'), 'half a pack')
+    put(join(root, 'home/.gitconfig'), '[core]\n\tfsyncObjectFiles = true\n')
+    return { HOME: join(root, 'home') }
+  })
   assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
 })
 

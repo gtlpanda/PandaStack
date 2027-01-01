@@ -15,6 +15,8 @@ await test('each kind of output gives the names of its red tests, once', () => {
     pytest: ['FAILED tests/test_x.py::test_adds[a b] - AssertionError: 1 != 2\nFAILED tests/test_y.py::test_z', ['tests/test_x.py::test_adds[a b]', 'tests/test_y.py::test_z']],
     'pytest, errors': ['ERROR tests/test_db.py::test_reads[a b] - ConnectionError: refused\nERROR tests/test_bad.py - ModuleNotFoundError: x\nERROR tests/test_worse.py', ['tests/test_db.py::test_reads[a b]', 'tests/test_bad.py', 'tests/test_worse.py']],
     'pytest, a dash in the parameters': ['FAILED t.py::test_x[a - b] - assert 1\nFAILED t.py::test_x[a - c]\nERROR t.py::test_x[a - d] - assert [1]\nFAILED t.py::test_y - assert [1] == [2]', ['t.py::test_x[a - b]', 't.py::test_x[a - c]', 't.py::test_x[a - d]', 't.py::test_y']],
+    'pytest, in a group of xdist': ['FAILED t.py::test_x[a]@g1 - assert 1', ['t.py::test_x[a]@g1']],
+    'unittest, a doctest': ['FAIL: f (m)\nDoctest: m.f', ['m.f']],
     unittest: ['FAIL: test_a (mod.Case)\nERROR: test_b (mod.Case.test_b)\nFAIL: test_c (mod.Case.test_c) (i=1)', ['test_a (mod.Case)', 'test_b (mod.Case.test_b)', 'test_c (mod.Case.test_c) (i=1)']],
     'unittest, errors': ['ERROR: setUpClass (mod.Case)\nERROR: setUpModule (test_mod)\nERROR: pkg.test_d (unittest.loader._FailedTest.pkg.test_d)', ['setUpClass (mod.Case)', 'setUpModule (test_mod)', 'pkg.test_d (unittest.loader._FailedTest.pkg.test_d)']],
     'vitest, a file that does not load': [' FAIL  src/d.test.ts [ src/d.test.ts ]', ['src/d.test.ts [ src/d.test.ts ]']],
@@ -31,13 +33,14 @@ await test('a line that only looks like a failure gives no name', () => {
     // One or more for each kind of line, from linters, loggers and the same runners.
     '✖ 3 problems (2 errors, 1 warning)', '✖ 1 problem (1 error, 0 warnings)', '✖ not done (3ms) # TODO later', 'not ok 4 - later # SKIP no service', 'not ok 5 later # TODO', 'not ok 6 -', '--- FAIL:', 'FAILED tests/test_x.py', 'FAILED to open it',
     'ERROR    root:test_x.py:5 boom', 'ERROR app.py: no such key', 'ERROR std::bad_alloc thrown', 'ERROR collecting tests/test_x.py', 'ERROR: file or directory not found: test_x.py', 'ERROR tests/test_x.pyc',
-    'ERROR: connect (refused)', 'ERROR: request (10.0 s) failed', 'FAIL: nothing (to see)', 'FAIL: 3', 'FAIL:\tx']) assert.deepEqual(redTests(line), [], JSON.stringify(line))
+    'ERROR: connect (refused)', 'Doctest: m.f ... ok', 'ERROR: request (10.0 s) failed', 'FAIL: nothing (to see)', 'FAIL: 3', 'FAIL:\tx']) assert.deepEqual(redTests(line), [], JSON.stringify(line))
   for (const other of [undefined, null, 0, 12, {}, [], Buffer.from('  FAIL x')]) assert.deepEqual(redTests(other), [], String(other))
 })
 
 await test('a name is one short line, and a long list is cut', () => {
   assert.deepEqual(redTests('  FAIL a\x07b\rFIX: PASS F1\u2028c'), ['a b FIX: PASS F1 c'])
   assert.equal(redTests('  FAIL ' + 'x'.repeat(5000))[0].length, 120)
+  for (const kind of ['FAILED', 'ERROR']) assert.equal(redTests(`${kind} t.py::test_x[${'a'.repeat(5000)}] - assert 1`)[0].length, 120)
   assert.equal(listed(['a', 'say "b"']), '"a", "say \\"b\\""')
   assert.equal(listed(['a', 'b', 'c', 'd'], 2), '"a", "b" and 2 more')
   assert.equal(listed([]), '')
