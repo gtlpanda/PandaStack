@@ -69,7 +69,7 @@ function caches(path) {
 
 /**
  * The arguments of private-files.sh for a run (`args`), the folders in which it can write (`open`) and the ones of which it
- * gets a view (`views`). Null when no folder is free for the script's bookkeeping.
+ * gets a view (`views`). `shared`: the folders that are private to it. Null when no folder is free for the script's bookkeeping.
  * `writable`: the folders the run may write in. `repo`: the repo it reads its packages from.
  * Every shared folder becomes an empty private one. What the user chose for the run is put back at the same path: the repo,
  * the home folder, this checkout and the tools. Nothing in the repo decides what is put back or whether this works. `env`:
@@ -111,7 +111,7 @@ export function privateFilesArgs(writable, repo, ownRoot = false) {
   const root = home && { run: `${freeName()}/suite`, home }
   // Of a home folder in a shared one, nothing above it needs a new owner: a shared folder is new already.
   const rootArgs = root ? [root.run, own[0], rootEntries(inAny(shared, home) ? null : home, [...own, ...shared, '/proc'])] : ['', '', '']
-  return { args: [stash, ...rootArgs, ...lists.flatMap(list => [String(list.length), ...list])], open: [...own, ...shared, ...(root ? [root.run] : [])], views, root,
+  return { args: [stash, ...rootArgs, ...lists.flatMap(list => [String(list.length), ...list])], open: [...own, ...shared, ...(root ? [root.run] : [])], shared, views, root,
     env: { TMPDIR: temporary } }
 }
 

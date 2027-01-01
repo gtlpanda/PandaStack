@@ -1,10 +1,10 @@
 // Where it can, a limited run gets a "/" of its own: the folders above its files belong to the user, its export lies at
-// /work/suite, and the whole home folder is a view. All of that or none: else it gets today's limit, and says why.
+// /work/suite (or beside it, on a machine with a /work of its own), and the whole home folder is a view. All of that or none: else it gets today's limit, and says why.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import { limitFiles, sandboxEnv, wrapIsolation } from '../skills/bughunt/evidence.mjs'
 import { CHECK_FILES, privateFilesArgs } from '../skills/bughunt/private-files.mjs'
@@ -32,6 +32,8 @@ const inside = (files, script, args, cwd) => {
   assert.equal(result.status, 0, result.stdout + result.stderr)
   return JSON.parse(result.stdout)
 }
+// The folder in which a run with a root of its own works.
+const folderOf = files => files.args[1]
 const limit = (own, repo, root) => {
   const files = limitFiles(own, repo, root ? [root] : undefined)
   assert.ok(files.args, files.problem)
@@ -45,17 +47,20 @@ const stand = (folder, name, lines) => {
   process.env.PATH = folder + delimiter + process.env.PATH
 }
 
-await test('the run works in /work/suite, and every folder above it and above the home folder belongs to the user', { skip: NO_OWN_ROOT }, () => within(({ own, repo }) => {
+await test('the run works in a new folder, and every folder above it and above the home folder belongs to the user', { skip: NO_OWN_ROOT }, () => within(({ own, repo }) => {
   fs.mkdirSync(join(own, 'package'))
   const files = limitFiles([own], repo)
   assert.deepEqual([files.root, files.rootProblem], ['own', undefined], files.rootProblem)
+  const work = folderOf(files)
+  assert.match(work, /^\/work(-[23])?\/suite$/)
+  assert.ok(!fs.existsSync(dirname(work)), 'the machine has no such folder')
   const script = `${WROTE}const { dirname } = require('path'), up = path => path === '/' ? ['/'] : [path, ...up(dirname(path))]
     console.log(JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(1), owners: [...new Set([...up(process.cwd()), ...up(require('os').homedir())].map(path => fs.statSync(path).uid))],
-      wrote: ['here', '/work/suite/there', '/work/x', '/x', '/home/x'].map(wrote), top: fs.readdirSync('/') }))`
+      wrote: ['here', '${work}/there', '${dirname(work)}/x', '/x', '/home/x'].map(wrote), top: fs.readdirSync('/') }))`
   const seen = inside(files, script, [join(own, 'package'), own, own + '-2', '--config=' + own, repo], join(own, 'package'))
-  assert.equal(seen.cwd, '/work/suite/package')
-  // Only an argument that is a path in the export leads to /work/suite. Any other still names the export, which is there too.
-  assert.deepEqual(seen.args, ['/work/suite/package', '/work/suite', own + '-2', '--config=' + own, repo])
+  assert.equal(seen.cwd, join(work, 'package'))
+  // Only an argument that is a path in the export leads to that folder. Any other still names the export, which is there too.
+  assert.deepEqual(seen.args, [join(work, 'package'), work, own + '-2', '--config=' + own, repo])
   assert.deepEqual(seen.owners, [process.getuid()])
   assert.deepEqual(seen.wrote, ['yes', 'yes', 'EROFS', 'EROFS', fs.existsSync('/home') ? 'EROFS' : 'ENOENT'])
   assert.deepEqual([join(own, 'package/here'), join(own, 'there')].map(file => fs.readFileSync(file, 'utf8')), ['by the run', 'by the run'])
@@ -160,12 +165,12 @@ await test('the trial refuses a root of another user, a home folder that is no v
     const { status, stderr } = run({ args, env }, ['sh', '-c', 'cd "$1" && shift && exec "$@"', 'sh', folder, process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open, views, root, asked: [] })], own)
     return [status, stderr.trim()]
   }
-  const real = { run: '/work/suite', home }
-  assert.deepEqual([trial(false, null, own), trial(true, real, '/work/suite')], [[0, ''], [0, '']])
+  const work = folderOf(privateFilesArgs([own], repo, true)), real = { run: work, home }
+  assert.deepEqual([trial(false, null, own), trial(true, real, work)], [[0, ''], [0, '']])
   // On the machine's "/" all is in order but its owner, root, whom nobody in the namespace is. A view there is ~/.config.
   assert.deepEqual(trial(false, { run: own, home: config }, own), [1, 'the new root belongs to another user'])
-  assert.deepEqual(trial(true, { ...real, home: own }, '/work/suite'), [1, `the run got no view of ${own}`])
-  assert.deepEqual(trial(true, real, '/'), [1, 'the run does not start in /work/suite'])
+  assert.deepEqual(trial(true, { ...real, home: own }, work), [1, `the run got no view of ${own}`])
+  assert.deepEqual(trial(true, real, '/'), [1, `the run does not start in ${work}`])
 }, { ownHome: true }))
 
 await test('a home folder that cannot be a view as a whole gives no root of its own', { skip: NO_LIMIT }, () => within(({ root, own, repo }) => {
@@ -200,12 +205,15 @@ for (const [root, missing] of Object.entries(ROOTS)) await test(`a run ends with
   assert.ok(Date.now() - started < 10_000)
 }))
 
-await test('a run in a run gets a folder of its own beside /work', { skip: NO_OWN_ROOT }, () => within(({ own, repo }) => {
+await test('a run in a run gets a folder of its own beside the one of the other', { skip: NO_OWN_ROOT }, () => within(({ own, repo }) => {
   const script = `const fs = require('fs')
 fs.mkdirSync('/tmp/inner/home', { recursive: true }); fs.mkdirSync('/tmp/inner/export'); fs.mkdirSync('/tmp/inner/repo')
 process.env.HOME = '/tmp/inner/home'
 import(${JSON.stringify(EVIDENCE)}).then(({ limitFiles }) => { const { root, rootProblem, args } = limitFiles(['/tmp/inner/export'], '/tmp/inner/repo'); console.log(JSON.stringify([root, rootProblem ?? null, args[1]])) })`
-  assert.deepEqual(inside(limit([own], repo, 'own'), script, [], own), ['own', null, '/work-2/suite'])
+  const files = limit([own], repo, 'own'), [root, problem, inner] = inside(files, script, [], own)
+  assert.deepEqual([root, problem], ['own', null])
+  assert.match(inner, /^\/work-[23]\/suite$/)
+  assert.notEqual(inner, folderOf(files))
 }))
 
 await test('an entry of the machine that went away since the trial does not stop the run', { skip: NO_OWN_ROOT }, () => within(({ own, repo }) => {

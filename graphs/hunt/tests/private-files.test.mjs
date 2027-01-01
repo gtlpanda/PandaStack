@@ -55,7 +55,7 @@ await eachRoot('a run writes in its own folders and nowhere else', { skip: NO_LI
   // In a root of its own the run writes in a view of the home folder.
   assert.deepEqual(result.outside, outside.map(path => path === homedir() && inRoot === 'own' ? 'yes' : 'EROFS'))
   assert.equal(fs.existsSync(join(homedir(), 'private-files-probe')), false)
-  assert.deepEqual([result.neighbour, result.code, result.cwd], [false, 'the code', inRoot === 'own' ? '/work/suite' : own])
+  assert.deepEqual([result.neighbour, result.code, result.cwd], [false, 'the code', inRoot === 'own' ? limit([own, capture], repo).args[1] : own])
   for (const file of [join(own, 'private-files-probe'), join(capture, 'private-files-probe'), join(own, 'relative')]) assert.ok(fs.existsSync(file), file)
 }))
 
