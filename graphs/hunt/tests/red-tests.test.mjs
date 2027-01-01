@@ -7,11 +7,16 @@ await test('each kind of output gives the names of its red tests, once', () => {
   const cases = {
     node: ['✔ good (1.2ms)\n▶ group\n  ✖ adds two numbers (3.41ms)\n✖ group (5ms)\nℹ fail 1\n✖ failing tests:\n\ntest at a.mjs:3:1\n✖ adds two numbers (3.41ms)', ['adds two numbers', 'group']],
     'node with colors': ['\x1b[31m✖ in red \x1b[90m(3.41ms)\x1b[39m\x1b[39m', ['in red']],
+    'node, a file that does not load': ['✖ tests/broken.test.mjs (45.1ms)', ['tests/broken.test.mjs']],
     TAP: ['ok 1 - good\nnot ok 2 - bad\n    not ok 3 - deeper\nnot ok 4 - later # TODO not yet\nnot ok 5 - other # skip no go', ['bad', 'deeper']],
     jest: ['PASS src/a.test.js\nFAIL src/b.test.js (5.2 s)', ['src/b.test.js']],
     vitest: [' FAIL  src/c.test.ts > sums > adds (twice)', ['src/c.test.ts > sums > adds (twice)']],
     pytest: ['FAILED tests/test_x.py::test_adds[a b] - AssertionError: 1 != 2\nFAILED tests/test_y.py::test_z', ['tests/test_x.py::test_adds[a b]', 'tests/test_y.py::test_z']],
-    unittest: ['FAIL: test_a (mod.Case)\nERROR: test_b (mod.Case.test_b)', ['test_a (mod.Case)', 'test_b (mod.Case.test_b)']],
+    'pytest, errors': ['ERROR tests/test_db.py::test_reads[a b] - ConnectionError: refused\nERROR tests/test_bad.py - ModuleNotFoundError: x\nERROR tests/test_worse.py', ['tests/test_db.py::test_reads[a b]', 'tests/test_bad.py', 'tests/test_worse.py']],
+    unittest: ['FAIL: test_a (mod.Case)\nERROR: test_b (mod.Case.test_b)\nFAIL: test_c (mod.Case.test_c) (i=1)', ['test_a (mod.Case)', 'test_b (mod.Case.test_b)', 'test_c (mod.Case.test_c) (i=1)']],
+    'unittest, errors': ['ERROR: setUpClass (mod.Case)\nERROR: pkg.test_d (unittest.loader._FailedTest.pkg.test_d)', ['setUpClass (mod.Case)', 'pkg.test_d (unittest.loader._FailedTest.pkg.test_d)']],
+    'vitest, a file that does not load': [' FAIL  src/d.test.ts [ src/d.test.ts ]', ['src/d.test.ts [ src/d.test.ts ]']],
+    'Go, a package that does not build': ['FAIL\texample.com/sum [build failed]', ['example.com/sum [build failed]']],
     Go: ['=== RUN   TestSum\n    --- FAIL: TestSum/zero (0.00s)\n--- FAIL: TestSum (0.01s)\nFAIL\nFAIL\texample.com/sum\t0.004s', ['TestSum/zero', 'TestSum', 'example.com/sum\t0.004s'.replace(/\t/g, ' ')]],
     'this repo': ['  ok   good\n  FAIL a name: with "quotes"\n       1 !== 0\nTEST: FAIL', ['a name: with "quotes"']],
   }
@@ -20,7 +25,11 @@ await test('each kind of output gives the names of its red tests, once', () => {
 
 await test('a line that only looks like a failure gives no name', () => {
   for (const line of ['', 'FAIL', '  FAIL  ', 'FAILURE in x', 'FAILED', 'FAILED (failures=1)', 'FAILED: 3 tests', 'VERIFY: FAIL', 'TEST: FAIL', 'it will FAIL later', 'FAILOVER done', 'ERROR: connect refused',
-    'ERROR: x', 'not ok', 'not ok 3', 'nothing is not ok 3 - here', '✖', '✖ failing tests:', '-- FAIL: TestX', 'ok 1 - a FAIL b', '0 failed']) assert.deepEqual(redTests(line), [], JSON.stringify(line))
+    'ERROR: x', 'not ok', 'not ok 3', 'nothing is not ok 3 - here', '✖', '✖ failing tests:', '-- FAIL: TestX', 'ok 1 - a FAIL b', '0 failed',
+    // One or more for each kind of line, from linters, loggers and the same runners.
+    '✖ 3 problems (2 errors, 1 warning)', '✖ 1 problem (1 error, 0 warnings)', '✖ not done (3ms) # TODO later', 'not ok 4 - later # SKIP no service', '--- FAIL:', 'FAILED tests/test_x.py', 'FAILED to open it',
+    'ERROR    root:test_x.py:5 boom', 'ERROR app.py: no such key', 'ERROR std::bad_alloc thrown', 'ERROR collecting tests/test_x.py', 'ERROR: file or directory not found: test_x.py', 'ERROR tests/test_x.pyc',
+    'ERROR: connect (refused)', 'ERROR: request (10.0 s) failed', 'FAIL: nothing (to see)', 'FAIL: 3', 'FAIL:\tx']) assert.deepEqual(redTests(line), [], JSON.stringify(line))
   for (const other of [undefined, null, 0, 12, {}, [], Buffer.from('  FAIL x')]) assert.deepEqual(redTests(other), [], String(other))
 })
 
@@ -34,6 +43,6 @@ await test('a name is one short line, and a long list is cut', () => {
 
 await test('a very long line does not hold up the check', () => {
   const started = Date.now()
-  for (const line of ['  FAIL ' + ' ('.repeat(50_000), '✖ ' + '(1.'.repeat(50_000), 'not ok 1 - ' + '# '.repeat(50_000), 'FAILED a::' + ' - '.repeat(50_000), 'FAIL' + ' '.repeat(50_000) + '\n' + ' '.repeat(100_000)]) redTests(line)
+  for (const line of ['  FAIL ' + ' ('.repeat(50_000), '✖ ' + '(1.'.repeat(50_000), 'not ok 1 - ' + '# '.repeat(50_000), 'FAILED a::' + ' - '.repeat(50_000), 'ERROR ' + 'a.py::'.repeat(20_000), 'ERROR: a (' + 'b.'.repeat(50_000), 'FAIL' + ' '.repeat(50_000) + '\n' + ' '.repeat(100_000)]) redTests(line)
   assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`)
 })

@@ -920,15 +920,32 @@ function runSuite(repo, sha, arm, workDir, name, timeLeft, runs) {
     return runSuiteIn(exported.directory,repo,workDir,name,timeLeft(),runs,{arm,sha})
   }finally{exported.cleanup()}
 }
-// The folder with the objects of a repo and the ones it borrows from. Null when that cannot be told for sure.
-function objectStores(objects, stores = []) {
-  if (stores.includes(objects)) return stores
-  stores.push(objects)
+// The links that a path goes through, and last where it leads to. A path that leads nowhere throws.
+function wayTo(path) {
+  const way = []
+  let at = '/', rest = resolve(path).split('/').filter(Boolean)
+  while (rest.length) {
+    const [name, ...after] = rest, next = join(at, name)
+    if (!lstatSync(next).isSymbolicLink()) { at = next; rest = after; continue }
+    if (way.push(next) > 40) throw new Error(`too many links: ${path}`)
+    at = '/'
+    rest = [...resolve(dirname(next), readlinkSync(next)).split('/').filter(Boolean), ...after]
+  }
+  return [...way, at]
+}
+// The folder with the objects of a repo, the ones it borrows from, and every link on the way that Git takes to them: it
+// follows each line as it is written. Null when that cannot be told for sure.
+function objectStores(objects, stores = new Set()) {
+  if (stores.has(objects)) return stores
+  stores.add(objects)
   const list = join(objects, 'info', 'alternates')
   if (!existsSync(list)) return stores
   for (const line of readFileSync(list, 'utf8').split('\n').filter(line => line && !line.startsWith('#'))) {
     const next = resolve(objects, line)
-    if (line.startsWith('"') || !existsSync(next) || !objectStores(realpathSync(next), stores)) return null
+    if (line.startsWith('"') || !existsSync(next)) return null
+    const way = wayTo(next), store = way.pop()
+    for (const link of way) stores.add(link)
+    if (!objectStores(store, stores)) return null
   }
   return stores
 }
@@ -939,7 +956,8 @@ function objectStores(objects, stores = []) {
 function linkHistory(repo, dir, hidden) {
   const objects = realpathSync(objectDirectory(repo, sandboxEnv())), root = realpathSync(repo), within = (folder, path) => path.startsWith(folder + '/')
   const seen = path => within(root, path) || !hidden.some(folder => within(folder, path))
-  if (objects.includes('\n') || !objectStores(objects)?.every(seen)) return
+  const stores = objectStores(objects)
+  if (objects.includes('\n') || !stores || ![...stores].every(seen)) return
   writeFileSync(join(dir, '.git', 'objects', 'info', 'alternates'), objects + '\n', { flag: 'wx' })
 }
 function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
@@ -969,12 +987,23 @@ function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   return {...run,pass:!timedOut&&!error&&r.status===0&&last==='VERIFY: PASS'}
 }
 
-// The names of the red tests of a suite, from the logs that its check kept of each step.
+// The names of the red tests of a suite, from the logs that its check kept of each step that runs tests.
 function redTestsOf(stateDir, run) {
   if (!run.verification) return []
-  const manifest = join(stateDir, run.verification.path)
-  const red = JSON.parse(readFileSync(manifest, 'utf8')).steps.filter(step => step.exitCode !== 0)
-  return [...new Set(red.flatMap(step => redTests(readFileSync(join(dirname(manifest), step.log.path), 'utf8'))))]
+  const manifest = join(stateDir, run.verification.path), { children = [] } = JSON.parse(readFileSync(manifest, 'utf8'))
+  return [...new Set(redTestsIn(manifest, children.map(child => join(dirname(manifest), child.path))))]
+}
+const TEST_STEP = /^(?:repo:.+|.+:(?:test|pytest))$/
+function redTestsIn(manifest, children) {
+  const red = JSON.parse(readFileSync(manifest, 'utf8')).steps.filter(step => step.exitCode !== 0 && TEST_STEP.test(step.label))
+  return red.flatMap(step => {
+    const output = readFileSync(join(dirname(manifest), step.log.path), 'utf8')
+    // The check of a subproject prints only the end of each log, and then where the whole ones are. Other runs that the
+    // capture holds are not meant: a test can start such a check too.
+    const nested = /\nVERIFY_EVIDENCE: (.+)\n(?:\n|  .*\n)*VERIFY: FAIL\n*$/.exec(output)?.[1]
+    const child = nested && children.find(path => basename(dirname(path)) === basename(dirname(nested)))
+    return child ? redTestsIn(child, children.filter(path => path !== child)) : redTests(output)
+  })
 }
 
 // Prints `<KIND> F<n>: <reason>` then `<KIND>: <verdict> F<n>[ <extra>]`.
