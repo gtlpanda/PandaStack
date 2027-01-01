@@ -56,6 +56,8 @@ function declinedElsewhere(path, commit) {
   const its = readJson(join(path, 'run-metadata.json'))?.source_ref?.commit
   return isCommitId(its) && its !== commit ? [] : declinedIn(path)
 }
+// Whether a run has paid for no agent yet: until it has written its journal it looks like one whose journal is lost.
+const starting = run => { try { return readJson(join(run, 'run-metadata.json'))?.agents_spent === 0 } catch { return false } }
 /**
  * Brings declined.json up to date. This run's own journal must be readable: going on without it could send a declined step again. Another run's that is not is named and the audit
  * goes on, as a hunt does.
@@ -64,7 +66,7 @@ export function projectDeclines(runDir) {
   const { source_ref: { commit } } = readJson(join(runDir, 'run-metadata.json'))
   const own = declinedIn(runDir), known = [], { paths, unreadable } = otherRuns(runDir, commit)
   for (const run of paths) {
-    try { known.push(...declinedElsewhere(run, commit)) } catch (e) { unreadable.push({ run, why: String(e?.code ?? e?.message ?? e).slice(0, 200) }) }
+    try { known.push(...declinedElsewhere(run, commit)) } catch (e) { unreadable.push({ run, why: String(e?.code ?? e?.message ?? e).slice(0, 200), ...(starting(run) && { starting: true }) }) }
   }
   recordKnown(runDir, { provider: CODEX_PROVIDER, own, known, unreadable })
 }

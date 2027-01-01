@@ -138,7 +138,7 @@ await test('first a root of its own, then the limit on that of the machine, then
     'the home folder itself in place of the view': ['mount', `${bind} *userxattr*) PATH='${PATH}' exec mount -n --bind "$last" "$last";; esac`, 'machine', `${home} is still writable`],
     'a writable folder in place of the view': ['mount', `${bind} *userxattr*) PATH='${PATH}' exec mount -n -t tmpfs tmpfs "$last";; esac`, 'machine', `${home} is still writable`],
     'no mount is made read-only': ['mount', `${bind} *remount*) exit 0;; esac`, null, / is still writable$/],
-    'one folder of the machine is missing': ['mount', `${bind} *" /usr "*) exit 32;; esac`, 'machine', 'the files outside the run could not be made read-only: /usr'],
+    'one folder of the machine is missing': ['mount', `${bind} *" /usr "*) exit 32;; esac`, 'machine', 'the files outside the run could not be made read-only: /usr (ro in the new root)'],
   }
   for (const [i, [name, [tool, lines, expected, reason]]] of Object.entries(cases).entries()) {
     // A shorter path than the home folder: the run gets this tool back before it makes the view.

@@ -287,6 +287,7 @@ repository.
 |---|---|
 | `init` exits 2 (a usage error: `--unattended` or `--guidance` passed through, or a bad flag) | Pass only the user's flags; those two are yours, not `init`'s. |
 | `init` ends `AUDIT: FAIL <reason>` (a budget too small for reconnaissance and the reserves is one) | Say why and stop. A cap means a new run with a different `--budget`. |
+| `plan` fails with "has a saved result that was not finished" | Run the `apply` command it names, then ask `next`. Its agents are paid for already. |
 | A helper ends `AUDIT: FAIL <reason>` and `next` names the same stage | Report the reason and plan that stage again (section 4); a third identical failure in a row: stop and tell the user. |
 | `NEXT: FAIL`, a helper refusing the same step again, a `report` that refuses, or a run file the helpers call invalid JSON | Stop, say the reason and the run directory, and repair nothing. |
 | A stage died before `apply`, or the session was interrupted | Resume from disk (section 5): `audit-run.mjs status` and `next` on the run; a planned but unapplied stage is planned again. |

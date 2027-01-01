@@ -151,7 +151,10 @@ function tryFiles(own, repo, ownRoot) {
   let writable = null
   try { writable = tried.status === 0 ? JSON.parse(tried.stdout) : null } catch { /* a trial without an answer shows nothing */ }
   if (Array.isArray(writable)) return { args: files.args, env: files.env, store, storeView: store !== null && writable.includes(asked[0]) }
-  return { args: null, problem: String(tried.stderr || '').trim().split('\n').pop() || tried.error?.message || `the trial ended with exit ${tried.status}` }
+  const said = String(tried.stderr || '').trim().split('\n'), problem = said.pop()
+  // With 125 a step of private-files.sh failed, and before its own line is what the system said about it: mount uses up to two.
+  const system = tried.status === 125 && said.length ? `: ${said.slice(-2).map(line => line.trim()).join(' ')}` : ''
+  return { args: null, problem: problem ? problem + system : tried.error?.message || `the trial ended with exit ${tried.status}` }
 }
 export function wrapIsolation(argv, timeoutMs, files = null) {
   if (!Array.isArray(argv) || !argv.length || argv.some(a=>typeof a!=='string'||a.includes('\0')) || !Number.isInteger(timeoutMs) || timeoutMs<=0) throw new Error('Invalid isolated invocation')
