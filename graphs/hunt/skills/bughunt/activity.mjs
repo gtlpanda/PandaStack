@@ -250,10 +250,14 @@ export function inspectHuntActivity(repo, candidate) {
 }
 
 const QUIET_MS = 24 * 60 * 60 * 1000;
-// Change times also move on renames and mode changes. Links are never followed.
+// Change times also move on renames and mode changes. Links are never followed. A folder that its owner can neither list nor enter,
+// as a step can leave one, counts with its own time: to open a file in it its mode must change first, and so that time.
+// So does one that lies deeper than a path can be long, where a hunt keeps no record.
 function newestChange(path) {
   const stat = lstatSync(path); let newest = stat.ctimeMs;
-  if (stat.isDirectory()) for (const name of readdirSync(path)) newest = Math.max(newest, newestChange(join(path, name)));
+  if (!stat.isDirectory()) return newest;
+  try { for (const name of readdirSync(path)) newest = Math.max(newest, newestChange(join(path, name))); }
+  catch (error) { if (error.code !== 'ENAMETOOLONG' && (error.code !== 'EACCES' || stat.mode & 0o100)) throw error; }
   return newest;
 }
 // Each reader returns [pid, working folder] for the processes it can see.
@@ -284,14 +288,15 @@ function workingInside(root, platform) {
   const rows = folderReaders[platform](); check(rows.some(([pid]) => Number(pid) === process.pid));
   return rows.some(([, path]) => contains(comparable(root), comparable(path)));
 }
-// Whether a proven hunt checkout is out of use. The caller checks or holds the hunt lock.
-export function inspectHuntQuiet(candidate, now = Date.now(), platform = process.platform) {
+// Whether a proven hunt checkout is out of use. The caller checks or holds the hunt lock. quietMs is how long its records must be
+// unchanged; 0 is for the caller whose own hunt just ended.
+export function inspectHuntQuiet(candidate, now = Date.now(), platform = process.platform, quietMs = QUIET_MS) {
   let reason = 'state-unavailable';
   try {
     const state = dirname(candidate.path), common = dirname(dirname(state));
     reason = 'state-unavailable';
     const watched = [candidate.adminDir, ...names(state).filter(name => name !== 'tree').map(name => join(state, name))];
-    if (!(now - Math.max(lstatSync(state).ctimeMs, ...watched.map(newestChange)) >= QUIET_MS)) return { status: 'KEEP', reason: 'recent-hunt' };
+    if (quietMs !== 0 && !(now - Math.max(lstatSync(state).ctimeMs, ...watched.map(newestChange)) >= quietMs)) return { status: 'KEEP', reason: 'recent-hunt' };
     reason = 'process-visibility';
     if (workingInside(candidate.path, platform)) return { status: 'KEEP', reason: 'process-active' };
     return { status: 'IDLE' };

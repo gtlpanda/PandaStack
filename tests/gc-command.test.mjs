@@ -510,7 +510,7 @@ await test('preview requires matching Linux proof and IDLE, and masks raw failur
     const action = reason === 'verified-idle' ? 'WOULD_REMOVE' : 'KEEP';
     assert.deepEqual(result, { status: 0, err: [], out: [action + ' hunt bytes=256 "' + huntItem.path + '" ' + reason] });
     const expectedCalls = [['/repo', 'h']];
-    if (tree === candidate) expectedCalls.push([candidate, undefined, platform]);
+    if (tree === candidate) expectedCalls.push([candidate, undefined, platform, undefined]);
     if (reason === 'verified-idle') expectedCalls.push(['/repo', 'h']);
     assert.deepEqual(calls, expectedCalls);
   }

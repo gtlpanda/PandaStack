@@ -22,6 +22,7 @@ import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evide
 import { REPRODUCE, readLedger } from '../../../../core/skills/findings/findings.mjs'
 import { fillableProblem, fillLedgerPath, openFindings, readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
 import { isolation } from './evidence.mjs'
+import { beingRemoved, closeHunt, openHunt, removalAtWork, removeAlone } from './open-hunts.mjs'
 import { setAsideEndpointTests } from './endpoint-tests.mjs'
 
 // The host supplies this separately from the persisted intake. The graph
@@ -319,15 +320,21 @@ export function analysisTree(repo, stateDir, head) {
   const tree = join(stateDir, 'tree')
   if (existsSync(tree) && git(tree, ['checkout', '--quiet', '--detach', '--force', head]).ok && git(tree, ['clean', '-fdq']).ok) return tree
   if (existsSync(tree)) {
-    git(repo, ['worktree', 'remove', '--force', tree])
+    removeAlone(dirname(dirname(stateDir)), basename(stateDir), () => git(repo, ['worktree', 'remove', '--force', '--', tree]))
     rmSync(tree, { recursive: true, force: true })
   }
-  git(repo, ['worktree', 'prune'])
-  must(git(repo, ['worktree', 'add', '--quiet', '--detach', tree, head]), 'creating the analysis worktree')
+  // -f replaces the registration of a tree that is gone. Git must never prune them all: a checkout of another hunt that it is removing just
+  // now counts as gone too, and the one made here would get its registration, which that removal then deletes.
+  must(git(repo, ['worktree', 'add', '-f', '--quiet', '--detach', tree, head]), 'creating the analysis worktree')
   return tree
 }
 
 export function intake(opts, at) {
+  let opened = null
+  try { return prepareIntake(opts, at, stateDir => { openHunt(stateDir, at); opened = stateDir }) }
+  catch (e) { if (opened) closeHunt(opened, at); throw e }
+}
+function prepareIntake(opts, at, open) {
   const repo = must(git(opts.repo, ['rev-parse', '--show-toplevel']), `${opts.repo} is not a git repository:`)
   const t = resolveTarget(repo, opts)
   const head = commitOf(repo, t.head)
@@ -341,6 +348,8 @@ export function intake(opts, at) {
   mkdirSync(stateDir, { recursive: true })
   const checkedOut = git(repo, ['rev-parse', 'HEAD']).stdout.trim()
   const dirty = checkedOut === head && git(repo, ['status', '--porcelain', '--untracked-files=no']).stdout.trim() !== ''
+  open(stateDir) // from here on no other hunt's end takes the checkout
+  if (removalAtWork(common, t.key)) throw new Error(beingRemoved(common))
   const tree = analysisTree(repo, stateDir, head)
   // The full list stays in its own file; the target carries counts, which the
   // ledger and the report keep. The hunted head is still the real head.
@@ -382,7 +391,7 @@ function fillFlags(rest) {
   return '--fill' in flags ? { lenses: flags['--fill'].split(','), provider: flags['--provider'] } : null
 }
 
-function main(argv) {
+async function main(argv) {
   if (argv[0] === 'graph-input' && argv.length >= 2) {
     const fill = fillFlags(argv.slice(2))
     if (fill === undefined) { console.error(USAGE); return 2 }
@@ -428,6 +437,8 @@ function main(argv) {
     const s = doc.target.skipped
     if (s.count) console.log(`skipped ${s.count} non-code file(s) declared not worth hunting (${Object.entries(s.reasons).sort().map(([k, n]) => `${k} ${n}`).join(', ')}); every path is listed in ${s.list}`)
     if (s.attributes === 'unavailable') console.log('note: this git cannot read .gitattributes at the merge-base (needs 2.40+); no attribute-declared files were skipped')
+    // While a hunt holds the repository's lock nothing is removed: that hunt looks at earlier ones itself when it ends.
+    await (await import('./checkouts.mjs')).sweepHunts(dirname(doc.stateDir), doc.key, { log: console.log })
     console.log(`INTAKE: OK key=${doc.key} files=${doc.stats.files} skipped=${s.count} lenses=${doc.lenses.routed.join(',') || 'none'}`)
     return 0
   } catch (e) {
@@ -438,5 +449,6 @@ function main(argv) {
 
 // Run as a command, also through the ~/.claude/skills symlink install.sh makes.
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  process.exitCode = main(process.argv.slice(2))
+  // Not awaited here: what main imports later imports this module, which must have finished by then.
+  main(process.argv.slice(2)).then(code => { process.exitCode = code })
 }

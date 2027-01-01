@@ -14,11 +14,13 @@ import { classifyOutcome } from '../../../autobuild/tool/lib/limits.mjs';
 import { nativeCommonDirectory } from './native-status.mjs';
 import { declinedStart, earlierDeclines } from './earlier-declines.mjs';
 import { archivePath, readHunt } from './land.mjs';
-import { huntGraphInput } from './intake.mjs';
+import { analysisTree, huntGraphInput } from './intake.mjs';
 import { keepEndpointTest, markEndpointTest, removeEndpointFolder, restoreEndpointTests, setAsideEndpointTests } from './endpoint-tests.mjs';
 import { acceptEndpointTest, reproductionRules, sandboxEnv } from './evidence.mjs';
 import { toolkitVersion } from './toolkit-version.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
+import { cleanAfterHunt } from './checkouts.mjs';
+import { beingRemoved, closeHunt, openHunt, processGone, removalAtWork } from './open-hunts.mjs';
 import { types } from 'node:util';
 import { DECLINED_NOTE, PROVIDERS, emptyLedger, readLedger, saveRun, writeLedger, missingEvidence, quoted, renderReport, readEvidence, filesNotLimited } from '../../../../core/skills/findings/findings.mjs';
 
@@ -196,7 +198,7 @@ function leafCwd(opts, tree, stateDir) {
   return tree;
 }
 
-const lockOwners = new WeakMap();
+const lockOwners = new WeakMap(), heldLocks = new Set();
 function repoLockPath(repo) { return join(nativeCommonDirectory(repo), 'native-hunt.lock'); }
 function ownerFor(repo, token) {
   if (!token || typeof token !== 'object' || types.isProxy(token)) return null;
@@ -210,9 +212,6 @@ const OLD_MARKER = 'refusal-persistence-uncertain';
 function recordedPid(lock) {
   try { const { pid } = JSON.parse(readFileSync(join(lock, 'owner.json'), 'utf8')); return Number.isSafeInteger(pid) && pid > 0 ? pid : null; }
   catch { return null; }
-}
-export function processGone(pid) {
-  try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
 }
 function clearOldDeclineLock(lock) {
   if (!existsSync(join(lock, OLD_MARKER))) return 'inspect retained work and ownership';
@@ -246,7 +245,7 @@ export async function withNativeRepoLock(repo, fn, log = () => {}) {
     if (!take()) throw locked('another hunt took it over');
   }
   const token = Object.freeze({});
-  lockOwners.set(token, { lock });
+  lockOwners.set(token, { lock }); heldLocks.add(lock);
   try {
     writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
     // Older entrypoints held only per-target locks. Refuse before intake can
@@ -262,12 +261,14 @@ export async function withNativeRepoLock(repo, fn, log = () => {}) {
       error.code = 'HUNT_LOCKED'; throw error;
     }
     return await fn(token);
-  } finally { lockOwners.delete(token); rmSync(lock, { recursive: true }); }
+  } finally { lockOwners.delete(token); heldLocks.delete(lock); rmSync(lock, { recursive: true }); }
 }
+// Whether this process holds the repository's hunt lock, so that it cannot take it again.
+export const holdsNativeRepoLock = repo => heldLocks.has(repoLockPath(repo));
 
 export function considerNativeHuntCleanup(options, owner, result, expectedReport) {
   try {
-    if (process.env.PANDASTACK_CLEAN_HUNT_TREE !== '1') return false;
+    if (process.env.PANDASTACK_CLEAN_HUNT_TREE === '0') return false;
     const returnedLedger = result?.ledger;
     if (result?.code !== 0 || returnedLedger?.status !== 'done'
       || !owner || typeof expectedReport !== 'string' || !expectedReport) return false;
@@ -301,13 +302,18 @@ export async function runNativeHunt(options) {
     options.log?.('Native hunt already active or left an interrupted lock; inspect native.lock and retained work');
     return { code: 12, ledger: null };
   }
+  const publication = {};
   try {
     writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
-    const publication = {};
     const result = await runPreparedHunt(options, publication);
-    considerNativeHuntCleanup(options, owner, result, publication.report);
+    // A hunt that ended early published no report; the proof of cleanAfterHunt is enough for it. A run with no ledger is not touched.
+    const over = result.ledger?.status === 'escalate' || considerNativeHuntCleanup(options, owner, result, publication.report);
+    if (over) await cleanAfterHunt(options.stateDir, { log: options.log, startedAt: publication.startedAt, stopped: options.stopped });
     return result;
-  } finally { rmSync(lock, { recursive: true }); }
+  } finally {
+    rmSync(lock, { recursive: true });
+    if (publication.startedAt) closeHunt(options.stateDir, publication.startedAt); // however it ended
+  }
 }
 
 async function runPreparedHunt(options, publication) {
@@ -351,7 +357,11 @@ function ownLedger(file, key, log) {
 async function runHuntSteps({ repo, tree, configDir, stateDir, mode = 'fix', fixBranch, config, elsewhere = {}, reproduceOn = null,
   log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, isolationProbe }, publication) {
   const { intakeFile, intakeBefore, intake } = readIntake(stateDir);
-  const earlier = earlierDeclines(nativeCommonDirectory(repo), intake.target.head, 'codex', reproduceOn?.name);
+  publication.startedAt = intake.at;
+  openHunt(stateDir, intake.at); // again, when it is not the first run on this intake
+  const common = nativeCommonDirectory(repo);
+  if (removalAtWork(common, intake.key)) { log(beingRemoved(common)); return { code: 12, ledger: null }; }
+  const earlier = earlierDeclines(common, intake.target.head, 'codex', reproduceOn?.name);
   if (earlier.unreadable.length) log(`These hunt records cannot be read, so a step declined at this commit before may not be known: ${earlier.unreadable.join(', ')}`);
   const refusedStart = declinedStart(earlier, mode, intake.target.head, 'codex');
   if (refusedStart) { log(refusedStart); return { code: 12, ledger: null }; }
@@ -382,6 +392,8 @@ async function runHuntSteps({ repo, tree, configDir, stateDir, mode = 'fix', fix
   // otherwise (autobuild's codex.mjs does the same for builder sessions).
   const env = buildEnv(cfg, { AUTOBUILD_BACKEND: 'codex', PANDASTACK_PROVIDER: 'codex', AUTOBUILD_ACTIVE: '1', AUTOBUILD_ROLE: 'hunt' });
   delete env.CODEX_THREAD_ID;
+  // Intake makes it, and a hunt that ended since may have taken it away (checkouts.mjs).
+  if (!existsSync(tree)) analysisTree(repo, stateDir, intake.target.head);
   const before = protectedState({ config: cfg, tree });
   if (before.files.trim()) throw new Error('Native hunt analysis tree must be clean');
   if (before.treeHead.trim() !== intake.target.head) throw new Error('Native hunt tree does not match intake');

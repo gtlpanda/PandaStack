@@ -17,6 +17,7 @@ import { defaultBase } from "../../../build/skills/build-app/driver/finish.mjs";
 import { statePath } from "./config.mjs";
 import { runGate, frozenChanges, gitControlChanges, gitControlDigest, reuseLines } from "./gate.mjs";
 import { runNativeHunt, withNativeRepoLock } from "../../../hunt/skills/bughunt/native-runner.mjs";
+import { closeHunt } from "../../../hunt/skills/bughunt/open-hunts.mjs";
 import { reviewStatus } from "../../../hunt/skills/bughunt/review-status.mjs";
 import { baseRef } from "../../../hunt/skills/bughunt/intake.mjs";
 import { huntAssignments } from "../../../hunt/skills/bughunt/lens-providers.mjs";
@@ -172,6 +173,11 @@ async function runBughuntLocked(config, { log, runId, stopped = () => false, sto
     if (note) log(`bug hunt: ${note}`);
   } catch (error) { log(`bug hunt: ${error.message}; this repair hunt ignores it and runs every lens on ${config.backend}`); }
   const control = gitControlDigest(config);
+  // A stop that came while the preparation blocked this process: no session starts after it.
+  if (await stopRequested()) {
+    closeHunt(prep.stateDir, prep.at);
+    return 130;
+  }
   const code = config.backend === "codex"
     ? (await runNativeHunt({ repo, tree: path.join(prep.stateDir, "tree"), configDir: CONFIG_DIR,
         stateDir: prep.stateDir, mode: "fix", fixBranch: prep.branch, config, log, runId, stopped, lockToken })).code

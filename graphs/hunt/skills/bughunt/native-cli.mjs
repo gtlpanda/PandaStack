@@ -69,7 +69,7 @@ export async function main(argv) {
     const target = spawnSync('git', ['-C', repo, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' });
     if (target.status !== 0 || target.stdout.trim() === 'HEAD') throw new Error('Repair modes require a branch');
     const prep = prepareHunt({ repo, target: target.stdout.trim(), base, stamp: new Date().toISOString().replace(/[^0-9TZ]/g, ''), log: console.log });
-    if (prep.error || prep.skip) throw new Error(`hunt preparation: ${prep.error || prep.skip}`);
+    if (prep.error || prep.skip) throw new Error(`hunt preparation: ${prep.error || prep.skip}${prep.detail ? `: ${prep.detail}` : ''}`);
     stateDir = prep.stateDir;
     fixBranch = prep.branch;
   }

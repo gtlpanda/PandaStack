@@ -3,7 +3,8 @@ import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, write
 import { basename, dirname, join } from 'node:path'
 import { LENSES, PROVIDERS, REPRODUCE, ledgerProblems } from '../core/skills/findings/findings.mjs'
 import { isDeclineMessage } from '../core/skills/native-runtime/codex-result.mjs'
-import { processGone, schemaProblems } from '../graphs/hunt/skills/bughunt/native-runner.mjs'
+import { schemaProblems } from '../graphs/hunt/skills/bughunt/native-runner.mjs'
+import { processGone } from '../graphs/hunt/skills/bughunt/open-hunts.mjs'
 import { nativeArtifactPath, nativeCommonDirectory, readNativeArtifact } from '../graphs/hunt/skills/bughunt/native-status.mjs'
 
 const outcomes = ['completed', 'declined', 'ended', 'unknown']

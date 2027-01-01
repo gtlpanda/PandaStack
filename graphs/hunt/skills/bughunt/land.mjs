@@ -10,12 +10,14 @@
 //   landHunt      the checks, then a fast-forward onto the branch, then cleanup
 //   bughuntLine   one paragraph on what was found, fixed, and left open
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, renameSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync, renameSync, rmdirSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deliverSignals } from '../../../autobuild/tool/lib/proc.mjs'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
 import { readLedger, disposition, told } from '../../../../core/skills/findings/findings.mjs'
+import { cleanAfterHunt } from './checkouts.mjs'
+import { closeHunt, openAttempt, removeAlone } from './open-hunts.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -31,15 +33,16 @@ const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 //   {error: 'intake', detail}               intake failed (its last line)
 //   {error: 'intake-json', detail}          intake wrote no readable intake.json
 //   {error: 'worktree', branch}             git refused the fix worktree
-//   {stateDir, key, branch, fixDir, head}   ready for the session
+//   {stateDir, key, branch, fixDir, head, at}   ready for the session; at: the hunt's start, as in its intake
 export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
   const intake = run(process.execPath, [INTAKE, repo, '--branch', target, '--base', base], { cwd: repo })
   const last = intake.out.trim().split('\n').pop() || ''
   if (/nothing to review/.test(last)) return { skip: last.replace(/^INTAKE: FAIL /, '') }
   if (!last.startsWith('INTAKE: OK')) return { error: 'intake', detail: last }
   const stateDir = dirname(intake.stdout.split('\n')[0].trim())
-  let key
-  try { key = JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8')).key } catch (e) { return { error: 'intake-json', detail: e.message } }
+  let key, at
+  try { ({ key, at } = JSON.parse(readFileSync(join(stateDir, 'intake.json'), 'utf8'))) } catch (e) { return { error: 'intake-json', detail: e.message } }
+  openAttempt(stateDir, at)
   const branch = `bughunt/${key}`
   const fixDir = join(stateDir, 'fix')
   const head = git(repo, ['rev-parse', target]).stdout.trim()
@@ -47,8 +50,9 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
     git(fixDir, [...SAFE, 'add', '-A'])
     git(fixDir, [...SAFE, '-c', 'user.name=bughunt', '-c', 'user.email=bughunt@localhost', 'commit', '-q', '--no-verify', '-m', 'bughunt: uncommitted work an earlier hunt left'])
   }
-  if (existsSync(fixDir)) git(repo, ['worktree', 'remove', '--force', fixDir])
-  git(repo, ['worktree', 'prune'])
+  // Also when the folder is gone: its registration would keep the branch. Only this one, see analysisTree in intake.mjs.
+  try { rmdirSync(fixDir) } catch { /* Git removes one that holds something, and not one that is empty. */ }
+  git(repo, ['worktree', 'remove', '--force', '--', fixDir])
   if (git(repo, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).ok) {
     if (git(repo, ['rev-list', '--count', `${target}..${branch}`]).stdout.trim() !== '0') {
       git(repo, ['branch', '-q', '-f', `attempt/bughunt-${stamp}`, branch])
@@ -57,8 +61,8 @@ export function prepareHunt({ repo, target, base, stamp, log = () => {} }) {
     git(repo, ['branch', '-q', '-D', branch])
   }
   if (existsSync(join(stateDir, 'ledger.json'))) renameSync(join(stateDir, 'ledger.json'), archivePath(stateDir, stamp))
-  if (!git(repo, [...SAFE, 'worktree', 'add', '-q', '-b', branch, fixDir, head]).ok) return { error: 'worktree', branch }
-  return { stateDir, key, branch, fixDir, head }
+  if (!git(repo, [...SAFE, 'worktree', 'add', '-q', '-b', branch, fixDir, head]).ok) { closeHunt(stateDir, at); return { error: 'worktree', branch } }
+  return { stateDir, key, branch, fixDir, head, at }
 }
 
 // A free name for a ledger kept beside the live one: two hunts can share a stamp, and an earlier ledger may record a decline.
@@ -187,8 +191,12 @@ export async function landHunt({ repo, integration, prep, frozen, verifyCommand,
   if (stopped()) return { stopped: true }
   if (checks.problems.length) return { problems: checks.problems }
   if (checks.commits && !(git(repo, ['checkout', '-q', integration]).ok && git(repo, [...SAFE, 'merge', '-q', '--ff-only', prep.branch]).ok)) return { ffFailed: true }
-  git(repo, ['worktree', 'remove', '--force', prep.fixDir])
+  try { removeAlone(dirname(dirname(prep.stateDir)), basename(prep.stateDir), () => git(repo, ['worktree', 'remove', '--force', '--', prep.fixDir])) }
+  catch (e) { console.log(`note: kept the fix worktree ${prep.fixDir}: ${e.message}`) }
   git(repo, ['branch', '-q', '-D', prep.branch])
+  // Only prepareHunt knows which hunt this is: the result, the ledger and the intake here can be those of another hunt by now, which still
+  // runs. Build-app does not have it for a Codex hunt, which closed itself at its end.
+  await cleanAfterHunt(prep.stateDir, { log: console.log, startedAt: prep.at ?? null, stopped })
   return { commits: checks.commits }
 }
 

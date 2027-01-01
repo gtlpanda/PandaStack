@@ -192,7 +192,8 @@ await test('apply removes finished checkouts with plain git and keeps every reco
     assert.deepEqual(calls.map(call => [call[0], ...call.slice(-4)]), [one, two].map(h => ['git', 'worktree', 'remove', '--', h.tree]));
     assert.ok(calls.every(call => !call.includes('--force') && !call.includes('-f')));
   });
-  assert.deepEqual(snapshot(f.root), outside);
+  // The folder where a removal is announced stays, and is empty.
+  assert.deepEqual(snapshot(f.root).filter(([name]) => name !== 'repo/.git/hunt-cleanup'), outside);
   assert.deepEqual(await f.gc({}, '--apply'), { status: 0, rows: {}, err: '' });
   f.git('worktree', 'add', '-q', '--detach', one.tree, f.head); assert.equal((await f.gc()).rows.one, ready);
 }));
@@ -279,6 +280,10 @@ await test('the review status of a hunted commit is the same once its checkout i
   const before = status(); assert.deepEqual([before.hunted, before.disposition], [true, 'pass']);
   assert.equal((await f.gc({}, '--apply')).rows.topic, removed); assert.ok(!fs.existsSync(h.tree));
   assert.deepEqual(status(), before);
+}));
+await test('apply names no lock when it is the list of removals that cannot be read', () => fixture(async f => {
+  const h = f.hunt('one'); fs.writeFileSync(join(f.common, 'hunt-cleanup'), 'not a folder');
+  assert.equal((await f.gc({}, '--apply')).rows.one, 'KEEP lock-unavailable'); assert.ok(fs.existsSync(h.tree)); assert.ok(!fs.existsSync(join(f.common, 'native-hunt.lock')));
 }));
 await test('apply names the lock when one appears just before it takes its own', () => fixture(async f => {
   const h = f.hunt('one'), { mkdirSync } = fs;

@@ -111,8 +111,9 @@ export function inspectHuntTree(repo, key) {
     // Filling a lens runs intake again with the merge-base as the base, which rewrites these three fields. The head,
     // the merge-base and the rest of the target must still match.
     const target = value => ({ ...value, base: null, baseSha: null, baseFetched: null }), report = join(stateDir, 'report.md');
-    requireProof(lastRun?.status === 'done' && lastRun.head === head
-      && ledger.key === key && ledger.status === 'done' && isDeepStrictEqual(target(ledger.target), target(intake.target))
+    // A hunt that stopped leaves the ledger's target at the hunt before it; its own run still names the commit it hunted.
+    requireProof((lastRun?.status === 'done' ? isDeepStrictEqual(target(ledger.target), target(intake.target)) : lastRun?.status === 'escalate')
+      && lastRun.head === head && ledger.key === key && ledger.status === lastRun.status
       && typeof lastRun.at === 'string' && lastRun.at && ledger.reason === lastRun.reason
       && (ledger.reason == null || typeof ledger.reason === 'string')
       // A hunt run from Claude Code prints its report and saves none.
@@ -167,10 +168,12 @@ export function inspectHuntTree(repo, key) {
     }
     entry(join(common, 'objects', 'pack'), true);
     requireProof(!readdirSync(join(common, 'objects', 'pack')).some(name => name.endsWith('.promisor')), 'Partial Git history');
-    // The commit must outlive the checkout: complete locally, and held by a branch or remote-tracking ref.
+    // The commit must outlive the checkout: complete locally, and held by a branch, a tag or a remote-tracking ref. The hunt's own
+    // branch does not count: landing its fixes deletes it.
     const history = records(git(['rev-list', '--objects', '--no-object-names', '--missing=print', head]), '\n');
     requireProof(history.includes(head) && history.every(id => oid.test(id) && id.length === head.length)
-      && git(['for-each-ref', '--count=1', '--contains', head, '--format=%(refname)', 'refs/heads', 'refs/remotes']) !== '',
+      && records(git(['for-each-ref', '--contains', head, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags']), '\n')
+        .some(ref => ref !== `refs/heads/bughunt/${key}`),
     'Unverified local history');
 
     const tracked = new Map(), dirs = new Set();
