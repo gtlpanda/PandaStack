@@ -192,7 +192,9 @@ export async function landHunt({ repo, integration, prep, frozen, verifyCommand,
   if (checks.commits && !(git(repo, ['checkout', '-q', integration]).ok && git(repo, [...SAFE, 'merge', '-q', '--ff-only', prep.branch]).ok)) return { ffFailed: true }
   git(repo, ['worktree', 'remove', '--force', prep.fixDir])
   git(repo, ['branch', '-q', '-D', prep.branch])
-  await cleanAfterHunt(prep.stateDir, { log: console.log })
+  // The hunt that landed, from its own ledger: the result file beside it can be that of another hunt, which still runs.
+  const startedAt = ledger?.runs?.findLast(run => run.status === 'done')?.startedAt
+  await cleanAfterHunt(prep.stateDir, { log: console.log, startedAt })
   return { commits: checks.commits }
 }
 

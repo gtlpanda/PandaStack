@@ -69,6 +69,8 @@ await test('a second Codex run on one intake has its own mark, and one that retu
   const h = f.intake('one'), marks = () => readdirSync(join(h.state, 'open-hunts')), seen = []
   const run = processRunner => runNativeHunt({ repo: f.repo, tree: h.tree, stateDir: h.state, config: config(f.repo), mode: 'discover', processRunner, log() {}, isolationProbe: () => ({ pidns: true }) })
   await run(failing()); assert.deepEqual(marks(), []); await run(failing(() => seen.push(...marks()))); assert.deepEqual([...new Set(seen)], [h.doc.at])
+  const broke = () => { throw new Error('broke') }
+  await assert.rejects(runNativeHunt({ repo: f.repo, tree: h.tree, stateDir: h.state, config: config(f.repo), mode: 'discover', processRunner: failing(), log() {}, isolationProbe: broke }), /broke/); assert.deepEqual(marks(), [], 'an error ends it too')
   // The host's own file is changed during the hunt: it returns no ledger.
   const broken = await run(failing(() => writeFileSync(join(h.state, 'intake.json'), JSON.stringify({ ...h.doc, files: [] })))); assert.equal(broken.ledger, null); assert.deepEqual(marks(), [])
 }))
@@ -137,9 +139,11 @@ await test('a removal that begins while a hunt takes the lock is waited for too'
   // The lock of an older version is cleared between the two looks, and the hunt says so: that is the moment.
   const common = join(f.repo, '.git'), lock = join(common, 'native-hunt.lock'), order = []
   mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid })); writeFileSync(join(lock, 'refusal-persistence-uncertain'), '')
-  const begin = line => { if (!line.startsWith('Cleared ')) return; const end = beginRemoval(common, 'one'); setTimeout(() => { order.push('removed'); end() }, 400) }
-  // A Ctrl-C would leave a lock that is held while it waits.
-  setTimeout(() => order.push(existsSync(lock) ? 'locked' : 'free'), 200)
+  const begin = line => {
+    // A Ctrl-C would leave a lock that is held while it waits.
+    if (!line.startsWith('Cleared ')) { order.push(existsSync(lock) ? 'locked' : 'free'); return }
+    const end = beginRemoval(common, 'one'); setTimeout(() => { order.push('removed'); end() }, 400)
+  }
   await withNativeRepoLock(f.repo, async () => { order.push('hunt') }, begin); assert.deepEqual(order, ['free', 'removed', 'hunt'])
 }))
 await test('an intake that fails leaves no mark', () => fixture(async f => {

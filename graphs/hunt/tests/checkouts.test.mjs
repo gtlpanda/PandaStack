@@ -10,6 +10,7 @@ import { test } from '../../../scripts/workflow-harness.mjs'
 import { emptyLedger, readLedger, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { DEFAULTS, codexModel } from '../../autobuild/tool/lib/config.mjs'
 import { cleanAfterHunt, sweepHunts } from '../skills/bughunt/checkouts.mjs'
+import { closeHunt } from '../skills/bughunt/open-hunts.mjs'
 import { landHunt, prepareHunt } from '../skills/bughunt/land.mjs'
 import { fillLedgerPath } from '../skills/bughunt/lens-providers.mjs'
 import { holdsNativeRepoLock, runNativeHunt, withNativeRepoLock } from '../skills/bughunt/native-runner.mjs'
@@ -212,6 +213,13 @@ await test('landing the fixes does it for a Claude hunt, with the lock held as i
     const landed = await landHunt({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: 'true', ledger: readLedger(join(prep.stateDir, 'ledger.json'), prep.key) })
     assert.deepEqual([landed, existsSync(h.tree), existsSync(prep.fixDir)], [{ commits: 0 }, false, false])
   })
+}))
+await test('landing a Codex hunt closes that hunt, not the Claude hunt beside it whose result is there already', () => fixture(async f => {
+  f.git('switch', '-q', 'one'); const claude = f.intake('one'); await new Promise(next => setTimeout(next, 5))
+  const { prep, h } = prepared(f); f.save(h, { startedAt: h.doc.at }); closeHunt(h.state, h.doc.at) // as the Codex hunt does at its end
+  writeFileSync(join(h.state, 'result.json'), JSON.stringify({ status: 'done', startedAt: claude.doc.at }))
+  await landHunt({ repo: f.repo, integration: 'one', prep, frozen: [], verifyCommand: 'true', ledger: readLedger(join(h.state, 'ledger.json'), prep.key) })
+  assert.deepEqual([readdirSync(join(h.state, 'open-hunts')), existsSync(h.tree)], [[claude.doc.at], true])
 }))
 await test('an attempt that gets no fix worktree is over at once', () => fixture(async f => {
   const { prep, h } = prepared(f); f.save(h); f.git('worktree', 'remove', '--force', prep.fixDir); writeFileSync(prep.fixDir, 'in the way')

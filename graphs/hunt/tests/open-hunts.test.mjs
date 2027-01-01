@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
-import { beginRemoval, closeHunt, openHunt, openHunts, waitForRemoval, waitForRemovalSync } from '../skills/bughunt/open-hunts.mjs'
+import { beginRemoval, closeHunt, openHunt, openHunts, removalAtWork, waitForRemoval, waitForRemovalSync } from '../skills/bughunt/open-hunts.mjs'
 import { withNativeRepoLock } from '../skills/bughunt/native-runner.mjs'
 
 const MINUTE = 60 * 1000, HOUR = 60 * MINUTE
@@ -45,7 +45,7 @@ await test('one that never ends stops the waiting after a minute, and a hunt is 
 }))
 await test('a list of removals that cannot be read stops the hunt and leaves no lock', () => inFolder(async root => {
   execFileSync('git', ['init', '-q', root]); writeFileSync(join(root, '.git', 'hunt-cleanup'), 'no folder')
-  await assert.rejects(withNativeRepoLock(root, () => assert.fail('it ran')), { code: 'ENOTDIR' }); assert.equal(existsSync(join(root, '.git', 'native-hunt.lock')), false)
+  await assert.rejects(withNativeRepoLock(root, () => assert.fail('it ran')), { code: 'HUNT_LOCKED' }); assert.equal(existsSync(join(root, '.git', 'native-hunt.lock')), false)
 }))
 await test('without a ps to ask, a removal that was killed counts until no removal can last that long', () => inFolder(root => {
   const dir = join(root, 'hunt-cleanup'), gone = spawnSync(process.execPath, ['-e', '']).pid, mark = join(dir, `${gone}-pr-7-${randomUUID()}`), path = process.env.PATH
@@ -55,15 +55,23 @@ await test('without a ps to ask, a removal that was killed counts until no remov
     const then = (Date.now() - 16 * MINUTE) / 1000; utimesSync(mark, then, then); waitForRemovalSync(root, 'pr-7'); assert.deepEqual(readdirSync(dir), [])
   } finally { process.env.PATH = path }
 }))
-await test('a git at work is found in a folder with any name', () => inFolder(root => {
-  const common = join(root, 'caf\u00e9'), dir = join(common, 'hunt-cleanup'), gone = spawnSync(process.execPath, ['-e', '']).pid, { LC_ALL } = process.env
-  mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${gone}-pr-7-${randomUUID()}`), '')
-  const git = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1500)', '--', 'worktree', 'remove', '--', join(common, 'bughunt/pr-7/tree')], { stdio: 'ignore' })
+await test('a git at work is found in a folder with any name, and only the one of this repository and branch counts', () => inFolder(root => {
+  const gone = spawnSync(process.execPath, ['-e', '']).pid, { LC_ALL } = process.env, common = join(root, 'caf\u00e9 (1)'), ended = join(root, 'ended')
+  const mark = (folder, key) => { const dir = join(folder, 'hunt-cleanup'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${gone}-${key}-${randomUUID()}`), '') }
+  // It ends by itself, and says so in a file: this process waits without looking at anything else.
+  const git = spawn(process.execPath, ['-e', `setTimeout(() => require('fs').writeFileSync(${JSON.stringify(ended)}, ''), 1500)`, '--', 'worktree', 'remove', '--', join(common, 'bughunt/pr-7/tree')], { stdio: 'ignore' })
   try {
-    process.env.LC_ALL = 'C'; const other = join(dir, `${gone}-7-${randomUUID()}`), began = Date.now(); writeFileSync(other, '')
-    waitForRemovalSync(common, '7'); assert.ok(Date.now() - began < 800 && !existsSync(other), 'the end of its key is not its key'); const from = Date.now(); waitForRemovalSync(common, 'pr-7'); assert.ok(Date.now() - from > 800, 'it waited for that git')
-  }
-  finally { if (LC_ALL === undefined) delete process.env.LC_ALL; else process.env.LC_ALL = LC_ALL; git.kill('SIGKILL') }
+    for (const locale of ['C', 'C.UTF-8']) {
+      process.env.LC_ALL = locale; mark(common, 'pr-7'); assert.equal(removalAtWork(common, 'pr-7'), true, locale)
+      mark(common, '7'); assert.equal(removalAtWork(common, '7'), false, 'the end of its key is not its key')
+      for (const other of [join(root, 'other'), join(root, 'caf'), root]) { mark(other, 'pr-7'); assert.equal(removalAtWork(other, 'pr-7'), false, 'another repository') }
+    }
+    // Its process lives, but the machine slept: the mark is old, and the git goes on.
+    const old = join(common, 'hunt-cleanup', `${process.pid}-pr-7-${randomUUID()}`), then = (Date.now() - 16 * MINUTE) / 1000; writeFileSync(old, ''); utimesSync(old, then, then)
+    for (const name of readdirSync(join(common, 'hunt-cleanup'))) if (!old.endsWith(name)) rmSync(join(common, 'hunt-cleanup', name))
+    assert.equal(removalAtWork(common, 'pr-7'), true, 'an old mark of a living process')
+    waitForRemovalSync(common, 'pr-7'); assert.ok(existsSync(ended), 'it waited for that git')
+  } finally { if (LC_ALL === undefined) delete process.env.LC_ALL; else process.env.LC_ALL = LC_ALL; git.kill('SIGKILL') }
 }))
 await test('a leftover does not count: its process is gone, or it is older than any removal', () => inFolder(root => {
   const dir = join(root, 'hunt-cleanup'), gone = spawnSync(process.execPath, ['-e', '']).pid

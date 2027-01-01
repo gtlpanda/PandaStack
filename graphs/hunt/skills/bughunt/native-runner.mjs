@@ -198,9 +198,11 @@ export async function withNativeRepoLock(repo, fn, log = () => {}) {
     }
     // A checkout that is being removed is waited for: this hunt may need the same one. Not with the lock, which a Ctrl-C would leave behind.
     let removal = true;
-    try { removal = removalAtWork(common); } finally { if (removal) rmSync(lock, { recursive: true }); }
-    if (!removal) break;
-    await waitForRemoval(common, log).catch(e => { throw Object.assign(e, { code: 'HUNT_LOCKED' }); });
+    try {
+      try { removal = removalAtWork(common); } finally { if (removal) rmSync(lock, { recursive: true }); }
+      if (!removal) break;
+      await waitForRemoval(common, log);
+    } catch (e) { throw Object.assign(e, { code: 'HUNT_LOCKED' }); }
   }
   const token = Object.freeze({});
   lockOwners.set(token, { lock }); heldLocks.add(lock);
@@ -260,16 +262,18 @@ export async function runNativeHunt(options) {
     options.log?.('Native hunt already active or left an interrupted lock; inspect native.lock and retained work');
     return { code: 12, ledger: null };
   }
+  const publication = {};
   try {
     writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
-    const publication = {};
     const result = await runPreparedHunt(options, publication);
     // A hunt that ended early published no report; the proof of cleanAfterHunt is enough for it. A run with no ledger is not touched.
     const over = result.ledger?.status === 'escalate' || considerNativeHuntCleanup(options, owner, result, publication.report);
     if (over) await cleanAfterHunt(options.stateDir, { log: options.log, startedAt: publication.startedAt, stopped: options.stopped });
-    else if (publication.startedAt) closeHunt(options.stateDir, publication.startedAt);
     return result;
-  } finally { rmSync(lock, { recursive: true }); }
+  } finally {
+    rmSync(lock, { recursive: true });
+    if (publication.startedAt) closeHunt(options.stateDir, publication.startedAt); // however it ended
+  }
 }
 
 // Steps the graph can go on without: when the provider declines one, it is a gap in this hunt and the rest still run. Any

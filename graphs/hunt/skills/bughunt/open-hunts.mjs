@@ -39,11 +39,12 @@ export function beginRemoval(common, key) {
   writeFileSync(file, '')
   return () => rmSync(file, { force: true })
 }
-// Whether a removal that was killed left its git at work, or null where ps cannot tell. ps can change letters of a path, so only its end
-// is compared, which a key keeps plain: at worst a hunt waits for a removal in another repository.
-function gitStillRemoves(key) {
+// Whether a removal that was killed left its git at work, or null where ps cannot tell. ps can print any letter outside ASCII in another
+// way, so only the plain parts of the path are compared.
+function gitStillRemoves(common, key) {
+  const path = join(common, 'bughunt', key, 'tree').split(/[^ -~]+/).map(part => part.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('.+')
   const { status, stdout } = spawnSync('ps', ['-A', '-ww', '-o', 'args='], { encoding: 'utf8', maxBuffer: 64 << 20 })
-  return status !== 0 ? null : stdout.split('\n').some(line => line.includes(' worktree remove -- ') && line.trimEnd().endsWith(`/bughunt/${key}/tree`))
+  return status !== 0 ? null : new RegExp(` worktree remove -- ${path}`).test(stdout)
 }
 // Git may take ten minutes for one removal. An older file is a leftover, unless its git is seen at work.
 export function removalAtWork(common, only) {
@@ -51,12 +52,15 @@ export function removalAtWork(common, only) {
     const file = join(removals(common), name), [, pid, key] = /^(\d+)-(.+)-[0-9a-f-]{36}$/.exec(name) ?? []
     if (only !== undefined && key !== only) return false
     const recent = () => Date.now() - statSync(file).mtimeMs < REMOVAL_LIMIT_MS
-    try { if (pid && (processGone(Number(pid)) ? gitStillRemoves(key) ?? recent() : recent())) return true } catch (e) { if (e.code !== 'ENOENT') throw e }
+    try {
+      if (pid && !processGone(Number(pid)) && recent()) return true
+      if (pid && (gitStillRemoves(common, key) ?? recent())) return true
+    } catch (e) { if (e.code !== 'ENOENT') throw e }
     rmSync(file, { force: true })
     return false
   })
 }
-// Waits until no checkout is being removed, or not the one of `key`: a few seconds, and never much over a minute.
+// Waits until no checkout is being removed, or not the one of `key`: a few seconds, and a minute at most.
 const waiting = (common, key) => {
   const end = Date.now() + WAIT_MS
   return () => {
