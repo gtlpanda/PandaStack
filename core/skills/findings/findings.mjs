@@ -659,6 +659,18 @@ export function renderReport(ledger, evidence = {}, filesProblem = null) {
 
 // ---------- command line ----------
 
+// Where `save --repo <tree>` reads the quoted lines: in <tree>, or once the hunt's checkout is gone, in the repository it was made from.
+function quoteSource(tree, intake) {
+  if (existsSync(tree)) return tree
+  const head = intake.target.head, repo = intake.repo
+  if (typeof repo === 'string' && spawnSync('git', ['-C', repo, 'cat-file', '-e', `${head}^{commit}`]).status === 0) {
+    console.log(`note: ${tree} is gone; the quotes were checked against the same commit in ${repo}`)
+    return repo
+  }
+  console.log(`note: ${tree} is gone, and no repository of this hunt has commit ${head}: no quote could be checked`)
+  return tree
+}
+
 const USAGE = 'usage: findings.mjs check <ledger.json> | save <ledger.json> <intake.json> <result.json> [--repo <tree>] | report <ledger.json> [evidence dir] | input <ledger.json> <intake.json> <out.json>'
 
 function readJson(path) {
@@ -731,8 +743,9 @@ function main(argv) {
       const ledger = readLedger(ledgerFile, intake.key)
       const next = saveRun(ledger, intake, result, new Date().toISOString(), flags.started || null)
       if (flags.repo) {
+        const source = quoteSource(flags.repo, intake)
         const readAt = file => {
-          const r = spawnSync('git', ['-C', flags.repo, 'show', `${intake.target.head}:${file}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+          const r = spawnSync('git', ['-C', source, 'show', `${intake.target.head}:${file}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
           return r.status === 0 ? r.stdout : null
         }
         for (const f of next.findings) if (f.head === intake.target.head) f.evidence_missing = missingEvidence(f, readAt)
