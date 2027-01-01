@@ -9,7 +9,7 @@
 // Writes <git common dir>/bughunt/<key>/intake.json and the worktree
 // <git common dir>/bughunt/<key>/tree, prints the intake path, then
 // INTAKE: OK|FAIL. Exit 0 ok, 1 fail, 2 usage.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, realpathSync, mkdtempSync, openSync, readSync, closeSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync, rmSync, realpathSync, mkdtempSync, openSync, readSync, closeSync } from 'node:fs'
 import { basename, dirname, join, posix } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -22,6 +22,7 @@ import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evide
 import { REPRODUCE, readLedger } from '../../../../core/skills/findings/findings.mjs'
 import { fillableProblem, fillLedgerPath, openFindings, readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
 import { isolation } from './evidence.mjs'
+import { setAsideEndpointTests } from './endpoint-tests.mjs'
 
 // The host supplies this separately from the persisted intake. The graph
 // never uses an intake field or workflow argument to disable reproduction.
@@ -393,6 +394,7 @@ function main(argv) {
         throw new Error(`a fill run cannot start: ${dir} is not the hunt's state dir <git common dir>/bughunt/${intake.key}`)
       }
       const ledger = readLedger(join(dir, 'ledger.json'), intake.key)
+      if (!fill) setAsideEndpointTests(dir, ledger.findings, intake.target?.head)
       // A fill starts only when the saved hunt admits it, recorded first: the exclusive record also refuses a race.
       const graphInput = huntGraphInput(intake, fill ? [] : ledger.findings)
       const unfillable = fill && fillableProblem(ledger, intake, fill, dir, readFillAttempts(dir), graphInput.reproductionSkipReason)

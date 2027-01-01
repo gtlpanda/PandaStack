@@ -1648,7 +1648,7 @@
       "requiredRuntimes": [],
       "aliases": [],
       "requirementsComplete": false,
-      "entrySha256": "97e99e7c7af85f2664d35c7af865729e61b6d42ad1cd042317bd5f378e9bea57",
+      "entrySha256": "da5cf981762767d0fec2a7ca2f80a472c6b04ece3b8ec7165e0037f6019a68b2",
       "providers": {
         "claude": {
           "implementation": "partial",
@@ -1872,7 +1872,7 @@
         "fix-verifier"
       ],
       "nativeReadiness": "unknown",
-      "sha256": "fc4848fb4c50b784c939f7c6d4136d5ec384c1e08aedd47bd9d4ab87bc7c2e4d"
+      "sha256": "3db02eb2888b4657f49896416071f04bd87f6d30675bc9e8a1a796af06b4ce4d"
     },
     {
       "source": "graphs/qa/workflows/harness-repair.js",

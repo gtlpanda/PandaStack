@@ -58,6 +58,8 @@ has been tried yet.
   - **A direct graph-host run:** `codexEndpoint`, as a library option or args-file key.
   - **`/dev` and `/blueprint` on Codex:** `--endpoint <name>` (args-file key
     `codexEndpoint`).
+  - **A Codex hunt:** `native-cli.mjs --reproduce-on <name>`, for the step that writes
+    the tests of confirmed findings. The rest of the hunt stays on the account.
 - **Resuming:** a resumed run cannot switch it. A wrapper's first step records the
   endpoint (`new` in `/dev`, `start` in `/blueprint`). Every later step (`plan` and
   `resume`; `interview`, `design` and `backlog`) must name the same one, or it is
@@ -65,11 +67,14 @@ has been tried yet.
 - **What is not built yet:**
   - the `/release-pr` and QA-loop wrappers, which call the graph host but don't
     pass an endpoint yet, and their skills (the rest of G5.2b);
-  - autobuild, `/build-app`, the hunt and security-audit (G5.2c);
+  - autobuild, `/build-app`, the hunt's other steps and security-audit (G5.2c);
   - endpoints that need an API key (G5.3);
   - a run with a real model behind an endpoint (G5.4).
 - **What an endpoint receives:** Codex sends every endpoint a metadata header with
-  the repository's local path, its git remotes and its latest commit.
+  the repository's local path, its git remotes and its latest commit. A hunt's
+  `--reproduce-on` step runs in a folder outside the checkout: there Codex 0.177.4 sent
+  that folder's path and an installation id, and no remote or commit. The hunt's prompt
+  names the commits itself.
 
 The contract is `spec/contracts/g5-codex-endpoints.md`.
 

@@ -107,6 +107,10 @@ await test('a hunt that is no fill still ends when every hunter failed, and is f
     reproducer: [{ throws: 'agent reproducer not found' }], skeptic: [{ verdict: 'confirmed', refute_confidence: 0, reason: 'r', execution_path: 'x', introduced_by_change: 'yes', duplicate_of: '' }] },
   { ...args, intake: INTAKE })
   assert.deepEqual([lost.result.status, lost.result.coverage[0].note, lost.result.findings[0].reproduction_artifact.reason], ['done', 'the hunter returned nothing', 'the reproducer returned nothing'])
+  // With a named endpoint for the tests, the record says which one gave nothing.
+  const named = await run(fn, { 'impact-mapper': [impact], hunter: [{ lens_token: TOKENS.security, coverage: [{ area: 'x', status: 'clean', note: '' }], findings: [] }], reproducer: [null] },
+    { ...args, prior: [owedBug(0)], reproducerEndpoint: 'local' })
+  assert.deepEqual([named.result.status, named.result.findings[0].reproduction_artifact], ['done', { written: false, endpoint: 'local', reason: 'the reproducer returned nothing' }])
   // Its hunter was declined, and the test of a finding from an earlier run at this head failed: the declined lens is still open to another provider.
   const declined = await run(fn, { 'impact-mapper': [impact], hunter: [null], reproducer: [null] }, { ...args, prior: [owedBug(0)], declined: ['hunt: security'] })
   assert.deepEqual([declined.result.status, declined.result.reason && declined.result.coverage[0].status], ['done', 'not_covered'])

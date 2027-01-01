@@ -14,6 +14,7 @@ import { intake } from '../skills/bughunt/intake.mjs'
 import { awaitingFill } from '../skills/bughunt/lens-providers.mjs'
 import { huntStatus } from '../../autobuild/tool/lib/bughunt.mjs'
 import { afterUnfinishedHunt, beforeRepairHunt, earlierDeclines } from '../skills/bughunt/earlier-declines.mjs'
+import { isCleanupPublication } from '../skills/bughunt/cleanup.mjs'
 import { reviewStatus } from '../skills/bughunt/review-status.mjs'
 import { emptyLedger, ledgerProblems, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { NO_ISOLATION } from './isolation.mjs'
@@ -136,6 +137,11 @@ function fill(f, provider = 'claude', lens = 'security', tests = false) {
 }
 
 console.log('== a declined step is a gap in one hunt')
+await test('the ledger a finished hunt returns is the one it published', withFixture(async f => {
+  const r = await hunt(f), { stateDir, key, head } = f.prep
+  assert.deepEqual([r.code, isCleanupPublication({ ...readHunt({ stateDir, key, head }), returnedLedger: r.ledger, reportMatches: true })], [0, true])
+}))
+
 await test('a declined hunter: its lens is not covered and names who declined it; the others finish and their findings are kept', withFixture(async f => {
   const r = await hunt(f, { decline: ['hunt: security'], bugs: { logic: [BUG] } })
   assert.deepEqual([r.code, r.ledger.status], [0, 'done'])

@@ -22,21 +22,28 @@ function ledgerFiles(common, skipped) {
     .flatMap(dir => [...ledgersIn(dir), ...list(join(common, dir, 'fills')).flatMap(fill => ledgersIn(`${dir}/fills/${fill}`))])
 }
 
-// {lenses, reproductions, stops, repairs, unreadable}. reproductions is the declined findings, or 'all' when a run ended
-// before it saved the finding it was declined on, or a later commit's hunt moved that finding. stops are steps a hunt
-// cannot go on without; repairs are steps of a repair hunt only. unreadable names what may hide a decline: the caller says
-// so and goes on.
-export function earlierDeclines(common, head, provider) {
-  const lenses = new Set(), findings = [], stops = new Set(), repairs = new Set(), unreadable = new Set()
-  let unknownFinding = false
+// {lenses, reproductions, unproven, stops, repairs, unreadable}. reproductions is the declined findings, each with the endpoint
+// that declined it in declinedOn (undefined for the provider itself), or 'all' when a run ended
+// before it saved the finding it was declined on, or a later commit's hunt moved that finding; endpoint then names the one that
+// declined them, when it was one endpoint for all. stops are steps a hunt cannot go on without; repairs are steps of a repair
+// hunt only. unproven is the findings, or 'all' as above, that `endpoint` was asked to test there and did not prove: a refusal in
+// plain words looks like that. unreadable names what may hide a decline: the caller says so and goes on.
+export function earlierDeclines(common, head, provider, endpoint = null) {
+  const lenses = new Set(), findings = [], unproven = [], stops = new Set(), repairs = new Set(), unreadable = new Set()
+  let unknownFinding = false, unknownUnproven = false
+  const askedOn = new Set() // the endpoint those were declined on, or undefined for Codex
+  const findingId = label => /^reproduce: (F[1-9][0-9]*)$/.exec(label)?.[1]
+  // A later hunt that finds the bug again moves the finding to its own commit, so it no longer says where it was here.
+  const findingAt = (id, run, ledger) => run.status === 'done' && Array.isArray(ledger.findings) ? ledger.findings.find(f => f?.finding_id === id && f.head === run.head) : undefined
   const note = (label, run, ledger, file) => {
     const text = typeof label === 'string' ? label : ''
-    const lens = LENSES.find(name => text === `hunt: ${name}`), id = /^reproduce: (F[1-9][0-9]*)$/.exec(text)?.[1]
+    const lens = LENSES.find(name => text === `hunt: ${name}`), id = findingId(text)
     if (lens) return lenses.add(lens)
     if (id) {
-      // A later hunt that finds the bug again moves the finding to its own commit, so it no longer says where it was here.
-      const found = run.status === 'done' && Array.isArray(ledger.findings) ? ledger.findings.find(f => f?.finding_id === id && f.head === run.head) : null
-      return found ? findings.push(found) : (unknownFinding = true)
+      const found = findingAt(id, run, ledger)
+      askedOn.add(run.endpoint)
+      // Its artifact may be a later hunt's, so who declined it comes from the run that recorded it.
+      return found ? findings.push(run.endpoint ? { ...found, declinedOn: run.endpoint } : found) : (unknownFinding = true)
     }
     if (/^(impact map$|skeptic: |referee: )/.test(text)) return stops.add(text)
     if (/^(repair|verify fix): /.test(text)) return repairs.add(text)
@@ -48,13 +55,19 @@ export function earlierDeclines(common, head, provider) {
     if (!Array.isArray(ledger?.runs)) { unreadable.add(file); continue }
     for (const run of ledger.runs) {
       if (!isRecord(run) || (run.declined !== undefined && typeof run.head !== 'string')) { unreadable.add(file); continue }
+      if (endpoint !== null && run.head === head && run.endpoint === endpoint && run.unproven !== undefined) {
+        const ids = Array.isArray(run.unproven) ? run.unproven.map(findingId) : [undefined]
+        if (ids.includes(undefined)) unreadable.add(file)
+        for (const id of ids.filter(Boolean)) { const found = findingAt(id, run, ledger); if (found) unproven.push(found); else unknownUnproven = true }
+      }
       // Only the native Codex runner records a decline, so a run that names no provider ran there.
       if (run.declined === undefined || run.head !== head || (run.fill?.provider ?? 'codex') !== provider) continue
       if (!Array.isArray(run.declined)) { unreadable.add(file); continue }
       for (const label of run.declined) note(label, run, ledger, file)
     }
   }
-  return { lenses: [...lenses], reproductions: unknownFinding ? 'all' : findings, stops: [...stops], repairs: [...repairs], unreadable: [...unreadable] }
+  return { lenses: [...lenses], reproductions: unknownFinding ? 'all' : findings, unproven: unknownUnproven ? 'all' : unproven,
+    endpoint: unknownFinding && askedOn.size === 1 ? [...askedOn][0] : undefined, stops: [...stops], repairs: [...repairs], unreadable: [...unreadable] }
 }
 
 // Why a hunt is not started on `provider` at this commit, and who may take it; null when it may start. A declined lens or

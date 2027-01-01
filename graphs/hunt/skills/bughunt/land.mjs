@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deliverSignals } from '../../../autobuild/tool/lib/proc.mjs'
 import { buildEnv, git, run, tail } from '../../../build/skills/build-app/driver/proc.mjs'
-import { readLedger, disposition } from '../../../../core/skills/findings/findings.mjs'
+import { readLedger, disposition, told } from '../../../../core/skills/findings/findings.mjs'
 
 const INTAKE = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs')
 // Git in a worktree the hunt wrote: no repo hooks, no fsmonitor.
@@ -201,7 +201,7 @@ export function bughuntLine(ledger, landed) {
   const open = real.filter(f => f.fix_status !== 'verified')
   const unverified = live.filter(f => ['candidate', 'contested', 'not_reproduced'].includes(f.verification_status))
   const lines = [`The bug hunt (\`/bughunt --fix\`) ran over the whole branch: ${real.length} confirmed bug(s), ${live.filter(f => f.verification_status === 'reproduced').length} of them reproduced by a failing test; ${fixed.length} fixed and independently verified${landed ? ' (in this branch, one `bughunt: fix F<n>` commit each, with its regression test)' : ''}.`]
-  for (const f of open) lines.push(`- **Still open:** ${f.finding_id} [${f.severity}] ${f.title} (\`${f.file_path}:${f.line_range[0]}\`; ${f.verification_status}, fix ${f.fix_status}${f.fix_artifact && f.fix_artifact.last_feedback ? `: ${f.fix_artifact.last_feedback}` : ''})`)
+  for (const f of open) lines.push(`- **Still open:** ${f.finding_id} [${f.severity}] ${f.title} (\`${f.file_path}:${f.line_range[0]}\`; ${f.verification_status}, fix ${f.fix_status}${f.fix_artifact && f.fix_artifact.last_feedback ? `: ${told(ledger, f.fix_artifact.last_feedback)}` : ''})`)
   if (unverified.length) lines.push(`- ${unverified.length} more finding(s) were not confirmed; see the hunt's report.`)
   // A hunt that did not cover everything is never reported as clean.
   const d = residualDisposition(ledger)

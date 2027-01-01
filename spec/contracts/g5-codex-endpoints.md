@@ -11,7 +11,8 @@ G5.2 ships in these pull requests:
   skills take the run's endpoint and pass it to the host, under "A run of several steps" below. It ships in
   parts: **G5.2b-1** is the shared run record and `/dev`; **G5.2b-2a** is `/blueprint` and the two helpers
   every wrapper shares; the later parts are `/release-pr` and the QA loop.
-- **G5.2c:** autobuild, /build-app, the hunt and security-audit.
+- **G5.2c:** autobuild, /build-app, the hunt and security-audit. Its first part is the hunt's reproducer, under
+  "The hunt's reproducer" below.
 
 The key variable is G5.3 (3A). The live pilot is G5.4, which needs the owner's separate approval.
 
@@ -124,6 +125,59 @@ name it is given against the config it reads.
   endpoint on the config it reads (G5.2a), the host never imports the record module, and a moved URL is
   `ENDPOINT_CHANGED` at the next step. The `/blueprint` claim is tested: one process, one read.
 
+## The hunt's reproducer (G5.2c, first part)
+
+`native-cli.mjs --reproduce-on <name>` sends one step of a Codex hunt, the one that writes the test of a confirmed
+finding, to the endpoint. Every other step stays on the account's own provider.
+- **Chosen per hunt.** The flag is the only way: no setting names an endpoint. The name is resolved with
+  `resolveRunEndpoint` before the hunt prepares anything; a hunt has no later step, so there is no record.
+- **What is sent** is printed before the hunt's first step, with the endpoint's address. The step runs in a folder of its own
+  in the hunt's state directory, which belongs to no checkout. Started there, Codex 0.177.4 sent an installation id and no git remote or commit; started in
+  the repository's root it sent both. The id is new for each step, because its `CODEX_HOME` is. Codex also
+  sends the system with its version and processor type, the shell, the date and the time zone.
+- **A login in the address of a git remote** refuses the endpoint before anything is prepared, and names the remote, never the
+  address. The user's own git settings count too (`url.<address>.insteadOf`). The user name of an SSH address is no login.
+- **Its answer is data.** The name of its test is the one in `repro.json` that `evidence.mjs` accepts, which holds no control
+  character and no backtick; the name in the answer is not used. A runner must know the kind of file, and what the name adds to the
+  folders of the commit holds only letters, digits, `_`, `.` and `-`. The reasons of `evidence.mjs` quote it unless it is plain. The
+  report quotes every sentence about tests and repairs of a hunt with such a test, whoever built it. Its other words are kept only as one quoted line of at most 200
+  characters, for the log and the report. The repairer and the fix verifier get the test's names in a fenced block.
+- **What it leaves costs at most its test.** Its folder can hold a link, a pipe, a file without end, or be locked: the Codex sandbox lets
+  the step change the mode of its own folder. The host reads `repro.json` and the one test, neither through a link and each at most
+  200,000 bytes, writes both into `repro/F<n>` itself, and removes the step's folder. It can write nowhere else, also not in `/tmp`.
+- **The argv** is `codexExecArgs` with the endpoint and its `reproducer` role, and with `--ignore-user-config`, unlike the
+  hunt's other steps. Without it Codex 0.177.4 sent the endpoint an Authorization header that the user's own settings
+  defined for that provider id. The step has a sandbox and no network, so it needs no review gate hook.
+- **What Codex would read by itself** is switched off with `-c`: `project_root_markers=[]`, because Codex 0.177.4 otherwise sent `AGENTS.md` and
+  the skills of the checkout its folder lies in, committed or not, and `skills.include_instructions=false`, for skills in `/etc/codex`. The
+  skills in `~/.agents/skills` were sent too while the step had the user's `HOME`.
+- **The environment** is what a shell needs to find and run a tool, out of the one a test run gets (`sandboxEnv`: no login, no key),
+  plus the proxy settings that hold no login, plus a `HOME`, a `CODEX_HOME` and a `TMPDIR` of its own, all empty. With the user's own environment and home, Codex 0.177.4 gave the model's shell every
+  variable and sent the user's global `AGENTS.md`. The sandbox still lets that shell read any file the user can read.
+- **Its tests stay its own.** `endpoint-tests/` in the hunt's state directory lists the findings whose test an endpoint
+  wrote. The next hunt, on either provider, first moves those tests and their evidence records there, except one that proves a
+  bug at the same head. After the hunt, and before a recheck or the next hunt, a test comes back when the ledger still names it for its finding:
+  `reproduction_artifact.test_id` names that one test, so another with the same name or content never takes its place.
+  Before an endpoint's step a test another model wrote moves there too, as `F<n>-own`, and it comes back by the same rule.
+- **The verdict** is `evidence.mjs`'s. Only `REPRODUCED` changes the finding; with any other verdict it stays
+  confirmed. The finding's `reproduction_artifact.endpoint` names the endpoint, and the recheck applies the same rule.
+- **Declines hold both ways at one commit.** What Codex declined is not sent to an endpoint, and what an endpoint
+  declined is not sent to any endpoint or to Codex: the tool cannot tell who is behind an address. Only a decline in
+  the form Codex reports is known as one.
+- **What it did not prove is not asked there again at that commit.** A refusal in plain words is not marked as a decline. So
+  the hunt's saved run lists, in `unproven`, every finding whose test the endpoint was asked for and that did not end
+  `REPRODUCED`, for whatever reason. A later hunt at that commit does not send those to the same endpoint; Codex or another
+  endpoint may take them. When a stopped hunt no longer says which finding it was, or a later
+  commit's hunt moved it, none is sent there. Whatever ended the step, a finding is listed only when something came back from
+  the endpoint: an event about its work, or the end of its turn. A turn that failed with "error sending request", Codex 0.177.4's words for
+  a connection that closed before any response, is no answer; an HTTP error is one. A hunt that is killed outright saves no list.
+- **A failure** leaves the finding confirmed, with the reason, and the hunt goes on. Nothing is sent to Codex instead.
+  Codex 0.177.4 tries an address where nothing listens again without end, so a step that has
+  reported nothing but `error` events for five minutes, or for a quarter of its time if that is less, is stopped when
+  the next one arrives. Codex reports nothing when it has connected again, so silence is not taken for a failure. An endpoint that accepts and says
+  nothing is stopped by the time limits: one session's, and half of the hunt's remaining time for all such steps.
+- **Tests:** `graphs/hunt/tests/reproduction-endpoint.test.mjs` and `graphs/hunt/tests/endpoint-*.test.mjs`.
+
 ## Selection and binding
 
 `createCodexResolveLeaf(config, endpointName)` resolves the endpoint at creation. An unknown name, or a map
@@ -228,8 +282,8 @@ G5.2b-2a edits:
 ## Not in scope
 
 - **Keys (G5.3):** any endpoint that needs a credential.
-- **Entry points (the rest of G5.2b, and G5.2c):** every entry point other than the graph host, `/dev` and
-  `/blueprint`.
+- **Entry points (the rest of G5.2b, and G5.2c):** every entry point other than the graph host, `/dev`,
+  `/blueprint` and the hunt's reproducer.
 - **`wire_api` other than `responses`.**
 - **Query parameters and extra headers.**
 - **How well open-weight models use Codex's tools.** Untested until the G5.4 pilot.
