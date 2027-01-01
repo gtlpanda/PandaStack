@@ -4,12 +4,12 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import { LOCAL_URL, endpointTree, providerOverrides } from '../../../tests/endpoint-support.mjs'
 import { disposition, emptyLedger, readLedger, reconcile, saveRun, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { earlierDeclines } from '../skills/bughunt/earlier-declines.mjs'
-import { setAsideEndpointTests } from '../skills/bughunt/endpoint-tests.mjs'
+import { markEndpointTest, setAsideEndpointTests } from '../skills/bughunt/endpoint-tests.mjs'
 import { awaitingFill } from '../skills/bughunt/lens-providers.mjs'
 import { NO_ISOLATION } from './isolation.mjs'
 
@@ -200,6 +200,7 @@ await test('only a bug proved at the commit that is hunted keeps the endpoint\'s
     try {
       for (const folder of ['endpoint-tests', 'repro/F1']) mkdirSync(join(dir, folder), { recursive: true })
       writeFileSync(join(dir, 'endpoint-tests/F1'), 'local')
+      writeFileSync(join(dir, 'repro/F1/repro.json'), '{}')
       setAsideEndpointTests(dir, [finding], head)
       assert.equal(existsSync(join(dir, 'repro/F1')), stays, JSON.stringify([finding, head]))
     } finally { rmSync(dir, { recursive: true, force: true }) }
@@ -215,6 +216,22 @@ await test('a hunt at another commit that does not finish leaves the finding its
   const moved = f.hunt(null)
   assert.deepEqual([moved.ledger.status, moved.ledger.findings[0].verification_status, artifact(moved).endpoint, tested(moved).length], ['done', 'reproduced', undefined, 1], moved.out)
   assert.equal(existsSync(join(first.stateDir, 'endpoint-tests/F1')), false)
+})
+
+await test('an endpoint that is stopped over a test Codex wrote never has its own judged as Codex\'s', isolated, () => {
+  const f = fixture(), first = f.hunt(null), test = join(first.stateDir, 'repro/F1/files/tests/repro.test.mjs'), codex = readFileSync(test, 'utf8')
+  const passing = readFileSync(join(fixture().hunt('local', { writes: 'NOT_REPRODUCED' }).stateDir, 'repro/F1/files/tests/repro.test.mjs'))
+  assert.equal(disposition(first.ledger).disposition, 'changes_requested')
+  f.git('commit', '-q', '--allow-empty', '-m', 'next')
+  // The endpoint's step has written a test that passes, and then the host is killed: nothing of this hunt is saved.
+  setAsideEndpointTests(first.stateDir, first.ledger.findings, f.git('rev-parse', 'HEAD'))
+  markEndpointTest(first.stateDir, 'F1')
+  mkdirSync(dirname(test), { recursive: true }); writeFileSync(test, passing)
+  writeFileSync(join(first.stateDir, 'repro/F1/repro.json'), JSON.stringify({ test_file: 'tests/repro.test.mjs' }))
+  const r = spawnSync(process.execPath, [join(TREE, 'graphs/hunt/skills/bughunt/evidence.mjs'), 'recheck', first.stateDir], { encoding: 'utf8' })
+  assert.match(r.stdout, /^RECHECK: PASS$/m, r.stdout + r.stderr)
+  const after = readLedger(join(first.stateDir, 'ledger.json'), first.ledger.key)
+  assert.deepEqual([after.findings[0].verification_status, disposition(after).disposition, readFileSync(test, 'utf8') === codex], ['reproduced', 'changes_requested', true])
 })
 
 await test('the recheck, which a hunt on Claude always runs, puts back what that hunt set aside', isolated, () => {

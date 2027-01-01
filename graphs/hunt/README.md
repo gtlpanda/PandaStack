@@ -97,7 +97,9 @@ tests of the confirmed findings: `--reproduce-on <endpoint>`, a name under
   instructions. A proxy whose address holds a login is left out too.
 - The next hunt moves the endpoint's tests and their evidence to `endpoint-tests/` beside the
   ledger, so another model cannot hand one in as its own. A test that proves a bug at the same
-  commit stays, and one that the ledger still names after that hunt comes back.
+  commit stays, and one that the ledger still names after that hunt comes back. A test Codex or
+  Claude wrote is kept there too while an endpoint writes its own for the same bug, and comes
+  back unless that hunt finishes with the endpoint's.
 
 **Leaving a lens to the other provider.** By default a Codex hunt runs every
 lens itself. To leave a lens to Claude before any hunt starts,

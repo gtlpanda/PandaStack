@@ -77,8 +77,58 @@ await test('another test with the same name and the same content is not taken fo
 await test('each step gets its own id, which is the name of the folder its test is set aside in', () => {
   const dir = state('first', A), one = markEndpointTest(dir, 'F1'), two = markEndpointTest(dir, 'F1')
   assert.notEqual(one, two)
+  put(join(dir, 'repro/F1/files', FILE), 'second')
   setAsideEndpointTests(dir, [], B)
-  assert.deepEqual(readdirSync(join(dir, 'endpoint-tests')).sort(), [`F1-${two}`, `F1-${two}.json`])
+  assert.deepEqual(readdirSync(join(dir, 'endpoint-tests')).sort(), [`F1-${idOf('first')}`, `F1-${idOf('first')}.json`, `F1-${two}`].sort(), 'an empty folder is not kept')
+})
+
+// A test that Codex or Claude wrote: no mark, and the ledger gives it no id.
+const ownTest = { written: true, test_file: FILE, verdict: 'REPRODUCED' }, own = more => proved(A, 'first', { reproduction_artifact: { ...ownTest, ...more } })
+function ownState() { const dir = state('first', A); rmSync(join(dir, 'endpoint-tests'), { recursive: true }); return dir }
+const OWN = ['first', 'first', null]
+await test('an endpoint starts in an empty folder, and the test another model wrote comes back while the ledger names it', () => {
+  for (const wrote of [true, false]) {
+    const dir = ownState(), id = markEndpointTest(dir, 'F1')
+    assert.deepEqual([readdirSync(join(dir, 'repro/F1')), existsSync(join(dir, 'evidence/F1.json')), read(join(dir, 'endpoint-tests/F1'))], [[], false, id])
+    if (wrote) { put(join(dir, 'repro/F1/files', FILE), 'second'); put(join(dir, 'evidence/F1.json'), JSON.stringify({ text: 'second' })) }
+    for (const time of ['once', 'twice']) {
+      restoreEndpointTests(dir, [own()])
+      assert.deepEqual(inPlace(dir), OWN, `${wrote} ${time}`)
+    }
+    setAsideEndpointTests(dir, [own()], B)
+    assert.deepEqual(inPlace(dir), OWN, 'the next hunt leaves it where it is, as before')
+  }
+})
+
+await test('once the ledger names the endpoint\'s test, or none, the earlier one does not come back in place of a later one', () => {
+  for (const named of [artifact('second'), { written: false, endpoint: 'local', reason: 'x' }, { written: false, reason: 'x' }, { written: true, endpoint: 'local', test_file: FILE }, null]) {
+    const dir = ownState()
+    markEndpointTest(dir, 'F1')
+    leave(dir, 'second', B)
+    restoreEndpointTests(dir, [proved(B, 'second', { reproduction_artifact: named })])
+    assert.deepEqual(inPlace(dir), ALL('second'))
+    setAsideEndpointTests(dir, [], C)
+    put(join(dir, 'repro/F1/files', FILE), 'third'); put(join(dir, 'evidence/F1.json'), JSON.stringify({ text: 'third' }))
+    restoreEndpointTests(dir, [own()])
+    assert.deepEqual([inPlace(dir), aside(dir)], [['third', 'third', null], ['first', 'second']], JSON.stringify(named))
+  }
+})
+
+await test('what hunts that were killed left for a finding no ledger has stops no later step and does not come back', () => {
+  const dir = ownState()
+  for (const text of ['second', 'third']) { markEndpointTest(dir, 'F1'); rmSync(join(dir, 'endpoint-tests/F1')); put(join(dir, 'repro/F1/files', FILE), text) }
+  markEndpointTest(dir, 'F1')
+  setAsideEndpointTests(dir, [], B)
+  put(join(dir, 'repro/F1/files', FILE), 'fourth'); put(join(dir, 'evidence/F1.json'), JSON.stringify({ text: 'fourth' }))
+  restoreEndpointTests(dir, [own()])
+  assert.deepEqual([inPlace(dir), aside(dir)], [['fourth', 'fourth', null], ['first', 'second', 'third']])
+})
+
+await test('a kill while another model\'s test is moved loses neither half', () => {
+  const dir = ownState()
+  mkdirSync(join(dir, 'endpoint-tests')); renameSync(join(dir, 'evidence/F1.json'), join(dir, 'endpoint-tests/F1-own.json'))
+  restoreEndpointTests(dir, [own()])
+  assert.deepEqual([inPlace(dir), aside(dir)], [OWN, []])
 })
 
 await test('a recheck at another commit, or one that was killed before it wrote the ledger, changes the record and not which test it is', () => {
