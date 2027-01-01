@@ -8,7 +8,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
 import { emptyLedger, writeLedger } from '../../../core/skills/findings/findings.mjs'
 import { isolation, limitFiles, sandboxEnv, wrapIsolation } from '../skills/bughunt/evidence.mjs'
-import { NO_LIMIT } from './file-limit.mjs'
+import { NO_LIMIT, NO_OWN_ROOT, ROOTS } from './file-limit.mjs'
 import { NO_ISOLATION } from './isolation.mjs'
 
 const skill = join(REPO, 'graphs/hunt/skills/bughunt')
@@ -22,9 +22,15 @@ const command = (program, args, options) => {
   assert.equal(result.status, 0, result.stdout + result.stderr)
   return result.stdout.trim()
 }
+// Runs a test once for each "/" that a limited run can have.
+let inRoot = 'own'
+const eachRoot = async (name, { skip }, work) => {
+  for (const [root, missing] of Object.entries(ROOTS)) await test(`${name} (${root} root)`, { skip: missing || skip }, () => { inRoot = root; return work() })
+}
+const limit = (own, repo) => limitFiles(own, repo, [inRoot])
 // Runs a script in the limited sandbox and returns what it prints as JSON.
 const limited = (own, repo, script, args = [], cwd = own[0]) => {
-  const { args: files, problem } = limitFiles(own, repo)
+  const { args: files, problem } = limit(own, repo)
   assert.ok(files, problem)
   const [program, ...rest] = wrapIsolation([process.execPath, '-e', script, ...args], 20_000, files)
   return JSON.parse(command(program, rest, { cwd, env: sandboxEnv() }))
@@ -34,7 +40,7 @@ const tryWrites = `const fs = require('fs'), path = require('path')
 const wrote = folder => { try { fs.writeFileSync(path.join(folder, 'private-files-probe'), 'x'); return 'yes' } catch (error) { return error.code } }
 `
 
-await test('a run writes in its own folders and nowhere else', { skip: NO_LIMIT }, () => temporary(root => {
+await eachRoot('a run writes in its own folders and nowhere else', { skip: NO_LIMIT }, () => temporary(root => {
   const own = join(root, 'export'), capture = join(root, 'repo/.git/capture'), repo = join(root, 'repo')
   for (const folder of [own, capture, join(repo, 'node_modules/pkg'), join(root, 'neighbour')]) fs.mkdirSync(folder, { recursive: true })
   fs.symlinkSync(join(repo, 'node_modules'), join(own, 'link'))
@@ -46,12 +52,14 @@ await test('a run writes in its own folders and nowhere else', { skip: NO_LIMIT 
     console.log(JSON.stringify({ own: [own, capture].map(wrote), outside: outside.map(wrote), neighbour: fs.existsSync(neighbour), code: fs.readFileSync(code, 'utf8'), cwd: process.cwd() }))`,
   [own, capture, join(root, 'neighbour'), join(repo, 'code.txt'), ...outside])
   assert.deepEqual(result.own, ['yes', 'yes'])
-  assert.deepEqual(result.outside, outside.map(() => 'EROFS'))
-  assert.deepEqual([result.neighbour, result.code, result.cwd], [false, 'the code', own])
+  // In a root of its own the run writes in a view of the home folder.
+  assert.deepEqual(result.outside, outside.map(path => path === homedir() && inRoot === 'own' ? 'yes' : 'EROFS'))
+  assert.equal(fs.existsSync(join(homedir(), 'private-files-probe')), false)
+  assert.deepEqual([result.neighbour, result.code, result.cwd], [false, 'the code', inRoot === 'own' ? '/work/suite' : own])
   for (const file of [join(own, 'private-files-probe'), join(capture, 'private-files-probe'), join(own, 'relative')]) assert.ok(fs.existsSync(file), file)
 }))
 
-await test('shared folders are private: nothing of them is seen inside, and nothing comes out', { skip: NO_LIMIT }, () => temporary(root => {
+await eachRoot('shared folders are private: nothing of them is seen inside, and nothing comes out', { skip: NO_LIMIT }, () => temporary(root => {
   const own = join(root, 'export'), repo = join(root, 'repo')
   for (const folder of [own, repo]) fs.mkdirSync(folder)
   const shared = ['/tmp', '/dev/shm', '/run', '/mnt/wsl', '/mnt/wslg', join(homedir(), '.local/state')].filter(path => fs.existsSync(path))
@@ -68,7 +76,7 @@ await test('shared folders are private: nothing of them is seen inside, and noth
   for (const folder of shared) assert.equal(fs.existsSync(join(folder, 'private-files-probe')), false, folder)
 }))
 
-await test('a run cannot take the limit back, not even in a user namespace of its own', { skip: NO_LIMIT }, () => temporary(root => {
+await eachRoot('a run cannot take the limit back, not even in a user namespace of its own', { skip: NO_LIMIT }, () => temporary(root => {
   const own = join(root, 'export'), repo = join(root, 'repo')
   for (const folder of [own, repo]) fs.mkdirSync(folder)
   const attempts = ['mount -o remount,bind,rw "$1"', 'mount -o remount,rw "$1"', 'umount "$1"', 'umount -l /tmp', 'umount -l /',
@@ -85,7 +93,7 @@ await test('a run cannot take the limit back, not even in a user namespace of it
   assert.deepEqual(fs.readdirSync(repo), [])
 }))
 
-await test('any path works, and tools that lie in a shared folder stay there, read-only', { skip: NO_LIMIT }, () => temporary(root => {
+await eachRoot('any path works, and tools that lie in a shared folder stay there, read-only', { skip: NO_LIMIT }, () => temporary(root => {
   const path = process.env.PATH, temp = process.env.TMPDIR
   for (const name of ['a b', "it's $HOME `x`", 'new\nline', 'tab\t"q" *', '-n', 'back\\040slash']) {
     const base = join(root, name), own = join(base, 'export'), repo = join(base, 'repo'), bin = join(base, 'bin'), tmp = join(base, 'tmp')
@@ -109,7 +117,7 @@ await test('any path works, and tools that lie in a shared folder stay there, re
   }
 }))
 
-await test('a link in the repo does not choose what a run gets from a shared folder', { skip: NO_LIMIT }, () => temporary(root => {
+await eachRoot('a link in the repo does not choose what a run gets from a shared folder', { skip: NO_LIMIT }, () => temporary(root => {
   const own = join(root, 'export'), repo = join(root, 'repo'), kept = { PATH: process.env.PATH, VIRTUAL_ENV: process.env.VIRTUAL_ENV }
   for (const folder of [own, repo]) fs.mkdirSync(folder)
   put(join(root, 'other/file'), 'not for the run')
@@ -153,7 +161,7 @@ console.log(JSON.stringify(out))`
   assert.deepEqual(out, [['by the run', 'yes', 'EROFS', 'EROFS', 'yes', ...outside], readOnly, readOnly, readOnly])
 })
 
-await test('a tool behind links finds the rest of itself', { skip: NO_LIMIT }, () => temporary(root => {
+await eachRoot('a tool behind links finds the rest of itself', { skip: NO_LIMIT }, () => temporary(root => {
   const path = process.env.PATH, own = join(root, 'export'), repo = join(root, 'repo')
   for (const folder of [own, repo, join(root, 'profiles')]) fs.mkdirSync(folder)
   put(join(root, 'store/tool-1/lib/part'), 'all of it')
@@ -175,7 +183,7 @@ await test('a tool behind links finds the rest of itself', { skip: NO_LIMIT }, (
   }
 }))
 
-await test('a path that a commit can make odd stops nothing and does not lift the limit', { skip: NO_LIMIT }, () => temporary(root => {
+await eachRoot('a path that a commit can make odd stops nothing and does not lift the limit', { skip: NO_LIMIT }, () => temporary(root => {
   const own = join(root, 'export'), repo = join(root, 'repo'), before = process.env.VIRTUAL_ENV
   for (const folder of [own, repo, join(root, 'far/away/inner'), join(root, 'far/away/target')]) fs.mkdirSync(folder, { recursive: true })
   put(join(root, 'far/away/target/file'), 'found')
@@ -208,7 +216,7 @@ await test('a path that a commit can make odd stops nothing and does not lift th
 
 const RUNTIME = `/run/user/${process.getuid?.()}`
 const NO_RUNTIME = NO_LIMIT || ((() => { try { fs.accessSync(RUNTIME, fs.constants.W_OK); return false } catch { return 'this machine has no runtime folder for the user' } })())
-await test('a tool in the runtime folder of the user is there, a socket is not, whatever leads to it', { skip: NO_RUNTIME }, async () => {
+await eachRoot('a tool in the runtime folder of the user is there, a socket is not, whatever leads to it', { skip: NO_RUNTIME }, async () => {
   const base = fs.mkdtempSync(join(RUNTIME, 'private-files-')), server = createServer(), kept = { PATH: process.env.PATH, VIRTUAL_ENV: process.env.VIRTUAL_ENV }
   try {
     put(join(base, 'tool/bin/fixture-tool'), '#!/bin/sh\necho "tool runs"\n', 0o755)
@@ -238,7 +246,7 @@ await test('a tool in the runtime folder of the user is there, a socket is not, 
   }
 })
 
-await test("a run reaches none of the user's terminals and System V queues", { skip: NO_LIMIT || (spawnSync('ipcmk', ['--version']).status !== 0 && 'ipcmk is not installed') }, () => temporary(root => {
+await eachRoot("a run reaches none of the user's terminals and System V queues", { skip: NO_LIMIT || (spawnSync('ipcmk', ['--version']).status !== 0 && 'ipcmk is not installed') }, () => temporary(root => {
   const own = join(root, 'export'), repo = join(root, 'repo')
   for (const folder of [own, repo]) fs.mkdirSync(folder)
   const queue = command('ipcmk', ['-Q']).match(/\d+$/)[0]
@@ -250,11 +258,11 @@ await test("a run reaches none of the user's terminals and System V queues", { s
   } finally { command('ipcrm', ['-q', queue]) }
 }))
 
-await test("a run started from a terminal does not hold it", { skip: NO_LIMIT || (spawnSync('script', ['--version']).status !== 0 && 'script is not installed') }, () => temporary(root => {
+await eachRoot("a run started from a terminal does not hold it", { skip: NO_LIMIT || (spawnSync('script', ['--version']).status !== 0 && 'script is not installed') }, () => temporary(root => {
   const own = join(root, 'export'), repo = join(root, 'repo')
   for (const folder of [own, repo]) fs.mkdirSync(folder)
   const open = "let tty = 'opened'; try { require('fs').openSync('/dev/tty', 'w') } catch (error) { tty = error.code }; require('fs').writeFileSync('tty-' + process.argv[1], tty)"
-  const inside = wrapIsolation([process.execPath, '-e', open, 'inside'], 20_000, limitFiles([own], repo).args)
+  const inside = wrapIsolation([process.execPath, '-e', open, 'inside'], 20_000, limit([own], repo).args)
   // `script` gives its command a terminal of its own.
   put(join(root, 'start.mjs'), `import { spawnSync } from 'node:child_process'
 for (const [program, ...args] of ${JSON.stringify([[process.execPath, '-e', open, 'outside'], inside])}) spawnSync(program, args, { stdio: 'inherit', cwd: ${JSON.stringify(own)} })
@@ -265,16 +273,16 @@ for (const [program, ...args] of ${JSON.stringify([[process.execPath, '-e', open
 
 // In the suite run of a hunt every mount is read-only already, so none can stay writable.
 const LIMITED = !NO_LIMIT && /^(\S+ ){4}\/dev ro[, ]/m.test(fs.readFileSync('/proc/self/mountinfo', 'utf8')) && 'this suite is itself limited: /dev is read-only'
-await test('one mount that stays writable means that the run is not limited', { skip: NO_LIMIT || LIMITED }, () => temporary(root => {
+await eachRoot('one mount that stays writable means that the run is not limited', { skip: NO_LIMIT || LIMITED }, () => temporary(root => {
   const path = process.env.PATH, own = join(root, 'export'), repo = join(root, 'repo')
   for (const folder of [own, repo]) fs.mkdirSync(folder)
-  assert.ok(limitFiles([own], repo).args)
+  assert.ok(limit([own], repo).args)
   // Stand-ins for mount, which act as the real one but for the case given here.
   for (const [name, wrong] of Object.entries({ refuses: '*remount*" /dev") exit 32;;', 'does nothing': '*remount*) exit 0;;', 'skips one': '*remount*" /dev") exit 0;;', 'no private folder': '*tmpfs*) exit 32;;', 'one shared folder': `*"tmpfs /dev/shm") exit 32;; *"tmpfs /tmp") me=$(cat "$0"); PATH='${path}' command mount "$@"; mkdir -p "\${0%/*}"; printf "%s\\n" "$me" > "$0"; chmod 755 "$0"; exit;;`, 'no folder put back': '*--bind*) exit 32;;' })) {
     put(join(root, name, 'mount'), `#!/bin/sh\ncase "$*" in ${wrong} esac\nPATH='${path}' exec mount "$@"\n`, 0o755)
     process.env.PATH = join(root, name) + delimiter + path
     try {
-      const { args, problem } = limitFiles([own], repo)
+      const { args, problem } = limit([own], repo)
       assert.deepEqual([args, typeof problem, problem.length > 0], [null, 'string', true], name)
       if (name === 'one shared folder') assert.equal(problem, 'the files outside the run could not be made read-only: /dev/shm')
       if (name === 'skips one') assert.equal(problem, '/dev is still writable')
@@ -283,26 +291,26 @@ await test('one mount that stays writable means that the run is not limited', { 
   }
 }))
 
-await test('a trial that says nothing means that the run is not limited', { skip: NO_LIMIT }, () => temporary(root => {
+await eachRoot('a trial that says nothing means that the run is not limited', { skip: NO_LIMIT }, () => temporary(root => {
   const own = join(root, 'export'), repo = join(root, 'repo'), PATH = process.env.PATH
   for (const folder of [own, repo]) fs.mkdirSync(folder)
   try {
     for (const says of ['', 'true', '{}']) {
       put(join(root, 'tools/unshare'), `#!/bin/sh\necho '${says}'\n`, 0o755)
       process.env.PATH = join(root, 'tools') + delimiter + PATH
-      const { args, problem } = limitFiles([own], repo)
+      const { args, problem } = limit([own], repo)
       assert.deepEqual([args, problem], [null, 'the trial ended with exit 0'], says)
     }
   } finally { process.env.PATH = PATH }
 }))
 
-await test('a run whose mounts cannot be read does not start, also when the trial could read them', { skip: NO_LIMIT }, () => temporary(root => {
+await eachRoot('a run whose mounts cannot be read does not start, also when the trial could read them', { skip: NO_LIMIT }, () => temporary(root => {
   const own = join(root, 'export'), repo = join(root, 'repo'), tools = join(root, 'tools'), broken = join(own, 'broken'), PATH = process.env.PATH
   for (const folder of [own, repo]) fs.mkdirSync(folder)
   put(join(tools, 'awk'), `#!/bin/sh\n[ ! -e ${broken} ] || exit 2\nexec ${command('sh', ['-c', 'command -v awk'])} "$@"\n`, 0o755)
   try {
     process.env.PATH = tools + delimiter + PATH
-    const { args, problem } = limitFiles([own], repo)
+    const { args, problem } = limit([own], repo)
     assert.ok(args, problem)
     fs.writeFileSync(broken, '')
     const [program, ...rest] = wrapIsolation(['touch', join(own, 'started')], 20_000, args)
@@ -350,7 +358,8 @@ let limited = false; try { fs.accessSync(${JSON.stringify(repo)}, fs.constants.W
 const { pnpm_config_store_dir: store, pnpm_config_verify_deps_before_run: install } = process.env
 let view = false; if (limited) try { fs.writeFileSync(store + '/v11/new', 'x'); view = true } catch {}
 console.log(JSON.stringify({ limited, view, store, install }))
-if (limited) fs.writeFileSync((process.env.GOCACHE ?? process.env.HOME + '/.cache/go-build') + '/entry', 'x') // Go needs this
+const go = process.env.GOCACHE ?? process.env.HOME + '/.cache/go-build'
+if (limited) { fs.mkdirSync(go, { recursive: true }); fs.writeFileSync(go + '/entry', 'x') } // Go needs this
 if (store !== (limited ? ${JSON.stringify(store)} : undefined)) process.exit(1)
 if (limited && fs.readFileSync(store + '/v11/files/00/package', 'utf8') !== 'a package') process.exit(1)
 // Only a suite, which gets this folder, lets pnpm install.
@@ -386,12 +395,15 @@ assert.equal(sum(2, 2), 4, 'BUGHUNT-F1 sum subtracts')
   put(join(root, 'plain/mount'), `#!/bin/sh\ncase " $* " in *' overlay '*) exit 32;; esac\nexec ${command('sh', ['-c', 'command -v mount'])} "$@"\n`, 0o755)
   // One that gives the run a writable folder in place of the view.
   put(join(root, 'swaps/mount'), `#!/bin/sh\nfor last; do :; done\ncase " $* " in *userxattr*) exec ${command('sh', ['-c', 'command -v mount'])} -n -t tmpfs tmpfs "$last";; esac\nexec ${command('sh', ['-c', 'command -v mount'])} "$@"\n`, 0o755)
-  for (const [folder, files] of [[null, 'export-only'], ['plain', 'export-only'], ['fails', 'not limited'], ['lies', 'not limited'], ['swaps', 'not limited'], ['link', 'export-only']]) {
+  const best = NO_OWN_ROOT ? 'machine' : 'own'
+  for (const [folder, files, inRoot] of [[null, 'export-only', best], ['plain', 'export-only', 'machine'], ['fails', 'not limited'], ['lies', 'not limited'], ['swaps', 'not limited'], ['link', 'export-only', best]]) {
     const limited = files === 'export-only'
     // Each round is a hunt of its own: that files were not limited stays on record for a head.
     fs.rmSync(join(state, 'evidence'), { recursive: true, force: true })
     if (folder === 'plain') put(join(repo, 'no-overlay'), ''); else fs.rmSync(join(repo, 'no-overlay'), { force: true })
     const env = { ...process.env, PNPM_HOME: join(root, 'pnpm'), PATH: (folder ? join(root, folder) + delimiter : '') + process.env.PATH }
+    // A home folder with a longer path than this tool: the run gets the tool back before it makes the view.
+    if (folder === 'plain') { env.HOME = join(root, 'a home without overlays'); fs.mkdirSync(env.HOME) }
     // The temporary folder of the user lies in the repo, and a commit made it a link to a folder where nothing can be made.
     if (folder === 'link') { fs.symlinkSync('/usr', join(repo, 'tmp')); env.TMPDIR = join(repo, 'tmp') }
     const evidence = action => spawnSync(process.execPath, [join(skill, 'evidence.mjs'), action, state, ...(action === 'recheck' ? [] : ['F1'])], { encoding: 'utf8', env }).stdout.trim().split('\n')
@@ -404,7 +416,18 @@ assert.equal(sum(2, 2), 4, 'BUGHUNT-F1 sum subtracts')
     const { runs } = JSON.parse(fs.readFileSync(join(state, 'evidence/F1.json'), 'utf8'))
     const report = command(process.execPath, [join(REPO, 'core/skills/findings/findings.mjs'), 'report', join(state, 'ledger.json'), join(state, 'evidence')])
     assert.equal(report.includes('\nFiles were not limited: '), !limited, report)
-    assert.deepEqual(runs.map(run => [run.arm, run.files]), ['head', 'merge-base', 'fixed', 'without', 'suite with the repair'].map(arm => [arm, files]))
+    assert.deepEqual(runs.map(run => [run.arm, run.files, run.files_root]), ['head', 'merge-base', 'fixed', 'without', 'suite with the repair'].map(arm => [arm, files, inRoot]))
+    // The record says why a limited run had the "/" of the machine, and no record needs the folder that a run worked in.
+    for (const run of runs) assert.equal(typeof run.files_root_problem, inRoot === 'machine' ? 'string' : 'undefined')
+    assert.ok(runs.every(run => (run.command ?? []).every(part => !part.startsWith('/work'))), JSON.stringify(runs.map(run => run.command)))
+    if (folder === 'link') {
+      // A record from before runs had a root of their own.
+      const file = join(state, 'evidence/F1.json'), old = JSON.parse(fs.readFileSync(file, 'utf8'))
+      for (const run of old.runs) { delete run.files_root; delete run.files_root_problem }
+      fs.writeFileSync(file, JSON.stringify(old))
+      assert.equal(evidence('recheck').at(-1), 'RECHECK: PASS')
+      assert.equal(command(process.execPath, [join(REPO, 'core/skills/findings/findings.mjs'), 'report', join(state, 'ledger.json'), join(state, 'evidence')]), report)
+    }
     assert.equal(fs.existsSync(join(store, 'v11/new')), false, 'what a run writes in the store stays in the run')
   }
 }))
@@ -412,7 +435,7 @@ assert.equal(sum(2, 2), 4, 'BUGHUNT-F1 sum subtracts')
 // A skipped test is not seen in a passing check, so the machines that check every change must be able to make the limit.
 await test("GitHub's Linux machines can limit a run, so no test of the limit is skipped there", {
   skip: process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true' ? false : 'only for the checks on GitHub'
-}, () => assert.equal(NO_LIMIT, false))
+}, () => assert.deepEqual([NO_LIMIT, NO_OWN_ROOT], [false, false]))
 
 await test('no limit is claimed where the sandbox itself is missing', { skip: isolation().pidns && 'the sandbox works here' }, () => {
   assert.equal(limitFiles([tmpdir()], REPO).args, null)

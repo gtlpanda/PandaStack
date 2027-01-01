@@ -16,7 +16,7 @@ const REPO = realpathSync(fileURLToPath(new URL('..', import.meta.url)))
 const REPLAY_TEST = 'prints the plan and sends nothing without --run'
 
 // Whether this machine can make such mounts, asked without the code under test: a fault there must fail, not skip.
-const MOUNTS = `mount -n -t tmpfs tmpfs /tmp && grep ' / / ' /proc/self/mountinfo | { read -r _ _ _ _ _ options _; mount -n -o "remount,bind,ro\${options#rw}" /; }`
+const MOUNTS = `mount -n -t tmpfs tmpfs /tmp && grep ' / / ' /proc/self/mountinfo | { read -r _ _ _ _ _ options _; mount -n -o "remount,bind,ro\${options#rw}" / /; }`
 const NO_LIMIT = !evidence.isolation().pidns ? 'a suite run needs Linux namespace isolation (bughunt evidence.mjs)'
   : spawnSync('unshare', ['-cnpf', '--keep-caps', '--mount-proc', 'sh', '-c', MOUNTS]).status === 0
     ? false : 'this machine cannot make mounts read-only without root'

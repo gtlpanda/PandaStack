@@ -103,10 +103,15 @@ const suiteEnv = files => ({ ...sandboxEnv(), ...limitEnv(files), ...(files.args
 // Without the namespace, killing only the runner left a node --test child
 // spinning forever, and a detached grandchild survived the run.
 let probed = null
+const TIMED = 'timeout -s KILL'
+// The first process of a namespace inherits every process whose parent ended, and has to collect it when it ends: else
+// the run sees it for ever. timeout does not, a shell that waits does. A shell starts a command in the background with
+// SIGINT and SIGQUIT ignored; timeout undoes that for what it starts.
+const COLLECTS = `sh -c '${TIMED} "$@" & wait $!' sh "$@"`
 // `files`: the `args` of limitFiles, or null for a run that can write wherever the user can. A limited run also gets its
 // own System V queues and shared memory (-i), and no hold on the user's terminal (setsid).
 const namespaceArgv = (argv, seconds, files = null) => ['unshare', files ? '-cnpfi' : '-cnpf', '--keep-caps', '--kill-child', '--mount-proc', 'sh', '-c',
-  (files ? PRIVATE_FILES : '') + 'ip link set lo up || exit 125; exec ' + (files ? 'setsid ' : '') + 'setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all timeout -s KILL "$@"',
+  (files ? PRIVATE_FILES : '') + 'ip link set lo up || exit 125; exec ' + (files ? 'setsid ' : '') + 'setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all ' + (files ? COLLECTS : TIMED + ' "$@"'),
   'sh', ...(files ?? []), String(seconds), ...argv]
 export function isolation() {
   if (probed) return probed
@@ -122,21 +127,33 @@ export function isolation() {
 // The mounts that let a run write only in its `own` folders and a private temporary folder: { args }, or { problem } when
 // this machine cannot make them. They are tried once with a program that looks at the result, so a run is never thought
 // to be limited when it is not. `repo` is what the run reads its packages from. With `args` come `store`, pnpm's store or
-// null, `storeView`: whether the run can write in its view of it, and `env`, for the environment of the run.
-export function limitFiles(own, repo) {
+// null, `storeView`: whether the run can write in its view of it, `env`, for the environment of the run, and `root`:
+// 'own' when the run gets a "/" of its own, else 'machine' and in `rootProblem` why not. `roots`: what to try, in order.
+export function limitFiles(own, repo, roots = ['own', 'machine']) {
   if (!isolation().pidns) return { args: null, problem: 'this machine has no user namespaces' }
-  let files
-  try { files = privateFilesArgs(own, repo) } catch (error) { return { args: null, problem: error.message } }
-  if (!files) return { args: null, problem: 'no shared folder is free for the bookkeeping' }
-  const argv = namespaceArgv([process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open: files.open, views: files.views })], 10, files.args)
-  const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: { ...sandboxEnv(), ...files.env } })
-  let views = null
-  try { views = tried.status === 0 ? JSON.parse(tried.stdout) : null } catch { /* a trial without an answer shows nothing */ }
-  if (Array.isArray(views)) {
-    const store = pnpmStore() // native: a path that isFolder accepts never makes it throw
-    return { args: files.args, env: files.env, store, storeView: store !== null && views.includes(realpathSync.native(store)) }
+  const problems = []
+  for (const root of roots) {
+    const files = tryFiles(own, repo, root === 'own')
+    if (files.args) return { ...files, root, ...(problems.length ? { rootProblem: problems[0] } : {}) }
+    problems.push(files.problem)
   }
-  return { args: null, problem: String(tried.stderr || '').trim().split('\n').pop() || tried.error?.message || `the trial ended with exit ${tried.status}` }
+  return { args: null, problem: problems.at(-1) }
+}
+function tryFiles(own, repo, ownRoot) {
+  let files
+  try { files = privateFilesArgs(own, repo, ownRoot) } catch (error) { return { args: null, problem: error.message } }
+  if (!files) return { args: null, problem: 'no shared folder is free for the bookkeeping' }
+  const store = pnpmStore() // native: a path that isFolder accepts never makes it throw
+  const asked = store === null ? [] : [realpathSync.native(store)]
+  const argv = namespaceArgv([process.execPath, '-e', CHECK_FILES, JSON.stringify({ repo, open: files.open, views: files.views, root: files.root, asked })], 10, files.args)
+  const tried = spawnSync(argv[0], argv.slice(1), { cwd: own[0], encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', env: { ...sandboxEnv(), ...files.env } })
+  let writable = null
+  try { writable = tried.status === 0 ? JSON.parse(tried.stdout) : null } catch { /* a trial without an answer shows nothing */ }
+  if (Array.isArray(writable)) return { args: files.args, env: files.env, store, storeView: store !== null && writable.includes(asked[0]) }
+  const said = String(tried.stderr || '').trim().split('\n'), problem = said.pop()
+  // With 125 a step of private-files.sh failed, and before its own line is what the system said about it: mount uses up to two.
+  const system = tried.status === 125 && said.length ? `: ${said.slice(-2).map(line => line.trim()).join(' ')}` : ''
+  return { args: null, problem: problem ? problem + system : tried.error?.message || `the trial ended with exit ${tried.status}` }
 }
 export function wrapIsolation(argv, timeoutMs, files = null) {
   if (!Array.isArray(argv) || !argv.length || argv.some(a=>typeof a!=='string'||a.includes('\0')) || !Number.isInteger(timeoutMs) || timeoutMs<=0) throw new Error('Invalid isolated invocation')
@@ -355,30 +372,47 @@ function checkoutsOf(repo) {
   const listed = git(repo, ['worktree', 'list', '--porcelain']).stdout.split('\n').filter(line => line.startsWith('worktree ')).map(line => line.slice(9))
   return [...new Set([repo, ...listed].filter(root => existsSync(join(root, '.git'))).map(root => realpathSync(root)))].sort((a, b) => b.length - a.length)
 }
+// Whether Git tracks a link at this place in one of the checkouts. The place is asked as it is written: Git knows it in its
+// index, also where a link of the user now stands for one of the folders above it.
+function isCommittedLink(checkouts, place) {
+  const root = checkouts.find(checkout => place.startsWith(checkout + sep))
+  if (!root) return false
+  // Git runs at the root and is told where its folder is. In a folder further down it would look for one, and a commit
+  // can hold a folder that Git takes for a repo, with settings that run commands. No commit can hold a .git.
+  // icase: a file system can take Node_Modules for node_modules.
+  const path = relative(root, place)
+  const tracked = git(root, [`--git-dir=${join(root, '.git')}`, `--work-tree=${root}`, 'ls-files', '-z', '--recurse-submodules', '--', `:(icase,literal)${path}`])
+  // Where the user put a link in place of a tracked folder, Git lists the files below it, and no link.
+  return !tracked.ok || tracked.stdout.split('\0').some(file => file && file.split('/').length === path.split(sep).length)
+}
 // Whether the way to a path goes through a link that Git tracks in a checkout of this repo: such a link came with a
 // commit, and could lead to any folder of the user. It follows the path as the kernel does. Any other link is the user's
-// own, such as a node_modules that leads to the one of another checkout. The path must exist.
-function throughCommittedLink(repo, path) {
-  let real = sep, checkouts
-  const names = path.split(sep)
-  while (names.length) {
-    const name = names.shift(), next = name === '..' ? dirname(real) : join(real, name)
-    if (!lstatSync(next).isSymbolicLink()) { real = next; continue }
-    checkouts ??= checkoutsOf(repo)
-    const root = checkouts.find(checkout => next.startsWith(checkout + sep))
-    if (root) {
-      // Git runs at the root and is told where its folder is. In a folder further down it would look for one, and a commit
-      // can hold a folder that Git takes for a repo, with settings that run commands. No commit can hold a .git.
-      // icase: a file system can take Node_Modules for node_modules.
-      const tracked = git(root, [`--git-dir=${join(root, '.git')}`, `--work-tree=${root}`, 'ls-files', '--recurse-submodules', '--', `:(icase,literal)${relative(root, next)}`])
-      if (!tracked.ok || tracked.stdout) return true
+// own, such as a node_modules that leads to the one of another checkout, or a folder that was moved to another disk. What
+// lies below such a link has more than one place, and Git is asked about each of them. The path must exist.
+export function throughCommittedLink(repo, path) {
+  let checkouts
+  // `at`: the real folder, and every place under which the way came to it. Null once a committed link was met.
+  const follow = (at, names) => {
+    for (const name of names) {
+      if (name === '' || name === '.') continue
+      if (name === '..') {
+        const real = dirname(at.real)
+        at = { real, places: [...new Set([real, ...at.places.map(place => dirname(place)).filter(place => realpathSync(place) === real)])] }
+        continue
+      }
+      const real = join(at.real, name), places = at.places.map(place => join(place, name))
+      if (!lstatSync(real).isSymbolicLink()) { at = { real, places }; continue }
+      checkouts ??= checkoutsOf(repo)
+      if (places.some(place => isCommittedLink(checkouts, place))) return null
+      const target = readlinkSync(real), end = follow(isAbsolute(target) ? TOP : at, target.split(sep))
+      if (!end) return null
+      at = { real: end.real, places: [...new Set([...end.places, ...places])] }
     }
-    const target = readlinkSync(next)
-    if (isAbsolute(target)) real = sep
-    names.unshift(...target.split(sep))
+    return at
   }
-  return false
+  return follow(TOP, path.split(sep)) === null
 }
+const TOP = { real: sep, places: [sep] }
 // What a node_modules path of the repo holds, or null when there is no folder that can be read. A commit does not choose
 // it: what a tracked link leads to is not the repo's packages, and can be so large that the run never starts.
 function installedEntries(repo, path) {
@@ -457,7 +491,10 @@ function runArmIn(dir, repo, source, arm, testFile, testText, workDir, timeoutMs
 }
 
 // What a run could write, for its record. `notLimited` gives the line for the report when a run was not limited.
-const filesFields = files => files.args ? { files: 'export-only' } : { files: 'not limited', files_problem: files.problem }
+// `files_root` tells which "/" a limited run had: its 'own', or the 'machine' one and why.
+const filesFields = files => files.args
+  ? { files: 'export-only', files_root: files.root, ...(files.rootProblem ? { files_root_problem: files.rootProblem } : {}) }
+  : { files: 'not limited', files_problem: files.problem }
 const notLimited = runs => runs.filter(run => run?.files === 'not limited').slice(0, 1)
   .map(run => `FILES: not limited. The code of this run could write wherever your user can (${run.files_problem}).`)
 
@@ -547,8 +584,9 @@ export function reproductionRules({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     package.json: vitest if that package.json lists it, else jest if it lists it, else \`node --test <file>\`. .py runs
     \`python3 -m pytest <file>\` and _test.go runs \`go test\` on the test's folder, both from the repository root.
     Nothing else runs: a .tsx or .jsx test is an ERROR, so write a component's test without JSX, in a .ts or .js file.
-  - Files: your test can write in its copy of the repository and in TMPDIR. Shared folders such as /tmp start empty, and
-    everything else is read-only wherever this machine can make it so.
+  - Files: your test can write in its copy of the repository and in TMPDIR. The home folder is a copy that ends with the
+    run, or read-only. Everything else is read-only wherever this machine can make it so. Shared folders such as /tmp
+    start empty. The copy of the repository can lie at /work/suite: use relative paths.
   - Time: ${timeoutMs / 1000} seconds for each run.
   - Environment: basic variables only, such as PATH, HOME and TMPDIR. The project's own, such as a database URL, are not set.
 How the result is judged:
