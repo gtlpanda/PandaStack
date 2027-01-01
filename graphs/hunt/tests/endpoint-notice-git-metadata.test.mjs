@@ -24,7 +24,7 @@ function preparedHunt() {
   const commit = (text, message) => { writeFileSync(join(repo, 'index.mjs'), text); git('add', '.'); git('commit', '-qm', message) }
   mkdirSync(repo)
   git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost')
-  git('remote', 'add', 'origin', 'https://user:not-a-real-token@git.internal.example/team/repo.git')
+  git('remote', 'add', 'origin', 'https://user:not-a-real-token@git.internal.example/team/repo.git') // allow-secret: made up
   commit('export const add = (a, b) => a + b;\n', 'base')
   git('switch', '-qc', 'feature/test')
   commit('export const add = (a, b) => Number(a) + Number(b);\n', 'feature')
