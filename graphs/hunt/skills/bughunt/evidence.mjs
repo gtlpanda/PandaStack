@@ -922,27 +922,31 @@ function runSuite(repo, sha, arm, workDir, name, timeLeft, runs) {
 // A suite can test with older commits of its repo. The export has one commit; with this it can also read what the repo
 // holds, by name. Its own history stays that one commit. Not where the run does not see all of it, such as for a worktree of
 // a repo in a shared folder: Git would then complain at each command. So Git first looks for one commit in the same sandbox,
-// without the user's settings, which can give warnings of their own. It cannot notice a borrowed store that the run sees as
+// without the user's settings, which can give warnings of their own. Only what Git itself says counts, which comes on stdout:
+// on stderr a shell of the sandbox can warn too, for example of a locale that is not installed. It cannot notice a borrowed store that the run sees as
 // an empty folder, which takes a repo that lies inside that store. The path is not quoted, because `git clone` copies this
 // line and takes a quoted path for a relative one.
+// Returns null, or why the suite cannot read the older commits.
 function linkHistory(repo, dir, files) {
   const objects = realpathSync(objectDirectory(repo, sandboxEnv())), link = join(dir, '.git', 'objects', 'info', 'alternates')
-  if (objects.includes('\n')) return
+  if (objects.includes('\n')) return 'the path of its objects has a line break'
   writeFileSync(link, objects + '\n', { flag: 'wx' })
-  const argv = wrap(['git', 'cat-file', '-e', 'HEAD'], 10, files.args)
+  const argv = wrap(['sh', '-c', 'exec git cat-file -e HEAD 2>&1'], 10, files.args)
   const tried = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { ...suiteEnv(files), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' })
-  if (tried.status !== 0 || tried.stderr !== '') rmSync(link)
+  if (tried.status === 0 && tried.stdout === '') return null
+  rmSync(link)
+  return (tried.stdout.trim() || tried.stderr.trim() || `Git did not end well (${tried.signal ?? tried.status})`).split('\n', 1)[0].slice(0, 300)
 }
 function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
   const capture=armCapture(workDir,name),outFile=capture.path,verifyRoot=join(capture.dir,'verify')
   const files=limitFiles([dir,capture.dir],repo)
-  linkHistory(repo,dir,files)
+  const historyProblem=linkHistory(repo,dir,files)
   const argv=wrap([process.execPath,CAPTURE_JS,'relay','--receipt',join(capture.dir,'capture.json'),'--','bash',VERIFY_SH,'.'],seconds,files.args)
   mkdirSync(verifyRoot,{mode:0o700})
   const noteFiles=fileNote(capture.stateDir,files)
   noteFiles()
-  const fd=openSync(outFile,'wx',0o600),run=startRecord(runs,{...fields,...filesFields(files)}),started=Date.now();let r
+  const fd=openSync(outFile,'wx',0o600),run=startRecord(runs,{...fields,...filesFields(files),...(historyProblem?{history_problem:historyProblem}:{})}),started=Date.now();let r
   try{r=spawnSync(argv[0],argv.slice(1),{cwd:dir,env:{...suiteEnv(files),VERIFY_EVIDENCE_DIR:verifyRoot},stdio:['ignore',fd,fd],timeout:(seconds+15)*1000,killSignal:'SIGKILL'})}finally{closeSync(fd);noteFiles()}
   const lines=readFileSync(outFile,'utf8').trimEnd().split('\n'),last=lines.at(-1)||''
   const failing=lines.map(l=>l.match(/^  \[(\d+)\] (.+)$/)).filter(m=>m&&m[1]!=='0').map(m=>m[2])

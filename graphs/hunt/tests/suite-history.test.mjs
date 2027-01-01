@@ -2,7 +2,7 @@
 // by name, and when it is red without the repair too, the check says which tests are.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, REPO } from '../../../scripts/workflow-harness.mjs'
@@ -18,7 +18,7 @@ const git = (cwd, ...args) => {
 }
 const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text) }
 
-// Repairs nothing real: changes one file in the fix worktree of a hunt and returns what the check says. `suite` makes the
+// Repairs nothing real: changes one file in the fix worktree of a hunt and returns what the check says (`out`) and its `runs` on record. `suite` makes the
 // repo's test from the id of its first commit. `from`: the hunt runs in the repo itself, in a linked 'worktree' of it, or in a
 // 'shared' clone, which borrows the objects of the repo. `before`: what happens to the repo before the check.
 function checked(suite, from = 'repo', before = () => ({})) {
@@ -43,7 +43,8 @@ function checked(suite, from = 'repo', before = () => ({})) {
     const state = dirname(intake.stdout.split('\n')[0])
     git(repo, 'worktree', 'add', '-q', '-b', 'bughunt/' + JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')).key, join(state, 'fix'), 'feature')
     put(join(state, 'fix/value.mjs'), 'export const value = "of the repair"\n')
-    return spawnSync(process.execPath, [join(BUGHUNT, 'evidence.mjs'), 'fix', state, 'F1'], { encoding: 'utf8', env: { ...env, ...before(repo, root) } }).stdout
+    const out = spawnSync(process.execPath, [join(BUGHUNT, 'evidence.mjs'), 'fix', state, 'F1'], { encoding: 'utf8', env: { ...env, ...before(repo, root) } }).stdout
+    return { out, runs: JSON.parse(readFileSync(join(state, 'evidence/F1.json'), 'utf8')).runs }
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 const HEADER = `import { test } from 'node:test'
@@ -53,7 +54,7 @@ const git = (...args) => { const r = spawnSync('git', args, { encoding: 'utf8' }
 `
 
 await test('the suite reads an older commit of its repo, and its own history is still one commit', { skip: NO_ISOLATION }, () => {
-  const out = checked(first => `${HEADER}test('history', () => {
+  const { out, runs } = checked(first => `${HEADER}test('history', () => {
   assert.deepEqual(git('show', '${first}:value.mjs'), [0, 'export const value = "of the first commit"\\n'])
   assert.deepEqual(git('rev-list', '--all', '--count'), [0, '1\\n'])
   assert.deepEqual(git('status', '--porcelain'), [0, ''])
@@ -62,10 +63,11 @@ await test('the suite reads an older commit of its repo, and its own history is 
   assert.deepEqual(git('-C', process.env.TMPDIR + '/clone', 'show', '${first}:value.mjs'), [0, 'export const value = "of the first commit"\\n'])
 })\n`)
   assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
+  assert.equal(runs[0].history_problem, undefined)
 })
 
 await test('what Git says about other things, or a branch without commits, does not take the older commits away', { skip: NO_ISOLATION }, () => {
-  const out = checked(first => `${HEADER}test('history', () => assert.equal(git('cat-file', '-e', '${first}')[0], 0))\n`, 'repo', (repo, root) => {
+  const { out } = checked(first => `${HEADER}test('history', () => assert.equal(git('cat-file', '-e', '${first}')[0], 0))\n`, 'repo', (repo, root) => {
     // What a fetch leaves behind, and a setting that this Git warns of.
     put(join(repo, '.git/objects/pack/tmp_pack_Ab12Cd'), 'half a pack')
     put(join(root, 'home/.gitconfig'), '[core]\n\tfsyncObjectFiles = true\n')
@@ -75,16 +77,26 @@ await test('what Git says about other things, or a branch without commits, does 
   assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
 })
 
+await test('a shell that warns at each start does not take the older commits away', { skip: NO_ISOLATION }, () => {
+  const { runs } = checked(first => `${HEADER}test('history', () => assert.equal(git('cat-file', '-e', '${first}')[0], 0))\n`, 'repo', (repo, root) => {
+    put(join(root, 'shell/sh'), '#!/bin/sh\necho "sh: warning: setlocale: cannot change locale" >&2\nexec /bin/sh "$@"\n')
+    chmodSync(join(root, 'shell/sh'), 0o755)
+    return { PATH: `${join(root, 'shell')}:${env.PATH}` }
+  })
+  assert.deepEqual([runs[0].exit, runs[0].failing, runs[0].history_problem], [0, [], undefined], runs[0].tail)
+})
+
 for (const from of ['worktree', 'shared']) await test(`where the run does not see all objects of the repo, Git works as before and says nothing (${from})`, { skip: NO_LIMIT }, () => {
-  const out = checked(first => `${HEADER}test('no history', () => {
+  const { out, runs } = checked(first => `${HEADER}test('no history', () => {
   assert.notEqual(git('cat-file', '-e', '${first}')[0], 0)
   assert.deepEqual(git('status', '--porcelain'), [0, ''])
 })\n`, from)
   assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
+  assert.match(runs[0].history_problem, /^error: .*alternate/)
 })
 
 await test('a suite that is red without the repair too is BLOCKED, with the names of its red tests', { skip: NO_ISOLATION }, () => {
-  const out = checked(() => `${HEADER}test('works', () => {})
+  const { out } = checked(() => `${HEADER}test('works', () => {})
 test('needs a "root" folder', () => assert.fail('old'))
 test('needs git 99', () => assert.fail('old'))\n`)
   assert.match(out, /the suite already fails without the repair, at npm run test, so this machine cannot judge a repair with it \(red without the repair: "needs a \\"root\\" folder", "needs git 99"\); a regression inside those steps cannot be told apart, so this repair is left for a human\nFIX: BLOCKED F1\n$/, out)
