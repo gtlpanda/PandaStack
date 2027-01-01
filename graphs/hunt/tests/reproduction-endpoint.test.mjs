@@ -28,13 +28,14 @@ const TESTS = { REPRODUCED: marker => `assert.equal(add('1', '2'), '12', '${mark
 // nothing more), `reconnect` (what the real one does without end when nothing listens there), `recover` (the same once,
 // then it says nothing and answers late) and `flap` (errors between other events, then an answer). `lost` (works, then only the errors of `reconnect`),
 // `warns` (an error item of Codex itself, then the same) and `spoils` (once F1 has its evidence, changes the file of that name in the hunt's folder, then answers).
+// `leaves` is a shell command it runs in its folder after it wrote its test.
 // With `keeps` a reproducer hands in the test it finds in its folder.
 const FAKE = `#!/usr/bin/env node
 const { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } = require('node:fs')
 const dir = ${JSON.stringify('%DIR%')}, plan = JSON.parse(readFileSync(dir + '/plan.json', 'utf8')), argv = process.argv.slice(2)
 const label = process.env.PANDASTACK_HUNT_LABEL, role = process.env.PANDASTACK_HUNT_ROLE, at = name => argv[argv.indexOf(name) + 1]
 const prompt = readFileSync(0, 'utf8'), say = event => console.log(JSON.stringify(event))
-appendFileSync(dir + '/calls.jsonl', JSON.stringify({ label, role, argv, cwd: process.cwd(), env: process.env, home: readdirSync(process.env.CODEX_HOME) }) + '\\n')
+appendFileSync(dir + '/calls.jsonl', JSON.stringify({ label, role, told: /write only here\\): (.*)/.exec(prompt)?.[1], argv, cwd: process.cwd(), env: process.env, home: readdirSync(process.env.CODEX_HOME), seen: require('node:child_process').spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' }).stdout.trim() }) + '\\n')
 const sample = s => s.type === 'object' ? Object.fromEntries(Object.entries(s.properties).map(([k, v]) => [k, sample(v)]))
   : s.type === 'array' ? [] : s.enum ? s.enum[0] : s.type === 'string' ? '' : s.type === 'boolean' ? false : 0
 const TOKENS = { logic: 'logic-q4m7', contract: 'contract-r8v2', concurrency: 'concurrency-t3x9', security: 'security-w6h1', errors: 'errors-b5n4', regression: 'regression-k2c8' }
@@ -53,6 +54,7 @@ function answer() {
   mkdirSync('files/tests', { recursive: true })
   writeFileSync('repro.json', JSON.stringify({ test_file: plan.named ?? file }))
   writeFileSync('files/' + file, "import assert from 'node:assert/strict'\\nimport { test } from 'node:test'\\nimport { add } from '../index.mjs'\\ntest('t', () => { " + plan.writes.replace('MARKER', marker) + " })\\n")
+  if (plan.leaves) require('node:child_process').execSync(plan.leaves)
   return done
 }
 const failed = message => { say({ type: 'turn.failed', error: { message } }); process.exitCode = 1 }
@@ -65,7 +67,8 @@ else if (plan.reconnect.includes(label)) { retry(); setInterval(retry, 2000) }
 else if (plan.lost.includes(label) || plan.warns.includes(label)) {
   say({ type: 'item.completed', item: { type: plan.lost.includes(label) ? 'command_execution' : 'error', message: 'scripted' } }); retry(); setInterval(retry, 2000)
 } else if (plan.spoils?.[label]) {
-  const timer = setInterval(() => { if (!plan.fail.includes('reproduce: F1') && !existsSync('../../evidence/F1.json')) return; clearInterval(timer); const [file, text] = plan.spoils[label]; writeFileSync('../../' + file, text); finish() }, 200)
+  const state = process.cwd().replace(/(\\/bughunt\\/[^/]+\\/).*$/, '$1')
+  const timer = setInterval(() => { if (!plan.fail.includes('reproduce: F1') && !existsSync(state + 'evidence/F1.json')) return; clearInterval(timer); const [file, text] = plan.spoils[label]; writeFileSync(state + file, text); finish() }, 200)
 }
 else if (plan.recover.includes(label)) { retry(); setTimeout(finish, 7000) }
 else if (plan.flap.includes(label)) { const timer = setInterval(() => { say({ type: 'item.started', item: {} }); retry() }, 400); setTimeout(() => { clearInterval(timer); finish() }, 7000) }
@@ -94,8 +97,8 @@ function fixture(settings = null) {
   const argv = (on, mode) => [CLI, '--repo', repo, '--base', 'main', '--mode', mode, '--codex-bin', bin, ...(on ? ['--reproduce-on', on] : [])]
   // Only this folder's settings count, never the ones of the person who runs the tests.
   const env = { ...process.env, HOME: dir, XDG_CONFIG_HOME: join(dir, 'config'), XDG_STATE_HOME: join(dir, 'state'), CODEX_HOME: join(dir, 'codex-home') }
-  const plan = ({ writes = 'REPRODUCED', bugs = [BUG], decline = [], fail = [], hang = [], reconnect = [], recover = [], flap = [], cut = [], talks = [], lost = [], warns = [], spoils, keeps = false, answer, named } = {}) =>
-    writeFileSync(join(dir, 'plan.json'), JSON.stringify({ writes: TESTS[writes]('MARKER'), bugs, decline, fail, hang, reconnect, recover, flap, cut, talks, lost, warns, spoils, keeps, answer, named }))
+  const plan = ({ writes = 'REPRODUCED', bugs = [BUG], decline = [], fail = [], hang = [], reconnect = [], recover = [], flap = [], cut = [], talks = [], lost = [], warns = [], spoils, keeps = false, answer, named, leaves } = {}) =>
+    writeFileSync(join(dir, 'plan.json'), JSON.stringify({ writes: TESTS[writes]('MARKER'), bugs, decline, fail, hang, reconnect, recover, flap, cut, talks, lost, warns, spoils, keeps, answer, named, leaves }))
   const state = () => {
     const root = join(repo, '.git/bughunt')
     const [key] = existsSync(root) ? readdirSync(root).filter(name => existsSync(join(root, name, 'ledger.json'))) : []
@@ -124,7 +127,8 @@ await test('only the reproducer runs on the endpoint, with its model and effort 
     assert.deepEqual(providerOverrides(call.argv), mine ? ['model_provider="pandastack-local"'] : [], call.label)
     assert.equal(call.argv.includes('--ignore-user-config'), mine, call.label)
   }
-  const [{ argv }] = tested(run)
+  const [{ argv, told, cwd }] = tested(run)
+  assert.equal(told, `${cwd}/`, 'it is told to write where it starts, by the whole path: it is also told to go to the code')
   assert.ok(argv.includes(`model_providers.pandastack-local.base_url="${LOCAL_URL}"`))
   assert.deepEqual([argv[argv.indexOf('--model') + 1], argv.includes('model_reasoning_effort="medium"'), argv[argv.indexOf('--sandbox') + 1]], ['local-subagent', true, 'workspace-write'])
   const [finding] = run.ledger.findings
@@ -163,10 +167,19 @@ await test('the endpoint\'s step gets no login, no key and none of the user\'s C
   const f = fixture(), secrets = { GH_TOKEN: 'planted', OPENAI_API_KEY: 'planted', CLAUDE_CODE_OAUTH_TOKEN: 'planted', DATABASE_URL: 'planted' }
   writeFileSync(join(f.env.CODEX_HOME, 'AGENTS.md'), 'mine')
   Object.assign(f.env, secrets, { HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://me:planted@127.0.0.1:9' })
-  const run = f.hunt('local'), [{ env, home }] = tested(run), hunter = run.sent.find(call => call.role === 'hunter')
+  const run = f.hunt('local'), [{ env, home, cwd, argv, seen }] = tested(run), hunter = run.sent.find(call => call.role === 'hunter')
   assert.deepEqual(Object.entries(env).filter(([key, value]) => key in secrets || value.includes('planted')), [])
-  assert.deepEqual([home, env.CODEX_HOME === f.env.CODEX_HOME, env.HTTPS_PROXY, env.HOME], [[], false, 'http://127.0.0.1:9', f.env.HOME])
+  assert.deepEqual([home, env.CODEX_HOME === f.env.CODEX_HOME, env.HTTPS_PROXY], [[], false, 'http://127.0.0.1:9'])
+  // The fake codex cannot say more than its environment: this is all of it, and each folder in it is the step's own.
+  const own = ['CODEX_HOME', 'HOME', 'TMPDIR'], shells = ['PWD', 'OLDPWD', 'SHLVL', '_', '__CF_USER_TEXT_ENCODING'], known = /^(PATH|LANG|LANGUAGE|LC_[A-Z_]+|SHELL|TZ|CI|NO_COLOR|HTTPS_PROXY|PANDASTACK_HUNT_(LABEL|ROLE))$/
+  assert.deepEqual(Object.keys(env).filter(key => !own.includes(key) && !shells.includes(key) && !known.test(key)), [])
+  for (const key of own) assert.ok(env[key].startsWith(join(run.stateDir, 'native')) && dirname(env[key]) === dirname(cwd), key)
   assert.deepEqual([hunter.env.GH_TOKEN, hunter.env.CODEX_HOME, hunter.home], ['planted', f.env.CODEX_HOME, ['AGENTS.md']])
+  // Codex also reads the checkout its folder lies in, and the skills of the whole machine, by itself. Measured with Codex 0.177.4: with these it does not.
+  for (const setting of ['project_root_markers=[]', 'skills.include_instructions=false', 'sandbox_workspace_write.exclude_slash_tmp=true']) {
+    assert.equal(argv[argv.indexOf(setting) - 1], '-c', setting); assert.equal(hunter.argv.includes(setting), false, 'the steps on Codex keep theirs')
+  }
+  assert.deepEqual([seen, argv.at(-1)], ['false', '-'], 'its folder belongs to no checkout')
 })
 
 await test('a test an endpoint wrote is out of the way when a later hunt has the bug tested again, so it cannot come back under another name', isolated, () => {
@@ -263,10 +276,13 @@ await test('nothing of its answer is used as it was written: the test is the one
   assert.doesNotMatch(readFileSync(join(talks.stateDir, 'ledger.json'), 'utf8'), /@[bc]/)
 })
 
-await test('its step runs in a folder that belongs to no checkout, where Codex finds no remote or commit to send', isolated, () => {
-  const f = fixture(), [{ cwd }] = tested(f.hunt('local'))
-  const r = spawnSync('git', ['-C', cwd, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' })
-  assert.equal(r.stdout.trim(), 'false', r.stderr)
+await test('what it leaves in its folder goes with the folder, also when it locked it, and the next hunt starts', isolated, () => {
+  for (const [leaves, written] of [['mkdir deep && chmod 000 deep && mkfifo pipe && chmod 555 .', true], ['chmod 000 .', false]]) {
+    const f = fixture(), run = f.hunt('local', { leaves }), [{ cwd }] = tested(run)
+    assert.deepEqual([artifact(run).written, existsSync(dirname(cwd)), run.out.includes('could not be removed')], [written, false, false], leaves)
+    if (!written) assert.match(artifact(run).reason, /^the endpoint local failed \(its test cannot be used: `.*EACCES/)
+    const next = f.hunt(null); assert.equal(artifact(next).verdict, 'REPRODUCED', next.out)
+  }
 })
 
 await test('a repair hunt uses it for the reproducer alone, and does not repair a finding its test did not prove', isolated, () => {

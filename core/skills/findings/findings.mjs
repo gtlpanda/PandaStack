@@ -306,8 +306,10 @@ export function ledgerProblems(l) {
 // A file's text, read without blocking and only from a regular file: a plain read of a named pipe would wait for a writer and
 // stop the whole process, and a review gate that never answers is skipped by its host. The flag holds even if the path
 // becomes a pipe after the check.
-export function readRegularFile(path) {
-  if (!statSync(path).isFile()) throw new Error('not a regular file')
+export function readRegularFile(path, mostBytes = Infinity) {
+  const file = statSync(path)
+  if (!file.isFile()) throw new Error('not a regular file')
+  if (file.size > mostBytes) throw new Error(`it has ${file.size} bytes; the limit is ${mostBytes}`)
   return readFileSync(path, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NONBLOCK })
 }
 

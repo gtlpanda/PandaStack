@@ -2,7 +2,7 @@
 // through every reason a run of it can end with (repro() and what it calls). The report and the lines for a pull request may show it only as quoted text. No hunt and no model.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
@@ -121,8 +121,11 @@ await test('a hunt without a verdict, a step that wrote no test, and a repair th
 
 console.log('== at the entrance')
 await test('an endpoint may only name a file some runner knows, and adds only plain names to the folders the commit has', () => {
-  const ask = name => acceptEndpointTest(join(state(NAME, { text: null, spec: JSON.stringify({ test_file: name }) }), 'repro/F1'), REPO, HEAD), root = git('rev-parse', 'HEAD^{tree}')
-  for (const name of ['tests/a.test.mjs', 'tests/new/deep/a_b-c.test.ts', 'tests/test_a.py', 'pkg/a_test.go', 'tests/a.cjs', `tests/${WORDS}/a.test.js`, `tests/${WORDS}/new/a.test.js`]) assert.deepEqual(ask(name), { testFile: name })
+  const ask = name => {
+    const dir = join(state(NAME, { text: null, spec: JSON.stringify({ test_file: name }) }), 'repro/F1'), file = join(dir, 'files', String(name))
+    mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, 'text'); return acceptEndpointTest(dir, REPO, HEAD)
+  }, root = git('rev-parse', 'HEAD^{tree}')
+  for (const name of ['tests/a.test.mjs', 'tests/new/deep/a_b-c.test.ts', 'tests/test_a.py', 'pkg/a_test.go', 'tests/a.cjs', `tests/${WORDS}/a.test.js`, `tests/${WORDS}/new/a.test.js`]) assert.deepEqual(ask(name), { testFile: name, text: 'text' })
   for (const [name, why] of [[NO_RUNNER, /^no runner knows the kind of file `[^`]*`$/], ['tests/a', /no runner/], ['tests/a.test.rb', /no runner/], ['tests/a.test.tsx', /no runner/], ['tests/a.go', /no runner/], ['tests/a.js.txt', /no runner/],
     [NAME, /^only letters, digits, "_", "\." and "-" may be in what test_file adds to the repository, got `[^`]*`$/], ['tests/a b.test.mjs', /^only letters/], ['tests/@org/a.test.mjs', /^only letters/], ['tests/café.test.mjs', /^only letters/],
     [`tests/new/${WORDS}/a.test.mjs`, /^only letters/], [`tests/file/${WORDS}/a.test.mjs`, /^only letters/],
@@ -130,12 +133,6 @@ await test('an endpoint may only name a file some runner knows, and adds only pl
     [`tests/${WORDS} x-g${root}/a.test.mjs`, /^only letters/], [`tests/${WORDS}^{tree}/a.test.mjs`, /^only letters/], [`../${NAME}`, /^test_file must be a plain/], [7, /has no test_file/]]) {
     const { testFile, problem } = ask(name); assert.equal(testFile, undefined, String(name)); assert.match(problem, why, String(name)); assert.doesNotMatch(problem.replace(/`[^`]*`/g, ''), /octocat/)
   }
-})
-await test('the name that was accepted stays the one that is run, also when repro.json led to a file another step can change', () => {
-  const dir = state('tests/a.test.mjs'), spec = join(dir, 'repro/F1/repro.json'), other = join(dir, 'other.json')
-  writeFileSync(other, JSON.stringify({ test_file: 'tests/a.test.mjs' })); rmSync(spec); symlinkSync(other, spec)
-  assert.deepEqual(acceptEndpointTest(join(dir, 'repro/F1'), REPO, HEAD), { testFile: 'tests/a.test.mjs' })
-  writeFileSync(other, JSON.stringify({ test_file: NAME })); assert.ok(lstatSync(spec).isFile()); assert.equal(JSON.parse(readFileSync(spec, 'utf8')).test_file, 'tests/a.test.mjs')
 })
 await test('an endpoint is told the rule, and no other reproducer', () => {
   assert.match(reproductionRules({ endpoint: true }), /only letters, digits, "_", "\." and "-"/); assert.doesNotMatch(reproductionRules(), /only letters/)

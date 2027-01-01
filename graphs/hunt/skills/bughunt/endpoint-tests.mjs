@@ -1,8 +1,9 @@
 // endpoint-tests.mjs - what a named endpoint (native-cli.mjs --reproduce-on) leaves behind: its tests, kept apart from every other
 // provider's, and its words, which are an unproven model's and may reach a report or a log only as quoted text.
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 // In a hunt's state directory: one file F<n> for each finding whose test in repro/F<n> an endpoint wrote, and the tests that were moved
 // away, F<n>-<id>, each with its evidence record beside it, F<n>-<id>.json. The file F<n> holds the id of that one test. Its content
@@ -21,6 +22,7 @@ function testInPlace(stateDir, id) {
 // A record without its test would block every repair of the finding (evidence.mjs reproFor), so the two move together.
 function moveAside(stateDir, id, unmarked = randomUUID()) {
   const { test, record } = paths(stateDir, id)
+  if (existsSync(test)) chmodSync(test, 0o700) // a model that worked in it may have locked it, and then it can be neither listed nor moved
   if (!existsSync(record) && !(existsSync(test) && readdirSync(test).length)) return
   moveBoth(test, record, join(stateDir, FOLDER, `${id}-${testInPlace(stateDir, id) ?? unmarked}`))
 }
@@ -30,7 +32,7 @@ function moveBoth(test, record, kept) {
   else mkdirSync(kept)
 }
 
-// Before an endpoint's step for the finding `id`, which starts in an empty folder: a test that is there is not the endpoint's. Returns
+// Before an endpoint's step for the finding `id`: makes room where its test will be kept. A test that is there is not the endpoint's. Returns
 // the id of the test it is about to write, for the ledger.
 export function markEndpointTest(stateDir, id) {
   const { test, mark } = paths(stateDir, id), testId = randomUUID()
@@ -41,6 +43,26 @@ export function markEndpointTest(stateDir, id) {
   return testId
 }
 
+// Writes the test that evidence.mjs accepted from an endpoint's step where the hunt looks for it. The endpoint works in a folder of its own.
+export function keepEndpointTest(stateDir, id, { testFile, text }) {
+  const { test } = paths(stateDir, id), file = join(test, 'files', testFile)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, text, { flag: 'wx' })
+  writeFileSync(join(test, 'repro.json'), JSON.stringify({ test_file: testFile }), { flag: 'wx' })
+}
+
+// After an endpoint's step: everything in its folder goes. It may hold folders that are locked or too deep for Node, or a million files, so
+// the system's own tools do it, while the hunt goes on. Only folders are unlocked: a file can be another name of one that lies elsewhere.
+// Resolves to whether it is gone; what stays is in no one's way.
+export async function removeEndpointFolder(folder) {
+  const tool = (name, ...args) => new Promise(done => execFile(name, args, { timeout: 30_000, killSignal: 'SIGKILL' }, () => done()))
+  await tool('rm', '-rf', '--', folder)
+  if (!existsSync(folder)) return true
+  await tool('find', folder, '-type', 'd', '!', '-perm', '-700', '-exec', 'chmod', '700', '{}', ';')
+  await tool('rm', '-rf', '--', folder)
+  return !existsSync(folder)
+}
+
 // A kill between the two moves, in either direction, leaves the record there and its test here: the test follows.
 function joinHalves(stateDir) {
   const dir = join(stateDir, FOLDER)
@@ -48,7 +70,9 @@ function joinHalves(stateDir) {
     const [, kept, id] = /^((F[1-9][0-9]*)-.*)\.json$/.exec(name) ?? []
     if (!kept || existsSync(join(dir, kept))) continue
     const { test, record } = paths(stateDir, id)
-    if (existsSync(test) && !existsSync(record)) renameSync(test, join(dir, kept))
+    if (!existsSync(test) || existsSync(record)) continue
+    chmodSync(test, 0o700)
+    renameSync(test, join(dir, kept))
   }
 }
 

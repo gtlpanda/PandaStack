@@ -184,18 +184,24 @@ const named = path => /^(?!www\.)[\w./-]+$/i.test(path) ? path : quoted(path)
 
 // The test that repro.json in a finding's folder names: {testFile}, or {problem} when no check would run it. The step that wrote it
 // may have left a pipe there, which a plain read would wait for.
-export function declaredTest(dir) {
+export function declaredTest(dir, read = name => readRegularFile(join(dir, name))) {
   let spec
-  try { spec = JSON.parse(readRegularFile(join(dir, 'repro.json'))) } catch (e) { return { problem: `no readable repro.json: ${quoted(e.message)}` } }
+  try { spec = JSON.parse(read('repro.json')) } catch (e) { return { problem: `no readable repro.json: ${quoted(e.message)}` } }
   const testFile = spec && spec.test_file, problems = testFileProblems(testFile)
   return problems.length ? { problem: problems.join('; ') } : { testFile }
 }
 
-// The same for a test that a named endpoint wrote. Nothing vouches for the name it chose, so a runner must know the kind of file, and
-// what the name adds to the folders the commit has must be plain. A folder that is there keeps its name, such as packages/@scope.
-// The name is then written down by the host: the endpoint's repro.json can be a link to a file that changes later.
+// A file in the folder a named endpoint worked in, which can hold anything: a link to a file of the user, a pipe, a file without end.
+function readInside(dir, name, mostBytes) {
+  if (realpathSync(join(dir, name)) !== join(realpathSync(dir), name)) throw new Error('there is a link on the way to it')
+  return readRegularFile(join(dir, name), mostBytes)
+}
+
+// The same for a test that a named endpoint wrote: {testFile, text}, or {problem}. Nothing vouches for the name it chose, so a runner must
+// know the kind of file, and what the name adds to the folders the commit has must be plain. A folder that is there keeps its name, such as
+// packages/@scope. The host writes down what this returns (keepEndpointTest), and nothing else from that folder is used.
 export function acceptEndpointTest(dir, repo, head) {
-  const { testFile, problem } = declaredTest(dir)
+  const { testFile, problem } = declaredTest(dir, name => readInside(dir, name, MAX_TEST_BYTES))
   if (problem) return { problem }
   if (!hasRunner(testFile)) return { problem: `no runner knows the kind of file ${quoted(testFile)}` }
   const parts = testFile.split('/')
@@ -204,10 +210,7 @@ export function acceptEndpointTest(dir, repo, head) {
   let there = 0
   while (there < parts.length && isFolder(there + 1)) there += 1
   if (!parts.slice(there).every(part => /^[\w.-]+$/.test(part))) return { problem: `${ADDED_NAME} may be in what test_file adds to the repository, got ${quoted(testFile)}` }
-  const spec = join(dir, 'repro.json')
-  rmSync(spec)
-  writeFileSync(spec, JSON.stringify({ test_file: testFile }), { flag: 'wx' })
-  return { testFile }
+  try { return { testFile, text: readInside(dir, join('files', testFile), MAX_TEST_BYTES) } } catch (e) { return { problem: `the test ${quoted(testFile)} cannot be read: ${quoted(e.message)}` } }
 }
 
 // Whether a tool is installed, asked where no code under review can answer: from

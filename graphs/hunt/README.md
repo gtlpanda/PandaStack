@@ -85,7 +85,8 @@ tests of the confirmed findings: `--reproduce-on <endpoint>`, a name under
   together get at most half of the hunt's remaining time.
 - The endpoint receives each confirmed finding with how it was confirmed, the code the step
   reads, and the commits and title under review. Codex adds the local path of the step's
-  folder and an installation id, a new one for each hunt. Its model can also ask for any
+  folder, your system with its version and processor type, your shell, the date, your time
+  zone and an installation id, a new one for each step. Its model can also ask for any
   other file your user can read, so also for the addresses of the git remotes. The hunt
   prints this first.
 - A git remote whose address holds a login stops such a hunt before it starts, also when the
@@ -95,8 +96,11 @@ tests of the confirmed findings: `--reproduce-on <endpoint>`, a name under
   Other agents get that name only as `evidence.mjs` accepted it, in a marked block. Its own
   words appear only as one short quoted line in the log and the report, and so does all that
   the report says about the tests and repairs of such a hunt.
-- The step gets no login or key from your environment, and none of your Codex settings or
-  instructions. A proxy whose address holds a login is left out too.
+- The step gets no login or key from your environment, and none of your Codex settings,
+  skills or instructions, also not those in your checkout. A proxy whose address holds a
+  login is left out too.
+- The step works in a folder of its own, the only place where it can write. The hunt takes
+  the one test from there and removes the folder, whatever else is in it.
 - The next hunt moves the endpoint's tests and their evidence to `endpoint-tests/` beside the
   ledger, so another model cannot hand one in as its own. A test that proves a bug at the same
   commit stays, and one that the ledger still names after that hunt comes back. A test Codex or
