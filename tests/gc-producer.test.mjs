@@ -125,6 +125,6 @@ await test('native runner checks regular ledger and calls cleanup inside the sta
     'regular ledger check precedes readHunt at the returned key and head');
   assert.match(source, /const published = readHunt\([^\n]+\);[^}]*return isCleanupPublication\(\{ \.\.\.published, returnedLedger, reportMatches \}\);/,
     'runner forwards the shared completion decision without overriding it');
-  assert.ok(/try \{\s+writeFileSync\(join\(lock, 'owner\.json'\)[^\n]*\n\s+const publication = \{\};\s+const result = await runPreparedHunt\(options, publication\);\s+\/\/[^\n]*\n\s+if \(result\.ledger\?\.status === 'escalate' \|\| considerNativeHuntCleanup\(options, owner, result, publication\.report\)\) await cleanAfterHunt\(options\.stateDir, \{ log: options\.log \}\);\s+return result;\s+\} finally \{ rmSync\(lock, /.test(source),
+  assert.ok(/try \{\s+writeFileSync\(join\(lock, 'owner\.json'\)[^\n]*\n\s+const publication = \{\};\s+const result = await runPreparedHunt\(options, publication\);\s+\/\/[^\n]*\n\s+const over = result\.ledger\?\.status === 'escalate' \|\| considerNativeHuntCleanup\(options, owner, result, publication\.report\);\s+if \(over\) await cleanAfterHunt\(options\.stateDir, \{ log: options\.log, startedAt: publication\.startedAt, stopped: options\.stopped \}\);\s+return result;\s+\} finally \{ rmSync\(lock, /.test(source),
     'the cleanup follows the prepared run and precedes the original return inside the state lock');
 });

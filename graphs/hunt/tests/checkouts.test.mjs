@@ -35,8 +35,9 @@ async function fixture(work) {
       return { state, out: run.stdout, tree: join(state, 'tree'), doc: JSON.parse(readFileSync(join(state, 'intake.json'), 'utf8')) }
     }
     const save = (h, result = {}) => {
-      const file = join(h.state, 'ledger.json')
-      writeLedger(file, saveRun(readLedger(file, h.doc.key), h.doc, { status: 'done', findings: [], ...result }, new Date().toISOString()))
+      const file = join(h.state, 'ledger.json'), full = { status: 'done', findings: [], startedAt: h.doc.at, ...result }
+      writeFileSync(join(h.state, 'result.json'), JSON.stringify(full))
+      writeLedger(file, saveRun(readLedger(file, h.doc.key), h.doc, full, new Date().toISOString()))
     }
     const hunt = (name, result) => { const h = intake(name); save(h, result); return h }
     const clean = async (h, options = {}) => { const log = []; await cleanAfterHunt(h.state, { log: line => log.push(line), ...options }); return log }
@@ -55,7 +56,7 @@ const gone = async (f, h, options) => {
 console.log('== a hunt run by hand')
 await test('the last command takes the checkout away, keeps every record, and a new hunt makes it again', () => fixture(async f => {
   const h = f.hunt('one'); writeFileSync(join(h.state, 'report.md'), 'report')
-  const records = () => readdirSync(h.state).filter(name => name !== 'tree').map(name => [name, readFileSync(join(h.state, name), 'utf8')]), before = records()
+  const records = () => readdirSync(h.state).filter(name => !['tree', 'open-hunts'].includes(name)).map(name => [name, readFileSync(join(h.state, name), 'utf8')]), before = records()
   const run = f.command('checkouts.mjs', [h.state])
   assert.deepEqual([run.status, run.stdout, run.stderr], [0, `note: removed the hunt's checkout ${h.tree}; its report and ledger stay\n`, ''])
   assert.equal(existsSync(h.tree), false); assert.deepEqual(records(), before); assert.doesNotMatch(f.git('worktree', 'list'), /bughunt/)
@@ -71,7 +72,8 @@ await test('PANDASTACK_CLEAN_HUNT_TREE=0 turns it off, here and for earlier hunt
 await test('a hunt that stopped is over too, also after a finished one at an earlier commit', () => fixture(async f => {
   // A clock a little behind the file times, as two readings of it can be, makes no difference to the hunt that just ended.
   await gone(f, f.hunt('one', { status: 'escalate', reason: 'no answer' }), { now: later(-5000) })
-  f.hunt('two'); f.hunt('two', { status: 'escalate', reason: 'declined', declined: ['impact map'] }); // a decline at the commit before this one
+  // A decline at the commit before this one.
+  f.hunt('two'); await kept(f, f.hunt('two', { status: 'escalate', reason: 'declined', declined: ['impact map'] }), 'declined-step-open')
   f.git('switch', '-q', 'two'); writeFileSync(join(f.repo, 'index.mjs'), 'export const a = 3\n'); f.git('commit', '-qam', 'more'); f.git('switch', '-q', 'main')
   await gone(f, f.hunt('two', { status: 'escalate', reason: 'no answer' }))
 }))
@@ -107,6 +109,7 @@ await test('a lock another process holds keeps it; the lock this process holds d
   const h = f.hunt('one'), lock = join(f.repo, '.git/native-hunt.lock')
   mkdirSync(lock); await kept(f, h, 'hunt-lock'); rmSync(lock, { recursive: true })
   await withNativeRepoLock(f.repo, async () => { assert.equal(holdsNativeRepoLock(f.repo), true); await gone(f, h) })
+  assert.deepEqual(readdirSync(join(f.repo, '.git/hunt-cleanup')), [], 'no removal is still announced')
   assert.equal(holdsNativeRepoLock(f.repo), false)
 }))
 
@@ -119,7 +122,7 @@ await test('an open fill keeps it for a day, and the saved fill lets it go', () 
   const again = f.intake('one', {}, '--base', h.doc.target.mergeBase)
   await kept(f, again, 'hunt-not-over')
   const file = fillLedgerPath(h.state, h.doc.target.head, 'claude'); mkdirSync(dirname(file), { recursive: true })
-  writeLedger(file, saveRun(emptyLedger(h.doc.key), again.doc, { status: 'done', findings: [], coverage: [{ lens: 'security', status: 'covered', provider: 'claude', areas: 1, note: '' }],
+  writeLedger(file, saveRun(emptyLedger(h.doc.key), again.doc, { status: 'done', findings: [], startedAt: again.doc.at, coverage: [{ lens: 'security', status: 'covered', provider: 'claude', areas: 1, note: '' }],
     fill: { lenses: ['security'], provider: 'claude' } }, new Date().toISOString()))
   await gone(f, again)
 }))
@@ -148,6 +151,7 @@ await test('a sweep stops after 20 seconds, starts anywhere, and a hunt it canno
   const hunts = ['one', 'two', 'three'].map(name => f.hunt(name)).sort((a, b) => a.state < b.state ? -1 : 1), all = dirname(hunts[0].state)
   const there = () => hunts.map(h => existsSync(h.tree)), log = [], options = { log: line => log.push(line) }
   const one = 'note: removed the checkout of 1 earlier finished hunt(s); their reports stay'
+  await sweepHunts(all, null, { ...options, now: later(2 * HOUR), stopped: () => true }); assert.deepEqual([there(), log], [[true, true, true], []])
   const slow = () => Date.now() + 2 * HOUR + (there().includes(false) ? 21_000 : 0) // the first removal takes all the time there is
   await sweepHunts(all, null, { ...options, now: slow, random: () => 0.99 }); assert.deepEqual([there(), log], [[true, true, false], [one]])
   writeFileSync(join(hunts[0].state, 'intake.json'), '{')

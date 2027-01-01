@@ -22,6 +22,7 @@ import { declaredAt, evidenceReason, globRegex } from '../../../../scripts/evide
 import { REPRODUCE, readLedger } from '../../../../core/skills/findings/findings.mjs'
 import { fillableProblem, fillLedgerPath, openFindings, readFillAttempts, recordFillAttempt } from './lens-providers.mjs'
 import { isolation } from './evidence.mjs'
+import { openHunt, waitForRemovalSync } from './open-hunts.mjs'
 
 // The host supplies this separately from the persisted intake. The graph
 // never uses an intake field or workflow argument to disable reproduction.
@@ -340,6 +341,8 @@ export function intake(opts, at) {
   mkdirSync(stateDir, { recursive: true })
   const checkedOut = git(repo, ['rev-parse', 'HEAD']).stdout.trim()
   const dirty = checkedOut === head && git(repo, ['status', '--porcelain', '--untracked-files=no']).stdout.trim() !== ''
+  openHunt(stateDir, at) // from here on no other hunt's end takes the checkout
+  waitForRemovalSync(common)
   const tree = analysisTree(repo, stateDir, head)
   // The full list stays in its own file; the target carries counts, which the
   // ledger and the report keep. The hunted head is still the real head.
@@ -426,9 +429,8 @@ async function main(argv) {
     const s = doc.target.skipped
     if (s.count) console.log(`skipped ${s.count} non-code file(s) declared not worth hunting (${Object.entries(s.reasons).sort().map(([k, n]) => `${k} ${n}`).join(', ')}); every path is listed in ${s.list}`)
     if (s.attributes === 'unavailable') console.log('note: this git cannot read .gitattributes at the merge-base (needs 2.40+); no attribute-declared files were skipped')
-    // A hunt that holds the lock looks at earlier hunts itself when it ends (checkouts.mjs).
-    const hunts = dirname(doc.stateDir)
-    if (!existsSync(join(dirname(hunts), 'native-hunt.lock'))) await (await import('./checkouts.mjs')).sweepHunts(hunts, doc.key, { log: console.log })
+    // While a hunt holds the repository's lock nothing is removed: that hunt looks at earlier ones itself when it ends.
+    await (await import('./checkouts.mjs')).sweepHunts(dirname(doc.stateDir), doc.key, { log: console.log })
     console.log(`INTAKE: OK key=${doc.key} files=${doc.stats.files} skipped=${s.count} lenses=${doc.lenses.routed.join(',') || 'none'}`)
     return 0
   } catch (e) {

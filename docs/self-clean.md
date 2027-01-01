@@ -4,9 +4,11 @@
 
 Every hunt reads the code in its own checkout, `<git folder>/bughunt/<key>/tree`. When the hunt is over, finished or stopped, it removes that checkout with the same proof and the same plain `git worktree remove` as `gc --apply` below. The ledger, report, evidence, reproductions and fixes stay, and the next hunt makes the checkout again.
 
-- **Kept, with one `note:` line that says why:** anything changed, untracked or ignored in it, a commit that only the hunt's own `bughunt/<key>` branch holds, a process working inside, a hunt lock, a hunt that has not saved its result, and uncommitted work in your own checkout when the hunt began. Steps left to another provider keep it for a day.
-- **After a crash:** the next intake looks at the finished hunts of other branches that were unchanged for an hour, for at most about 20 seconds. Where a hunt already holds the lock, it does this at its own end.
+- **Kept, with one `note:` line that says why:** anything changed, untracked or ignored in it, a commit that only the hunt's own `bughunt/<key>` branch holds, a process working inside, a hunt lock, a hunt that has not saved its result, another hunt of the same branch that began in the last day and has not ended, and uncommitted work in your own checkout when the hunt began. Steps left to another provider keep it for a day.
+- **After a crash:** the next intake looks at the finished hunts of other branches that were unchanged for an hour, for at most about 20 seconds. A hunt that crashed before it ended keeps the checkout for a day. While a hunt holds the repository's lock nothing is removed; that hunt does this at its own end.
+- **A hunt that starts during a removal** waits for it, normally a few seconds. A removal that is killed stops no later hunt. It can leave a part of the checkout: a new hunt of that branch makes it whole again, otherwise it stays and `gc` names it.
 - **macOS:** it works the same way, with `lsof` and `mount` in place of `/proc`. Where `lsof` gives no listing that can be trusted, or the path holds a backslash or a character outside plain ASCII, the checkout stays.
+- **A hunt you stop** removes nothing; a later one does.
 - **Off:** set `PANDASTACK_CLEAN_HUNT_TREE=0`. Then only `gc --apply` removes checkouts.
 
 Fix checkouts (`fix`) and logs are not removed.

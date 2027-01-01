@@ -344,8 +344,8 @@ async function removeCheckout(repo, { path, adminDir }, recheck, held) {
   try { return held ? remove() : await withNativeRepoLock(repo, remove); }
   catch (error) { return removing ? 'removal-failed' : lockReasons[error.code] ?? 'lock-unavailable'; }
 }
-// The reason to keep a hunt's checkout, or 'verified-idle'. With apply, 'removed' or 'removal-failed'. options.held: the caller holds
-// the repository's hunt lock. options.quietMs: how long the hunt must be unchanged, a day when left out. options.keep:
+// The reason to keep a hunt's checkout, or 'verified-idle'. With apply, 'removed' or 'removal-failed'. options.held: the caller
+// itself keeps hunts away meanwhile. options.quietMs: how long the hunt must be unchanged, a day when left out. options.keep:
 // one more reason to keep it, asked again right before the removal.
 export async function settle(item, roots, options, apply) {
   let unavailable = 'tree-proof-unavailable';

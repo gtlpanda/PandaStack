@@ -19,6 +19,7 @@ import { reproductionRules } from './evidence.mjs';
 import { toolkitVersion } from './toolkit-version.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
 import { cleanAfterHunt } from './checkouts.mjs';
+import { processGone, waitForRemoval } from './open-hunts.mjs';
 import { types } from 'node:util';
 import { DECLINED_NOTE, PROVIDERS, emptyLedger, readLedger, saveRun, writeLedger, missingEvidence, renderReport, readEvidence, filesNotLimited } from '../../../../core/skills/findings/findings.mjs';
 
@@ -162,9 +163,6 @@ function recordedPid(lock) {
   try { const { pid } = JSON.parse(readFileSync(join(lock, 'owner.json'), 'utf8')); return Number.isSafeInteger(pid) && pid > 0 ? pid : null; }
   catch { return null; }
 }
-export function processGone(pid) {
-  try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
-}
 function clearOldDeclineLock(lock) {
   if (!existsSync(join(lock, OLD_MARKER))) return 'inspect retained work and ownership';
   const pid = recordedPid(lock);
@@ -212,6 +210,8 @@ export async function withNativeRepoLock(repo, fn, log = () => {}) {
       const error = new Error(`Existing hunt lock ${legacy} (${owner}); inspect retained work and ownership`);
       error.code = 'HUNT_LOCKED'; throw error;
     }
+    // A checkout that is being removed is waited for: this hunt may need the same one.
+    try { await waitForRemoval(dirname(lock)); } catch (e) { throw Object.assign(e, { code: 'HUNT_LOCKED' }); }
     return await fn(token);
   } finally { lockOwners.delete(token); heldLocks.delete(lock); rmSync(lock, { recursive: true }); }
 }
@@ -258,8 +258,9 @@ export async function runNativeHunt(options) {
     writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
     const publication = {};
     const result = await runPreparedHunt(options, publication);
-    // A hunt that stopped published no report; the proof of cleanAfterHunt is enough for it. A run with no ledger is not touched.
-    if (result.ledger?.status === 'escalate' || considerNativeHuntCleanup(options, owner, result, publication.report)) await cleanAfterHunt(options.stateDir, { log: options.log });
+    // A hunt that ended early published no report; the proof of cleanAfterHunt is enough for it. A run with no ledger is not touched.
+    const over = result.ledger?.status === 'escalate' || considerNativeHuntCleanup(options, owner, result, publication.report);
+    if (over) await cleanAfterHunt(options.stateDir, { log: options.log, startedAt: publication.startedAt, stopped: options.stopped });
     return result;
   } finally { rmSync(lock, { recursive: true }); }
 }
@@ -297,6 +298,7 @@ function ownLedger(file, key, log) {
 async function runPreparedHunt({ repo, tree, configDir, stateDir, mode = 'fix', fixBranch, config, elsewhere = {},
   log = () => {}, stopped = () => false, runId = 'hunt', processRunner = runNativeProcess, isolationProbe }, publication) {
   const { intakeFile, intakeBefore, intake } = readIntake(stateDir);
+  publication.startedAt = intake.at;
   const earlier = earlierDeclines(nativeCommonDirectory(repo), intake.target.head, 'codex');
   if (earlier.unreadable.length) log(`These hunt records cannot be read, so a step declined at this commit before may not be known: ${earlier.unreadable.join(', ')}`);
   const refusedStart = declinedStart(earlier, mode, intake.target.head, 'codex');
