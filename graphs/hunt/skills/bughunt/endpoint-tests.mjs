@@ -53,11 +53,13 @@ export function keepEndpointTest(stateDir, id, { testFile, text }) {
 
 // After an endpoint's step: everything in its folder goes. It may hold folders that are locked or too deep for Node, or a million files, so
 // the system's own tools do it, while the hunt goes on. Only folders are unlocked: a file can be another name of one that lies elsewhere.
-// Resolves to whether it is gone; what stays is in no one's way.
+// The folder itself is unlocked here, because the find of macOS does nothing for a start folder it cannot open; it unlocks each one below
+// before it goes into it. Resolves to whether all is gone; what stays is in no one's way.
 export async function removeEndpointFolder(folder) {
   const tool = (name, ...args) => new Promise(done => execFile(name, args, { timeout: 30_000, killSignal: 'SIGKILL' }, () => done()))
   await tool('rm', '-rf', '--', folder)
   if (!existsSync(folder)) return true
+  try { chmodSync(folder, 0o700) } catch { /* Not ours to unlock: the tools below try, and the answer says what came of it. */ }
   await tool('find', folder, '-type', 'd', '!', '-perm', '-700', '-exec', 'chmod', '700', '{}', ';')
   await tool('rm', '-rf', '--', folder)
   return !existsSync(folder)

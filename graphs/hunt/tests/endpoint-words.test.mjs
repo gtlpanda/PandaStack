@@ -74,9 +74,10 @@ await test('the report shows the name only as quoted text, whoever built the rea
   }
 })
 await test('the same for an error of the system that names the file', () => {
-  // The path fits below the state folder and is too long below the longer temporary folder of the run.
+  // The path fits below the state folder and is too long below the longer temporary folder of the run. How long one can be differs: 4096 on
+  // Linux, 1024 on macOS.
   const dir = state(NAME, { text: null }), before = process.env.TMPDIR, long = join(WORK, 'long'.repeat(50)); mkdirSync(long)
-  const room = 4090 - join(dir, 'repro/F1/files/').length, name = `tests/${WORDS}/${`${'d'.repeat(99)}/`.repeat(Math.floor((room - 60) / 100))}a.test.mjs`
+  const limit = Number(execFileSync('getconf', ['PATH_MAX', WORK], { encoding: 'utf8' })), room = limit - 6 - join(dir, 'repro/F1/files/').length, name = `tests/${WORDS}/${`${'d'.repeat(99)}/`.repeat(Math.floor((room - 60) / 100))}a.test.mjs`
   writeFileSync(join(dir, 'repro/F1/repro.json'), JSON.stringify({ test_file: name })); put(join(dir, 'repro/F1/files', name), '')
   try { process.env.TMPDIR = long; const { verdict, reason } = repro(dir, 'F1'); assert.match(reason, /^the run failed: ENAMETOOLONG.*octocat/); shown(reason, verdict, reason) }
   finally { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before }

@@ -67,6 +67,17 @@ await test('a locked folder whose record a killed hunt had moved already follows
   leave(join(dir, 'repro/F1'), 'chmod 555 .'); setAsideEndpointTests(dir, [], HEAD)
   assert.deepEqual([existsSync(join(dir, 'repro/F1')), readdirSync(join(dir, 'endpoint-tests', `F1-${id}`)).sort()], [false, ['files', 'repro.json']])
 })
+// The find and rm of macOS refuse a folder they are given when they cannot open it, and find then runs nothing for it (measured on macOS 15.8).
+// The find of Linux still runs the command. These stand-ins refuse the same way here.
+const STRICT = join(WORK, 'strict'); mkdirSync(STRICT)
+for (const [tool, start] of [['find', '$1'], ['rm', '$3']]) {
+  const real = execFileSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim()
+  writeFileSync(join(STRICT, tool), `#!/bin/sh\nif [ -d "${start}" ] && ! { [ -r "${start}" ] && [ -x "${start}" ]; }; then echo "${tool}: ${start}: Permission denied" >&2; exit 1; fi\nPATH="\${PATH#*:}" exec "${real}" "$@"\n`, { mode: 0o755 })
+}
+for (const mode of [0o000, 0o444, 0o311, 0o555]) for (const strict of [false, true]) await test(`the folder itself with mode ${mode.toString(8).padStart(3, '0')} goes, also with ${strict ? 'tools that refuse to start in it' : 'the tools of this system'}`, async () => {
+  const path = process.env.PATH, folder = join(WORK, `top${mode}${strict}`); leave(folder, 'mkdir -p more/deep && chmod 000 more'); chmodSync(folder, mode)
+  try { if (strict) process.env.PATH = `${STRICT}:${path}`; assert.equal(await removeEndpointFolder(folder), true); assert.equal(existsSync(folder), false) } finally { process.env.PATH = path }
+})
 await test('a file that also has a name outside the folder keeps its mode', async () => {
   const folder = join(WORK, 'hard'), mine = join(WORK, 'mine'); mkdirSync(folder); writeFileSync(mine, 'x', { mode: 0o400 }); linkSync(mine, join(folder, 'theirs')); chmodSync(folder, 0o000)
   assert.equal(await removeEndpointFolder(folder), true); assert.equal(statSync(mine).mode & 0o777, 0o400)
