@@ -1090,7 +1090,7 @@ if (outcomes) {
     const id = f.finding_id
     if (!o || !o.r) { f.reproduction_artifact = { written: false, ...ENDPOINT, reason: returnedNothing('reproducer', `reproduce: ${id}`) }; return }
     if (!o.r.written) { f.reproduction_artifact = { written: false, ...ENDPOINT, reason: o.r.reason || 'no reason given' }; return }
-    const art = { written: true, ...ENDPOINT, ...(ENDPOINT.endpoint ? { test_sha256: o.r.test_sha256 } : {}), test_file: o.r.test_file, path: `${STATE}/repro/${id}/files/${o.r.test_file}`, how_it_fails: o.r.how_it_fails, verdict: null, reason: '' }
+    const art = { written: true, ...ENDPOINT, ...(ENDPOINT.endpoint ? { test_id: o.r.test_id } : {}), test_file: o.r.test_file, path: `${STATE}/repro/${id}/files/${o.r.test_file}`, how_it_fails: o.r.how_it_fails, verdict: null, reason: '' }
     f.reproduction_artifact = art
     const g = gateOf('repro', id, o.out)
     if (!g.verdict) { art.reason = g.reason; return }

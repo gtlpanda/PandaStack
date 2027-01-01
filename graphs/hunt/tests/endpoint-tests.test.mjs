@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { test } from '../../../scripts/workflow-harness.mjs'
 import { markEndpointTest, quoted, restoreEndpointTests, setAsideEndpointTests } from '../skills/bughunt/endpoint-tests.mjs'
@@ -14,23 +13,24 @@ const WORK = mkdtempSync(join(tmpdir(), 'endpoint-tests-'))
 process.on('exit', () => rmSync(WORK, { recursive: true, force: true }))
 const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40), FILE = 'tests/repro.test.mjs'
 const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text) }
-const sha = text => createHash('sha256').update(text).digest('hex')
+// The id a fixture gives the test with that text.
+const idOf = text => `00000000-0000-4000-8000-${Buffer.from(text).toString('hex').slice(0, 12).padEnd(12, '0')}`
 // F1 as the ledger has it when `text` is its test: proved at `head`, or tried there without proof.
-const artifact = (text, more = {}) => ({ written: true, endpoint: 'local', test_file: FILE, test_sha256: sha(text), verdict: 'REPRODUCED', ...more })
+const artifact = (text, more = {}) => ({ written: true, endpoint: 'local', test_file: FILE, test_id: idOf(text), verdict: 'REPRODUCED', ...more })
 const proved = (head, text = 'first', more = {}) => ({ finding_id: 'F1', head, verification_status: 'reproduced', reproduction_artifact: artifact(text), ...more })
 const tried = (head, text = 'first') => proved(head, text, { verification_status: 'confirmed', reproduction_artifact: artifact(text, { verdict: 'NOT_REPRODUCED' }) })
 // What an endpoint's step leaves for F1, and what evidence.mjs then writes about it.
-function leave(dir, text, head, verdict = 'REPRODUCED', file = FILE) {
-  markEndpointTest(dir, 'F1', 'local')
+function leave(dir, text, head, verdict = 'REPRODUCED', file = FILE, content = text) {
+  put(join(dir, 'endpoint-tests/F1'), idOf(text))
   put(join(dir, 'repro/F1/repro.json'), JSON.stringify({ test_file: file }))
-  put(join(dir, 'repro/F1/files', file), text)
+  put(join(dir, 'repro/F1/files', file), content)
   put(join(dir, 'evidence/F1.json'), JSON.stringify({ finding_id: 'F1', head, verdict, test_file: file, text }))
 }
 const state = (text, head, verdict) => { const dir = mkdtempSync(join(WORK, 's-')); leave(dir, text, head, verdict); return dir }
 const read = file => existsSync(file) ? readFileSync(file, 'utf8') : null
 // The test that is in place, its record and its mark.
 const inPlace = dir => [read(join(dir, 'repro/F1/files', FILE)), JSON.parse(read(join(dir, 'evidence/F1.json')))?.text ?? null, read(join(dir, 'endpoint-tests/F1'))]
-const ALL = text => [text, text, 'local'], NOTHING = [null, null, null]
+const ALL = text => [text, text, idOf(text)], NOTHING = [null, null, null]
 const aside = dir => readdirSync(join(dir, 'endpoint-tests')).filter(name => name.startsWith('F1-') && !name.endsWith('.json')).map(name => read(join(dir, 'endpoint-tests', name, 'files', FILE))).sort()
 
 await test('a test that is set aside takes its evidence record with it, and both come back when its finding still stands on it', () => {
@@ -60,16 +60,25 @@ await test('a test that did not prove its finding comes back too while the ledge
   assert.deepEqual([inPlace(dir), aside(dir)], [ALL('first'), []])
 })
 
-await test('a test of the same name in its place is not taken for it, whoever wrote it', () => {
-  for (const mark of [null, 'other', 'local']) {
-    const dir = state('first', A, 'NOT_REPRODUCED')
-    setAsideEndpointTests(dir, [tried(A)], A)
-    leave(dir, 'second', A, 'NOT_REPRODUCED')
-    if (mark) markEndpointTest(dir, 'F1', mark)
-    else rmSync(join(dir, 'endpoint-tests/F1'))
-    restoreEndpointTests(dir, [tried(A)])
-    assert.deepEqual([inPlace(dir), aside(dir)], [ALL('first'), ['second']], String(mark))
+await test('another test with the same name and the same content is not taken for it, whoever wrote it', () => {
+  for (const mark of ['', 'local', 'no/id', null]) {
+    const dir = state('first', A)
+    setAsideEndpointTests(dir, [proved(A)], B)
+    leave(dir, 'second', B, 'NOT_REPRODUCED', FILE, 'first')
+    if (mark === '') rmSync(join(dir, 'endpoint-tests/F1'))
+    else if (mark) put(join(dir, 'endpoint-tests/F1'), mark)
+    restoreEndpointTests(dir, [proved(A)])
+    assert.deepEqual([inPlace(dir), aside(dir)], [ALL('first'), ['first']], String(mark))
+    restoreEndpointTests(dir, [proved(A)])
+    assert.deepEqual([inPlace(dir), aside(dir)], [ALL('first'), ['first']], 'a second time nothing moves')
   }
+})
+
+await test('each step gets its own id, which is the name of the folder its test is set aside in', () => {
+  const dir = state('first', A), one = markEndpointTest(dir, 'F1'), two = markEndpointTest(dir, 'F1')
+  assert.notEqual(one, two)
+  setAsideEndpointTests(dir, [], B)
+  assert.deepEqual(readdirSync(join(dir, 'endpoint-tests')).sort(), [`F1-${two}`, `F1-${two}.json`])
 })
 
 await test('a recheck at another commit, or one that was killed before it wrote the ledger, changes the record and not which test it is', () => {
@@ -85,24 +94,16 @@ await test('a recheck at another commit, or one that was killed before it wrote 
   }
 })
 
-await test('a test in place without its mark gets it back, so the next hunt does not leave it to another model', () => {
-  const dir = state('first', A)
-  setAsideEndpointTests(dir, [proved(A)], B)
-  restoreEndpointTests(dir, [proved(A)])
-  rmSync(join(dir, 'endpoint-tests/F1'))
-  setAsideEndpointTests(dir, [proved(A)], B)
-  assert.deepEqual([inPlace(dir), aside(dir)], [NOTHING, ['first']])
-})
-
 await test('a kill between the two moves loses neither half, on the way out or back', () => {
   for (const way of ['out', 'back']) {
-    const dir = state('first', A), kept = join(dir, 'endpoint-tests/F1-1700000000000')
+    const dir = state('first', A), kept = join(dir, `endpoint-tests/F1-${idOf('first')}`)
     renameSync(join(dir, 'evidence/F1.json'), `${kept}.json`) // the state both leave: the test here, its record there
+    if (way === 'out') setAsideEndpointTests(dir, [proved(A)], B)
     restoreEndpointTests(dir, [proved(A)])
     assert.deepEqual([inPlace(dir), aside(dir)], [ALL('first'), []], way)
   }
   const whole = state('first', A)
-  put(join(whole, 'endpoint-tests', 'F1-1700000000000.json'), '{}')
+  put(join(whole, 'endpoint-tests', `F1-${idOf('other')}.json`), '{}')
   restoreEndpointTests(whole, [])
   assert.deepEqual(inPlace(whole), ALL('first'), 'a test that has its record stays')
   const dir = state('first', A)
@@ -115,13 +116,12 @@ await test('a kill between the two moves loses neither half, on the way out or b
 })
 
 await test('a finding whose test is another one, or none of an endpoint, gets nothing back', () => {
-  for (const finding of [proved(B, 'second'), proved(A, 'first', { finding_id: 'F2' }), proved(A, 'first', { reproduction_artifact: null }), proved(A, 'first', { reproduction_artifact: { written: false, endpoint: 'local' } }),
-    proved(A, 'first', { reproduction_artifact: artifact('first', { endpoint: undefined }) }), proved(A, 'first', { reproduction_artifact: artifact('first', { test_file: 'tests/other.test.mjs' }) }),
-    proved(A, 'first', { reproduction_artifact: artifact('first', { test_sha256: null, test_file: undefined }) })]) {
+  for (const reproduction_artifact of [artifact('second'), null, undefined, { written: false, endpoint: 'local' }, artifact('first', { test_id: undefined }), artifact('first', { test_id: 7 }), artifact('first', { test_id: '/../../repro/F2' })]) {
     const dir = state('first', A)
     setAsideEndpointTests(dir, [proved(A)], B)
-    restoreEndpointTests(dir, [finding])
-    assert.deepEqual([inPlace(dir), aside(dir)], [NOTHING, ['first']], JSON.stringify(finding))
+    put(join(dir, 'repro/F2/repro.json'), '{}')
+    for (const finding_id of ['F1', 'F2']) restoreEndpointTests(dir, [proved(A, 'first', finding_id === 'F2' ? { finding_id } : { reproduction_artifact })])
+    assert.deepEqual([inPlace(dir), aside(dir), existsSync(join(dir, 'repro/F2/repro.json'))], [NOTHING, ['first'], true], JSON.stringify(reproduction_artifact))
   }
 })
 
@@ -130,7 +130,7 @@ await test('a test whose evidence was never written comes back without it', () =
   rmSync(join(dir, 'evidence/F1.json'))
   setAsideEndpointTests(dir, [tried(A)], A)
   restoreEndpointTests(dir, [tried(A)])
-  assert.deepEqual([inPlace(dir), aside(dir)], [['first', null, 'local'], []])
+  assert.deepEqual([inPlace(dir), aside(dir)], [['first', null, idOf('first')], []])
 })
 
 await test('a hunt that was killed put nothing back, so the next one does before it starts', () => {
@@ -139,18 +139,6 @@ await test('a hunt that was killed put nothing back, so the next one does before
   leave(dir, 'half', B, 'NOT_REPRODUCED')
   setAsideEndpointTests(dir, [proved(A)], A)
   assert.deepEqual([inPlace(dir), aside(dir)], [ALL('first'), ['half']])
-})
-
-await test('two that are set aside in the same millisecond keep their own names', () => {
-  const dir = state('first', A), now = Date.now
-  try {
-    Date.now = () => 1_700_000_000_000
-    for (const text of ['first', 'second', 'third']) {
-      if (text !== 'first') leave(dir, text, A, 'NOT_REPRODUCED')
-      setAsideEndpointTests(dir, [], B)
-    }
-  } finally { Date.now = now }
-  assert.deepEqual([inPlace(dir), aside(dir)], [NOTHING, ['first', 'second', 'third']])
 })
 
 await test('an endpoint\'s words become one short line of quoted text', () => {

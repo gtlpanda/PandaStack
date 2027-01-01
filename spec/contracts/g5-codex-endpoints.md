@@ -148,7 +148,7 @@ finding, to the endpoint. Every other step stays on the account's own provider.
 - **Its tests stay its own.** `endpoint-tests/` in the hunt's state directory lists the findings whose test an endpoint
   wrote. The next hunt, on either provider, first moves those tests and their evidence records there, except one that proves a
   bug at the same head. After the hunt, and before a recheck or the next hunt, a test comes back when the ledger still names it for its finding:
-  `reproduction_artifact.test_sha256` is the hash of its content, so a test of the same name never takes its place.
+  `reproduction_artifact.test_id` names that one test, so another with the same name or content never takes its place.
 - **The verdict** is `evidence.mjs`'s. Only `REPRODUCED` changes the finding; with any other verdict it stays
   confirmed. The finding's `reproduction_artifact.endpoint` names the endpoint, and the recheck applies the same rule.
 - **Declines hold both ways at one commit.** What Codex declined is not sent to an endpoint, and what an endpoint

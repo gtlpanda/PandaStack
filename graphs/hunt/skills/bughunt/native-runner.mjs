@@ -15,7 +15,7 @@ import { nativeCommonDirectory } from './native-status.mjs';
 import { declinedStart, earlierDeclines } from './earlier-declines.mjs';
 import { archivePath, readHunt } from './land.mjs';
 import { huntGraphInput } from './intake.mjs';
-import { markEndpointTest, quoted, restoreEndpointTests, setAsideEndpointTests, testSha256 } from './endpoint-tests.mjs';
+import { markEndpointTest, quoted, restoreEndpointTests, setAsideEndpointTests } from './endpoint-tests.mjs';
 import { declaredTest, reproductionRules, sandboxEnv } from './evidence.mjs';
 import { toolkitVersion } from './toolkit-version.mjs';
 import { isCleanupPublication } from './cleanup.mjs';
@@ -426,10 +426,10 @@ async function runHuntSteps({ repo, tree, configDir, stateDir, mode = 'fix', fix
     // A failure there is the finding's own: it keeps no test and stays confirmed, and it is not sent to Codex instead.
     const noTest = why => { const reason = `the endpoint ${endpoint.name} failed (${why})`; log(`${opts.label}: ${reason}`); return { written: false, test_file: '', how_it_fails: '', reason }; };
     // Nothing of its answer goes on as it was written: the name of its test is the one evidence.mjs accepts, and its reason is quoted.
-    const fromEndpoint = (value, dir) => {
+    const fromEndpoint = (value, dir, testId) => {
       if (!value.written) return { written: false, test_file: '', how_it_fails: '', reason: `the endpoint ${endpoint.name} wrote none: ${quoted(value.reason || 'no reason given')}` };
       const { testFile, problem } = declaredTest(dir);
-      return problem ? noTest(`its test cannot be used: ${quoted(problem)}`) : { written: true, test_file: testFile, test_sha256: testSha256(dir, testFile), how_it_fails: '', reason: '' };
+      return problem ? noTest(`its test cannot be used: ${quoted(problem)}`) : { written: true, test_file: testFile, test_id: testId, how_it_fails: '', reason: '' };
     };
     const end = followUp ? followUpsEnd : endpoint ? endpointEnd : deadline;
     if (Date.now() >= end) return endpoint ? noTest('no time left for it') : unread('no time left for it');
@@ -451,7 +451,7 @@ async function runHuntSteps({ repo, tree, configDir, stateDir, mode = 'fix', fix
     const timeoutMs = Math.min(Math.max(1, end - Date.now()), config.codex.sessionTimeoutMinutes * 60_000), stem = `${index}-${opts.agentType}`;
     const down = endpoint ? onlyErrors(join(runDir, `${stem}.jsonl`), Math.min(ENDPOINT_PATIENCE_MS, timeoutMs / 4)) : () => false;
     let gaveUp = false;
-    if (endpoint) markEndpointTest(stateDir, basename(cwd), endpoint.name);
+    const testId = endpoint ? markEndpointTest(stateDir, basename(cwd)) : null;
     const ran = await command(config.codexBin, argv, stem, {
       cwd, input, env: { ...(endpoint ? endpointEnv(env, join(runDir, 'endpoint-codex-home')) : env), PANDASTACK_HUNT_LABEL: opts.label, PANDASTACK_HUNT_ROLE: opts.agentType },
       timeoutMs, stopped: () => stopped() || (gaveUp ||= down()),
@@ -479,7 +479,7 @@ async function runHuntSteps({ repo, tree, configDir, stateDir, mode = 'fix', fix
       const problems = schemaProblems(value, outputSchema);
       if (problems.length) throw new Error(problems.join('; '));
       chmodSync(paths.output, 0o600);
-      return endpoint ? fromEndpoint(value, cwd) : value;
+      return endpoint ? fromEndpoint(value, cwd, testId) : value;
     } catch (e) {
       if (followUp) return unread(`invalid structured result: ${e.message}`);
       if (endpoint) return noTest(`invalid structured result: ${quoted(e.message)}`);
