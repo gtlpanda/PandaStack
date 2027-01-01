@@ -11,8 +11,10 @@
 #            ends with the run
 # Any step that fails ends the run with exit 125 before the command starts, except a view: that folder stays read-only.
 # Nothing is ever deleted here: at the end a new empty folder is mounted over the bookkeeping.
-fail() { echo "the files outside the run could not be made read-only: $1" >&2; exit 125; }
-# mount and umount keep no list of their own (-n): it would be in the run's /run.
+# fail <path> [<step>]. evidence.mjs puts what the system said just before it in the record as well.
+fail() { echo "the files outside the run could not be made read-only: $1${2:+ ($2)}" >&2; exit 125; }
+# mount and umount keep no list of their own (-n): it would be in the run's /run. Every mount here names two things, what and
+# where: with one path, mount looks for it in /etc/fstab and takes the options there, or its "none" for a swap file.
 private_folder() { mount -n -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$1" || fail "$1"; }
 stash=${1:?}; run=$2; export=$3; entries=$4; shift 4
 from=$PWD
@@ -33,7 +35,7 @@ own_root() {
       rw) mount -n --rbind "$entry" "$stash$entry";;
       link) cp -P -- "$entry" "$stash$entry";;
       file) : > "$stash$entry" && mount -n --bind "$entry" "$stash$entry";;
-    esac || fail "$entry"
+    esac || fail "$entry" "$kind in the new root"
   done || exit 125
   # The folder that holds the new root came along with what it lies in.
   umount -n -l "$stash$stash" 2>/dev/null
@@ -89,7 +91,7 @@ printf '%s\n' "$mounts" | while read -r _ _ _ _ target options _; do
   while :; do case $target in *'\040'*) target="${target%%'\040'*} ${target#*'\040'}";; *) break;; esac; done
   [ "$target" = "$stash" ] && continue
   # A mount that lies under a private folder, or where this user cannot go, is out of reach for the run as well.
-  mount -n -o "remount,bind,ro${options#rw}" "$target" 2>/dev/null || [ ! -e "$target" ] || fail "$target"
+  mount -n -o "remount,bind,ro${options#rw}" "$target" "$target" 2>"$stash/said" || [ ! -e "$target" ] || { cat "$stash/said" >&2; fail "$target" 'remount read-only'; }
 done || exit 125
 
 # From here a folder that is held is read-only, because its mount is.
