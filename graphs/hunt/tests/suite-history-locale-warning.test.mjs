@@ -38,8 +38,7 @@ const warns = () => inTemporaryFolder(root => {
 const NO_WARNING = NO_ISOLATION || (!BASH ? 'this machine has no bash' : warns() ? false : 'the bash of this machine does not warn of a locale that is not installed')
 
 // Repairs nothing real in a repo whose suite reads its first commit, or only its own one, and returns how the suite ended
-// with this LC_ALL, from the record of the check. Not what the check makes of it: with such a warning in the output of a run
-// it says ERROR for any suite, because the size of the output is not the one in the receipt.
+// with this LC_ALL, from the record of the check.
 const checked = (locale, readsHistory = true) => inTemporaryFolder(root => {
   const repo = join(root, 'repo')
   mkdirSync(repo)

@@ -36,7 +36,7 @@
 // committed. Every git call in the fix worktree runs without hooks or
 // fsmonitor, in the sandbox environment.
 // Exit 0 when it ran, 1 on an error it could not run past, 2 on usage.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync, copyFileSync, writeSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync, statSync, symlinkSync, realpathSync, openSync, closeSync, readdirSync, mkdtempSync, chmodSync, readlinkSync, fstatSync, copyFileSync, readSync, writeSync } from 'node:fs'
 import { join, dirname, extname, normalize, relative, basename, resolve, isAbsolute, delimiter, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -351,15 +351,21 @@ function armCapture(workDir,name){
 // own: a shell in it can warn at each start, and the receipt counts only what the relay wrote. Without a receipt the run did
 // not start or was cut, and the sandbox can say why.
 function spawnCaptured(capture, argv, options) {
-  const sandboxFile = join(capture.dir, 'sandbox.err'), out = openSync(capture.path, 'wx', 0o600)
-  let result
+  const out = openSync(capture.path, 'wx', 0o600)
   try {
-    const err = openSync(sandboxFile, 'wx', 0o600)
-    try { result = spawnSync(argv[0], argv.slice(1), { ...options, stdio: ['ignore', out, err], killSignal: 'SIGKILL' }) }
-    finally { closeSync(err) }
-    if (!existsSync(join(capture.dir, 'capture.json'))) writeSync(out, readFileSync(sandboxFile))
+    const err = openSync(join(capture.dir, 'sandbox.err'), 'wx+', 0o600)
+    try {
+      const result = spawnSync(argv[0], argv.slice(1), { ...options, stdio: ['ignore', out, err], killSignal: 'SIGKILL' })
+      if (!existsSync(join(capture.dir, 'capture.json'))) writeSync(out, endOf(err))
+      return result
+    } finally { closeSync(err) }
   } finally { closeSync(out) }
-  return result
+}
+// The last 64 KB of an open file. The run can write in the folder of these files, so the name can lead to any file of the user
+// by now: only what was opened before the run is read.
+function endOf(fd) {
+  const { size } = fstatSync(fd), text = Buffer.alloc(Math.min(size, 65536))
+  return text.subarray(0, readSync(fd, text, 0, text.length, size - text.length))
 }
 
 function captureResult(capture,result){
@@ -944,11 +950,13 @@ function linkHistory(repo, dir, files) {
   const objects = realpathSync(objectDirectory(repo, sandboxEnv())), link = join(dir, '.git', 'objects', 'info', 'alternates')
   if (objects.includes('\n')) return 'the path of its objects has a line break'
   writeFileSync(link, objects + '\n', { flag: 'wx' })
+  const firstOf = text => text?.trim().split('\n', 1)[0], lastOf = text => text?.trim().split('\n').at(-1)
   const argv = wrap(['sh', '-c', 'exec git cat-file -e HEAD 2>&1'], 10, files.args)
-  const tried = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { ...suiteEnv(files), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' })
+  const tried = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { ...suiteEnv(files), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' }, encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' })
   if (tried.status === 0 && tried.stdout === '') return null
   rmSync(link)
-  return (tried.stdout.trim() || tried.stderr.trim() || `Git did not end well (${tried.signal ?? tried.status})`).split('\n', 1)[0].slice(0, 300)
+  const silent = [`Git did not end well (${tried.error?.code ?? tried.signal ?? tried.status})`, lastOf(tried.stderr)].filter(Boolean).join(': ')
+  return (firstOf(tried.stdout) || silent).slice(0, 300)
 }
 function runSuiteIn(dir, repo, workDir, name, timeoutMs, runs, fields) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))

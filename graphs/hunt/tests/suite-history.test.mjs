@@ -77,25 +77,43 @@ await test('what Git says about other things, or a branch without commits, does 
   assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
 })
 
-// Puts a `sh` of its own first in the PATH of a check. `line` comes before the real one starts.
-const withShell = line => (repo, root) => {
-  put(join(root, 'shell/sh'), `#!/bin/sh\n${line}\nexec /bin/sh "$@"\n`)
-  chmodSync(join(root, 'shell/sh'), 0o755)
-  return { PATH: `${join(root, 'shell')}:${env.PATH}` }
+// Puts programs of its own first in the PATH of a check: for each name the line that runs before the real one starts.
+const withPrograms = lines => (repo, root) => {
+  for (const [name, line] of Object.entries(lines)) {
+    const real = spawnSync('/bin/sh', ['-c', `command -v ${name}`], { encoding: 'utf8', env }).stdout.trim()
+    put(join(root, 'programs', name), `#!/bin/sh\n${line}\nexec ${real} "$@"\n`)
+    chmodSync(join(root, 'programs', name), 0o755)
+  }
+  return { PATH: `${join(root, 'programs')}:${env.PATH}`, LC_ALL: 'xx_XX.UTF-8' }
 }
-const LOCALE = 'sh: warning: setlocale: cannot change locale'
+const READS = first => `${HEADER}test('history', () => assert.equal(git('cat-file', '-e', '${first}')[0], 0))\n`
+const LOCALE = 'sh: warning: setlocale: cannot change locale', WARNS = `echo "${LOCALE}" >&2`
 
 await test('a shell that warns at each start takes neither the older commits nor the proof away', { skip: NO_ISOLATION }, () => {
-  const { out, runs } = checked(first => `${HEADER}test('history', () => assert.equal(git('cat-file', '-e', '${first}')[0], 0))\n`, 'repo', withShell(`echo "${LOCALE}" >&2`))
+  const { out, runs } = checked(READS, 'repo', withPrograms({ sh: WARNS }))
   assert.match(out, /the suite passes\nFIX: PASS F1\n$/, out)
   assert.deepEqual([runs[0].exit, runs[0].failing, runs[0].history_problem], [0, [], undefined], runs[0].tail)
   assert.ok(!runs[0].tail.includes(LOCALE), runs[0].tail)
 })
 
-await test('a run that the sandbox could not start keeps what the sandbox said', { skip: NO_ISOLATION }, () => {
-  const { out, runs } = checked(() => `${HEADER}test('works', () => {})\n`, 'repo', withShell('case "$*" in *" relay "*) echo "sh: cannot fork" >&2; exit 1;; esac'))
+await test('a git that is a script of such a shell does not take the older commits away', { skip: NO_ISOLATION }, () => {
+  const { out, runs } = checked(READS, 'repo', withPrograms({ git: `[ "$LC_ALL" = C ] || [ "$1" != cat-file ] || ${WARNS}` }))
+  assert.match(out, /the suite passes\nFIX: PASS F1\n$/, runs[0].history_problem)
+})
+
+for (const [what, line, reason] of [
+  ['ends with an error and says nothing', 'exit 7', `Git did not end well (7): ${LOCALE}`],
+  ['says more than a line', `printf 'error: %0400d\\nmore' 1; exit 7`, `error: ${'0'.repeat(293)}`],
+]) await test(`the record says why the suite has no older commits when Git ${what}`, { skip: NO_ISOLATION }, () => {
+  const { runs } = checked(() => `${HEADER}test('works', () => {})\n`, 'repo', withPrograms({ sh: WARNS, git: `case "$*" in "cat-file -e HEAD") ${line};; esac` }))
+  assert.deepEqual([runs[0].exit, runs[0].history_problem], [0, reason], runs[0].tail)
+})
+
+await test('a run that the sandbox could not start keeps the end of what the sandbox said', { skip: NO_ISOLATION }, () => {
+  const { out, runs } = checked(() => `${HEADER}test('works', () => {})\n`, 'repo', withPrograms({ sh: 'case "$*" in *" relay "*) { head -c 100000 /dev/zero | tr "\\0" x; echo; echo "sh: cannot fork"; } >&2; exit 1;; esac' }))
   assert.match(out, /FIX: ERROR F1\n$/, out)
-  assert.equal(runs[0].tail, 'sh: cannot fork')
+  assert.match(runs[0].tail, /^x+\nsh: cannot fork$/)
+  assert.equal(runs[0].tail.length + 1, 64 * 1024)
 })
 
 for (const from of ['worktree', 'shared']) await test(`where the run does not see all objects of the repo, Git works as before and says nothing (${from})`, { skip: NO_LIMIT }, () => {
