@@ -1,7 +1,8 @@
 // open-hunts.mjs - who still needs a hunt's checkout, and whether one is being removed right now.
 // <state dir>/open-hunts/<time of its intake>: a hunt that began. Two hunts of one branch read the same checkout, so the first to end must
 // not take it. Only the hunt's own end closes it, because all else in the state dir can be another hunt's by then; one that crashed lapses
-// after a day. The mark of a repair hunt says `attempt`: a branch has one at a time, so the next one closes it.
+// after a day. A Claude hunt run by hand knows itself only by the result.json there, so beside another one by hand it can close that one.
+// The mark of a repair hunt says `attempt`: a branch has one at a time, so the next one closes it.
 // <git common dir>/hunt-cleanup/<pid>-<key>-<id>: a removal at work. A hunt writes its mark or takes its lock first and then looks here, and a
 // removal writes its file first and then looks for those, so one of the two always sees the other. One whose process is gone counts only
 // while its git is at work, or for 15 minutes where ps cannot tell, so a removal that was killed stops no later hunt for good.

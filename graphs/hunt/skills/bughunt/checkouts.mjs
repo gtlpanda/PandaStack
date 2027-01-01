@@ -76,8 +76,8 @@ function closeEnded(stateDir, resultIn = stateDir) {
 }
 
 // After a hunt: its own checkout, then the ones earlier hunts left. It never fails the hunt. Who stops a hunt does not wait for
-// this: a later hunt does it. startedAt: the hunt that ends, from one that knows it, or null when
-// it has closed itself; else its result says it (resultIn, see closeEnded).
+// this: a later hunt does it. startedAt: the hunt that ends, from one that knows it, or null when it has closed itself; left out, its result
+// says it (resultIn, see closeEnded).
 export async function cleanAfterHunt(stateDir, { log = () => {}, startedAt, resultIn, stopped = () => false, ...sweep } = {}) {
   if (off()) return
   const path = join(stateDir, 'tree')

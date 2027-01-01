@@ -261,7 +261,18 @@ await test('folders that a step locked, and a killed hunt left, stop neither the
     const input = f.command('intake.mjs', ['graph-input', next.state]); assert.equal(input.status, 0, input.stdout + input.stderr)
   } finally { unlock(locked) }
 }))
+await test('whatever else a killed step left among the records keeps no checkout for good', () => fixture(async f => {
+  const hunts = { one: 'i=0; while [ $i -lt 60 ]; do d=$(printf "%0100d" 0); mkdir $d && cd -P $d || exit 1; i=$((i+1)); done', two: 'seq 20000 | xargs touch', three: 'mkfifo pipe && ln -s pipe link && ln -s circle circle && ln -s / root' }
+  for (const [name, command] of Object.entries(hunts)) {
+    const h = f.hunt(name), work = join(h.state, 'native/run/endpoint/F1/work'); mkdirSync(work, { recursive: true }); hunts[name] = h
+    const left = spawnSync('sh', ['-c', command], { cwd: work, encoding: 'utf8' }); assert.equal(left.status, 0, left.stderr)
+  }
+  await sweepHunts(dirname(hunts.one.state), null, { now: later(2 * HOUR) }); const left = Object.values(hunts).map(h => existsSync(h.tree))
+  spawnSync('rm', ['-rf', '--', join(hunts.one.state, 'native')]) // too deep for Node
+  assert.deepEqual(left, [false, false, false])
+}))
 await test('a result file that is cut off stops no later hunt', () => fixture(async f => {
   const { h } = prepared(f); f.save(h); writeFileSync(join(h.state, 'result.json'), '{"startedAt": "20')
   const next = prepared(f).h; f.save(next); await gone(f, next)
+  const byHand = f.hunt('two'); writeFileSync(join(byHand.state, 'result.json'), '{"startedAt": "20'); await kept(f, byHand, 'another-hunt-open')
 }))

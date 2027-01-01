@@ -252,11 +252,12 @@ export function inspectHuntActivity(repo, candidate) {
 const QUIET_MS = 24 * 60 * 60 * 1000;
 // Change times also move on renames and mode changes. Links are never followed. A folder that its owner can neither list nor enter,
 // as a step can leave one, counts with its own time: to open a file in it its mode must change first, and so that time.
+// So does one that lies deeper than a path can be long, where a hunt keeps no record.
 function newestChange(path) {
   const stat = lstatSync(path); let newest = stat.ctimeMs;
   if (!stat.isDirectory()) return newest;
   try { for (const name of readdirSync(path)) newest = Math.max(newest, newestChange(join(path, name))); }
-  catch (error) { if (error.code !== 'EACCES' || stat.mode & 0o100) throw error; }
+  catch (error) { if (error.code !== 'ENAMETOOLONG' && (error.code !== 'EACCES' || stat.mode & 0o100)) throw error; }
   return newest;
 }
 // Each reader returns [pid, working folder] for the processes it can see.
